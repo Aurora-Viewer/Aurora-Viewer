@@ -20859,6 +20859,7 @@ impl Backend {
                 multiview_mask: None,
             });
             bind_mesh(&mut pass, &self.groups.refl[5]);
+            pass.set_bind_group(2, &scene.hud_textures, &[]);
             draw(&mut pass, &self.pipelines.hud_opaque, hud_opaque_range);
             draw(&mut pass, &self.pipelines.hud_blend, hud_blend_range);
             draw(&mut pass, &self.pipelines.hud_debug_red, hud_debug_red_range);
@@ -20881,6 +20882,7 @@ impl Backend {
         {
             let mut pass = crate::selection::begin_pattern(&mut encoder, &surface_view, depth);
             bind_mesh(&mut pass, &self.groups.refl[5]);
+            pass.set_bind_group(2, &scene.hud_textures, &[]);
             draw(&mut pass, &self.pipelines.selection_pattern, hud_select_pattern_range);
             drop(pass);
             calls.set(calls.get() + 1);

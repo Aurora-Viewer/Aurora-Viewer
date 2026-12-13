@@ -106,6 +106,8 @@ pub(crate) struct SceneGpu {
     pub record_slots: usize,
     /// Texture pages, sampler and locations.
     pub textures: wgpu::BindGroup,
+    /// Same pages as `textures` with the anisotropy fixed at 1, for the HUD passes.
+    pub hud_textures: wgpu::BindGroup,
     pub vertices: wgpu::Buffer,
     pub skin: wgpu::Buffer,
     pub indices: wgpu::Buffer,

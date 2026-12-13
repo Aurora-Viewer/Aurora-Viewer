@@ -1539,13 +1539,25 @@ impl PageStore {
     }
 }
 
+/// Anisotropy of the HUD sampler, whatever the world's setting.
+const HUD_ANISOTROPY: u16 = 1;
+
+/// Sampler anisotropy level: 1 (off) to 16.
+fn clamp_anisotropy(anisotropy: u16) -> u16 {
+    anisotropy.clamp(1, 16)
+}
+
 pub struct TextureTable {
     pub layout: wgpu::BindGroupLayout,
     /// its entries (the stochastic transparency's sample mask shader is
     /// written against them, oit_stochastic.rs)
     pub(crate) layout_entries: Vec<wgpu::BindGroupLayoutEntry>,
     pub bind_group: wgpu::BindGroup,
+    /// Same pages and locations as `bind_group`, sampled without anisotropic
+    /// filtering: HUDs are flat screen-space quads and stay sharp.
+    hud_bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
+    hud_sampler: wgpu::Sampler,
     /// Packed location of every slot (`tex_loc` in common.wgsl).
     loc_buffer: wgpu::Buffer,
     store: PageStore,
@@ -1662,11 +1674,15 @@ impl TextureTable {
         writes.write_buffer(&loc_buffer, 0, bytemuck::bytes_of(&bound));
         writes.write_buffer(&loc_buffer, 4, bytemuck::cast_slice(&store.loc));
         let bind_group = Self::build(device, &layout, &sampler, &loc_buffer, &store, bound);
+        let hud_sampler = Self::make_sampler(device, HUD_ANISOTROPY);
+        let hud_bind_group = Self::build(device, &layout, &hud_sampler, &loc_buffer, &store, bound);
         Self {
             layout,
             layout_entries,
             bind_group,
+            hud_bind_group,
             sampler,
+            hud_sampler,
             loc_buffer,
             store,
             partial,
@@ -1684,6 +1700,11 @@ impl TextureTable {
         }
     }
 
+    /// Texture bind group of the HUD passes (anisotropy fixed at 1).
+    pub fn hud_bind_group(&self) -> &wgpu::BindGroup {
+        &self.hud_bind_group
+    }
+
     fn make_sampler(device: &wgpu::Device, anisotropy: u16) -> wgpu::Sampler {
         device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("material sampler"),
@@ -1696,7 +1717,7 @@ impl TextureTable {
             lod_min_clamp: 0.0,
             lod_max_clamp: 32.0,
             compare: None,
-            anisotropy_clamp: anisotropy.clamp(1, 16),
+            anisotropy_clamp: clamp_anisotropy(anisotropy),
             border_color: None,
         })
     }
@@ -2144,6 +2165,7 @@ impl TextureTable {
             debug_assert!(page_locations_fit(&self.store.loc, self.bound));
             writes.write_buffer(&self.loc_buffer, 0, bytemuck::bytes_of(&self.bound));
             self.bind_group = Self::build(device, &self.layout, &self.sampler, &self.loc_buffer, &self.store, self.bound);
+            self.hud_bind_group = Self::build(device, &self.layout, &self.hud_sampler, &self.loc_buffer, &self.store, self.bound);
             self.dirty = false;
             self.rebuild_now = false;
             self.last_rebuild = Instant::now();
@@ -4186,6 +4208,52 @@ mod tests {
             .collect();
         assert!(table.replace(&device, &mut writes, slot, &mips));
         assert_eq!((table.pages_made().inline, table.pages()), (inline + 1, pages + 1));
+    }
+
+    #[test]
+    fn anisotropy_is_clamped_and_the_hud_stays_at_one() {
+        for (asked, expected) in [(0, 1), (1, 1), (8, 8), (16, 16), (32, 16)] {
+            assert_eq!(clamp_anisotropy(asked), expected);
+        }
+        assert_eq!(clamp_anisotropy(HUD_ANISOTROPY), 1);
+    }
+
+    /// The HUD bind group is its own object, rebuilt with the world's on a
+    /// sampler change and on a page rebuild.
+    /// `cargo test --workspace hud_bind_group -- --ignored`.
+    #[test]
+    #[ignore]
+    fn hud_bind_group_follows_the_world_bind_group() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let writes = RefCell::new(GpuWrites::default());
+        let mut uploads = UploadQueue::new(&device, true);
+        let mut table = TextureTable::new(&device, &mut writes.borrow_mut(), 512, 512, 8);
+        assert_ne!(table.bind_group.clone(), table.hud_bind_group().clone());
+        let (world, hud) = (table.bind_group.clone(), table.hud_bind_group().clone());
+        table.set_anisotropy(&device, 16);
+        table.maintain(&device, &mut writes.borrow_mut(), &mut uploads, true);
+        assert_ne!(table.bind_group, world);
+        assert_ne!(*table.hud_bind_group(), hud);
+        assert_ne!(table.bind_group.clone(), table.hud_bind_group().clone());
+        let (world, hud) = (table.bind_group.clone(), table.hud_bind_group().clone());
+        table.dirty = true;
+        table.maintain(&device, &mut writes.borrow_mut(), &mut uploads, true);
+        assert_ne!(table.bind_group, world);
+        assert_ne!(*table.hud_bind_group(), hud);
     }
 
     /// The whole table on the GPU as the renderer uses it: random creations,
