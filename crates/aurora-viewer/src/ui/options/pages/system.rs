@@ -123,8 +123,9 @@ pub fn page(cx: &mut Cx) {
             );
         }
         use aurora_updater::feed::Channel;
-        // Stable chosen here, by the tester, may offer to go back from this
-        // beta now: not a settings file restored, nor a reset
+        // Stable chosen on this row by the tester (its list, or its reset
+        // dot) may offer to go back from this beta now: a settings file
+        // restored or reset never does
         if cx.combo(
             tr!("update-channel"),
             tr!("update-channel-help-back"),

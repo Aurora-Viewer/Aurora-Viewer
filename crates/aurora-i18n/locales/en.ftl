@@ -10835,6 +10835,7 @@ update-back-keep = Keep this beta
 update-back-settings = Settings: kept. A copy of the settings folder as this beta left it, without the conversation transcripts and photos, stays beside it.
 update-back-lost = Settings that came with this beta may be lost; the copy still has them.
 update-back-close = Close every other Aurora window first: they share the settings.
+update-back-manual = Installed by hand from the release page, the settings are not copied and the cache is not emptied: copy the settings folder aside and close every Aurora window first, then empty the cache before starting it.
 update-channel-stable = Stable
 update-channel-beta = Beta (built twice a day)
 update-interval = Check for new versions

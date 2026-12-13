@@ -84,18 +84,26 @@ main a few days before a stable version, to catch crashes before everyone.
   reader, and its start against the helper of this one. A beta that writes
   a file that version misreads raises it.
   Since a beta may have written the settings in a newer form, the helper
-  (the beta's own, so this rule applies to every later pair) copies the
-  settings folder beside it as `<folder>.aurora-before-downgrade-<token>`
-  before the swap, without the conversation transcripts, the photos and the
-  cache key, and never following a link; it sets the viewer's cache aside
-  (the default one or the `AuroraViewerCache` of a chosen folder, never
-  anything else). A start that fails puts the beta's files, its settings
-  and its cache back; a start that succeeds keeps the copy as
-  `<folder>.aurora-before-downgrade`, replacing the one before, and empties
-  the cache. A cache another program holds stops the install before
-  anything changes. The other viewers on the PC share the settings folder:
-  the window asks to close them first. Switching channel checks again at
-  once.
+  (the beta's own, so this rule applies to every later pair), once it has
+  swapped the files and before the stable version starts, sets the
+  viewer's cache aside (the default one or the `AuroraViewerCache` of a
+  chosen folder, never anything else, nor one that holds the settings
+  folder or sits inside it; a link inside it is moved, never followed),
+  then copies the settings folder beside it as
+  `<folder>.aurora-before-downgrade-<token>`, without the conversation
+  transcripts, the photos and the cache key, and never following a link.
+  A cache another program holds stops the install before any copy is
+  made: the beta's files go back and its settings are left as they are.
+  A start that fails puts the beta's files, its settings and its cache
+  back (a file that cannot go back does not stop the others, and the copy
+  then stays); a start that succeeds keeps the copy as
+  `<folder>.aurora-before-downgrade`, replacing the one before, and
+  empties the cache. Uninstalling lists the copies with the settings
+  folder. The other viewers on the PC share the settings folder: the
+  window asks to close them first. Where the viewer cannot install
+  (macOS, a protected folder), the window offers the release page and says
+  that installing by hand neither copies the settings nor empties the
+  cache. Switching channel checks again at once.
 - **Signing.** Betas are not signed: code signing ("Code signing" below)
   asks for a manual approval of every release, which a build every 12 hours
   cannot wait for, so the Release workflow skips the tags with a

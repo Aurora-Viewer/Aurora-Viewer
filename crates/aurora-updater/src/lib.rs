@@ -27,7 +27,7 @@ pub mod package;
 pub mod signature;
 mod user_data;
 
-pub use user_data::{CHOSEN_CACHE, clear_deferred_cache};
+pub use user_data::{BEFORE_DOWNGRADE, CHOSEN_CACHE, clear_deferred_cache};
 
 /// Effects resolved for the installed version, including skipped releases.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]

@@ -340,14 +340,35 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
     }
 }
 
+/// The copies of the settings folder that going back to a stable version
+/// keeps beside it (`aurora_updater::BEFORE_DOWNGRADE`): the last one, and
+/// any a failed restoration left with its token.
+pub fn settings_copies(settings: &Path) -> Vec<PathBuf> {
+    let (Some(parent), Some(name)) = (settings.parent(), settings.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}{}", name.to_string_lossy(), aurora_updater::BEFORE_DOWNGRADE);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect();
+    copies.sort();
+    copies
+}
+
 /// Where the viewer keeps its files, from the path helpers the viewer
 /// itself uses (the demo's subfolders are inside them). `chosen_cache` and
 /// `transcripts`: the folders the user chose in the preferences.
 pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
-    let mut out = vec![
-        (Kind::Settings, crate::settings::default_config_root()),
-        (Kind::Cache, crate::settings::default_cache_root()),
-    ];
+    let settings = crate::settings::default_config_root();
+    let copies = settings_copies(&settings);
+    let mut out = vec![(Kind::Settings, settings)];
+    out.extend(copies.into_iter().map(|copy| (Kind::Settings, copy)));
+    out.push((Kind::Cache, crate::settings::default_cache_root()));
     out.extend(chosen_cache.iter().map(|dir| (Kind::ChosenCache, dir.clone())));
     out.push((Kind::Logs, crate::logging::logs_dir()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
