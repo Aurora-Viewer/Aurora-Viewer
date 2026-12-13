@@ -1614,7 +1614,9 @@ impl Outside {
     /// asks of it (the cursor's shape, the text input's place).
     pub fn platform(&mut self, event_loop: &ActiveEventLoop) {
         for native in self.shared.borrow_mut().windows.values_mut() {
-            if let Some(output) = native.output.take() {
+            if let Some(mut output) = native.output.take() {
+                // no input method in a masked password field (#4383)
+                crate::ui::password_ime::apply(&mut output);
                 native
                     .input
                     .handle_platform_output_with_event_loop(&native.window, event_loop, output);

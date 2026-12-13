@@ -608,7 +608,7 @@ pub fn update(
             }
         }
         // floating, physical: they ride the waves (scene/water_ride.rs) -
-        // a boat with a cabin linked to its hull, and three buoys
+        // a boat with a cabin and a mast linked to its hull, and three buoys
         let physical = |mut o: aurora_net::objects::ObjectUpdate| {
             o.update_flags |= crate::build::edits::FLAGS_USE_PHYSICS;
             o
@@ -636,6 +636,22 @@ pub fn update(
         );
         cabin.parent_id = 99590;
         objects.push(cabin);
+        // and a mast, 5.5 m over the deck: the middle of the linkset's box
+        // stands some 3 m up, and the hull must still roll about its
+        // waterline, not swing sideways under it (movement::water_ride::
+        // waterline_pivot)
+        let mut mast = super::prim(
+            99597,
+            Vec3::new(0.6, 0.0, 3.15),
+            Quat::IDENTITY,
+            Vec3::new(0.12, 0.12, 5.5),
+            box_shape,
+            super::te([0.85, 0.8, 0.7, 1.0], 0, false, 0.0),
+            Default::default(),
+            "",
+        );
+        mast.parent_id = 99590;
+        objects.push(mast);
         for (n, (x, y)) in [(38.0, 118.0), (52.0, 141.0), (24.0, 128.0)].into_iter().enumerate() {
             objects.push(physical(super::prim(
                 99592 + n as u32,

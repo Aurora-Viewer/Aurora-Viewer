@@ -1138,7 +1138,6 @@ import-explode-hulls = Spre hylstrene
 import-local-free = Frigi lokal forhåndsvisning
 import-local-apply = Bruk på utvalget
 import-local-images-only = Velg en tekstur eller et materiale for den lokale forhåndsvisningen.
-import-local-staging-busy = GPU-forberedelsen er opptatt; prøv igjen om litt.
 import-base-standing = Stående
 import-base-walking = Gående
 import-base-sitting = Sittende

@@ -10,6 +10,7 @@
 //! handed out starts with its own model, a palette slot given to a new
 //! skeleton with its first pose, and grown buffers keep or restart theirs.
 
+use crate::compute_modules::ComputeModules;
 use crate::packet::SceneGpu;
 use crate::pipeline_cache::CachedPipelines;
 
@@ -35,7 +36,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 
 impl MotionHistory {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("motion history"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/motion_history.wgsl").into()),
         });

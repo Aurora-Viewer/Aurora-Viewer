@@ -7928,7 +7928,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "80ffa641e83e8127f44a14b07cbafbc37b6065d1";
+pub(crate) const SL_NGX_COMMIT: &str = "15093dbcb0309a375a64f448748caad1f84e743c";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

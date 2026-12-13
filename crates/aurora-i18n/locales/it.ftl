@@ -1138,7 +1138,6 @@ import-explode-hulls = Scomponi gli involucri
 import-local-free = Anteprima locale gratuita
 import-local-apply = Applica alla selezione
 import-local-images-only = Scegliere una texture o un materiale per l'anteprima locale.
-import-local-staging-busy = La preparazione della GPU è occupata; riprovare tra poco.
 import-base-standing = In piedi
 import-base-walking = Camminata
 import-base-sitting = Seduto

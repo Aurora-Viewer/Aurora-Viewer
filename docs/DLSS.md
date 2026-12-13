@@ -364,9 +364,9 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `80ffa64`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md) and motion vectors handed to
-NGX in pixels, and the viewer builds
+builds `15093db`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
+NGX in pixels and frame generation made again after a GPU recovery, and the viewer builds
 it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is

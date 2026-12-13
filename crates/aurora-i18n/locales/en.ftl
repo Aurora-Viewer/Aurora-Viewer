@@ -1164,7 +1164,7 @@ import-explode-hulls = Explode hulls
 import-local-free = Free local preview
 import-local-apply = Apply to selection
 import-local-images-only = Choose a texture or material for the local preview.
-import-local-staging-busy = GPU preparation is busy; try again shortly.
+import-local-gpu-refused = Video memory has no room for this texture; try again shortly.
 import-base-standing = Standing
 import-base-walking = Walking
 import-base-sitting = Sitting
@@ -5599,6 +5599,7 @@ build-land-region-does-not-allow-terraforming = { "Region " }{ $value0 }{ " does
 world-groups-the-session-was-closed = The session was closed{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = The selection contains a no-copy item.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = The selection contains a protected or worn item.
+world-inventory-actions-the-selection-contains-a-protected-item = The selection contains a protected item.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = The selection contains a protected, system or worn item.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = The selection exceeds Marketplace limits.
 inventory-operations-the-selection-is-empty-or-too-large = No items selected, or the selection is too large.
@@ -5873,12 +5874,6 @@ busy-pause-window-title = { $title } — Paused
 video-memory-full-notice = Video memory is full and the world cannot be drawn. Close programs that use the graphics card: it comes back on its own.
 shader-notice-compiling = Compiling shader
 shader-notice-loading = Loading shader
-shader-notice-compiling-lines =
-    Compiling
-    shader
-shader-notice-loading-lines =
-    Loading
-    shader
 video-memory-full-window-title = { $title } — Video memory full
 busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 again to resume.
 toolbar-command-gaming-mode = Gaming mode
@@ -9574,6 +9569,7 @@ login-too-many-redirects = Too many redirects
 login-next-server-refused = The login server asked to continue your login without encryption or at an invalid address: the login was stopped.
 login-server-error = The login server could not complete the login (HTTP { $status }). This is usually a problem on the grid’s side: try again in a few minutes, and check the grid’s status page for a known problem. If it keeps happening, check your network and firewall setup.
 login-not-a-login-server = This address answered, but not as a login server: it sent a web page or something else instead of a login reply. Check the grid’s login URI (it is often different from the address of the grid’s website), then try again.
+login-timed-out = The login server did not answer within { $seconds } seconds. Check your network connection (a VPN or a proxy turned on or off during the login, for example), then try again. If it keeps happening, check the grid's status page for a known problem.
 build-ui-floaters-transfer = transfer
 fetch-transport-error = Transport error
 ui-debug-overlay-too-small = too small
@@ -13643,6 +13639,7 @@ gesture-demo-animation-name = Demo pose
 gesture-demo-sound-name = Demo chime
 gesture-demo-clap-name = Demo clap
 gesture-demo-hug-name = Demo hug
+gesture-demo-voice-level = Voice level { $level }
 gesture-demo-channel-name = Demo channel command
 gesture-demo-channel-replace-name = Demo channel replacement
 demo-channel-listener-name = Demo listener

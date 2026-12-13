@@ -1139,7 +1139,6 @@ import-explode-hulls = Gövdeleri ayır
 import-local-free = Yerel önizlemeyi serbest bırak
 import-local-apply = Seçime Uygula
 import-local-images-only = Yerel önizleme için bir doku veya malzeme seçin.
-import-local-staging-busy = GPU hazırlığı meşgul; birazdan tekrar deneyin.
 import-base-standing = Ayakta Duruyor
 import-base-walking = Yürüyor
 import-base-sitting = Oturuyor

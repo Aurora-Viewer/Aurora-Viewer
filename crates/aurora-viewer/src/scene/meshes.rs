@@ -1048,6 +1048,27 @@ impl MeshStreamer {
         })
     }
 
+    /// The finest level of detail held of mesh `id` (0 to 3), and what
+    /// decodes its triangles away from the frame: for the footprints of the
+    /// maps (`world::footprints`). None while no level is held. A rigged
+    /// mesh has no triangles to give, whatever is held of it: its shape is
+    /// its skeleton's.
+    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Option<Vec<MeshFace>> + Send + 'static + use<>)> {
+        let e = self.entries.get(id)?;
+        let header = e.header.as_ref()?;
+        let (lod, range) = (0..4usize)
+            .rev()
+            .find_map(|lod| Some((lod, header.lods[lod].filter(|range| e.bytes.holds(*range))?)))?;
+        let rigged = e.skin.is_some() || header.skin.is_some();
+        let bytes = e.bytes.clone();
+        Some((if rigged { 3 } else { lod as u8 }, move || {
+            if rigged {
+                return None;
+            }
+            aurora_assets::mesh::decode_mesh_lod(bytes.section(range)?).ok()
+        }))
+    }
+
     /// TE slots of the finest LOD held, including empty material slots.
     pub fn face_count(&self, id: &Uuid) -> Option<usize> {
         let entry = self.entries.get(id)?;

@@ -1132,7 +1132,6 @@ import-explode-hulls = 展开凸包
 import-local-free = 免费本地预览
 import-local-apply = 应用到所选
 import-local-images-only = 为本地预览选择纹理或材质。
-import-local-staging-busy = 显卡准备正忙，请稍后重试。
 import-base-standing = 站立
 import-base-walking = 行走
 import-base-sitting = 坐下

@@ -1164,7 +1164,6 @@ import-explode-hulls = Розсунути оболонки
 import-local-free = Безплатний локальний попередній перегляд
 import-local-apply = Застосувати до вибраного
 import-local-images-only = Виберіть текстуру або матеріал для локального попереднього перегляду.
-import-local-staging-busy = Підготовка на GPU зайнята; спробуйте трохи згодом.
 import-base-standing = Стоячи
 import-base-walking = Хода
 import-base-sitting = Сидячи

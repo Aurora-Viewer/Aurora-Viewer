@@ -57,9 +57,19 @@
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
-//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
-//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
+//   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
+//   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
+//   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerregion.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llaisapi.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
@@ -169,6 +179,10 @@ const LOGIN_ARRIVAL_TIMEOUT: Duration = Duration::from_secs(240);
 /// DEFAULT_FIELD_OF_VIEW (60°): the camera's angle until the viewer gives its own.
 const DEFAULT_FOV: f32 = std::f32::consts::FRAC_PI_3;
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+/// How long after an answer that leaves the agent's region without the
+/// inventory API its seed is asked again (`schedule_inventory_api_retry`):
+/// at once the first time, then spaced out, and no more after the last.
+const INVENTORY_API_RETRIES: [Duration; 3] = [Duration::ZERO, Duration::from_secs(2), Duration::from_secs(5)];
 /// LL_SIM_STAT_FPS (llviewerstats.h): the SimStats stat of the frame rate.
 const SIM_STAT_FPS: u32 = 1;
 
@@ -252,6 +266,14 @@ struct Sim {
     link_up: bool,
     /// When the seed capability was last asked for (timelines).
     caps_asked_at: Option<Instant>,
+    /// A seed set while CompleteAgentMovement waits to go to this region
+    /// (`switch_region`): asked once that message is sent.
+    seed_after_cam: bool,
+    /// Seed requests made since the agent entered this region because its
+    /// answer lacked the inventory API (`INVENTORY_API_RETRIES`).
+    inventory_api_retries: usize,
+    /// When the next of them goes out.
+    inventory_api_retry_at: Option<Instant>,
     /// The interest list mode this region was last told
     /// (LLViewerRegion::mInterestListMode): the same one is not posted again.
     interest_list: InterestListMode,
@@ -290,6 +312,9 @@ impl Sim {
             decode_failures: 0,
             link_up: false,
             caps_asked_at: None,
+            seed_after_cam: false,
+            inventory_api_retries: 0,
+            inventory_api_retry_at: None,
             interest_list: InterestListMode::Default,
             interest_tx: None,
         }
@@ -463,6 +488,9 @@ struct Session<'a> {
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
+    /// LLAgentLanguage::update for this session: a post has left and has not
+    /// failed. Shared with the post's task, which clears it on a failure.
+    language_posted: Arc<std::sync::atomic::AtomicBool>,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -584,6 +612,27 @@ async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAd
         .await
         .map_err(|e| e.to_string());
     let _ = tx.send((addr, seed, r));
+}
+
+/// The names of the capabilities `new` grants and `old` did not, for the
+/// log: the names only (a capability's URL is a secret), a dozen at most,
+/// and none that is not written like a capability name.
+fn new_capability_names(old: &HashMap<String, String>, new: &HashMap<String, String>) -> String {
+    const SHOWN: usize = 12;
+    let gained: Vec<&str> = new.keys().filter(|name| !old.contains_key(*name)).map(String::as_str).collect();
+    let mut names: Vec<&str> = gained
+        .iter()
+        .copied()
+        .filter(|name| name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    names.sort_unstable();
+    names.truncate(SHOWN);
+    let gained = gained.len();
+    match (names.is_empty(), gained - names.len()) {
+        (_, 0) => names.join(", "),
+        (true, more) => format!("{more} more"),
+        (false, more) => format!("{} and {more} more", names.join(", ")),
+    }
 }
 
 fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
@@ -719,6 +768,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         interest_list: InterestListMode::Default,
         interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
+        language_posted: Arc::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -958,6 +1008,23 @@ impl Session<'_> {
         if self.sims.contains_key(&addr) {
             return;
         }
+
+        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
+        // a region known on another host is removed before the new one is
+        // created, e.g. a neighbour restarted on another simulator. Its old
+        // circuit and event queue would otherwise stay until they time out,
+        // and `sim_for_handle` could answer with the dead one. The agent's
+        // own region is left alone (there removeRegion disconnects).
+        let replaced = self
+            .sims
+            .iter()
+            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old);
+        if let Some(old) = replaced {
+            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
+            self.remove_sim(old);
+        }
+
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
@@ -1018,7 +1085,6 @@ impl Session<'_> {
             }
             // capabilities of a neighbour we already know: no new caps event
             if self.sims.get(&addr).is_some_and(|s| !s.caps.is_empty()) {
-                self.update_agent_language();
                 self.request_environment(None);
             }
         }
@@ -1042,12 +1108,7 @@ impl Session<'_> {
         };
         let seed = crate::curl_url::ensure_scheme_owned(seed);
         if sim.seed.as_deref() == Some(seed.as_str()) {
-            if sim.caps_requested {
-                self.request_caps_again(addr);
-            } else {
-                // given up before: asked again from the start
-                self.request_caps(addr);
-            }
+            self.ask_seed(addr);
             return;
         }
         sim.seed = Some(seed);
@@ -1060,7 +1121,33 @@ impl Session<'_> {
             self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
-        self.request_caps(addr);
+        self.ask_seed(addr);
+    }
+
+    /// The request of the seed `set_seed` just took: the first one, or the
+    /// same seed again when it was asked before. While CompleteAgentMovement
+    /// waits to go to that region the request waits with it, and
+    /// `send_complete_agent_movement` starts it: process_crossed_region and
+    /// process_teleport_finish (Second Life viewer,
+    /// indra/newview/llviewermessage.cpp, originally LGPL 2.1) call
+    /// send_complete_agent_movement, then setSeedCapability. A seed that
+    /// reaches the region before it has taken the agent in is answered as a
+    /// neighbour's, without the inventory API (#5740).
+    fn ask_seed(&mut self, addr: SocketAddr) {
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.pending_cam {
+            sim.seed_after_cam = true;
+            return;
+        }
+        sim.seed_after_cam = false;
+        if sim.caps_requested {
+            self.request_caps_again(addr);
+        } else {
+            // never asked, or given up before: asked from the start
+            self.request_caps(addr);
+        }
     }
 
     /// Queue CompleteAgentMovement until UseCircuitCode is acknowledged
@@ -1091,6 +1178,11 @@ impl Session<'_> {
         hw.height_width_block.height = 1080;
         hw.height_width_block.width = 1920;
         self.send(addr, &hw, true);
+
+        // the seed that waited for this message (`ask_seed`)
+        if self.sims.get(&addr).is_some_and(|sim| sim.seed_after_cam) {
+            self.ask_seed(addr);
+        }
     }
 
     /// AgentThrottle: what this simulator may send per second on each
@@ -1193,11 +1285,12 @@ impl Session<'_> {
             match r {
                 Ok(caps) if caps.len() > sim.caps.len() => {
                     log::info!(
-                        "{} capabilities for {} ({}) asked again, {} before",
+                        "{} capabilities for {} ({}) asked again, {} before; new: {}",
                         caps.len(),
                         addr,
                         sim.name,
-                        sim.caps.len()
+                        sim.caps.len(),
+                        new_capability_names(&sim.caps, &caps)
                     );
                     transition::step(|| {
                         format!(
@@ -1235,6 +1328,7 @@ impl Session<'_> {
                 Ok(caps) => log::info!("{} capabilities for {addr} asked again, {} kept", caps.len(), sim.caps.len()),
                 Err(e) => log::warn!("capabilities for {addr} asked again failed, {} kept: {e}", sim.caps.len()),
             }
+            self.schedule_inventory_api_retry(addr);
             return;
         }
         let caps = match r {
@@ -1308,7 +1402,7 @@ impl Session<'_> {
             self.post_interest_list(addr);
         }
         if self.main == Some(addr) {
-            self.update_agent_language();
+            self.post_agent_language_once();
             // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
             // until one post has succeeded this session
             if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
@@ -1326,6 +1420,69 @@ impl Session<'_> {
                 self.on_command(NetCommand::RequestInventoryMerchant);
             }
         }
+        self.schedule_inventory_api_retry(addr);
+    }
+
+    /// Second Life grants the inventory API (AIS) to the region the agent is
+    /// in: an answer without it was given as to a neighbour, the seed having
+    /// reached the region before it took the agent in (#5740). No inventory
+    /// change can be sent until it comes (`fetch_without_ais`), so the seed
+    /// is asked again, a few times at most (`INVENTORY_API_RETRIES`). The
+    /// Second Life viewer asks a repeated seed once
+    /// (LLViewerRegionImpl::requestBaseCapabilitiesCompleteCoro,
+    /// indra/newview/llviewerregion.cpp) and keeps what it has: these extra
+    /// requests are Aurora's, made only where its inventory would stay
+    /// unavailable for the whole stay in the region.
+    fn schedule_inventory_api_retry(&mut self, addr: SocketAddr) {
+        if !self.second_life || self.main != Some(addr) {
+            return;
+        }
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.caps.is_empty() || sim.caps.contains_key("InventoryAPIv3") {
+            sim.inventory_api_retry_at = None;
+            return;
+        }
+        match INVENTORY_API_RETRIES.get(sim.inventory_api_retries) {
+            Some(delay) => sim.inventory_api_retry_at = Some(Instant::now() + *delay),
+            None => log::warn!(
+                "capabilities for {addr} ({}): no inventory API after {} more requests, inventory changes stay unavailable there",
+                sim.name,
+                sim.inventory_api_retries
+            ),
+        }
+    }
+
+    /// The request `schedule_inventory_api_retry` planned, once the region
+    /// has confirmed the arrival (AgentMovementComplete): asked before, the
+    /// seed would be answered as to a neighbour again.
+    fn retry_inventory_api(&mut self, now: Instant) {
+        if !self.agent_moved {
+            return;
+        }
+        let Some(addr) = self.main else {
+            return;
+        };
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        if sim.pending_cam || sim.seed_after_cam || sim.inventory_api_retry_at.is_none_or(|at| now < at) {
+            return;
+        }
+        // a request still out: its answer decides
+        if sim.caps_again_task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        sim.inventory_api_retry_at = None;
+        sim.inventory_api_retries += 1;
+        log::info!(
+            "capabilities for {addr} ({}): no inventory API in the answer, seed asked again ({} of {})",
+            sim.name,
+            sim.inventory_api_retries,
+            INVENTORY_API_RETRIES.len()
+        );
+        self.request_caps_again(addr);
     }
 
     /// SimulatorFeatures (LLViewerRegion::requestSimulatorFeatures): the voice
@@ -1793,6 +1950,7 @@ impl Session<'_> {
             }
             self.send_complete_agent_movement(addr);
         }
+        self.retry_inventory_api(now);
         self.check_region_handshake();
         transition::tick(&self.sh.stats);
         if let Some(t) = self.cam_requested_at {
@@ -1988,7 +2146,10 @@ impl Session<'_> {
             return;
         }
         match c {
-            NetCommand::UpdateAgentLanguage => self.update_agent_language(),
+            NetCommand::UpdateAgentLanguage => {
+                self.language_posted.store(false, Ordering::Relaxed);
+                self.post_agent_language_once();
+            }
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
             NetCommand::SetDefaultObjectPerms { masks, initial } => {
                 self.default_perms.masks = Some(masks);
@@ -2023,6 +2184,7 @@ impl Session<'_> {
                 log::warn!("no AgentMovementComplete in time: agent updates resume, session kept");
                 self.agent_moved = true;
                 self.cam_requested_at = None;
+                self.post_agent_language_once();
             }
             NetCommand::Chat {
                 message,
@@ -3960,16 +4122,39 @@ impl Session<'_> {
         });
     }
 
-    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp).
-    /// Repeat after entering a region and after language/privacy changes.
-    fn update_agent_language(&self) {
+    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp): the
+    /// interface language and whether scripts may read it, to the agent
+    /// region's UpdateAgentLanguage. The Second Life viewer posts it once a
+    /// session, at login once the region has confirmed the arrival
+    /// (llstartup.cpp, STATE_INVENTORY_SEND), and at no region change: the
+    /// simulator hands it to the next region. Firestorm posts it again when
+    /// LanguageIsPublic changes (LLAgentLanguage::init); here a language or
+    /// privacy change does (`NetCommand::UpdateAgentLanguage`), the language
+    /// changing without a restart.
+    ///
+    /// Called when the arrival is confirmed and when the agent region's
+    /// capabilities come, whichever is last; a change made during a region
+    /// change waits for the arrival the same way. Posted at CrossedRegion or
+    /// TeleportFinish, before AgentMovementComplete, it was refused about
+    /// once in two (grid reading of 2026-12-11: 5 refusals in 12 region
+    /// changes, HTTP 4xx). One difference on purpose: a post that failed is
+    /// tried again at the next arrival, where the Second Life viewer leaves
+    /// the session without a language.
+    fn post_agent_language_once(&self) {
+        if !self.agent_moved || self.language_posted.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(url) = self.main_cap("UpdateAgentLanguage") else { return };
+        self.language_posted.store(true, Ordering::Relaxed);
         let (language, public) = self.sh.agent_language.lock().clone();
         let body = caps::agent_language_body(&language, public);
         let http = self.sh.caps_http.clone();
+        let posted = self.language_posted.clone();
         tokio::spawn(async move {
-            if caps::post_llsd(&http, &url, &body).await.is_err() {
-                log::warn!("Could not update agent language");
+            // (the error never holds the capability URL)
+            if let Err(e) = caps::post_llsd(&http, &url, &body).await {
+                posted.store(false, Ordering::Relaxed);
+                log::warn!("Could not update agent language: {e}");
             }
         });
     }
@@ -4216,17 +4401,27 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let success = if let (Some(url), Some(body)) = (url, body) {
-                tokio::time::timeout(std::time::Duration::from_secs(20), caps::post_llsd(&http, &url, &body))
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-            } else {
-                false
+            // (neither reason holds the capability URL)
+            let result = match (url, body) {
+                (Some(url), Some(body)) => {
+                    let post = caps::post_llsd(&http, &url, &body);
+                    match tokio::time::timeout(Duration::from_secs(20), post).await {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("timeout".to_owned()),
+                    }
+                }
+                (None, _) => Err("the agent's region changed, or it has no AgentPreferences capability".to_owned()),
+                (_, None) => Err("not a number".to_owned()),
             };
-            if !success {
-                log::warn!("Could not update avatar hover height");
+            if let Err(reason) = &result {
+                log::warn!("Could not update avatar hover height: {reason}");
             }
-            let _ = events.send(NetEvent::HoverHeightUpdated { region, request, success });
+            let _ = events.send(NetEvent::HoverHeightUpdated {
+                region,
+                request,
+                success: result.is_ok(),
+            });
         });
     }
 
@@ -4853,13 +5048,17 @@ impl Session<'_> {
         }
         if let Some(sim) = self.sims.get_mut(&addr) {
             sim.handle = handle;
+            sim.inventory_api_retries = 0;
+            sim.inventory_api_retry_at = None;
         }
         self.agent_moved = false;
+        // CompleteAgentMovement is queued first: the seed `set_main` takes
+        // is asked once it has gone (`ask_seed`)
+        self.complete_agent_movement(addr);
         self.set_main(addr, seed);
         if let Some(previous) = previous.filter(|p| self.sims.contains_key(p)) {
             transition::step(|| format!("previous region {} kept as a neighbour", transition::grid(self.handle_of(previous))));
         }
-        self.complete_agent_movement(addr);
     }
 
     // ------------------------------------------------------------- packets
@@ -5602,6 +5801,7 @@ impl Session<'_> {
             if first_arrival {
                 self.send_login_requests(from);
             }
+            self.post_agent_language_once();
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -6955,7 +7155,20 @@ mod reset_skeleton_tests {
 impl Session<'_> {
     /// The fetch service, on a grid that has it and no AIS (OpenSim). `None`
     /// on a grid with AIS, and until the region's capabilities have come.
+    ///
+    /// Never on Second Life, where every region has AIS for its own agent:
+    /// one that lacks it answered its seed as to a neighbour (#5740), and
+    /// that answer does carry the fetch service. The changes then wait
+    /// for AIS (`schedule_inventory_api_retry`) instead of going over the
+    /// circuit: the Second Life viewer's link_inventory_array
+    /// (indra/newview/llviewerinventory.cpp, originally LGPL 2.1) has no
+    /// message path, AISAPI::CreateInventory (indra/newview/llaisapi.cpp)
+    /// gives up without the capability, and the grid answers a
+    /// LinkInventoryItem with the alert "Cannot create requested inventory.".
     fn fetch_without_ais(&self) -> Option<String> {
+        if self.second_life {
+            return None;
+        }
         self.main_cap("FetchInventoryDescendents2")
             .filter(|_| self.main_cap("InventoryAPIv3").is_none())
     }
@@ -7766,6 +7979,7 @@ mod event_queue_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -8027,6 +8241,9 @@ mod event_queue_tests {
         );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
+        // asked again once CompleteAgentMovement has gone to the region
+        assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
+        session.tick();
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
         assert_eq!(session.main_cap("InventoryAPIv3"), None);
@@ -8093,7 +8310,373 @@ mod event_queue_tests {
         );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
+        // (the request waits for CompleteAgentMovement, sent by the tick)
+        assert!(session.sims[&neighbour_addr].seed_after_cam);
+        session.tick();
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
+    }
+
+    /// process_crossed_region and process_teleport_finish (Second Life
+    /// viewer, indra/newview/llviewermessage.cpp) send CompleteAgentMovement
+    /// to the region, then set its seed: nothing is asked of it before, a
+    /// seed it gave as a neighbour (the crossing) like a new one (the
+    /// teleport). A seed outside a region change is asked at once.
+    #[tokio::test]
+    async fn a_region_change_asks_the_seed_once_complete_agent_movement_has_gone() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+
+        // EstablishAgentCommunication: the neighbour's seed (`region_change`'s)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        session.set_seed(neighbour_addr, seed.clone());
+        assert!(session.sims[&neighbour_addr].caps_requested);
+        let caps = HashMap::from([("ViewerAsset".to_owned(), "http://127.0.0.1:9/ViewerAsset".to_owned())]);
+        session.on_caps(neighbour_addr, &seed, Ok(caps));
+
+        // the crossing repeats it: asked again after CompleteAgentMovement
+        session.on_eq_event(region_change(main_addr, "CrossedRegion", "RegionData", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+        let sim = &session.sims[&neighbour_addr];
+        assert!(sim.pending_cam && sim.seed_after_cam);
+        assert!(sim.caps_again_task.is_none());
+        let got = messages_at(&neighbour).await;
+        assert!(!got.contains(&"CompleteAgentMovement"), "{got:?}");
+        session.tick();
+        let got = messages_at(&neighbour).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        let sim = &session.sims[&neighbour_addr];
+        assert!(!sim.pending_cam && !sim.seed_after_cam);
+        assert!(sim.caps_again_task.is_some());
+
+        // a teleport with a seed the region never gave: its first request
+        // waits the same way
+        session.on_eq_event(region_change(neighbour_addr, "TeleportFinish", "Info", main_addr, 10));
+        assert_eq!(session.main, Some(main_addr));
+        let sim = &session.sims[&main_addr];
+        assert_eq!(sim.seed.as_deref(), Some(seed.as_str()));
+        assert!(sim.seed_after_cam && !sim.caps_requested);
+        session.tick();
+        let got = messages_at(&main).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        let sim = &session.sims[&main_addr];
+        assert!(sim.caps_requested && !sim.seed_after_cam);
+    }
+
+    /// LLAgentLanguage::update: the language goes to the region once a
+    /// session, when the arrival is confirmed and the capabilities are known
+    /// (llstartup.cpp, STATE_INVENTORY_SEND). A region change posts nothing.
+    /// A language or privacy change posts again, after the arrival when it
+    /// is made during a region change, and a post the region refused is
+    /// tried again at the next arrival.
+    #[tokio::test]
+    async fn the_agent_language_is_posted_at_login_and_on_a_change_not_at_each_region() {
+        /// The next post to the language capability, answered with `status`.
+        async fn language_post(server: &tokio::net::TcpListener, status: &str) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("a language post")
+                .expect("connection");
+            let mut request = vec![0; 4096];
+            let size = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
+                .await
+                .expect("request")
+                .expect("request read");
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("POST /language "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .expect("answer");
+            crate::test_http::finish(stream);
+        }
+        async fn no_post(server: &tokio::net::TcpListener, why: &str) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err(),
+                "{why}"
+            );
+        }
+        /// AgentMovementComplete from `from`.
+        fn arrival(session: &mut Session<'_>, from: SocketAddr, sequence: u32) {
+            let mut complete = AgentMovementComplete::default();
+            complete.data.region_handle = session.sims[&from].handle;
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&complete, sequence, true, false, &[], &mut bytes);
+            session.dispatch(from, &parse_packet(&bytes).expect("packet")).expect("dispatch");
+        }
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main, neighbour);
+        sock.writable().await.expect("socket ready");
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let caps = HashMap::from([(
+            "UpdateAgentLanguage".to_owned(),
+            format!("http://{}/language", server.local_addr().expect("server address")),
+        )]);
+        // (the seed of `region_change`'s events: the regions keep their capabilities)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let posted = session.language_posted.clone();
+
+        // login: the capabilities first, nothing before the arrival is confirmed
+        session.set_seed(main, seed.clone());
+        session.on_caps(main, &seed, Ok(caps.clone()));
+        no_post(&server, "not before AgentMovementComplete").await;
+        assert!(!posted.load(Ordering::Relaxed));
+        arrival(&mut session, main, 1);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+
+        // a crossing into a neighbour whose capabilities are known: nothing
+        session.set_seed(neighbour, seed.clone());
+        session.on_caps(neighbour, &seed, Ok(caps.clone()));
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        assert_eq!(session.main, Some(neighbour));
+        session.tick();
+        arrival(&mut session, neighbour, 2);
+        no_post(&server, "the simulator hands the language to the next region").await;
+
+        // changed during a teleport: posted once the arrival is confirmed
+        session.on_eq_event(region_change(neighbour, "TeleportFinish", "Info", main, 10));
+        assert_eq!(session.main, Some(main));
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        no_post(&server, "not before AgentMovementComplete").await;
+        session.tick();
+        arrival(&mut session, main, 3);
+        // refused: the next arrival tries again
+        language_post(&server, "403 Forbidden").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while posted.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refusal is taken");
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        session.tick();
+        arrival(&mut session, neighbour, 4);
+        language_post(&server, "200 OK").await;
+
+        // a change with the agent in its region: posted at once
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+    }
+
+    /// #5740: on Second Life a region entered while it still answers its
+    /// seed as to a neighbour has the fetch service and no inventory API.
+    /// That is no grid without AIS: nothing is edited over the circuit
+    /// (the grid answers a LinkInventoryItem with "Cannot create requested
+    /// inventory."), and the seed is asked again once the region has
+    /// confirmed the arrival. Another grid keeps its circuit path.
+    #[tokio::test]
+    async fn on_second_life_a_region_without_the_inventory_api_is_asked_again() {
+        let caps = |names: &[&str]| -> HashMap<String, String> {
+            names.iter().map(|n| (n.to_string(), format!("http://127.0.0.1:9/{n}"))).collect()
+        };
+        // what the grid grants to a neighbour, and to the agent's region
+        let child = caps(&["GetTexture", "FetchInventory2", "FetchInventoryDescendents2"]); // gitleaks:allow -- public capability names
+        let agent = caps(&["GetTexture", "FetchInventory2", "FetchInventoryDescendents2", "InventoryAPIv3"]); // gitleaks:allow -- public capability names
+        let seed = "http://127.0.0.1:9/neighbour-seed".to_owned();
+        let later = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
+
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main_addr: SocketAddr = "127.0.0.1:13021".parse().expect("address");
+            let neighbour_addr: SocketAddr = "127.0.0.1:13022".parse().expect("address");
+            let (events, received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+
+            // a neighbour without the inventory API is as it should be
+            session.set_seed(neighbour_addr, seed.clone());
+            session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+
+            // the crossing: the seed asked again is answered as before
+            session.switch_region(
+                20,
+                Some(Ipv4Addr::LOCALHOST),
+                neighbour_addr.port(),
+                seed.clone(),
+                (256, 256),
+                false,
+            );
+            session.tick();
+            seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+            assert!(session.main_cap("FetchInventoryDescendents2").is_some());
+            assert_eq!(session.main_cap("InventoryAPIv3"), None);
+
+            if !second_life {
+                // OpenSim: the fetch service alone is a grid without AIS
+                assert!(session.fetch_without_ais().is_some());
+                assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+                session.agent_moved = true;
+                session.retry_inventory_api(later(60));
+                assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 0);
+                continue;
+            }
+
+            // a link waits for AIS instead of going over the circuit
+            assert_eq!(session.fetch_without_ais(), None);
+            let cof = Uuid::from_u128(3);
+            session.on_command(NetCommand::EditInventory {
+                request: Uuid::from_u128(7),
+                change: crate::inventory::operations::Mutation {
+                    operations: vec![crate::inventory::operations::Operation::Links {
+                        parent: cof,
+                        links: Vec::new(),
+                    }],
+                    refresh: vec![cof],
+                    ..Default::default()
+                },
+            });
+            let refused = received.try_iter().find_map(|(_, event)| match event {
+                NetEvent::InventoryEdited { result, .. } => Some(result.err()),
+                _ => None,
+            });
+            assert_eq!(
+                refused,
+                Some(Some(
+                    aurora_i18n::tr!("session-the-inventory-server-is-not-available-yet").to_string()
+                ))
+            );
+
+            // asked again, but not before the region has confirmed the arrival
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_some());
+            session.retry_inventory_api(later(60));
+            assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 0);
+            session.agent_moved = true;
+            session.retry_inventory_api(Instant::now());
+            let sim = &session.sims[&neighbour_addr];
+            assert_eq!(sim.inventory_api_retries, 1);
+            assert!(sim.inventory_api_retry_at.is_none());
+
+            // that answer has the inventory API: nothing more is asked
+            seed_answered(&mut session, neighbour_addr, &seed, agent.clone()).await;
+            assert!(session.main_cap("InventoryAPIv3").is_some());
+            assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+            session.retry_inventory_api(later(60));
+            assert_eq!(session.sims[&neighbour_addr].inventory_api_retries, 1);
+        }
+    }
+
+    /// A region that keeps answering without the inventory API is asked a
+    /// few more times, further and further apart, then left alone; the next
+    /// time the agent enters it the count starts again.
+    #[tokio::test]
+    async fn the_seed_of_a_region_without_the_inventory_api_is_asked_a_few_times_only() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13031".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13032".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        session.second_life = true;
+        let seed = "http://127.0.0.1:9/neighbour-seed".to_owned();
+        let child = HashMap::from([(
+            "FetchInventoryDescendents2".to_owned(), // gitleaks:allow -- public capability name
+            "http://127.0.0.1:9/fetch".to_owned(),
+        )]);
+        let later = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
+        let retries = |session: &Session<'_>| session.sims[&neighbour_addr].inventory_api_retries;
+
+        session.set_seed(neighbour_addr, seed.clone());
+        session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+        let enter = |session: &mut Session<'_>| {
+            session.switch_region(
+                20,
+                Some(Ipv4Addr::LOCALHOST),
+                neighbour_addr.port(),
+                seed.clone(),
+                (256, 256),
+                false,
+            );
+            session.tick();
+            session.agent_moved = true;
+        };
+        enter(&mut session);
+
+        // at once, then 2 s and 5 s after the answers that follow
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(Instant::now());
+        assert_eq!(retries(&session), 1);
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(Instant::now());
+        assert_eq!(retries(&session), 1);
+        session.retry_inventory_api(later(3));
+        assert_eq!(retries(&session), 2);
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        session.retry_inventory_api(later(3));
+        assert_eq!(retries(&session), 2);
+        session.retry_inventory_api(later(6));
+        assert_eq!(retries(&session), INVENTORY_API_RETRIES.len());
+
+        // no more after the last
+        seed_answered(&mut session, neighbour_addr, &seed, child.clone()).await;
+        assert!(session.sims[&neighbour_addr].inventory_api_retry_at.is_none());
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), INVENTORY_API_RETRIES.len());
+
+        // a request still out decides: none is added beside it
+        enter(&mut session);
+        assert_eq!(retries(&session), 0);
+        session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
+        let sim = session.sims.get_mut(&neighbour_addr).expect("simulator");
+        if let Some(out) = sim.caps_again_task.replace(tokio::spawn(std::future::pending())) {
+            out.abort();
+        }
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), 0);
+        seed_answered(&mut session, neighbour_addr, &seed, child).await;
+        session.retry_inventory_api(later(60));
+        assert_eq!(retries(&session), 1);
+    }
+
+    /// The seed request that was out for `addr` has ended, with this answer.
+    async fn seed_answered(session: &mut Session<'_>, addr: SocketAddr, seed: &str, caps: HashMap<String, String>) {
+        let ended = finished_task().await;
+        if let Some(out) = session.sims.get_mut(&addr).expect("simulator").caps_again_task.replace(ended) {
+            out.abort();
+        }
+        session.on_caps(addr, seed, Ok(caps));
+    }
+
+    #[test]
+    fn the_new_capabilities_are_named_without_their_urls() {
+        let caps = |names: &[&str]| -> HashMap<String, String> {
+            names
+                .iter()
+                .map(|n| (n.to_string(), format!("https://sim.example/cap/{n}")))
+                .collect()
+        };
+        let old = caps(&["GetTexture", "ViewerAsset"]);
+        let new = caps(&["ViewerAsset", "GetTexture", "LibraryAPIv3", "InventoryAPIv3"]); // gitleaks:allow -- public capability names
+        assert_eq!(new_capability_names(&old, &new), "InventoryAPIv3, LibraryAPIv3"); // gitleaks:allow -- public capability names
+        assert_eq!(new_capability_names(&new, &old), "");
+        // a name that is no capability name is counted, not written
+        let mut odd = new.clone();
+        odd.insert("two words\n".to_owned(), String::new());
+        assert_eq!(new_capability_names(&new, &odd), "1 more");
+        assert_eq!(new_capability_names(&old, &odd), "InventoryAPIv3, LibraryAPIv3 and 1 more"); // gitleaks:allow -- public capability names
+        // a dozen at most
+        let many: Vec<String> = (0..20).map(|n| format!("Cap{n:02}")).collect();
+        let many = caps(&many.iter().map(String::as_str).collect::<Vec<_>>());
+        let listed = new_capability_names(&HashMap::new(), &many);
+        assert!(
+            listed.starts_with("Cap00, Cap01, ") && listed.ends_with("Cap11 and 8 more"),
+            "{listed}"
+        );
     }
 
     /// The names of the messages a simulator has received so far.
@@ -8524,6 +9107,7 @@ mod script_dialog_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -8634,6 +9218,41 @@ mod script_dialog_tests {
             let o = &m.object_data[0];
             assert_eq!((o.object_local_id, o.sale_type, o.sale_price), (971, 2, 10));
         }
+    }
+
+    #[tokio::test]
+    async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
+        const HERE: RegionHandle = 10;
+        const NEIGHBOUR: RegionHandle = 20;
+        const SIZE: (u32, u32) = (256, 256);
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let hosts = [
+            UdpSocket::bind("127.0.0.1:0").await.expect("the agent's simulator"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's old host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's new host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("another host"),
+        ];
+        let [main_addr, old_addr, new_addr, other_addr] = hosts.each_ref().map(|host| host.local_addr().expect("address"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, HERE)), (old_addr, Sim::new(old_addr, NEIGHBOUR))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+
+        // the neighbour restarted on another host: one circuit for its handle
+        session.add_sim(new_addr, NEIGHBOUR, SIZE, false);
+        assert!(!session.sims.contains_key(&old_addr), "the old host's circuit is closed");
+        assert_eq!(session.sim_for_handle(NEIGHBOUR), Some(new_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: NEIGHBOUR }))
+        );
+
+        // the agent's own region is never closed this way
+        session.add_sim(other_addr, HERE, SIZE, false);
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
     }
 
     /// #2810: AgentUpdate's Far is the draw distance of the viewer's

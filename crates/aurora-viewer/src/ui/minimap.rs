@@ -1,23 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
-//   newview/lldrawpoolavatar.cpp, newview/lldrawpoolavatar.h,
-//   newview/llfloatermap.cpp, newview/llfloatermap.h, newview/llnetmap.cpp,
-//   newview/llnetmap.h, newview/llpanelpeople.cpp, newview/llpanelpeople.h,
-//   newview/lltracker.cpp, newview/lltracker.h,
-//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
-//   newview/llviewerregion.cpp, newview/llworld.cpp, newview/llworld.h,
-//   newview/llworldmapview.cpp, newview/llworldmapview.h,
-//   llprimitive/object_flags.h
+// Firestorm sources (indra/):
+//   [Firestorm] llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/llfloatermap.cpp,
+//   newview/llfloatermap.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/lltracker.cpp, newview/lltracker.h, newview/llviewerregion.cpp,
+//   newview/llworld.cpp, newview/llworld.h, newview/llworldmapview.cpp,
+//   newview/llworldmapview.h
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fspanelradar.cpp, newview/fspanelradar.h
+//   [Firestorm] newview/fspanelradar.cpp, newview/fspanelradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/llnetmap.cpp, newview/llviewerregion.cpp
+//   [Firestorm] newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -27,17 +26,17 @@
 // See NOTICE.md.
 
 //! Mini-map (LLNetMap): the map server tile under each connected region,
-//! rasterized objects and parcel lines refreshed a few times a second,
-//! avatars with above / below chevrons, the camera cone, chat rings,
-//! tracking beacon and cardinal letters; wheel zoom, drag pan with
+//! the prims as the ground they cover (`prims`), parcel lines rasterized
+//! when they change, avatars with above / below chevrons, the camera cone,
+//! chat rings, tracking beacon and cardinal letters; wheel zoom, drag pan with
 //! auto-centering, north-up or camera-up rotation, double-click teleport
 //! and the Legacy Viewer's context menu. Of our own: a position lock, the
 //! map centred on our avatar while the camera stays with it (on the camera,
 //! marked by its icon, once it has left), our heading on our mark, a scale
 //! bar and four buttons under the pointer.
 //!
-//! Ported from Firestorm's llnetmap.cpp, llfloatermap.cpp and
-//! LLViewerObjectList::renderObjectsForMap (originally LGPL 2.1, Linden Research, Inc.).
+//! Ported from Firestorm's llnetmap.cpp and llfloatermap.cpp (originally
+//! LGPL 2.1, Linden Research, Inc.).
 
 use super::context::{self, AvatarList, CtxAction};
 use super::map_tiles::MapTiles;
@@ -54,6 +53,9 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod prims;
+pub use prims::alternate as alternate_prims;
 
 /// The window before the user moves or resizes it: the 200 x 200 map of
 /// floater_map.xml in the top right corner of the work area
@@ -76,31 +78,22 @@ const MIN_DOT_RADIUS: f32 = 3.5;
 const DOT_SCALE: f32 = 0.75;
 /// FSMinimapPickScale.
 const PICK_SCALE: f32 = 3.0;
-/// MiniMapPrimMaxRadius / MiniMapPrimMaxVertDistance.
-const PRIM_MAX_RADIUS: f32 = 16.0;
-const PRIM_MAX_VERT_DISTANCE: f32 = 256.0;
 /// Above / below markers past this height difference (LLWorldMapView::drawAvatar).
 const HEIGHT_THRESHOLD: f32 = 7.0;
-/// Objects image refresh period; parcel image re-centered past 3 m.
-const OBJECTS_REFRESH: Duration = Duration::from_millis(500);
+/// The parcel image is re-centered past 3 m.
 const PARCEL_RECENTER_M: f64 = 3.0;
 /// Coarse locations at this height or above are unknown (COARSEUPDATE_MAX_Z).
 const COARSE_MAX_Z: f32 = 1020.0;
+/// The dot of an avatar known by its coarse location glides to each new
+/// place in about this many seconds (`Glide`), and is put there at once
+/// past this many metres: a teleport, not a walk.
+const GLIDE_TIME: f32 = 0.4;
+const GLIDE_MAX: f32 = 24.0;
+/// The ring of an avatar that speaks in voice: its gap from the dot and
+/// its width, when silent and what the loudest voice adds.
+const VOICE_GAP: (f32, f32) = (1.5, 3.0);
+const VOICE_WIDTH: (f32, f32) = (1.0, 1.0);
 
-// object colors (colors.xml, Firestorm Aurora theme; unset ones use the
-// code defaults of renderObjectsForMap)
-const OTHER_ABOVE: Color32 = Color32::from_rgb(61, 61, 61);
-const OTHER_BELOW: Color32 = Color32::from_rgb(31, 31, 31);
-const YOU_ABOVE: Color32 = Color32::from_rgb(0, 255, 255);
-const YOU_BELOW: Color32 = Color32::from_rgb(0, 199, 199);
-const GROUP_ABOVE: Color32 = Color32::from_rgb(255, 0, 255);
-const GROUP_BELOW: Color32 = Color32::from_rgb(199, 0, 199);
-const SCRIPTED: Color32 = Color32::from_rgb(255, 128, 0);
-const TEMP_ON_REZ: Color32 = Color32::from_rgb(255, 128, 0);
-const YOU_PHYSICAL: Color32 = Color32::from_rgb(255, 0, 0);
-const OTHER_PHYSICAL: Color32 = Color32::from_rgb(0, 255, 0);
-/// FSNetMapPhantomOpacity (used as a raw alpha byte).
-const PHANTOM_ALPHA: u8 = 90;
 /// MapTrackColor (Red).
 pub const TRACK_COLOR: Color32 = Color32::from_rgb(186, 0, 31);
 /// MapFrustumColor (White_10): the pick disk under the pointer. The camera
@@ -145,14 +138,6 @@ const COLLISION_ALPHA: u8 = 192;
 const REFUSAL_RADIUS: f32 = 9.0;
 const REFUSAL_ICON_SIDE: f32 = 13.0;
 
-// object flags (object_flags.h)
-const FLAGS_USE_PHYSICS: u32 = 1 << 0;
-const FLAGS_OBJECT_YOU_OWNER: u32 = 1 << 5;
-const FLAGS_SCRIPTED: u32 = 1 << 6;
-const FLAGS_PHANTOM: u32 = 1 << 10;
-const FLAGS_OBJECT_GROUP_OWNED: u32 = 1 << 18;
-const FLAGS_TEMPORARY_ON_REZ: u32 = 1 << 29;
-
 /// Camera seen by the maps (render space).
 pub struct MapCamera {
     pub pos: Vec3,
@@ -190,7 +175,7 @@ pub enum MiniMapAction {
     Close,
 }
 
-/// A CPU raster drawn as a rotated quad (objects, parcel lines).
+/// A CPU raster drawn as a rotated quad (parcel lines).
 struct Raster {
     tex: egui::TextureHandle,
     /// Global position of the image center.
@@ -198,7 +183,6 @@ struct Raster {
     /// Texels per meter and image side.
     tpm: f32,
     size: usize,
-    built: Instant,
     scale: f32,
     generation: u64,
 }
@@ -219,7 +203,7 @@ pub struct MiniMap {
     /// What the map is centred on: 0 our avatar, 1 the camera once it has
     /// left the avatar, gliding between the two.
     follow: f32,
-    objects: Option<Raster>,
+    prims: prims::Prims,
     parcels: Option<Raster>,
     /// What `parcels` was drawn with: Show › Land for sale, Banned parcels.
     parcels_filled: (bool, bool),
@@ -237,6 +221,16 @@ pub struct MiniMap {
     /// The icon of that mark, drawn for this refusal at this many pixels
     /// (`refusal_icon`).
     refusal_icon: Option<(Refusal, u32, egui::TextureHandle)>,
+    /// Where the dots of the avatars that are not loaded are drawn.
+    glide: Glide,
+    /// The avatars that speak in voice, for the ring of their dot, and the
+    /// time of the levels they were last given (`hear`).
+    voices: HashMap<Uuid, super::nameplate::VoiceEnvelope>,
+    heard: Option<f64>,
+    /// AURORA_DEMO_MAP's `zoom:<px>`: the zoom of this launch, in pixels
+    /// per region. The wheel and the buttons change it; the saved zoom,
+    /// which every viewer of the PC shares, is left alone.
+    pub demo_zoom: Option<f32>,
 }
 
 /// Where the mark of the collision parcel goes (global metres), and its
@@ -304,9 +298,10 @@ pub fn textured_quad(painter: &egui::Painter, tex: egui::TextureId, corners: [Po
     painter.add(egui::Shape::mesh(m));
 }
 
-/// Avatars to show: loaded ones at their exact place, the others from the
-/// coarse locations. (id, render position, height known).
-pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
+/// Avatars to show: loaded ones at their exact place, then the others from
+/// the coarse locations (id, render position, height known), and how many
+/// are loaded.
+fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
     let now = Instant::now();
     let mut out: Vec<(Uuid, Vec3, bool)> = Vec::new();
     for (idx, o) in world.objects.avatars() {
@@ -317,6 +312,7 @@ pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
             out.push((o.full_id, p, true));
         }
     }
+    let loaded = out.len();
     for (h, list) in &world.coarse {
         let Some(off) = world.region_offset(*h) else {
             continue;
@@ -329,7 +325,45 @@ pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
             out.push((*id, off + *p, known));
         }
     }
-    out
+    (out, loaded)
+}
+
+/// Where the dots of the avatars known only by their coarse location are
+/// drawn. The simulator sends those places in whole metres, a few seconds
+/// apart: drawn as they come, as the reference viewers do, a dot jumps
+/// from one to the next. Here it glides there (ours).
+#[derive(Default)]
+struct Glide {
+    shown: HashMap<Uuid, Vec3>,
+    at: Option<Instant>,
+}
+
+impl Glide {
+    /// One frame later: move the dot of each of `dots` towards its place,
+    /// and put where it is drawn in its stead. A dot seen for the first
+    /// time is at its place, and so is one sent further than `GLIDE_MAX`.
+    fn step(&mut self, dots: &mut [(Uuid, Vec3, bool)], now: Instant) {
+        let dt = self.at.replace(now).map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        if dots.is_empty() {
+            self.shown.clear();
+            return;
+        }
+        let share = 1.0 - (-dt.min(0.25) / GLIDE_TIME).exp();
+        for (id, place, _) in dots.iter_mut() {
+            let shown = self.shown.entry(*id).or_insert(*place);
+            let gap = *place - *shown;
+            // the last centimetre is not worth a frame
+            if gap.length_squared() > GLIDE_MAX * GLIDE_MAX || gap.length_squared() < 1e-4 {
+                *shown = *place;
+            } else {
+                *shown += gap * share;
+            }
+            *place = *shown;
+        }
+        if self.shown.len() > dots.len() {
+            self.shown.retain(|id, _| dots.iter().any(|dot| dot.0 == *id));
+        }
+    }
 }
 
 fn formatted_avatar_name(
@@ -894,6 +928,23 @@ fn draw_selected(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: O
     painter.circle(c, radius, color.gamma_multiply(0.22), Stroke::new(1.5, color));
 }
 
+/// The ring of an avatar that speaks in voice, around its mark of radius
+/// `r` and under it: the colours of its name tag's ring (green, then amber
+/// and red past the overdriven level), wider and further out as the voice
+/// rises, over a dark rim so that it reads on any tile.
+fn draw_voice(painter: &egui::Painter, p: &Palette, c: Pos2, r: f32, halo: super::nameplate::Halo) {
+    let level = halo.level.clamp(0.0, 1.0);
+    let radius = r + RING_WIDTH + RIM_WIDTH + VOICE_GAP.0 + VOICE_GAP.1 * level;
+    let width = VOICE_WIDTH.0 + VOICE_WIDTH.1 * level;
+    let color = halo.ring_color(p);
+    painter.circle_stroke(
+        c,
+        radius,
+        Stroke::new(width + RIM_WIDTH * 2.0, MARK_RIM.gamma_multiply(color.a() as f32 / 255.0)),
+    );
+    painter.circle_stroke(c, radius, Stroke::new(width, color));
+}
+
 /// White label with a drop shadow (map labels).
 pub fn text_shadow(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) -> Rect {
     let font = egui::FontId::proportional(size);
@@ -1203,6 +1254,32 @@ impl MiniMap {
         self.selected.extend(ids);
     }
 
+    /// The voice levels of this frame (`Voice::levels`: the raw level and
+    /// whether the avatar speaks) at `time` seconds, given before each
+    /// frame of the map: the dot of an avatar that speaks gets the ring of
+    /// its name tag (ours; the reference viewers' maps show no voice).
+    pub fn hear(&mut self, levels: &HashMap<Uuid, (f32, bool)>, time: f64) {
+        let dt = self
+            .heard
+            .replace(time)
+            .map_or(0.0, |before| (time - before).clamp(0.0, 0.1) as f32);
+        if levels.is_empty() && self.voices.is_empty() {
+            return;
+        }
+        for (id, (raw, speaking)) in levels {
+            if *speaking || self.voices.contains_key(id) {
+                self.voices.entry(*id).or_default().update_raw(*raw, *speaking, dt);
+            }
+        }
+        // one that left the channel fades like one that fell silent
+        self.voices.retain(|id, voice| {
+            if !levels.contains_key(id) {
+                voice.update_raw(0.0, false, dt);
+            }
+            voice.halo().is_some()
+        });
+    }
+
     /// The floater (Ctrl+Shift+M).
     #[allow(clippy::too_many_arguments)]
     pub fn window(
@@ -1269,6 +1346,29 @@ impl MiniMap {
     /// Draw the map in `size` (`interactive`: wheel, drag, menus).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        world: &World,
+        tiles: &mut MapTiles,
+        cam: &MapCamera,
+        opts: &mut MapSettings,
+        size: Vec2,
+        interactive: bool,
+    ) -> Vec<MiniMapAction> {
+        let Some(zoom) = self.demo_zoom else {
+            return self.paint(ui, p, world, tiles, cam, opts, size, interactive);
+        };
+        // the demo's own zoom for the time of the frame: what the wheel
+        // makes of it stays here, the saved one comes back as it was
+        let saved = std::mem::replace(&mut opts.mini_scale, zoom);
+        let actions = self.paint(ui, p, world, tiles, cam, opts, size, interactive);
+        self.demo_zoom = Some(std::mem::replace(&mut opts.mini_scale, saved));
+        actions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
@@ -1391,36 +1491,17 @@ impl MiniMap {
             }
         }
 
-        // --- objects and parcel lines (CPU rasters, drawn rotated) ---
+        // --- the prims, as the ground they cover ---
+        if opts.mini_objects {
+            self.prims.draw(ui, rect, &view, world, opts, now);
+        } else {
+            self.prims = prims::Prims::default();
+        }
+
+        // --- parcel lines (a CPU raster, drawn rotated) ---
         let diag = rect.width().hypot(rect.height());
         let img = ((diag * 0.5).max(1.0).log2().ceil().exp2() as usize).clamp(64, 512);
         let cam_g = view.to_global(rect.center());
-        if opts.mini_objects {
-            let stale = self
-                .objects
-                .as_ref()
-                .is_none_or(|r| r.scale != scale || r.size != img || now.duration_since(r.built) >= OBJECTS_REFRESH);
-            if stale {
-                let tpm = img as f32 / (diag / ppm);
-                let ci = rasterize_objects(world, cam_g, img, tpm, opts);
-                self.objects = Some(store_raster(
-                    ui.ctx(),
-                    self.objects.take(),
-                    "minimap-objects",
-                    ci,
-                    cam_g,
-                    tpm,
-                    img,
-                    scale,
-                    0,
-                ));
-            }
-            if let Some(r) = &self.objects {
-                draw_raster(&painter, &view, r);
-            }
-        } else {
-            self.objects = None;
-        }
         if opts.mini_property_lines {
             let overlay_gen = world.map.overlay_generation;
             // (drawn again at once when Show changes what fills the cells,
@@ -1487,7 +1568,9 @@ impl MiniMap {
         let pointer = resp.hover_pos();
         let mut closest: Option<(f32, Uuid, Vec3, bool)> = None;
         let mut under: Vec<Uuid> = Vec::new();
-        for (id, pos, known) in avatars(world) {
+        let (mut dots, loaded) = avatars(world);
+        self.glide.step(&mut dots[loaded..], now);
+        for (id, pos, known) in dots {
             let g = to_global(world, pos);
             let sp = view.to_screen(g.0, g.1);
             // the avatars selected in People › Near you (LLNetMap::draw,
@@ -1519,6 +1602,9 @@ impl MiniMap {
                 Mark::Dot { ring } => {
                     if ring {
                         draw_selected(&painter, sp, dot_r, col, dz);
+                    }
+                    if let Some(halo) = self.voices.get(&id).and_then(|voice| voice.halo()) {
+                        draw_voice(&painter, p, sp, dot_r, halo);
                     }
                     draw_avatar(&painter, sp, dot_r, col, dz);
                 }
@@ -1563,6 +1649,9 @@ impl MiniMap {
         if self.follow > 0.0 && !rect.expand(dot_r).contains(me_at) {
             draw_tracking(&painter, rect, me_at, own, 0.0, None);
         } else {
+            if let Some(halo) = self.voices.get(&world.agent_id).and_then(|voice| voice.halo()) {
+                draw_voice(&painter, p, me_at, dot_r + 1.0, halo);
+            }
             let facing = world.agent.forward();
             draw_self_heading(&painter, me_at, dot_r + 1.0, own, view.dir_to_screen(facing.x, facing.y));
         }
@@ -2124,7 +2213,6 @@ fn store_raster(
         center,
         tpm,
         size,
-        built: Instant::now(),
         scale,
         generation,
     }
@@ -2140,101 +2228,6 @@ fn draw_raster(painter: &egui::Painter, view: &View, r: &Raster) {
         view.to_screen(cx - half, cy - half),
     ];
     textured_quad(painter, r.tex.id(), corners, Color32::WHITE);
-}
-
-/// LLViewerObjectList::renderObjectsForMap into a `size`² image centered on
-/// `center` (global), `tpm` texels per meter.
-fn rasterize_objects(world: &World, center: (f64, f64), size: usize, tpm: f32, opts: &MapSettings) -> egui::ColorImage {
-    let mut img = egui::ColorImage::filled([size, size], Color32::TRANSPARENT);
-    let Some((ox, oy)) = world.main_origin() else {
-        return img;
-    };
-    let agent_z = world.agent.position.z;
-    let water: HashMap<RegionHandle, f32> = world
-        .regions
-        .iter()
-        .map(|(h, r)| (*h, r.info.as_ref().map(|i| i.water_height).unwrap_or(20.0)))
-        .collect();
-    let half_m = size as f64 / tpm as f64 * 0.5;
-    for (_, o) in world.objects.iter() {
-        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME {
-            continue;
-        }
-        let f = o.update_flags;
-        let you = f & FLAGS_OBJECT_YOU_OWNER != 0;
-        let physical = f & FLAGS_USE_PHYSICS != 0;
-        let scripted = f & FLAGS_SCRIPTED != 0;
-        let temp = f & FLAGS_TEMPORARY_ON_REZ != 0;
-        let accent = (opts.mini_physical && physical) || (opts.mini_scripted && scripted) || (opts.mini_temp_on_rez && temp);
-        // mMapObjects: own objects, big ones, highlighted kinds
-        if !(you || o.scale.length() > 7.5 || accent) {
-            continue;
-        }
-        // children follow their root; attachments are left out
-        let mut local = o.position;
-        if o.parent_id != 0 {
-            let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
-                continue;
-            };
-            if par.is_avatar() || par.parent_id != 0 {
-                continue;
-            }
-            local = par.position + par.rotation * o.position;
-        }
-        if (local.z - agent_z).abs() > PRIM_MAX_VERT_DISTANCE {
-            continue;
-        }
-        let Some(off) = world.region_offset(o.key.region) else {
-            continue;
-        };
-        let gx = ox as f64 + (off.x + local.x) as f64;
-        let gy = oy as f64 + (off.y + local.y) as f64;
-        if (gx - center.0).abs() > half_m + 16.0 || (gy - center.1).abs() > half_m + 16.0 {
-            continue;
-        }
-        let mut r = ((o.scale.x + o.scale.y) * 0.5 * 0.5 * 1.3).min(PRIM_MAX_RADIUS);
-        if you || accent {
-            r = r.max(2.0);
-        }
-        let below = local.z < water.get(&o.key.region).copied().unwrap_or(20.0);
-        let mut col = if you {
-            if f & FLAGS_OBJECT_GROUP_OWNED != 0 {
-                if below { GROUP_BELOW } else { GROUP_ABOVE }
-            } else if below {
-                YOU_BELOW
-            } else {
-                YOU_ABOVE
-            }
-        } else if below {
-            OTHER_BELOW
-        } else {
-            OTHER_ABOVE
-        };
-        if opts.mini_scripted && scripted {
-            col = SCRIPTED;
-        }
-        if opts.mini_physical && physical {
-            col = if you { YOU_PHYSICAL } else { OTHER_PHYSICAL };
-        }
-        if opts.mini_temp_on_rez && temp {
-            col = TEMP_ON_REZ;
-        }
-        if f & FLAGS_PHANTOM != 0 {
-            col = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), PHANTOM_ALPHA);
-        }
-        // renderPoint: a filled square of round(2 r tpm) texels
-        let d = ((2.0 * r * tpm).round() as i64).max(1);
-        let tx = ((gx - center.0) * tpm as f64 + size as f64 * 0.5) as i64;
-        let ty = (size as f64 * 0.5 - (gy - center.1) * tpm as f64) as i64;
-        let (neg, pos) = (d / 2, d - d / 2);
-        let n = size as i64;
-        for y in (ty - neg).max(0)..(ty + pos).min(n) {
-            for x in (tx - neg).max(0)..(tx + pos).min(n) {
-                img.pixels[(y * n + x) as usize] = col;
-            }
-        }
-    }
-    img
 }
 
 /// LLNetMap::renderPropertyLinesForRegion: south / west parcel lines of
@@ -2531,6 +2524,77 @@ mod dot_tests {
             (red, plain, true),
             "an exception keeps its mark"
         );
+    }
+
+    #[test]
+    fn a_far_dot_glides_to_its_new_place_and_a_teleport_does_not() {
+        let (walker, hopper) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let start = Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut glide = Glide::default();
+        let step = |glide: &mut Glide, walker_x: f32, hopper_x: f32, ms: u64| {
+            let mut dots = [
+                (walker, Vec3::new(walker_x, 50.0, 22.0), true),
+                (hopper, Vec3::new(hopper_x, 80.0, 22.0), true),
+            ];
+            glide.step(&mut dots, at(ms));
+            (dots[0].1.x, dots[1].1.x)
+        };
+        // seen for the first time: where the simulator says
+        assert_eq!(step(&mut glide, 10.0, 10.0, 0), (10.0, 10.0));
+        // one walks two metres, the other is sent across the region
+        let (walked, hopped) = step(&mut glide, 12.0, 200.0, 16);
+        assert!(walked > 10.0 && walked < 10.2, "{walked}");
+        assert_eq!(hopped, 200.0);
+        // nearly there after a second, and there for good soon after
+        let mut walked = walked;
+        for frame in 2..=60 {
+            let before = walked;
+            walked = step(&mut glide, 12.0, 200.0, frame * 16).0;
+            assert!(walked >= before && walked <= 12.0);
+        }
+        assert!(walked > 11.7, "{walked}");
+        for frame in 61..=200 {
+            walked = step(&mut glide, 12.0, 200.0, frame * 16).0;
+        }
+        assert_eq!(walked, 12.0);
+        // one that left is forgotten: back, it is where it is said to be
+        let mut alone = [(walker, Vec3::new(12.0, 50.0, 22.0), true)];
+        glide.step(&mut alone, at(3_216));
+        assert_eq!(glide.shown.len(), 1);
+        assert_eq!(step(&mut glide, 12.0, 90.0, 3_232).1, 90.0);
+        glide.step(&mut [], at(3_248));
+        assert!(glide.shown.is_empty());
+    }
+
+    #[test]
+    fn the_ring_of_a_voice_rises_with_it_and_fades_when_it_stops() {
+        let (speaker, listener) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let mut map = MiniMap::default();
+        let loud = super::super::voice_tag::LEVEL_MAX;
+        let levels = |speaking: bool| HashMap::from([(speaker, (loud, speaking)), (listener, (0.0, false))]);
+        // someone in the channel who says nothing has no ring
+        map.hear(&levels(false), 0.0);
+        assert!(map.voices.is_empty());
+        // the speaker's ring opens in a few frames
+        for frame in 1..=12 {
+            map.hear(&levels(true), frame as f64 / 60.0);
+        }
+        let halo = map.voices[&speaker].halo().unwrap();
+        assert!(halo.gate > 0.9 && halo.level > 0.9, "{halo:?}");
+        assert!(!map.voices.contains_key(&listener));
+        // it closes once they stop, and so does the ring of one who left
+        for frame in 13..=120 {
+            map.hear(&levels(false), frame as f64 / 60.0);
+        }
+        assert!(map.voices.is_empty());
+        for frame in 121..=132 {
+            map.hear(&levels(true), frame as f64 / 60.0);
+        }
+        for frame in 133..=240 {
+            map.hear(&HashMap::new(), frame as f64 / 60.0);
+        }
+        assert!(map.voices.is_empty());
     }
 }
 
@@ -2886,5 +2950,41 @@ mod mark_tests {
         let buttons = buttons_rect(map);
         assert!(buttons.left() > map.center().x + 6.0, "{buttons:?}");
         assert!(map.contains_rect(buttons));
+    }
+
+    /// AURORA_DEMO_MAP's `zoom:<px>` is the zoom the map is drawn at (the
+    /// frame brings it within the map's limits) and the saved one, which
+    /// every viewer of the PC shares, stays as it was.
+    #[test]
+    fn the_demo_zoom_is_drawn_and_the_saved_one_is_left_alone() {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let cam = MapCamera {
+            pos: Vec3::ZERO,
+            dir: Vec3::Y,
+            hfov: 1.0,
+            far: 128.0,
+            detached: false,
+        };
+        let mut tiles = MapTiles::new();
+        let mut options = MapSettings::default();
+        let saved = options.mini_scale;
+        let mut map = MiniMap {
+            demo_zoom: Some(1e6),
+            ..Default::default()
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        frames.run(Vec::new(), |ui| {
+            map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
+        });
+        assert_eq!(options.mini_scale, saved);
+        assert_eq!(map.demo_zoom, Some(MAP_SCALE_MAX));
+        // without it, the saved zoom is the one drawn and limited
+        map.demo_zoom = None;
+        options.mini_scale = 1e6;
+        frames.run(Vec::new(), |ui| {
+            map.draw(ui, &p, &world, &mut tiles, &cam, &mut options, vec2(200.0, 200.0), true);
+        });
+        assert_eq!((options.mini_scale, map.demo_zoom), (MAP_SCALE_MAX, None));
     }
 }

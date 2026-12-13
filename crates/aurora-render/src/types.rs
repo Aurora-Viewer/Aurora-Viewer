@@ -2886,9 +2886,48 @@ pub struct ProbeCapture {
     pub sky_only: bool,
     /// Last face of the cube: filter the radiance mips into `slot` afterwards.
     pub finish: bool,
+    /// What this frame draws of the face: its radiance and irradiance
+    /// captures together, or one of them (`CapturePass`).
+    pub pass: CapturePass,
+    /// The first capture of the probe's cube: its shadow map is drawn
+    /// then, and its irradiance faces start over.
+    pub first: bool,
     /// What the irradiance pass multiplies the local lights by
     /// (LLReflectionMapManager::mLightScale).
     pub light_scale: f32,
+}
+
+/// The probe face a frame captured (`AURORA_PROFILE`): its cube slot (0:
+/// the default probe), its face, what it drew of it, and whether it was
+/// the first capture of the cube (its shadow map) or its last (the
+/// filtering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeFaceTag {
+    pub slot: u32,
+    pub face: u32,
+    pub pass: CapturePass,
+    pub first: bool,
+    pub finish: bool,
+}
+
+/// GPU times of a probe capture (ms): the probe's shadow map (drawn with
+/// its first capture), the radiance face, the irradiance face (a sky with
+/// a probe ambiance), the filtering (after its last capture).
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeFaceTimes {
+    pub tag: ProbeFaceTag,
+    pub ms: [f32; 4],
+}
+
+/// What a probe capture draws (`AURORA_PROFILE`, the GPU culling's
+/// counts): the draws and triangles of each of its passes (radiance,
+/// irradiance: a capture drawing both draws them twice), the draws of its
+/// shadow map.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProbeCounts {
+    pub draws: u32,
+    pub shadow_draws: u32,
+    pub triangles: u32,
 }
 
 /// Reflection probes for one frame (LLReflectionMapManager).
@@ -2898,6 +2937,43 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The captures draw one pass a frame (`CapturePass`), as by default,
+    /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
+    /// this frame's GPU time with.
+    pub split: bool,
+}
+
+/// What a frame draws of a probe's cube face. The Legacy Viewer draws one
+/// pass a frame, the six irradiance faces then the six radiance faces
+/// (LLReflectionMapManager::doProbeUpdate); the default probe, which sees
+/// the sky and the terrain only, draws both together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CapturePass {
+    /// The radiance face, then (a sky with a probe ambiance) the
+    /// irradiance face.
+    #[default]
+    Both,
+    Irradiance,
+    Radiance,
+}
+
+impl CapturePass {
+    pub fn radiance(self) -> bool {
+        self != CapturePass::Irradiance
+    }
+
+    pub fn irradiance(self) -> bool {
+        self != CapturePass::Radiance
+    }
+
+    /// Its name in the profile lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            CapturePass::Both => "both",
+            CapturePass::Irradiance => "irradiance",
+            CapturePass::Radiance => "radiance",
+        }
+    }
 }
 
 /// The shadow pass of a frame, by cascade (near to far).
@@ -3075,6 +3151,12 @@ pub struct RenderStats {
     /// drawn, the fog's volume, the debris' canopy map and simulation, deep
     /// snow's surface (its depth in the prepass and its colour).
     pub gpu_weather: Option<[f32; 7]>,
+    /// GPU times of the probe face of the frame measured last (None in a
+    /// frame that captured none): part of the probe's effect time.
+    pub gpu_probe: Option<ProbeFaceTimes>,
+    /// What the probe capture of the frame the GPU culling's counts come
+    /// from drew (None when it drew none, or the counts are not new).
+    pub probe_counts: Option<ProbeCounts>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
@@ -3130,6 +3212,86 @@ pub struct RenderStats {
     pub pace_ms: f32,
     /// Bytes of the frame's write journal (writes.rs).
     pub journal_bytes: u64,
+    /// Video memory work the frame carried besides its passes (main thread).
+    pub memory_work: MemoryWork,
+    /// GPU time outside the timed passes of the frames measured since the
+    /// last result (gpu_outside.rs; AURORA_PROFILE).
+    pub gpu_outside: Option<crate::gpu_outside::GpuOutside>,
+}
+
+/// Video memory work a frame carried besides its passes: what can keep the
+/// GPU or its driver busy where the pass timestamps do not look
+/// (AURORA_PROFILE).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryWork {
+    /// Bytes the upload encoder copied from the staging chunks: streamed
+    /// textures and meshes (upload.rs).
+    pub staged_bytes: u64,
+    /// Texture bytes moved from one page to another: compaction and
+    /// reductions (textures.rs).
+    pub moved_bytes: u64,
+    /// Texture pages that entered the table, fresh video memory this frame
+    /// writes first, and their bytes.
+    pub pages_new: u32,
+    pub pages_new_bytes: u64,
+    /// Texture pages handed to the page thread to be destroyed, and their
+    /// bytes.
+    pub pages_freed: u32,
+    pub pages_freed_bytes: u64,
+    /// The textures' bind group was made again.
+    pub rebuilt: bool,
+    /// Bytes of the buffers made larger this frame (geometry arena, draw
+    /// records): the new buffers whole, fresh video memory.
+    pub grown_bytes: u64,
+    /// Bytes of the interface's own textures written (egui's fonts and
+    /// images).
+    pub ui_texture_bytes: u64,
+}
+
+impl MemoryWork {
+    /// Sum another frame's work into this one (`rebuilt`: either did).
+    pub fn add(&mut self, other: &MemoryWork) {
+        self.staged_bytes += other.staged_bytes;
+        self.moved_bytes += other.moved_bytes;
+        self.pages_new += other.pages_new;
+        self.pages_new_bytes += other.pages_new_bytes;
+        self.pages_freed += other.pages_freed;
+        self.pages_freed_bytes += other.pages_freed_bytes;
+        self.rebuilt |= other.rebuilt;
+        self.grown_bytes += other.grown_bytes;
+        self.ui_texture_bytes += other.ui_texture_bytes;
+    }
+
+    /// Short text for a log line: only what the frame did.
+    pub fn text(&self) -> String {
+        let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let mut out = Vec::new();
+        if self.staged_bytes > 0 {
+            out.push(format!("staged {:.1} MB", mb(self.staged_bytes)));
+        }
+        if self.moved_bytes > 0 {
+            out.push(format!("moved {:.1} MB", mb(self.moved_bytes)));
+        }
+        if self.pages_new > 0 {
+            out.push(format!("{} new pages {:.0} MB", self.pages_new, mb(self.pages_new_bytes)));
+        }
+        if self.pages_freed > 0 {
+            out.push(format!("{} pages freed {:.0} MB", self.pages_freed, mb(self.pages_freed_bytes)));
+        }
+        if self.rebuilt {
+            out.push("bind group rebuilt".to_string());
+        }
+        if self.grown_bytes > 0 {
+            out.push(format!("buffers grown {:.0} MB", mb(self.grown_bytes)));
+        }
+        if self.ui_texture_bytes > 0 {
+            out.push(format!("interface textures {:.0} KB", self.ui_texture_bytes as f64 / 1024.0));
+        }
+        if out.is_empty() {
+            return "nothing".to_string();
+        }
+        out.join(", ")
+    }
 }
 
 /// Steps of the renderer's frame (`Backend::render`), in frame order
@@ -3207,6 +3369,30 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The line of a long GPU wait names only what a frame did.
+    #[test]
+    fn memory_work_names_what_the_frame_did() {
+        use super::MemoryWork;
+        assert_eq!(MemoryWork::default().text(), "nothing");
+        let w = MemoryWork {
+            staged_bytes: 3 << 20,
+            pages_new: 2,
+            pages_new_bytes: 60 << 20,
+            rebuilt: true,
+            ..Default::default()
+        };
+        assert_eq!(w.text(), "staged 3.0 MB, 2 new pages 60 MB, bind group rebuilt");
+        let mut sum = w;
+        sum.add(&MemoryWork {
+            grown_bytes: 1 << 30,
+            ..Default::default()
+        });
+        assert_eq!(
+            sum.text(),
+            "staged 3.0 MB, 2 new pages 60 MB, bind group rebuilt, buffers grown 1024 MB"
+        );
+    }
+
     /// The interface says "loading" only when every set being made is in
     /// the cache: one the driver compiles is what takes the time.
     #[test]
