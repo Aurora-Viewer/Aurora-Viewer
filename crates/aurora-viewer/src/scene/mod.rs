@@ -7786,6 +7786,7 @@ impl Scene {
             let shift = world.couple_shift(id, model)?;
             Some((id, model.inverse() * shift * model))
         });
+        let support_rays = hover::SupportRays::new(&self.pick, &self.gpu, self.anchors.members().len());
         frame_par::for_each_mut(
             &mut jobs,
             POSES_GRAIN,
@@ -7803,7 +7804,7 @@ impl Scene {
                     *pose_now,
                     Some(base),
                     chunk,
-                    |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now)),
+                    |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now, &support_rays)),
                     |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
                 );
                 if motions.poser.is_none()

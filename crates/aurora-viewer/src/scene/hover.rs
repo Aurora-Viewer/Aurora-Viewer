@@ -60,6 +60,7 @@
 
 use super::ObjGpu;
 use glam::Vec3;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// A kept answer is searched again after this long whatever happened.
@@ -289,6 +290,52 @@ pub struct PickIndex {
     /// Moves near the watched search that did not disturb it, of objects
     /// left out everywhere (profile).
     left_out_moves: u32,
+}
+
+/// The rays under the feet of one batch of poses. The batch borrows both
+/// the index and the current object flags until all its workers have left.
+/// Only the first ray builds the smaller list, in the index's order.
+pub(super) struct SupportRays<'a> {
+    index: &'a PickIndex,
+    gpu: &'a [ObjGpu],
+    compact: bool,
+    entries: OnceLock<Vec<(usize, PickEntry)>>,
+}
+
+impl<'a> SupportRays<'a> {
+    pub(super) fn new(index: &'a PickIndex, gpu: &'a [ObjGpu], anchored: usize) -> Self {
+        Self {
+            index,
+            gpu,
+            // Copying most of a region for a few rays costs more than
+            // walking the index. Anchors include moving platforms, so
+            // their count is a cost hint only, never an exclusion.
+            compact: anchored > index.entries.len() / 2,
+            entries: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn candidates(&self, ray: (Vec3, Vec3), out: &mut Vec<usize>) {
+        if !self.compact {
+            return self.index.ray_candidates(ray, out);
+        }
+        let entries = self.entries.get_or_init(|| {
+            self.index
+                .entries
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, e)| {
+                    // The index can still describe a worn object just
+                    // detached. Only the current flags can rule it out.
+                    e.pickable() && (!(e.skinned || e.aside) || self.gpu.get(*i).is_some_and(ObjGpu::can_support_feet))
+                })
+                .collect()
+        });
+        let probe = Probe { ray, depth: None };
+        out.clear();
+        out.extend(entries.iter().filter(|(_, e)| e.candidate(&probe)).map(|(i, _)| *i));
+    }
 }
 
 impl PickIndex {
@@ -1181,6 +1228,63 @@ mod tests {
             aside: true,
             skinned: false,
         }
+    }
+
+    #[test]
+    fn foot_rays_share_only_this_pose_batch_and_keep_the_same_supports() {
+        let mut index = PickIndex::default();
+        let mut gpu: Vec<_> = (0..6).map(|_| ObjGpu::default()).collect();
+        let worn = PickEntry {
+            aside: true,
+            ..sphere(6.0, 0.0, 1.0)
+        };
+        let rigged = PickEntry {
+            skinned: true,
+            ..always(5.0, 0.0)
+        };
+        let unbounded = PickEntry {
+            always: true,
+            ..sphere(5.0, 30.0, 0.0)
+        };
+        index.set(0, sphere(5.0, 0.0, 1.0));
+        index.set(1, worn);
+        index.set(2, rigged);
+        index.set(3, sphere(5.0, 8.0, 1.0));
+        index.set(4, rigged); // old flag: no longer rigged
+        index.set(5, unbounded);
+        index.watch(PROBE, false);
+        gpu[1].owner_avatar = Some(0);
+        gpu[2].rigged = true;
+
+        {
+            let rays = SupportRays::new(&index, &gpu, 4);
+            assert!(rays.entries.get().is_none());
+            std::thread::scope(|scope| {
+                for (ray, first) in [(RAY, 0), ((Vec3::Y * 8.0, Vec3::X), 3)] {
+                    let rays = &rays;
+                    scope.spawn(move || {
+                        let mut out = vec![usize::MAX];
+                        rays.candidates(ray, &mut out);
+                        assert_eq!(out, [first, 4, 5]);
+                    });
+                }
+            });
+            assert!(rays.entries.get().is_some());
+        }
+        // The next pose sees the object just detached, even before a new
+        // pick entry. Ordinary rays still include the rigged mesh.
+        gpu[1].owner_avatar = None;
+        let mut out = Vec::new();
+        SupportRays::new(&index, &gpu, 4).candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 4, 5]);
+        let sparse = SupportRays::new(&index, &gpu, 3);
+        sparse.candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 2, 4, 5]);
+        assert!(sparse.entries.get().is_none());
+        index.ray_candidates(RAY, &mut out);
+        assert_eq!(out, [0, 1, 2, 4, 5]);
+        assert_eq!(index.watch, Some(PROBE));
+        assert!(!index.disturbed);
     }
 
     #[test]

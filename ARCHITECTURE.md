@@ -2932,6 +2932,10 @@ to the full correction.
 
 `scene/grounding.rs` performs short solid-geometry/terrain traces on the parallel
 pose workers, with region-corrected simulator contact as a streaming fallback.
+When anchors outnumber half the pick index, the first trace builds an ordered
+list of possible supports (`scene/hover.rs`, `SupportRays`). The pose workers
+share it for that batch only. Current object flags confirm exclusions so
+moving platforms and newly detached objects can still support a foot.
 The traces hit the highest detail level of the objects under grounded avatars,
 which `scene/foot_support.rs` keeps referenced from the main thread: the drawn
 level follows the camera and must not move the feet (#1281).
