@@ -158,10 +158,12 @@ mod tests {
             scale: vec![glam::Vec3::ONE; joints],
             default_world_inv: vec![Mat4::IDENTITY; joints],
             order: (0..joints).collect(),
+            world_order: Default::default(),
             names: (0..joints).map(|j| (format!("j{j}"), j)).collect(),
             canonical_names: (0..joints).map(|j| format!("j{j}")).collect(),
             pelvis: 0,
             tag_chain: Vec::new(),
+            pose_joints: Default::default(),
             skin_points: Default::default(),
         }
     }

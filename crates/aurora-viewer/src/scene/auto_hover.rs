@@ -853,9 +853,20 @@ fn mesh_limb_min(
         {
             continue;
         }
+        // Visit only drawn vertices, in first-use order within this face.
+        let mut seen = if face.indices.len() > face.positions.len() {
+            vec![false; face.positions.len()]
+        } else {
+            Vec::new()
+        };
         for &index in &face.indices {
             let i = index as usize;
             let Some(position) = face.positions.get(i) else { continue };
+            if let Some(flag) = seen.get_mut(i)
+                && std::mem::replace(flag, true)
+            {
+                continue;
+            }
             let mut vertex = SkinVertex::default();
             for k in 0..4 {
                 vertex.joints[k] = (face.joints[i][k] as usize).min(skin.joint_names.len() - 1) as u8;
@@ -1092,6 +1103,28 @@ mod tests {
         let mut unrelated = face();
         unrelated.weights.fill([0.0, 1.0, 0.0, 0.0]);
         assert_eq!(mesh_min(&[unrelated], 0, Some(&skin()), None, &lib.rig, &matrices), None);
+    }
+
+    #[test]
+    fn repeated_indices_measure_each_shown_face_and_each_weighted_foot() {
+        let lib = library();
+        let matrices = vec![Mat4::IDENTITY; lib.rig.len()];
+        let mut skin = skin();
+        skin.bind_shape = Mat4::IDENTITY;
+        skin.joint_names.push("mFootRight".into());
+        skin.inverse_bind.push(Mat4::IDENTITY);
+        let mut first = face();
+        first.indices = vec![0, 1, 2, 0, 2, 1];
+        let mut second = first.clone();
+        second.positions[0][2] = -2.0;
+        second.joints[0] = [0, 2, 0, 0];
+        second.weights[0] = [0.5, 0.5, 0.0, 0.0];
+        second.indices.extend([0, u16::MAX, 0]);
+        let mut hidden = second.clone();
+        hidden.positions[0][2] = -99.0;
+        let faces = [first, second, hidden];
+        let min = mesh_limb_min(&faces, 1 << 2, Some(&skin), None, &lib.rig, &matrices);
+        assert_eq!(min, [Some(-2.0), Some(-2.0), None, None]);
     }
 
     #[test]
