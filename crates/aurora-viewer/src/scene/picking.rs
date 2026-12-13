@@ -1171,7 +1171,11 @@ impl Scene {
                 return None;
             }
             let f = f.as_ref()?;
-            counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            // (the Geometry traces count their own tests below: through
+            // a hierarchy they test no triangles one by one)
+            if mode != FacePick::Geometry {
+                counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            }
             Some(FaceTris {
                 face,
                 positions: &f.positions,
