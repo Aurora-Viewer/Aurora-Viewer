@@ -1518,6 +1518,7 @@ pub struct App {
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
+    demo_shirts: Option<crate::scene::animesh::DemoShirts>,
     inventory_ui: ui::inventory::InventoryUi,
     /// Independent browsing and selection state for the dual-panel inventory.
     dual_inventory_ui: ui::inventory::InventoryUi,
@@ -2872,6 +2873,7 @@ impl App {
             env_applying: None,
             env_beacons_saved: None,
             demo: false,
+            demo_shirts: None,
             inventory_ui: Default::default(),
             dual_inventory_ui: ui::inventory::InventoryUi::dual_pane(),
             inventory_mutation_editor: None,
@@ -11893,6 +11895,17 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.demo_shirts.is_some()
+            && let Some(g) = &mut self.gfx
+        {
+            // Pump native events without advancing the demo or its capture
+            // clock before the initial levels are ready for presentation.
+            if !crate::scene::animesh::DemoShirts::poll(&mut self.demo_shirts, &mut self.scene, &mut g.renderer) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
+                return;
+            }
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
         // minimised and gaming mode's rate out of sight: while both are off
@@ -12395,6 +12408,9 @@ impl App {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
+            if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
@@ -24538,6 +24554,10 @@ impl ApplicationHandler for App {
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
         // without VR when the last start ended in its VR step (#6217)
         self.vr_start_crash_at_start();
+        // Build dense offline shirts while the graphics device starts.
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
@@ -27566,14 +27586,16 @@ impl ApplicationHandler for App {
                 let rigged = std::env::var_os("AURORA_DEMO_ANIMESH").is_some();
                 // (<n>,<worn>: dancers dressed in rigged meshes)
                 if let Some((_, triangles)) = crate::demo::crowd_worn().filter(|_| rigged) {
-                    if let Some(g) = &mut self.gfx {
+                    if self.demo_shirts.is_none()
+                        && let Some(g) = &mut self.gfx
+                    {
                         self.scene
                             .install_demo_rigged_mesh(&mut g.renderer, crate::demo::CROWD_DENSE_MESH, Some(triangles));
                     }
                     let rig = self.scene.avatar_lib.rig.clone();
                     self.scene.anims.insert(
                         crate::demo::CROWD_DANCE_ANIM,
-                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &rig)),
+                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_skin::dance(), &rig)),
                     );
                 }
                 for ev in crate::demo::crowd_events(n, rigged) {
