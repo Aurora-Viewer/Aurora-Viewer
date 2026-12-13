@@ -22,7 +22,10 @@
 //! - **Every loop of the crate's shaders ends**, which is what leaving the
 //!   counter out asks: a test reads them all ([`tests`],
 //!   `every_loop_of_the_shaders_ends`). A new loop that is not a plain
-//!   counted one is listed there with why it ends.
+//!   counted one is listed there with why it ends. A text read from the
+//!   checkout (a shader reload, the demo's `AURORA_DEMO_WATER_SHADERS=1`)
+//!   is not the one the test read: from then on the modules keep the
+//!   counter ([`from_the_checkout`]).
 //! - `AURORA_SHADER_LOOPS=bounded` keeps the counters, to compare.
 
 use std::sync::OnceLock;
@@ -47,7 +50,8 @@ impl ComputeModules for wgpu::Device {
                 desc.label.unwrap_or_default()
             );
         }
-        if !compute || counted(self.adapter_info().backend, asked.as_deref()) {
+        let checkout = CHECKOUT.load(std::sync::atomic::Ordering::Relaxed);
+        if !compute || counted(self.adapter_info().backend, asked.as_deref(), checkout) {
             return self.create_shader_module(desc);
         }
         let checks = wgpu::ShaderRuntimeChecks {
@@ -56,7 +60,8 @@ impl ComputeModules for wgpu::Device {
         };
         // SAFETY: of wgpu's checks only the loops' counter is left out, which
         // asks that no loop of the shader be infinite. The sources are this
-        // crate's own, and every loop of them ends: the test
+        // crate's own as it was built (none was read from the checkout,
+        // `counted`), and every loop of them ends: the test
         // `every_loop_of_the_shaders_ends` reads each one.
         unsafe { self.create_shader_module_trusted(desc, checks) }
     }
@@ -64,8 +69,21 @@ impl ComputeModules for wgpu::Device {
 
 /// Whether the loops of a compute module keep wgpu's counter on `backend`;
 /// `asked` is `AURORA_SHADER_LOOPS`.
-fn counted(backend: wgpu::Backend, asked: Option<&str>) -> bool {
-    backend != wgpu::Backend::Metal || asked.is_some_and(|asked| asked.trim().eq_ignore_ascii_case("bounded"))
+/// `checkout`: a shader's text was read from the checkout in this run
+/// ([`from_the_checkout`]).
+fn counted(backend: wgpu::Backend, asked: Option<&str>, checkout: bool) -> bool {
+    backend != wgpu::Backend::Metal || checkout || asked.is_some_and(|asked| asked.trim().eq_ignore_ascii_case("bounded"))
+}
+
+/// A shader's text was read from the checkout (`crate::water_shader_source`:
+/// a developer's shader reload, the demo's `AURORA_DEMO_WATER_SHADERS=1`).
+static CHECKOUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A shader's text comes from the checkout: no test read its loops as it is
+/// now, so the compute modules made from here on keep wgpu's counter
+/// (common.wgsl is in most of them).
+pub(crate) fn from_the_checkout() {
+    CHECKOUT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether the WGSL `source` has compute entry points and no other.
@@ -85,12 +103,14 @@ mod tests {
 
     #[test]
     fn only_metal_leaves_the_loops_counter_out() {
-        assert!(!counted(wgpu::Backend::Metal, None));
-        assert!(!counted(wgpu::Backend::Metal, Some("")));
-        assert!(counted(wgpu::Backend::Metal, Some("bounded")));
-        assert!(counted(wgpu::Backend::Metal, Some(" Bounded ")));
+        assert!(!counted(wgpu::Backend::Metal, None, false));
+        assert!(!counted(wgpu::Backend::Metal, Some(""), false));
+        assert!(counted(wgpu::Backend::Metal, Some("bounded"), false));
+        assert!(counted(wgpu::Backend::Metal, Some(" Bounded "), false));
+        // a text read from the checkout was read by no test
+        assert!(counted(wgpu::Backend::Metal, None, true));
         for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12, wgpu::Backend::Gl] {
-            assert!(counted(backend, None), "{backend:?}");
+            assert!(counted(backend, None, false), "{backend:?}");
         }
     }
 
@@ -355,6 +375,16 @@ mod tests {
             if before.ends_with(word) || before.ends_with('.') || after.starts_with(word) {
                 return false;
             }
+            // in parentheses of its own, `(i) = …`, it is written the same
+            let mut before = before.trim_end();
+            while let (Some(outer), Some(rest)) = (before.strip_suffix('('), after.strip_prefix(')')) {
+                // (a call's or a test's parenthesis is not its own)
+                if outer.trim_end().ends_with(word) {
+                    break;
+                }
+                before = outer.trim_end();
+                after = rest.trim_start();
+            }
             // past the fields and the indices, to what is done to them
             loop {
                 if let Some(field) = after.strip_prefix('.') {
@@ -377,8 +407,12 @@ mod tests {
                 };
                 after = after[end..].trim_start();
             }
-            // (`&i`, where `a && i` and `a & i` are written with spaces)
-            before.ends_with('&')
+            // a pointer to it, `&i` however it is spaced: an `&` with
+            // nothing to its left to be the other side of an `a & i`
+            let pointer = before
+                .strip_suffix('&')
+                .is_some_and(|left| !left.trim_end().ends_with(|c: char| word(c) || matches!(c, ')' | ']' | '&')));
+            pointer
                 || ["++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
                     .iter()
                     .any(|op| after.starts_with(op))
@@ -428,12 +462,14 @@ mod tests {
             .is_some_and(|t| t.starts_with('<') && !t.starts_with("<<"))
             && !test.contains("||")
             && !writes(test, name);
-        let steps_up = step.strip_prefix(name).map(str::trim).is_some_and(|s| {
-            s == "++"
-                || s.strip_prefix("+=").map(str::trim).is_some_and(|by| {
-                    let digits = by.trim_end_matches(['u', 'i']);
-                    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && digits.chars().any(|c| c != '0')
-                })
+        // the step, a whole number above 0
+        let by = step.strip_prefix(name).map(str::trim).and_then(|s| {
+            if s == "++" {
+                return Some(1u64);
+            }
+            let digits = s.strip_prefix("+=")?.trim().trim_end_matches(['u', 'i']);
+            let all_digits = !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit());
+            digits.parse().ok().filter(|by| all_digits && *by > 0)
         });
         // in integers: `++` and a step with `u` or `i` are theirs alone
         // (WGSL refuses them on a float); behind a bare number, by the
@@ -468,6 +504,22 @@ mod tests {
                 (depth == 0 && test[i..].starts_with("&&")).then_some(&test[..i])
             })
             .unwrap_or(test);
+        // by one, the count meets every number on its way to the bound
+        // (which is not the largest of its type, above). By more, it can
+        // jump over the bound and wrap round under it for ever: it ends by
+        // its form only under a number written there, that it cannot pass
+        // by a whole step without leaving its type
+        let limit = bound
+            .strip_prefix(name)
+            .map(|b| b.trim_start().trim_start_matches(['<', '=']).trim());
+        let number = |text: &str| {
+            let text = text.strip_suffix(['u', 'i']).unwrap_or(text);
+            match text.strip_prefix("0x").or(text.strip_prefix("0X")) {
+                Some(hex) => u64::from_str_radix(hex, 16).ok(),
+                None => text.parse::<u64>().ok().filter(|_| text.chars().all(|c| c.is_ascii_digit())),
+            }
+        };
+        let steps_up = by.is_some_and(|by| by == 1 || limit.and_then(number).is_some_and(|limit| limit.saturating_add(by) < 1 << 31));
         // the names it reads: its words but the numbers and the fields
         let read = || {
             bound
@@ -481,6 +533,44 @@ mod tests {
         // compared with: `i <= i` and `i < i + 1u` never end
         let apart = read().filter(|w| *w == name).count() == 1;
         !name.is_empty() && counts_up && steps_up && in_integers && !writes(&l.body, name) && !moved && apart
+    }
+
+    #[test]
+    fn a_pointer_to_the_counter_is_seen_however_it_is_spaced() {
+        assert!(!ends("for (var i = 0u; i < n; i++) { reset(&i); }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { reset(& i); }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { let p = &\n i; *p = 0u; }"));
+        // the binary operators read the counter, whatever their spacing
+        assert!(ends(
+            "for (var i = 0u; i < n; i++) { let a = mask & i; let b = mask &i; if (on && i == 2u) { continue; } }"
+        ));
+        assert!(ends("for (var i = 0u; i < n; i++) { let a = f(x) & i; let b = v[0] & i; }"));
+    }
+
+    #[test]
+    fn a_write_to_the_counter_in_parentheses_is_a_write() {
+        assert!(!ends("for (var i = 0u; i < 4u; i++) { (i) = 0u; }"));
+        assert!(!ends("for (var i = 0u; i < 4u; i++) { ((i)) -= 1u; }"));
+        assert!(!ends("for (var v = vec2(0u); v.x < 4u; v.x++) { (v).x = 0u; }"));
+        // read in parentheses, it is left alone
+        assert!(ends(
+            "for (var i = 0u; i < 4u; i++) { if ((i) == 2u) { continue; } sum += (i) + f(i); a[(i)] = 0u; }"
+        ));
+    }
+
+    #[test]
+    fn a_step_larger_than_one_ends_only_under_a_number_it_cannot_jump_over() {
+        // 0, 2147483648, 0, …: the count wraps before it is past its bound
+        assert!(!ends("for (var i = 0u; i < 3000000000u; i += 2147483648u) { }"));
+        assert!(!ends("for (var i = 0; i <= 2147483646; i += 2) { }"));
+        // under a bound the text does not give, it is to be checked by hand
+        assert!(!ends("for (var i = first; i < COLS; i += 16u) { }"));
+        assert!(ends("for (var y = 0u; y < 4u; y += 2u) { }"));
+        assert!(ends("for (var y = -3; y <= 3; y += 2) { }"));
+        assert!(ends("for (var i = 0u; i < 0x100u && go; i += 16u) { }"));
+        // by one, it meets every number on its way
+        assert!(ends("for (var s = 0u; s < n; s += 1u) { }"));
+        assert!(ends("for (var s = 0u; s < n; s++) { }"));
     }
 
     #[test]
@@ -652,14 +742,14 @@ mod tests {
         // nothing here says what `first` is
         assert!(!ends("for (var t = first; t < far; t += 1) { }"));
         assert!(!ends("for (var t = -first; t <= first; t += 1) { }"));
-        assert!(ends("for (var i = 0; i < n; i += 4) { }"));
+        assert!(ends("for (var i = 0; i < n; i += 1) { }"));
         assert!(ends("for (var i = -3; i <= 3; i += 2) { }"));
-        assert!(ends("for (var i = 0x1f; i < n; i += 4) { }"));
-        assert!(ends("for (var i: u32 = first; i < n; i += 4) { }"));
-        assert!(ends("for (var i : i32 = first; i < n; i += 4) { }"));
-        assert!(ends("for (var k = i32(index); k < n; k += 64) { }"));
+        assert!(ends("for (var i = 0x1f; i < n; i += 1) { }"));
+        assert!(ends("for (var i: u32 = first; i < n; i += 1) { }"));
+        assert!(ends("for (var i : i32 = first; i < n; i += 1) { }"));
+        assert!(ends("for (var k = i32(index); k < 144; k += 64) { }"));
         assert!(ends("for (var i = first; i < n; i++) { }"));
-        assert!(ends("for (var i = lid.x; i < COLS; i += 16u) { }"));
+        assert!(ends("for (var i = lid.x; i < 128u; i += 16u) { }"));
         // what the two steps rest on
         let refused = |wgsl: &str| {
             naga::front::wgsl::parse_str(wgsl).map_or(true, |module| {
@@ -780,6 +870,30 @@ mod tests {
             "for (var shift = 5u; shift < 6u; shift--)",
             1,
             "six passes, 5 down to 0: the unsigned counter then wraps past 6",
+        ),
+        (
+            "shaders/cull.wgsl",
+            "for (var base = 0u; base < n; base += 256u)",
+            1,
+            "n is the classify workgroups, a 32-bit count of faces over 128: under 2^25, which 256 more cannot wrap",
+        ),
+        (
+            "shaders/contact_shadows_filter.wgsl",
+            "for (var k = i32(index); k < TILE * TILE; k += 64)",
+            1,
+            "TILE is a constant, 12: by 64 from under 64 to 144",
+        ),
+        (
+            "shaders/histogram.wgsl",
+            "for (var j = lid.y; j < ROWS; j += 16u)",
+            1,
+            "ROWS is a constant, 72: by 16 from under 16",
+        ),
+        (
+            "shaders/histogram.wgsl",
+            "for (var i = lid.x; i < COLS; i += 16u)",
+            1,
+            "COLS is a constant, 128: by 16 from under 16",
         ),
         (
             "shaders/cull.wgsl",

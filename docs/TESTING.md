@@ -16689,7 +16689,10 @@ What the inventory must show with these scenarios:
   contact shadows, ambient occlusion and the traced lamps' denoiser are
   where it shows. A frame near the screen's refresh rate says little: its
   time jumps between two values there with either setting. Elsewhere than
-  on Metal the variable does nothing, the counters are always there.
+  on Metal the variable does nothing, the counters are always there. They
+  are there too once a shader's text is read from the checkout (a shader
+  reload, `AURORA_DEMO_WATER_SHADERS=1`): the test read the shaders as the
+  viewer was built, not as they are edited.
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
