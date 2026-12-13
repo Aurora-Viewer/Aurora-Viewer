@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] llcorehttp/_httpinternal.h
+//     Copyright (C) 2012-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   [Second Life viewer] llcorehttp/_httpoprequest.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
