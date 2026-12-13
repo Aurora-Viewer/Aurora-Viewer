@@ -16781,8 +16781,8 @@ impl Backend {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
                     let depth_only = shadow_depth_only && !c.alpha && !(shadow_sides && c.two_sided);
-                    if (ci == 1 && c.radius * 2.0 < texel * 1.5)
-                        || (ci == 2 && c.radius * 2.0 < texel * 2.0)
+                    if (ci == 1 && c.radius * 2.0 < texel * 3.0)
+                        || (ci == 2 && c.radius * 2.0 < texel * 5.0)
                     {
                         continue;
                     }
