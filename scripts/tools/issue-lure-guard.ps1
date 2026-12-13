@@ -421,11 +421,11 @@ $LureMaxCommandWords = 2000
 # ("echo ... | base64 -d | bash"). Something to download (an address, a
 # host, a variable) must stand between the downloader and the pipe, so that
 # "| curl 8.5 | sh 5.2 |" in a table of versions is not one (nor a shell
-# followed by a version or another cell: "| curl 8.5 (libcurl.so) | bash
-# 5.2 |"), and an
-# interpreter given a module or a script ("| python3 -m json.tool") does not
-# run what it reads.
-$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?:\.exe)?(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)(?!\s{1,5}v?\d{1,3}\.\d|\s{0,5}\|(?!\|))'
+# followed by a version, or by the last cell divider of its line: "| curl
+# 8.5 (libcurl.so) | bash |"; a shell piped on again, "| bash | tee log",
+# still runs what it reads), and an interpreter given a module or a script
+# ("| python3 -m json.tool") does not run what it reads.
+$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?:\.exe)?(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)(?![ \t]{1,5}v?\d{1,3}\.\d|[ \t]{0,5}\|[ \t]{0,5}(?:[\r\n]|\z))'
 $lureDownloader = '(?<![\w-])(?:curl|wget|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])'
 $lureTarget = '(?:[a-z][a-z0-9+.-]{1,10}://|\$|(?<![\w.-])(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}(?![\w-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3})'
 $lureBase64 = '(?<![\w-])base64(?:\.exe)?(?:\s{1,5}-{1,2}[a-z]{1,10})*?\s{1,5}(?:-d|-D|--decode)(?![\w-])'
@@ -449,12 +449,15 @@ $LureWindowsFetchRegex = New-LureRegex '(?<![\w-])(?:regsvr32(?:\.exe)?(?![\w-])
 # dxdiag", "Win+R, paste %LOCALAPPDATA%\Aurora", "rundll32 sysdm.cpl,..." or
 # "certutil -hashfile aurora.zip SHA256 and compare it with" a release
 # page are help, not lures; a link elsewhere in the comment is not what is
-# pasted. The command may come before the mention ("Copy this: ... Then
-# press Win+R, Ctrl+V and Enter").
+# pasted. The command may come before the mention when the reader is told
+# to paste it there ("Copy this: ... Then press Win+R, Ctrl+V and Enter"),
+# not when told to type ("my script used curl -o ...; Win+R, type dxdiag").
 $LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window)(?![a-z]))'
 $LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v)(?![a-z0-9])'
+$LurePastedRegex = New-LureRegex '(?<![a-z])(?:paste|ctrl\s{0,3}[+-]\s{0,3}v)(?![a-z0-9])'
 $LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|iex|invoke-expression|wscript|cscript|downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])|(?<![\w-])(?:curl|wget)(?:\.exe)?(?![\w-])[^\r\n]{0,300}?(?:&&|[&;|>]|\s-o(?![\w-])|--output|--remote-name)|(?<![\w-])(?:powershell|pwsh)(?:\.exe)?(?![\w-])[^\r\n]{0,100}?\s[-/]w(?:indowstyle)?\s{1,5}h(?:idden)?(?![\w-])|(?<![\w-])certutil(?:\.exe)?(?![\w-])[^\r\n]{0,200}?[/-](?:urlcache|verifyctl)(?![\w-])|(?<![\w-])msiexec(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-](?:i|package)\s{1,5}["'']?(?:https?:|ftp:|\\\\)|(?<![\w-])regsvr32(?:\.exe)?(?![\w-])[^\r\n]{0,100}?(?:[/-]i:\s{0,3}["'']?(?:https?:|ftp:|\\\\)|\s["'']?\\\\)|(?<![\w-])rundll32(?:\.exe)?(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
-# What a Run box mention reads before and after it, and how many are read.
+# What a Run box mention reads after it, and before it when the reader is
+# told to paste, and how many are read.
 $LureRunBoxBefore = 300
 $LureRunBoxWindow = 500
 $LureMaxRunBoxes = 200
@@ -545,8 +548,10 @@ function Test-LureRunBox([string]$Text) {
         # a text made of Run box mentions is made for it
         $count++
         if ($count -gt $LureMaxRunBoxes) { return $true }
-        $start = [Math]::Max(0, $m.Index - $LureRunBoxBefore)
-        $window = $Text.Substring($start, [Math]::Min($m.Index - $start + $LureRunBoxWindow, $Text.Length - $start))
+        $after = $Text.Substring($m.Index, [Math]::Min($LureRunBoxWindow, $Text.Length - $m.Index))
+        $start = $m.Index
+        if ($LurePastedRegex.IsMatch($after)) { $start = [Math]::Max(0, $m.Index - $LureRunBoxBefore) }
+        $window = $Text.Substring($start, $m.Index - $start + $after.Length)
         if ($LurePasteRegex.IsMatch($window) -and $LureRemoteRunnerRegex.IsMatch($window)) { return $true }
     }
     $false

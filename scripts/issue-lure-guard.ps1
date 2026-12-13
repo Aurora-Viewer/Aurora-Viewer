@@ -109,8 +109,9 @@ function Invoke-Gh {
 
 # When an account was made, or $null when GitHub no longer knows it (a
 # deleted or suspended account answers 404; `gh api` prints that answer and
-# fails). Any other failure is tried again, then stops the run: nothing is
-# hidden on a guess.
+# fails). Any other failure is tried again, then throws: a download link's
+# verdict waits on the age, so the run stops and nothing is hidden on a
+# guess (Get-RuleAccountCreated, below).
 $accounts = @{}
 function Get-AccountCreated([string]$Login) {
     $safe = Get-LureLogin $Login
