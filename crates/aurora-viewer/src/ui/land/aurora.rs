@@ -507,6 +507,8 @@ fn switch(
             ui.painter().galley(pos, g, ink);
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, c.label));
+        // icons alone: the name in the tooltip
+        let resp = if labels { resp } else { resp.on_hover_text(c.label) };
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             clicked = Some(i);
         }
@@ -620,19 +622,12 @@ const LINE_H: f32 = 16.0;
 /// The page switch and the "…" button.
 const TABS_H: f32 = 30.0;
 
-/// The "View as" switch under the pages.
-const AS_H: f32 = 26.0;
-/// Space between the pages and "View as".
-const AS_GAP: f32 = 6.0;
-
-/// The header's height: the name's row beside the pages (and "View as"
-/// under them, `view_as`); in the compact layout the pages across the
-/// window under the name.
-fn head_height(size: Size, view_as: bool) -> f32 {
-    let as_h = if view_as { AS_GAP + AS_H } else { 0.0 };
+/// The header's height: the name's row beside the pages; in the compact
+/// layout the pages across the window under it.
+fn head_height(size: Size) -> f32 {
     match size {
-        Size::Wide => HEAD_ROW.max(TABS_H + as_h),
-        Size::Compact => HEAD_ROW + 8.0 + TABS_H + as_h,
+        Size::Wide => HEAD_ROW,
+        Size::Compact => HEAD_ROW + 8.0 + TABS_H,
     }
 }
 
@@ -647,9 +642,9 @@ struct HeadChoice {
 
 /// The header under the title bar: the parcel's name and under it the
 /// region line (region, place, rating), or while previewing who the parcel
-/// is seen as; at the right the pages, "…" for the rarer actions, and
-/// "View as" under the pages for who may change something. The compact
-/// layout puts the pages across under the name.
+/// is seen as; at the right "View as" as icons for who may change
+/// something, the pages and "…" for the rarer actions. The compact layout
+/// puts the pages across under the name, "View as" staying beside "…".
 #[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut egui::Ui,
@@ -669,23 +664,14 @@ fn header(
     // Visibility section's name field, never while previewing
     let editable = preview.is_none() && v.can(crate::world::land::powers::LAND_CHANGE_IDENTITY);
     let full = ui.available_rect_before_wrap();
-    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size, !choices.is_empty())));
+    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size)));
     ui.allocate_rect(head, Sense::hover());
     let mut out = HeadChoice::default();
 
-    // the name's row, centred on the pages and "View as" in the wide
-    // layout, at the top in the compact one
-    let row_top = match size {
-        Size::Wide => head.top() + (head.height() - HEAD_ROW) / 2.0,
-        Size::Compact => head.top(),
-    };
-    let row = Rect::from_min_size(pos2(head.left(), row_top), vec2(head.width(), HEAD_ROW));
+    // the name's row; the pages beside it in the wide layout
+    let row = Rect::from_min_size(head.min, vec2(head.width(), HEAD_ROW));
     let top = match size {
-        // the pages and "View as" under them, as one stack centred
-        Size::Wide => {
-            let stack = TABS_H + if choices.is_empty() { 0.0 } else { AS_GAP + AS_H };
-            head.top() + (head.height() - stack) / 2.0
-        }
+        Size::Wide => head.top() + (HEAD_ROW - TABS_H) / 2.0,
         Size::Compact => row.center().y - TABS_H / 2.0,
     };
     let dots = Rect::from_min_size(pos2(row.right() - TABS_H, top), Vec2::splat(TABS_H));
@@ -714,7 +700,8 @@ fn header(
         out.page = Some(pages[i]);
     }
 
-    // "View as" under the pages, at their right, its caption before it
+    // "View as" as icons before the pages (wide) or before "…" (compact)
+    let mut name_right = name_right;
     if !choices.is_empty() {
         let as_choices: Vec<Choice> = choices
             .iter()
@@ -738,8 +725,12 @@ fn header(
             })
             .collect();
         let lit_as = choices.iter().position(|c| *c == preview).unwrap_or(0);
-        let w = switch_width(ui, &as_choices, true, 9.0);
-        let r = Rect::from_min_size(pos2(tabs.right() - w, tabs.bottom() + AS_GAP), vec2(w, AS_H));
+        let w = switch_width(ui, &as_choices, false, 9.0);
+        let right = match size {
+            Size::Wide => tabs.left() - 10.0,
+            Size::Compact => dots.left() - 8.0,
+        };
+        let r = Rect::from_min_size(pos2(right - w, top), vec2(w, TABS_H));
         if let Some(i) = switch(
             ui,
             p,
@@ -748,14 +739,11 @@ fn header(
             &as_choices,
             lit_as,
             preview.is_some(),
-            true,
+            false,
         ) {
             out.view_as = Some(choices[i]);
         }
-        let soft = p.ink.lerp_to_gamma(p.muted, 0.3);
-        let caps = caps_galley(ui, aurora_i18n::tr!("ui-land-overview-view-as"), 10.5, soft);
-        let pos = widgets::row_text_origin(ui.painter(), &caps, r.left() - 10.0 - caps.size().x, r.center().y);
-        shadowed(ui, p, caps, pos, soft);
+        name_right = r.left() - 16.0;
     }
 
     let name_h = NAME_SIZE * 1.25;
