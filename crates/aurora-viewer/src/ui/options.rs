@@ -773,8 +773,17 @@ impl OptionsUi {
         self.capture.take()
     }
 
-    /// Opens a page on one of its tabs.
+    /// Opens a page on one of its tabs. A link not opened yet is dropped
+    /// (with the game-control mode it showed): the page asked for wins over
+    /// it.
     pub fn open(&mut self, page: Page, tab: usize) {
+        self.drop_link();
+        self.show(page, tab);
+    }
+
+    /// Opens a page on one of its tabs, a pending link kept: the link's own
+    /// destination and the page of a revealed row.
+    fn show(&mut self, page: Page, tab: usize) {
         self.page = page;
         self.tab = tab;
         self.query.clear();
@@ -827,8 +836,8 @@ impl OptionsUi {
         }
     }
 
-    /// Another window that opens a page of its own (`open_videos`…) drops a
-    /// link not opened yet, and the mode it showed.
+    /// A page opened by the resident or another window (`open`) drops a link
+    /// not opened yet, and the mode it showed.
     fn drop_link(&mut self) {
         self.pending_setting = None;
         if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
@@ -840,7 +849,6 @@ impl OptionsUi {
     /// Opens the Chat page on the YouTube player's settings (a player's
     /// cog, #848).
     pub fn open_videos(&mut self) {
-        self.drop_link();
         self.open(Page::Chat, 0);
         self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-video-volume")));
     }
@@ -848,7 +856,6 @@ impl OptionsUi {
     /// Opens Preferences › Camera › Behavior on the camera's limits (the
     /// login card of `camera_limits_notice.rs`).
     pub fn open_camera_limits(&mut self) {
-        self.drop_link();
         self.open(Page::Camera, 1);
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
     }
@@ -856,14 +863,12 @@ impl OptionsUi {
     /// Opens Preferences › Layout on the windows' title bars (a title bar's
     /// right-click menu, `title_buttons`).
     pub fn open_title_bars(&mut self) {
-        self.drop_link();
         self.open(Page::Layout, 0);
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
-        self.drop_link();
         self.open(Page::Chat, 0);
         self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-gifs-show")));
     }
@@ -872,7 +877,6 @@ impl OptionsUi {
     /// (the Online status menu's "Auto-reply messages…"; it opened the
     /// Nearby chat tab).
     pub fn open_auto_replies(&mut self) {
-        self.drop_link();
         self.open(Page::Chat, AWAY_AND_REPLIES_TAB);
         self.reveal = Some((
             Page::Chat,
@@ -883,7 +887,6 @@ impl OptionsUi {
 
     /// Opens the Sound and voice page on one of its parts.
     pub fn open_audio(&mut self, section: AudioSection) {
-        self.drop_link();
         self.open(Page::Sound, 2);
         self.reveal = Some((
             Page::Sound,
@@ -2215,7 +2218,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
             } else {
                 st.undo_link_mode();
             }
-            st.open(page, tab);
+            st.show(page, tab);
             st.flash = row.map(|id| (id, now));
             st.flash_scroll = row.is_some();
         }
@@ -2236,7 +2239,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         && (st.page != page || st.tab != tab || st.modified_view || !st.query.is_empty())
     {
         let reveal = st.reveal.take();
-        st.open(page, tab);
+        st.show(page, tab);
         st.reveal = reveal;
     }
     let input = interaction(ui);

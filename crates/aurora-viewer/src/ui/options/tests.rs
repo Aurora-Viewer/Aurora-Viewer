@@ -2951,6 +2951,20 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
+    // the same for a page opened plainly (the sound panel's cog), and the
+    // next frame stays on it
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    st.open(Page::Sound, 0);
+    let mut close = false;
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
+    });
+    assert_eq!((st.page, st.tab), (Page::Sound, 0));
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
 /// A binding that starts waiting in the mode a link showed keeps that mode:
