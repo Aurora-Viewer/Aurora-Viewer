@@ -717,6 +717,18 @@ pub fn wolf_hat() -> Uuid {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The top of the foot trace platform at `(sx, sy)`: above the plaza
+/// slab when it covers the point (a disc at 140,130, radius 12 m, top at
+/// its height + 0.35), so the spheres stand clear of it.
+fn foot_traces_top(sx: f32, sy: f32) -> f32 {
+    let plaza = if (sx - 140.0).powi(2) + (sy - 130.0).powi(2) < 144.0 {
+        height(140.0, 130.0) + 0.35
+    } else {
+        f32::NEG_INFINITY
+    };
+    height(sx, sy).max(20.0).max(plaza) + 0.9
+}
+
 fn prim(
     id: u32,
     pos: Vec3,
@@ -7184,16 +7196,20 @@ pub fn events() -> Vec<NetEvent> {
             .ok()
             .and_then(|v| {
                 let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
-                (p.len() >= 2).then_some((p[0], p[1]))
+                (p.len() >= 2).then(|| (p[0], p[1]))
             })
             .unwrap_or((132.0, 126.0));
-        let top = g(sx, sy).max(20.0) + 0.9;
+        let top = foot_traces_top(sx, sy);
         for layer in 0..2i32 {
             let shift = if layer == 1 { 0.57 } else { 0.0 };
             for iy in -3..=3 {
                 for ix in -3..=3 {
                     let (x, y) = (sx + ix as f32 * 1.15 + shift, sy + iy as f32 * 1.15 + shift);
-                    let color = if (ix + iy + layer).rem_euclid(2) == 0 { violet } else { teal };
+                    let color = if (ix + iy + layer).rem_euclid(2) == 0 {
+                        [1.0, 0.85, 0.25, 1.0]
+                    } else {
+                        [0.95, 0.95, 0.95, 1.0]
+                    };
                     add(prim(
                         id,
                         Vec3::new(x, y, top - 0.65 - layer as f32 * 1.25),
@@ -7677,6 +7693,12 @@ pub fn events() -> Vec<NetEvent> {
     {
         Some(p) if p.len() >= 2 => Vec3::new(p[0], p[1], height(p[0], p[1]).max(20.0) + 1.0),
         _ => start,
+    };
+    // AURORA_DEMO_FOOT_TRACES: the avatar starts just over the platform
+    let start = if std::env::var_os("AURORA_DEMO_FOOT_TRACES").is_some() {
+        Vec3::new(start.x, start.y, foot_traces_top(start.x, start.y) + 0.15)
+    } else {
+        start
     };
     // AURORA_DEMO_MIRROR: in front of the mirror, facing it
     let (start, look_at) = if mirror::enabled() {
