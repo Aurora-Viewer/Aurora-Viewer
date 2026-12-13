@@ -25,7 +25,7 @@ pub struct Avatar {
 }
 impl Avatar {
     pub fn new(scene: &Scene) -> Self {
-        let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).ok();
+        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).ok();
         let mut result = Self::default();
         for model in &scene.models {
             let Some(skin) = &model.skin else { continue };

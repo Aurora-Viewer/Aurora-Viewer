@@ -100,7 +100,7 @@ an oval that follows the head.
 The subject menu (both windows) uses the People list's rows: the picture,
 the name over the account name, and the distance at the right in Near
 you's colours. A nearby avatar's square button reads Ask, Asked (a click
-cancels), Accepted (a click poses them), Refused or No answer.
+cancels), Accepted (a click poses them), Declined or No answer.
 
 **Markers on hover** (Settings › Handling, and the compact window's eye /
 hand button): the joints and shafts fade in while the pointer is over the
@@ -137,7 +137,7 @@ Reset on the selected joint, with Mirror chosen, also resets its
 counterpart, as the Legacy Viewer's mirror does (`FSPoserAnimator::resetJoint`).
 
 The pose captures the displayed shaped skeleton and overrides its final
-animation palette. Body, Face, Hands, Other bones and Physics expose the
+animation palette. Body, Face, Hands, Other joints and Physics expose the
 actual Bento joints and collision volumes. Whole-avatar movement is the
 first Body row. Each joint pair has one row: the **Side** selector above the
 list (Left / Right / Mirror) chooses which one is edited, and Mirror is the
@@ -307,7 +307,7 @@ Aurora keeps the choice at the next opening.
 With stop on close, closing the window (its cross, Ctrl+W, the photo
 viewfinder's wand) loses the edited joints of every subject. When some are
 edited, a dialog asks first: **Minimize** keeps the pose in the window's bar,
-**Close anyway** closes, Escape or a click beside it cancels; "Don't ask
+**Close anyway** closes, Escape or a click beside it cancels; "Do not ask
 again" turns the setting off. The Legacy Viewer closes at once
 (`FSFloaterPoser::onClose`); Aurora asks so that no pose is lost by mistake.
 

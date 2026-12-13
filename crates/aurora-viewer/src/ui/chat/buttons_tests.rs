@@ -1045,7 +1045,7 @@ fn an_objects_full_size_line_offers_to_ignore_it_in_every_style() {
             let at = h.text_rect(if on_name { "Worn Thing" } else { "a word from an object" }).center();
             h.right_click(at);
             assert!(h.painted(aurora_i18n::tr!("ui-context-inspect-2")), "{style:?} {on_name}: inspect");
-            h.press_text(aurora_i18n::tr!("common-ignore"));
+            h.press_text(aurora_i18n::tr!("common-block"));
             let asked = crate::ui::context::take_requests(&h.frames.ctx);
             assert!(
                 asked.iter().any(
@@ -1248,8 +1248,12 @@ fn selected_messages_copy_from_the_menu_even_after_eviction() {
                     line("Jane", JANE, ChatKind::Im, "first selected message"),
                     line("Bob", BOB, ChatKind::Im, "second selected message"),
                 ];
-                // a drag's copy: the texts, never the times and names (#5416)
-                let expected = messages.iter().map(|l| l.text.to_string()).collect::<Vec<_>>().join("\n");
+                // a drag from the first message's first letter: its text
+                // alone; the second one with the time and name the drag
+                // crosses to reach it, as Firestorm's transcript copies them
+                let second = &messages[1];
+                let name = super::sender_name(&h.world, "", second);
+                let expected = format!("{}\n{}{}", messages[0].text, super::copy_prefix(second, &name), second.text);
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = messages.into();
                 } else {
@@ -1765,7 +1769,7 @@ fn incoming_messages_keep_chat_context_menus_open() {
                     body.rect.center()
                 };
                 h.right_click(at);
-                let block = aurora_i18n::tr!("common-ignore");
+                let block = aurora_i18n::tr!("common-block");
                 assert!(h.painted(block), "{style:?}, older={older}, sender={sender}: menu opened");
                 let position = h.text_rect(&original);
                 for i in 0..20 {
@@ -1829,7 +1833,7 @@ fn incoming_messages_keep_short_chat_context_menus_open() {
             h.world
                 .conversation_line(GROUP, line("Jane", JANE, ChatKind::Im, &format!("short incoming {i}")));
             h.frame(Vec::new());
-            assert!(h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: sender menu stays open");
+            assert!(h.painted(aurora_i18n::tr!("common-block")), "{style:?}: sender menu stays open");
             assert_eq!(
                 h.text_rect("hi builders"),
                 original,
@@ -2001,7 +2005,7 @@ fn incoming_messages_keep_evicted_chat_context_menu_targets() {
             );
             h.settle();
             assert!(
-                h.painted(aurora_i18n::tr!("common-ignore")),
+                h.painted(aurora_i18n::tr!("common-block")),
                 "{style:?}, sender={sender}: menu survives eviction"
             );
             assert!(
@@ -2012,7 +2016,7 @@ fn incoming_messages_keep_evicted_chat_context_menu_targets() {
                 !h.painted("busy incoming 2099"),
                 "{style:?}: eviction does not resume automatic following"
             );
-            h.press_text(aurora_i18n::tr!("common-ignore"));
+            h.press_text(aurora_i18n::tr!("common-block"));
             assert!(
                 crate::ui::context::take_requests(&h.frames.ctx)
                     .iter()
@@ -2039,7 +2043,7 @@ fn dragging_the_conversation_closes_its_context_menu() {
             h.open(Some(GROUP));
             let at = h.text_rect(if sender { "Jane" } else { "hi builders" }).center();
             h.right_click(at);
-            assert!(h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: menu opened");
+            assert!(h.painted(aurora_i18n::tr!("common-block")), "{style:?}: menu opened");
             let window = h.frames.ctx.memory(|m| m.area_rect(egui::Id::unique("conversations")).unwrap());
             let grab = h
                 .shown(egui::Id::unique("conversations").with("title_double_click"))
@@ -2065,7 +2069,7 @@ fn dragging_the_conversation_closes_its_context_menu() {
                 !egui::Popup::is_any_open(&h.frames.ctx),
                 "{style:?}: dragging dismisses the menu before release"
             );
-            assert!(!h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: no menu is left behind");
+            assert!(!h.painted(aurora_i18n::tr!("common-block")), "{style:?}: no menu is left behind");
         }
     }
 }
@@ -2097,7 +2101,7 @@ fn resizing_the_conversation_closes_its_context_menu() {
                 h.open(Some(GROUP));
                 let at = h.text_rect(if sender { "Jane" } else { "hi builders" }).center();
                 h.right_click(at);
-                let menu_label = aurora_i18n::tr!("common-ignore");
+                let menu_label = aurora_i18n::tr!("common-block");
                 assert!(h.painted(menu_label), "{style:?}, sender={sender}, {edge}: menu opened");
                 let window = || {
                     h.frames
