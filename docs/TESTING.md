@@ -2328,6 +2328,19 @@ the arrows, the rulers and the other windows stay. Add
 `AURORA_DEMO_BUILD_EDGE=left` and capture at 780: both are back, as they
 were, after the release (base +136), the Position field showing the move.
 
+A shift-drag copy (#5499): `AURORA_DEMO_BUILD=copy,object:118,x,80,0` is the
+same move with Shift held from the press on, through the real click path.
+The log says `build: shift-drag copy of 1 of 1 objects` once the cursor
+leaves the slop, and the demo simulator answers the ObjectDuplicate
+(`demo server: ObjectDuplicate of 1 prims`): the copy stays where the object
+was while the original follows the arrow. `copy-no-rights` takes the
+object's copy right away first: `0 of 1`, no copy, and a Build
+notification says "Copy failed because you lack permission to copy the
+object 'Object 118'."
+Without the handle and offsets (`copy-no-rights,object:118`) it only selects
+the no-copy object, for a shift-drag by hand. "Edit linked" logs `refused in
+Edit linked`.
+
 `AURORA_DEMO_BUILD=place,object:87701,87702` chooses Snap › Objects (the
 button and P go with it) and turns "Place on surface" on with the blue cube
 selected and holds the cursor over the orange cube's top:
