@@ -136,6 +136,19 @@ function Get-AccountCreated([string]$Login) {
     throw 'Could not read the account of the comment''s author.'
 }
 
+# The account's creation for the rule's verdict. A command is hidden
+# whatever the account's age: for one, an account that cannot be read only
+# leaves its age unknown. A download link's verdict waits on the age, and
+# the run stops (above).
+function Get-RuleAccountCreated($Row, $Candidate) {
+    if (-not $Candidate.Command) { return (Get-AccountCreated $Row.user.login) }
+    try { Get-AccountCreated $Row.user.login }
+    catch {
+        Write-Host '::warning::The account of the comment''s author could not be read: its age is left unknown.'
+        $null
+    }
+}
+
 $issueAuthors = @{}
 function Get-IssueAuthor([int]$Number) {
     if (-not $issueAuthors.ContainsKey($Number)) {
@@ -151,7 +164,7 @@ function Write-Verdict([long]$Id, [int]$Issue, [string]$Login, [string]$Associat
     $assoc = '(unknown)'
     if ($Association -cmatch '^[A-Z_]{1,40}\z') { $assoc = $Association }
     $links = @($Verdict.Links | ForEach-Object { if ($_.Host) { "$($_.Reason) [$($_.Host)]" } else { $_.Reason } }) -join '; '
-    # the account is only looked up for a comment with a download link
+    # the account is only looked up for a comment with a download link or a command
     $account = ''
     if ($Verdict.Links.Count) {
         $age = Format-LureAge $Verdict.Age
@@ -202,7 +215,7 @@ if ($Comment -or $Since) {
         $verdict = @{ Lure = $false; Why = $candidate.Why; Links = @(); Age = $null }
         if ($candidate.Candidate) {
             $ruleComment = ConvertTo-RuleComment $row (Get-IssueAuthor $number)
-            $verdict = Get-LureVerdict $ruleComment $repo (Get-AccountCreated $row.user.login) (ConvertTo-LureTime $row.created_at)
+            $verdict = Get-LureVerdict $ruleComment $repo (Get-RuleAccountCreated $row $candidate) (ConvertTo-LureTime $row.created_at)
         }
         if ($verdict.Lure) { $lures++ }
         elseif ($candidate.Candidate) { $alone++ }
@@ -230,7 +243,7 @@ if (-not $candidate.Candidate) {
     Write-Verdict $id $number $row.user.login $row.author_association @{ Lure = $false; Why = $candidate.Why; Links = @(); Age = $null }
     exit 0
 }
-$created = Get-AccountCreated $row.user.login
+$created = Get-RuleAccountCreated $row $candidate
 $verdict = Get-LureVerdict $ruleComment $repo $created ([datetime]::UtcNow)
 Write-Verdict $id $number $row.user.login $row.author_association $verdict
 if (-not $verdict.Lure) { exit 0 }

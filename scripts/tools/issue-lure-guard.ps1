@@ -385,9 +385,11 @@ $LureDashRegex = New-LureRegex '[\u2013\u2014\u2015]'
 $LureShellEscapeRegex = New-LureRegex '[`^]'
 $LureJoinRegex = New-LureRegex ('[''"]\s{0,5}\+\s{0,5}[''"]')
 $LureEmptyQuotesRegex = New-LureRegex '(?:''''|"")'
-# A shell's old command substitution in quotes ("`curl ...`") reads as
-# "$(curl ...", before the backticks go.
-$LureBacktickRunRegex = New-LureRegex '(?<=["'']\s{0,3})`\s{0,3}(?=(?:curl|wget)(?![\w-]))'
+# A shell's old command substitution in quotes, after eval, source or an
+# option (eval "`curl ...`", sh -c "`curl ...`"), reads as "$(curl ...",
+# before the backticks go; inline code quoted in prose ("`curl ...`") stays
+# prose.
+$LureBacktickRunRegex = New-LureRegex '(?<=(?<![\w-])(?:eval|source|-{1,2}[a-z]{1,10})\s{1,5}["'']\s{0,3})`\s{0,3}(?=(?:curl|wget)(?![\w-]))'
 function ConvertTo-LureCommandText([string]$Body) {
     $text = [Net.WebUtility]::HtmlDecode($Body)
     $text = $LureInvisibleRegex.Replace($text, '')
@@ -418,10 +420,12 @@ $LureMaxCommandWords = 2000
 # "bash -c "$(curl ...)"", "source <(curl ...)", or base64 decoded into one
 # ("echo ... | base64 -d | bash"). Something to download (an address, a
 # host, a variable) must stand between the downloader and the pipe, so that
-# "| curl 8.5 | sh 5.2 |" in a table of versions is not one, and an
+# "| curl 8.5 | sh 5.2 |" in a table of versions is not one (nor a shell
+# followed by a version or another cell: "| curl 8.5 (libcurl.so) | bash
+# 5.2 |"), and an
 # interpreter given a module or a script ("| python3 -m json.tool") does not
 # run what it reads.
-$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)'
+$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?:\.exe)?(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)(?!\s{1,5}v?\d{1,3}\.\d|\s{0,5}\|(?!\|))'
 $lureDownloader = '(?<![\w-])(?:curl|wget|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])'
 $lureTarget = '(?:[a-z][a-z0-9+.-]{1,10}://|\$|(?<![\w.-])(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}(?![\w-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3})'
 $lureBase64 = '(?<![\w-])base64(?:\.exe)?(?:\s{1,5}-{1,2}[a-z]{1,10})*?\s{1,5}(?:-d|-D|--decode)(?![\w-])'
@@ -438,27 +442,32 @@ $LureMshtaRegex = New-LureRegex '(?<![\w-])mshta(?:\.exe)?["'']?\s{1,5}["'']?(?:
 $LureWindowsFetchRegex = New-LureRegex '(?<![\w-])(?:regsvr32(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]i:\s{0,3}["'']?(?:https?|ftp):|msiexec(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-](?:i|package)\s{1,5}["'']?(?:https?|ftp):|(?:certutil(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]urlcache|bitsadmin(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]transfer)(?![\w-])[^\r\n]{0,300}?(?:https?|ftp):)'
 # The Run box (Win+R, or Win+X for a terminal) and something to paste or
 # type in it that fetches or runs from elsewhere: a downloader, a share, or
-# a Windows tool given an address to fetch, a hidden PowerShell window, or
-# curl and wget saving or handing on what they fetch ("curl -v https://...
-# and paste the output" is help). "Win+R, type dxdiag", "Win+R,
-# paste %LOCALAPPDATA%\Aurora", "rundll32 sysdm.cpl,..." or "certutil
-# -hashfile" are help, not lures; a link elsewhere in the comment is not
-# what is pasted.
+# a Windows tool given an address to fetch (certutil -urlcache, msiexec /i
+# of a page, regsvr32 /i: of a page, rundll32 of a page or a share), a
+# hidden PowerShell window, or curl and wget saving or handing on what they
+# fetch ("curl -v https://... and paste the output" is help). "Win+R, type
+# dxdiag", "Win+R, paste %LOCALAPPDATA%\Aurora", "rundll32 sysdm.cpl,..." or
+# "certutil -hashfile aurora.zip SHA256 and compare it with" a release
+# page are help, not lures; a link elsewhere in the comment is not what is
+# pasted. The command may come before the mention ("Copy this: ... Then
+# press Win+R, Ctrl+V and Enter").
 $LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window)(?![a-z]))'
 $LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v)(?![a-z0-9])'
-$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|iex|invoke-expression|wscript|cscript|downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])|(?<![\w-])(?:curl|wget)(?:\.exe)?(?![\w-])[^\r\n]{0,300}?(?:&&|[&;|>]|\s-o(?![\w-])|--output|--remote-name)|(?<![\w-])(?:powershell|pwsh)(?:\.exe)?(?![\w-])[^\r\n]{0,100}?\s[-/]w(?:indowstyle)?\s{1,5}h(?:idden)?(?![\w-])|(?<![\w-])(?:certutil|rundll32|regsvr32|msiexec)(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|-urlcache|-verifyctl|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
-# What a Run box mention reads after it, and how many are read.
+$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|iex|invoke-expression|wscript|cscript|downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])|(?<![\w-])(?:curl|wget)(?:\.exe)?(?![\w-])[^\r\n]{0,300}?(?:&&|[&;|>]|\s-o(?![\w-])|--output|--remote-name)|(?<![\w-])(?:powershell|pwsh)(?:\.exe)?(?![\w-])[^\r\n]{0,100}?\s[-/]w(?:indowstyle)?\s{1,5}h(?:idden)?(?![\w-])|(?<![\w-])certutil(?:\.exe)?(?![\w-])[^\r\n]{0,200}?[/-](?:urlcache|verifyctl)(?![\w-])|(?<![\w-])msiexec(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-](?:i|package)\s{1,5}["'']?(?:https?:|ftp:|\\\\)|(?<![\w-])regsvr32(?:\.exe)?(?![\w-])[^\r\n]{0,100}?(?:[/-]i:\s{0,3}["'']?(?:https?:|ftp:|\\\\)|\s["'']?\\\\)|(?<![\w-])rundll32(?:\.exe)?(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
+# What a Run box mention reads before and after it, and how many are read.
+$LureRunBoxBefore = 300
 $LureRunBoxWindow = 500
 $LureMaxRunBoxes = 200
 # The installer the project's own guides give to pipe into a shell
 # (docs/MACOS.md: rustup's), whatever the account: the whole line is that
 # command, or that command in a sentence ("Run `curl ... | sh` first, then
-# cargo build.") whose words around it hold no other address, host,
-# variable, pipe or command separator.
+# cargo build.", "Follow docs/MACOS.md: `curl ... | sh`") whose words
+# around it hold no other address, downloader, variable, pipe or command
+# separator (a file name such as MACOS.md is not read as a host there).
 $lureTrustedCommand = 'curl(?:\s{1,3}(?:--proto\s{1,3}''?=https''?|--tlsv1\.2|-sSf|-fsSL|-sSfL))*\s{1,3}https://sh\.rustup\.rs/?(?:\s{1,3}-sSf)?\s{0,3}\|\s{0,3}sh(?:\s{1,3}-s\s{1,3}--(?:\s{1,3}-y)?)?'
 $LureTrustedCommandRegex = New-LureRegex ('^\s{0,8}(?:[-*>]\s{1,3})?(?:\$\s{1,3})?' + $lureTrustedCommand + '\s*$')
 $LureTrustedInlineRegex = New-LureRegex ('^' + $lureTrustedCommand + '(?![\w/-])')
-$LureUnsafeProseRegex = New-LureRegex ('[|&;<>$=`]|' + $lureDownloader + '|' + $lureTarget)
+$LureUnsafeProseRegex = New-LureRegex ('[|&;<>$=`]|' + $lureDownloader + '|[a-z][a-z0-9+.-]{1,10}://|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}')
 
 # The line of a text that holds a match.
 function Get-LureLineAround([string]$Text, [int]$Index, [int]$Length) {
@@ -536,7 +545,8 @@ function Test-LureRunBox([string]$Text) {
         # a text made of Run box mentions is made for it
         $count++
         if ($count -gt $LureMaxRunBoxes) { return $true }
-        $window = $Text.Substring($m.Index, [Math]::Min($LureRunBoxWindow, $Text.Length - $m.Index))
+        $start = [Math]::Max(0, $m.Index - $LureRunBoxBefore)
+        $window = $Text.Substring($start, [Math]::Min($m.Index - $start + $LureRunBoxWindow, $Text.Length - $start))
         if ($LurePasteRegex.IsMatch($window) -and $LureRemoteRunnerRegex.IsMatch($window)) { return $true }
     }
     $false
@@ -657,6 +667,7 @@ function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$Comme
     $account = 'an account that GitHub no longer knows'
     $ageText = Format-LureAge $Age
     if ($ageText) { $account = "an account created $ageText before it posted" }
+    elseif ($Command) { $account = 'an account outside the team' }
     $done = 'It has been hidden as spam, automatically.'
     if (-not $Hidden) { $done = 'Do not open it; a maintainer will hide it.' }
     $hello = ''
