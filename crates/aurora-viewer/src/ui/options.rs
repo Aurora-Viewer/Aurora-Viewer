@@ -2181,16 +2181,24 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
-        // only the link's own row keeps the mode it showed; another "Go to"
-        // that replaced it in the same pass puts that mode back
-        if matches!(row, Some(RowFlash::Link(_))) {
-            st.link_restore = None;
-        } else {
+        let link = matches!(row, Some(RowFlash::Link(_)));
+        if link && st.game_control_busy() {
+            // a binding started waiting, or a device calibrating, after the
+            // count pass accepted the link: refused like one that came during
             st.undo_link_mode();
+            r.setting_unavailable = true;
+        } else {
+            // only the link's own row keeps the mode it showed; another "Go
+            // to" that replaced it in the same pass puts that mode back
+            if link {
+                st.link_restore = None;
+            } else {
+                st.undo_link_mode();
+            }
+            st.open(page, tab);
+            st.flash = row.map(|id| (id, now));
+            st.flash_scroll = row.is_some();
         }
-        st.open(page, tab);
-        st.flash = row.map(|id| (id, now));
-        st.flash_scroll = row.is_some();
     }
     if std::mem::take(&mut st.demo_reset) {
         reset_page(ui, p, s, d, st, r, st.page, now);
