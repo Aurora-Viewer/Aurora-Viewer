@@ -378,7 +378,19 @@ impl Updater {
                 if newer.is_some() || !back_to_stable {
                     return Ok(newer);
                 }
-                tokio::time::timeout(Duration::from_secs(8), source.back_to_stable(current)).await?
+                // the check itself answered: a failure to look further back
+                // only means nothing is offered, not a failed check
+                match tokio::time::timeout(Duration::from_secs(8), source.back_to_stable(current)).await {
+                    Ok(Ok(back)) => Ok(back),
+                    Ok(Err(e)) => {
+                        log::warn!("back to stable: {e:#}");
+                        Ok(None)
+                    }
+                    Err(_) => {
+                        log::warn!("back to stable: timed out");
+                        Ok(None)
+                    }
+                }
             }
             .await
             .map_err(|e: anyhow::Error| {
@@ -705,7 +717,7 @@ impl Updater {
     /// newer stable version is out, and the offer goes until the tester asks
     /// again (a check, or Stable chosen again).
     pub fn keep_beta(&mut self) {
-        if matches!(self.state, State::Offer) && self.release.as_ref().is_some_and(|r| r.downgrade) {
+        if matches!(self.state, State::Offer | State::Ready) && self.release.as_ref().is_some_and(|r| r.downgrade) {
             self.release = None;
             self.prepared.take();
             self.state = State::Current;

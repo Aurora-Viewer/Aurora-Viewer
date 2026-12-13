@@ -1052,7 +1052,10 @@ fn a_beta_going_back_is_offered_the_newest_signed_stable_below_it() {
         .release(
             "v0.9.15",
             Some(&signer),
-            Some(&policy("0.9.15", ",\"minimum_supported_version\":\"0.9.15\"")),
+            Some(&policy(
+                "0.9.15",
+                ",\"minimum_supported_version\":\"0.9.15\",\"cache_invalidation_before\":\"0.9.15\",\"settings_reset_before\":\"0.9.15\"",
+            )),
         )
         .release("v0.9.14", Some(&signer), None)
         // older than the oldest stable version a beta goes back to

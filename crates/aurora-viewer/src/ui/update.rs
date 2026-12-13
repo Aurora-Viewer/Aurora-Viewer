@@ -1209,6 +1209,65 @@ mod tests {
     }
 
     #[test]
+    fn the_offer_to_go_back_says_what_it_does_and_cannot_be_skipped() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = crate::updater::Updater::new(runtime.handle(), aurora_updater::feed::Channel::Stable);
+        updater.release = Some(aurora_updater::feed::Release {
+            tag: "v0.9.14".into(),
+            version: "0.9.14".into(),
+            notes: "Synthetic notes".into(),
+            url: aurora_updater::feed::RELEASE_PAGE.into(),
+            archive: None,
+            sha256: None,
+            required: false,
+            minimum: None,
+            grace: std::time::Duration::ZERO,
+            maintenance: Default::default(),
+            downgrade: true,
+        });
+        updater.state = crate::updater::State::Offer;
+        updater.open = true;
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut settings = Settings::default();
+        let mut warmup = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+        });
+        warmup.textures_delta.clear();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+            },
+        );
+        output.textures_delta.clear();
+        let shown = |label: &str| output.shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+        let install = aurora_i18n::tr!("update-back-install", version = "0.9.14");
+        for label in [
+            install.as_str(),
+            aurora_i18n::tr!("update-back-keep"),
+            aurora_i18n::tr!("update-back-title"),
+            aurora_i18n::tr!("update-back-close"),
+        ] {
+            assert!(shown(label), "expected: {label}");
+        }
+        // no notes, no skipping, no other version's wording
+        for label in [
+            aurora_i18n::tr!("update-skip"),
+            aurora_i18n::tr!("update-later"),
+            aurora_i18n::tr!("update-install"),
+            aurora_i18n::tr!("update-settings-migrate"),
+        ] {
+            assert!(!shown(label), "forbidden: {label}");
+        }
+        assert!(!settings.ignored_update.contains("0.9.14"));
+    }
+
+    #[test]
     fn a_required_offer_in_its_grace_period_lets_the_user_sign_in() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let mut updater = crate::updater::Updater::new(runtime.handle(), aurora_updater::feed::Channel::Stable);
