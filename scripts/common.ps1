@@ -376,7 +376,15 @@ function Exit-BuildSlot([Threading.Mutex]$Slot) {
 
 # Run a native command and stop on failure.
 function Invoke-Checked([string]$What, [scriptblock]$Command) {
-    & $Command
+    # A command that is not installed sets no exit code: the last command's
+    # stood for it (0 after a git command), or, inside a caller's try, its
+    # error ended that block alone and the script went on. Both stop here.
+    $global:LASTEXITCODE = $null
+    try {
+        & $Command
+    } catch [System.Management.Automation.CommandNotFoundException] {
+        throw "Failed: $What ($($_.Exception.Message))"
+    }
     if ($LASTEXITCODE -ne 0) { throw "Failed: $What (code $LASTEXITCODE)." }
 }
 
