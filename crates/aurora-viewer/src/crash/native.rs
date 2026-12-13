@@ -368,8 +368,7 @@ mod platform {
                 if (flags >> 3) & UNW_FLAG_CHAININFO == 0 {
                     return true;
                 }
-                // The chained entry follows the codes, padded to an even count.
-                let chained = info + 4 + 2 * u64::from(codes.next_multiple_of(2));
+                let chained = info + chained_entry_offset(codes);
                 // SAFETY: a chained `UNWIND_INFO` ends with the entry it
                 // continues, in the same image.
                 info = base + u64::from(unsafe { (*(chained as *const IMAGE_RUNTIME_FUNCTION_ENTRY)).Anonymous.UnwindData });
@@ -403,6 +402,15 @@ mod platform {
             self.count += 1;
             Some(address)
         }
+    }
+
+    /// Where the chained entry of an `UNWIND_INFO` with `codes` unwind codes
+    /// starts, from its first byte: after the four header bytes and the
+    /// two-byte codes, padded to an even count. Counted in `u64`, since 255
+    /// codes round up to 256.
+    #[cfg(target_arch = "x86_64")]
+    fn chained_entry_offset(codes: u8) -> u64 {
+        4 + 2 * u64::from(codes).next_multiple_of(2)
     }
 
     /// The frame base an `UNWIND_INFO` whose fourth byte is `frame` unwinds
@@ -975,6 +983,15 @@ mod platform {
             assert_eq!(frame_base(0x05, &context), Some(0x1000));
             assert_eq!(frame_base(0x25, &context), Some(0x1000 - 0x20));
             assert_eq!(frame_base(0xFD, &context), Some(0x2000 - 0xF0));
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn the_chained_entry_follows_the_codes_padded_to_an_even_count() {
+            assert_eq!(chained_entry_offset(0), 4);
+            assert_eq!(chained_entry_offset(1), 8);
+            assert_eq!(chained_entry_offset(2), 8);
+            assert_eq!(chained_entry_offset(255), 4 + 2 * 256);
         }
 
         #[test]
