@@ -2869,6 +2869,35 @@ fn a_replaced_game_control_link_puts_back_the_first_mode() {
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
+/// A mode the resident chooses while a link waits to open stays when a
+/// second link replaces the first and finds no row.
+#[test]
+fn a_replaced_game_control_link_keeps_the_mode_chosen_since() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some() && !result.setting_unavailable);
+    // the resident picks Captive in the mode selector
+    st.game_control_mode = Some(Gc::Captive);
+    st.open_setting("game_control.flycam.no_such_binding".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+}
+
 /// A binding that starts waiting in the mode a link showed keeps that mode:
 /// a link that replaces the first one is refused and leaves the waiting row
 /// drawn.

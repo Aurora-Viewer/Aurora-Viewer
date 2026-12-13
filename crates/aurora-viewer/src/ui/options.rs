@@ -526,8 +526,8 @@ pub struct OptionsUi {
     /// A received preferences link, resolved against the real rows in the count pass.
     pending_setting: Option<String>,
     /// The game-control mode a link replaced, put back if the link finds no
-    /// row.
-    link_restore: Option<Option<crate::game_control::Mode>>,
+    /// row, and the mode the link showed.
+    link_restore: Option<(Option<crate::game_control::Mode>, crate::game_control::Mode)>,
     /// The label of the row a link found (the tests check the very row).
     #[cfg(test)]
     link_row: Option<String>,
@@ -794,7 +794,7 @@ impl OptionsUi {
         if let Some(mode) = pages::game_controls::mode_of_link(&path)
             && !self.game_control_busy()
         {
-            self.link_restore = Some(self.game_control_mode);
+            self.link_restore = Some((self.game_control_mode, mode));
             self.game_control_mode = Some(mode);
         }
         self.pending_setting = Some(path);
@@ -817,12 +817,13 @@ impl OptionsUi {
     /// another destination) puts back the game-control mode it showed. Once a
     /// binding waits for input or a device calibrates in that mode, the mode
     /// stays: the capture or calibration belongs to it, and its row must stay
-    /// drawn.
+    /// drawn. A mode the resident chose since then stays too.
     fn undo_link_mode(&mut self) {
-        if let Some(mode) = self.link_restore.take()
+        if let Some((before, shown)) = self.link_restore.take()
+            && self.game_control_mode == Some(shown)
             && !self.game_control_busy()
         {
-            self.game_control_mode = mode;
+            self.game_control_mode = before;
         }
     }
 
