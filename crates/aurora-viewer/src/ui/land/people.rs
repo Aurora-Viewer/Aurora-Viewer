@@ -712,9 +712,15 @@ fn name_field(
     let width = ui.available_width();
     let r = ui
         .add_enabled_ui(can, |ui| {
-            crate::ui::widgets::search_text_edit(ui, p, query, |edit| {
-                edit.hint_text(hint)
-                    .desired_width(width)
+            // the hint and the name inset and centred, as the other search
+            // fields (`board::search`)
+            let font = egui::FontId::proportional(12.5);
+            let mut margin = widgets::field_text_margin(ui.ctx(), &font);
+            margin.left += 8;
+            widgets::search_text_edit_with_margin(ui, p, query, margin, |edit| {
+                edit.hint_text(RichText::new(hint).size(12.5).color(p.muted))
+                    .font(font)
+                    .desired_width(width - 8.0)
                     .min_size(vec2(width, 30.0))
                     .align(egui::Align2::LEFT_CENTER)
             })
