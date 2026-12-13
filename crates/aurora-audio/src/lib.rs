@@ -249,6 +249,17 @@ impl AudioEngine {
             // 100 ms / 500 ms for media-like sources.
             _ => (4_800, 24_000),
         };
+        self.pcm_sink_queued(ch, prebuffer, max_latency)
+    }
+
+    /// A sink feeding `ch` for a game played on this PC: its sounds answer
+    /// the keys, so they wait less than a page's (50 ms, never more than
+    /// 150 ms behind).
+    pub fn game_sink(&self, ch: Channel) -> PcmSink {
+        self.pcm_sink_queued(ch, 2_400, 7_200)
+    }
+
+    fn pcm_sink_queued(&self, ch: Channel, prebuffer: usize, max_latency: usize) -> PcmSink {
         let (prod, cons) = rtrb::RingBuffer::<f32>::new(SINK_RING_FRAMES * 2);
         let source = PcmSource::new(ch, cons, prebuffer, Some(max_latency), None);
         match self.inner.cmd_tx.try_send(Command::AddPcm(Box::new(source))) {

@@ -63,6 +63,7 @@ mod director_titles;
 mod disable_glass;
 mod disk_io;
 mod dof;
+mod doom;
 mod editor_sync;
 mod external_url;
 mod far_terrain;
@@ -185,6 +186,11 @@ mod gpu_hints {
 }
 
 fn main() -> anyhow::Result<()> {
+    // this program started again by itself as the DOOM game's process
+    // (aurora-doom): it needs nothing of the viewer
+    if aurora_doom::run_if_asked() {
+        return Ok(());
+    }
     // Preferences › Graphics › Overlays, read from the file alone: nothing
     // else of the viewer has started yet
     let allow_overlays = settings::Settings::allow_overlays_at_start();

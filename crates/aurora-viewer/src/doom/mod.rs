@@ -1,0 +1,296 @@
+//! DOOM in the viewer, for the fun of it: id Software's free engine plays in
+//! a process of its own (`aurora-doom`) and the viewer shows its picture,
+//! plays its sounds and, while the user asks for it, sends it the keys and
+//! the mouse. Nobody else in the region sees or hears any of it, and nothing
+//! of it is sent to the grid.
+//!
+//! The toolbar's DOOM button gives the game the controls and Escape always
+//! gives them back (`app/doom.rs`); the game waits meanwhile. Its picture,
+//! its window and its button's menu are in `ui/doom.rs`.
+//!
+//! Aurora's own: the Legacy Viewer has no such game.
+
+pub mod files;
+pub mod keys;
+
+use aurora_doom::{Command, End, Game, Status};
+use files::Files;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use winit::keyboard::KeyCode;
+
+/// Time the list of saved games waits after a save: the game writes it.
+const SAVED: Duration = Duration::from_millis(400);
+/// Saved games the game offers.
+pub const SLOTS: usize = 6;
+
+pub struct Doom {
+    pub files: Files,
+    game: Option<Game>,
+    /// The controls are the game's since then. `None`: it is paused, or there
+    /// is no game.
+    playing: Option<Instant>,
+    /// What each key held was sent as, to let go of the same.
+    held: HashMap<KeyCode, u8>,
+    firing: bool,
+    opening: bool,
+    pub picture: Option<egui::TextureHandle>,
+    /// The window of the game files is open.
+    pub window: bool,
+    /// The last line of a game that ended with an error.
+    pub failure: Option<String>,
+    /// The names of the saved games of the game file in use.
+    pub slots: [Option<String>; SLOTS],
+    slots_due: Option<Instant>,
+    /// The scenario of AURORA_DEMO_DOOM has begun.
+    pub demo_started: bool,
+}
+
+impl Doom {
+    pub fn new() -> Self {
+        let files = Files::new(crate::settings::doom_dir());
+        Self {
+            slots: files.saved_games(),
+            files,
+            game: None,
+            playing: None,
+            held: HashMap::new(),
+            firing: false,
+            opening: false,
+            picture: None,
+            window: false,
+            failure: None,
+            slots_due: None,
+            demo_started: false,
+        }
+    }
+
+    /// The controls are the game's.
+    pub fn playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    /// For how long the game has had the controls.
+    pub fn playing_for(&self) -> Option<Duration> {
+        self.playing.map(|since| since.elapsed())
+    }
+
+    pub fn running(&self) -> bool {
+        self.game.is_some()
+    }
+
+    pub fn status(&self) -> Status {
+        self.game.as_ref().map(Game::status).unwrap_or_default()
+    }
+
+    /// Starts the chosen game file, paused; `false` when there is none, or
+    /// when its process cannot start.
+    pub fn start(&mut self, mut sink: aurora_audio::PcmSink, ctx: &egui::Context) -> bool {
+        let Some(chosen) = self.files.chosen().map(str::to_owned) else {
+            return false;
+        };
+        let (folder, file) = (self.files.folder(&chosen), format!("{chosen}.wad"));
+        let ctx = ctx.clone();
+        let started = std::env::current_exe().and_then(|program| {
+            Game::start(
+                &program,
+                &folder,
+                &file,
+                move |samples| {
+                    sink.push(samples, 2);
+                },
+                move || ctx.request_repaint(),
+            )
+        });
+        match started {
+            Ok(game) => {
+                log::info!("doom: {file} started");
+                game.send(Command::Pause(true));
+                self.game = Some(game);
+                self.failure = None;
+                self.slots = self.files.saved_games();
+                true
+            }
+            Err(e) => {
+                log::warn!("doom: {file} cannot start: {e}");
+                self.failure = Some(e.to_string());
+                false
+            }
+        }
+    }
+
+    /// Gives the game the controls: it goes on.
+    pub fn play(&mut self) {
+        if self.game.is_some() && self.playing.is_none() {
+            self.send(Command::Pause(false));
+            self.playing = Some(Instant::now());
+        }
+    }
+
+    /// Takes the controls back: every key it holds is let go, and it waits.
+    pub fn pause(&mut self) {
+        if self.playing.take().is_none() {
+            return;
+        }
+        for (_, code) in std::mem::take(&mut self.held) {
+            self.send(Command::Key {
+                code,
+                character: 0,
+                down: false,
+            });
+        }
+        if std::mem::take(&mut self.firing) {
+            self.send(Command::Mouse { buttons: 0, right: 0 });
+        }
+        if self.opening {
+            self.open(false);
+        }
+        self.send(Command::Pause(true));
+        self.slots = self.files.saved_games();
+    }
+
+    /// Ends the game: its process saves its settings and goes.
+    pub fn end(&mut self) {
+        self.pause();
+        self.game = None;
+        self.picture = None;
+    }
+
+    pub fn new_game(&self, skill: u8) {
+        self.send(Command::NewGame { skill, episode: 1, map: 1 });
+    }
+
+    pub fn load(&self, slot: u8) {
+        self.send(Command::Load { slot });
+    }
+
+    /// Saves under the name of the level, which the list then shows.
+    pub fn save(&mut self, slot: u8) {
+        self.send(Command::Save {
+            slot,
+            name: level_name(&self.status()),
+        });
+        self.slots_due = Some(Instant::now() + SAVED);
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(game) = &self.game {
+            game.send(command);
+        }
+    }
+
+    /// A key of the keyboard, while the controls are the game's.
+    pub fn key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, down: bool) {
+        if down {
+            let Some((sent, character)) = keys::key(code, logical) else {
+                return;
+            };
+            // (a key that repeats is sent again: the game's menus follow it)
+            let sent = *self.held.entry(code).or_insert(sent);
+            self.send(Command::Key {
+                code: sent,
+                character,
+                down: true,
+            });
+        } else if let Some(code) = self.held.remove(&code) {
+            self.send(Command::Key {
+                code,
+                character: 0,
+                down: false,
+            });
+        }
+    }
+
+    /// The left button fires.
+    pub fn fire(&mut self, down: bool) {
+        self.firing = down;
+        self.send(Command::Mouse {
+            buttons: u8::from(down),
+            right: 0,
+        });
+    }
+
+    /// The right button opens doors, like the space bar.
+    pub fn open(&mut self, down: bool) {
+        self.opening = down;
+        self.send(Command::Key {
+            code: aurora_doom::key::USE,
+            character: 0,
+            down,
+        });
+    }
+
+    /// The mouse turns the player; it never walks them.
+    pub fn turn(&self, right: f64) {
+        let right = right.round().clamp(-4000.0, 4000.0) as i16;
+        if right != 0 {
+            self.send(Command::Mouse {
+                buttons: u8::from(self.firing),
+                right,
+            });
+        }
+    }
+
+    /// Each frame: the last picture, and how the game ended once it has.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<End> {
+        if self.slots_due.is_some_and(|at| Instant::now() >= at) {
+            self.slots_due = None;
+            self.slots = self.files.saved_games();
+        }
+        let game = self.game.as_ref()?;
+        if let Some(picture) = game.take_picture() {
+            let size = [aurora_doom::WIDTH, aurora_doom::HEIGHT];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba());
+            match &mut self.picture {
+                Some(texture) => texture.set(image, egui::TextureOptions::NEAREST),
+                None => self.picture = Some(ctx.load_texture("doom", image, egui::TextureOptions::NEAREST)),
+            }
+        }
+        let end = game.end()?;
+        if let End::Failed(line) = &end {
+            self.failure = Some(line.clone());
+        }
+        self.end();
+        Some(end)
+    }
+}
+
+/// "E1M3", "MAP07": the levels' own names, the same in every language.
+fn level_name(status: &Status) -> String {
+    if status.maps_only {
+        format!("MAP{:02}", status.map)
+    } else {
+        format!("E{}M{}", status.episode, status.map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_game_is_named_after_its_level() {
+        let status = Status {
+            episode: 1,
+            map: 3,
+            ..Default::default()
+        };
+        assert_eq!(level_name(&status), "E1M3");
+        let numbered = Status {
+            map: 7,
+            maps_only: true,
+            ..status
+        };
+        assert_eq!(level_name(&numbered), "MAP07");
+    }
+
+    #[test]
+    fn without_a_game_nothing_takes_the_controls() {
+        let mut doom = Doom::new();
+        doom.play();
+        assert!(!doom.playing() && !doom.running());
+        doom.key(KeyCode::KeyW, &winit::keyboard::Key::Character("w".into()), true);
+        doom.pause();
+        assert!(doom.poll(&egui::Context::default()).is_none());
+    }
+}

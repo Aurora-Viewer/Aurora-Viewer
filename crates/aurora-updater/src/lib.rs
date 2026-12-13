@@ -21,6 +21,7 @@
 
 pub mod feed;
 pub mod ffmpeg_pack;
+pub mod freedoom;
 pub mod install;
 pub mod media_pack;
 pub mod package;

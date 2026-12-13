@@ -159,6 +159,8 @@ pub const COMMANDS: &[Command] = commands![
     "second_camera", "device-cctv-filled", "second-camera-title", true;
     // Aurora's own: the viewer steps back for a game (app/gaming_mode.rs)
     "gaming_mode", "device-gamepad-2-filled", "toolbar-command-gaming-mode", true;
+    // Aurora's own: DOOM in the viewer (app/doom.rs; Tabler has no filled skull)
+    "doom", "skull", "toolbar-command-doom", true;
     // Firestorm's, not in Aurora yet
     "avatar", "user-circle", "toolbar-command-avatar", true;
     "destinations", "map-2", "toolbar-command-destinations", true;
