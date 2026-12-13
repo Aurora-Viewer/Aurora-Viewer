@@ -565,6 +565,13 @@ struct Stats {
     sleep_ms: f32,
 }
 
+/// How late the real frame's copy has been (ms), with one more copy timed:
+/// `delay` from its start to its end, or to the wait's limit when it was
+/// not `through` by then.
+fn late_learnt(late_ms: f32, delay: f32, through: bool) -> f32 {
+    if through { late_ms * 0.8 + delay * 0.2 } else { late_ms }
+}
+
 /// How long the pacing thread waits for a swapchain image. With vsync the
 /// wait is how presents are paced, up to a refresh or two; without it an
 /// image is free at once, and a longer wait (the compositor holding them
@@ -873,10 +880,10 @@ impl Pacer {
                 // from a copy now and then (every one in the test modes)
                 if stats || job.frame.is_multiple_of(16) {
                     let Some(raw) = self.raw.as_mut() else { break };
-                    raw.wait(&copy);
+                    let through = raw.wait(&copy);
                     let delay = started.elapsed().as_secs_f32() * 1000.0;
-                    self.late_ms = self.late_ms * 0.8 + delay * 0.2;
-                    if stats {
+                    self.late_ms = late_learnt(self.late_ms, delay, through);
+                    if stats && through {
                         self.stats.late.push(delay - self.late_ms.min(delay));
                     }
                 }
@@ -1372,16 +1379,18 @@ mod raw {
         }
 
         /// Until the copy is through.
-        pub(super) fn wait(&mut self, copy: &Copy) {
+        /// Whether the copy is through, waited for up to a second.
+        pub(super) fn wait(&mut self, copy: &Copy) -> bool {
             if self.finished(copy) {
-                return;
+                return true;
             }
             let t = std::time::Instant::now();
-            if let Some(p) = self.images.get(copy.image) {
+            let through = self.images.get(copy.image).is_none_or(|p| {
                 // SAFETY: the fence is this device's.
-                let _ = unsafe { self.device.wait_for_fences(&[p.fence], true, 1_000_000_000) };
-            }
+                unsafe { self.device.wait_for_fences(&[p.fence], true, 1_000_000_000) }.is_ok()
+            });
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
+            through
         }
     }
 
@@ -1667,16 +1676,19 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         }
 
         /// Until the copy is through, or `COPY_WAIT_LIMIT` at most.
-        pub(super) fn wait(&mut self, copy: &Copy) {
+        /// Whether the copy is through, waited for up to
+        /// [`COPY_WAIT_LIMIT`].
+        pub(super) fn wait(&mut self, copy: &Copy) -> bool {
             let Some((_, commands)) = self.copies.iter().find(|(count, _)| *count == copy.0) else {
-                return;
+                return true;
             };
             if through(commands) {
-                return;
+                return true;
             }
             let t = std::time::Instant::now();
-            wait_through(commands, COPY_WAIT_LIMIT);
+            let through = wait_through(commands, COPY_WAIT_LIMIT);
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
+            through
         }
 
         /// The times the display showed the frames presented since the
@@ -1700,6 +1712,16 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_the_wait_gave_up_on_teaches_no_delay() {
+        // a copy through after 3 ms moves the mean towards it
+        let late = late_learnt(1.0, 3.0, true);
+        assert!((late - 1.4).abs() < 1e-6, "{late}");
+        // the wait's limit is no copy's time: a stalled GPU would start
+        // the next copies as early as they can be
+        assert_eq!(late_learnt(1.0, 1000.0, false), 1.0);
+    }
 
     #[test]
     fn the_gaps_on_the_screen_are_between_a_real_frame_and_a_generated_one() {
