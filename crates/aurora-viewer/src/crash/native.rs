@@ -533,31 +533,35 @@ mod platform {
                     record.ExceptionCode as u32, record.ExceptionAddress
                 );
                 let mut addresses = [std::ptr::null_mut(); FRAMES];
-                let mut written = 0;
+                let fault = record.ExceptionAddress;
+                // The frames already written, raw and by module, before
+                // the walk read on: the fault and its caller, or none.
+                let mut early = 0;
                 // SAFETY: the records Windows gave this filter, checked above.
                 let count = unsafe {
-                    exception_stack(info, record.ExceptionAddress, &mut addresses, &mut |frames| {
-                        written = write_frames(file, frames, written);
+                    exception_stack(info, fault, &mut addresses, &mut |frames| {
+                        write_stack_part(file, frames, 0, Some(fault));
+                        early = frames.len();
                     })
                 };
-                let frames = &addresses[..count];
-                write_frames(file, frames, written);
-                // The module headers are read once the raw stack is on disk:
-                // a fault while reading them only loses the module names.
-                write_modules(&mut file, frames, Some(record.ExceptionAddress));
-                let _ = file.sync_all();
+                if early == 0 || count > early {
+                    write_stack_part(file, &addresses[..count], early, (early == 0).then_some(fault));
+                }
             }
         }
     }
 
-    /// The frames of `frames` from `from` on, as numbered addresses, put
-    /// on disk; returns how many are written now.
-    fn write_frames(mut file: &std::fs::File, frames: &[*mut c_void], from: usize) -> usize {
+    /// The frames of `frames` from `from` on into the crash file, raw
+    /// addresses first, then by module, as the summary reads them, then
+    /// put on disk. The module headers are read once the raw addresses are
+    /// on disk: a fault while reading them only loses the module names.
+    fn write_stack_part(mut file: &std::fs::File, frames: &[*mut c_void], from: usize, fault: Option<*mut c_void>) {
         for (index, address) in frames.iter().enumerate().skip(from) {
             let _ = writeln!(file, "{index:02}: {:p}", *address);
         }
         let _ = file.sync_all();
-        frames.len().max(from)
+        write_modules_from(&mut file, frames, from, fault);
+        let _ = file.sync_all();
     }
 
     /// The stack of an exception, from the code that raised it on. Mostly
@@ -614,8 +618,11 @@ mod platform {
     /// fault was not reached by a call (a jump, a return to a damaged
     /// address): with the fault alone to show, 0 is returned and the stack
     /// is walked from this filter, as before, which the triage tells apart
-    /// by version. Otherwise the fault and its caller go to `written`
-    /// before the caller is unwound.
+    /// by version. A jump made where nothing was pushed since a call (a
+    /// tail call) leaves that call's return address on top: the function
+    /// that made that call is then named as the caller, as on Linux.
+    /// With a caller, the fault and the caller go to `written` before the
+    /// caller is unwound.
     ///
     /// # Safety
     /// As `Walk::new`, for the thread whose registers `context` holds.
@@ -690,25 +697,39 @@ mod platform {
     /// is gone. No allocation, no loader lock, no symbol engine: this runs
     /// inside the exception filter.
     pub(super) fn write_modules(out: &mut impl Write, frames: &[*mut c_void], fault: Option<*mut c_void>) {
+        write_modules_from(out, frames, 0, fault);
+    }
+
+    /// As `write_modules`, for the frames of `frames` from `from` on, whose
+    /// first `from` are already written with their modules: numbered on
+    /// from there, each module listed once across both. The crash summary
+    /// reads the two sections as one stack.
+    fn write_modules_from(out: &mut impl Write, frames: &[*mut c_void], from: usize, fault: Option<*mut c_void>) {
         let mut bases = [0usize; FRAMES + 1];
         let mut known = 0;
+        // Lists `base` once; returns how many are listed.
         let mut seen = |base: usize| {
             if base != 0 && !bases[..known].contains(&base) && known < bases.len() {
                 bases[known] = base;
                 known += 1;
             }
+            known
         };
+        let mut listed = 0;
+        for &address in frames.iter().take(from) {
+            listed = seen(module_base(address));
+        }
         if let Some(fault) = fault {
             let _ = write!(out, "Fault: ");
             seen(write_location(out, fault));
         }
         let _ = writeln!(out, "Native stack (modules):");
-        for (index, &address) in frames.iter().enumerate() {
+        for (index, &address) in frames.iter().enumerate().skip(from) {
             let _ = write!(out, "{index:02}: ");
             seen(write_location(out, address));
         }
         let _ = writeln!(out, "Modules:");
-        for &base in &bases[..known] {
+        for &base in &bases[listed..known] {
             // SAFETY: base came from RtlPcToFileHeader for a frame of this
             // process; a module on the stack is not unloaded under it.
             let Some(module) = (unsafe { Module::read(base) }) else { continue };
@@ -932,11 +953,33 @@ mod platform {
             (run.status.code().map(|code| code as u32), printed, native)
         }
 
-        /// The stack by module of a `native.txt`, up to the module list.
+        /// The stack by module of a `native.txt`, across every section of
+        /// it (the fault and its caller are written apart, before the rest).
         #[cfg(target_arch = "x86_64")]
         fn stack_by_module(native: &str) -> Vec<&str> {
-            let frames = native.split_once("Native stack (modules):\n").expect("the stack by module").1;
-            frames.lines().take_while(|line| *line != "Modules:").collect()
+            let mut frames = Vec::new();
+            let mut inside = false;
+            for line in native.lines() {
+                match line {
+                    "Native stack (modules):" => inside = true,
+                    "Modules:" => inside = false,
+                    _ if inside => frames.push(line),
+                    _ => {}
+                }
+            }
+            frames
+        }
+
+        /// The raw addresses of a `native.txt`, across every part of it.
+        #[cfg(target_arch = "x86_64")]
+        fn raw_addresses(native: &str) -> Vec<&str> {
+            native
+                .lines()
+                .filter(|line| {
+                    line.split_once(": ")
+                        .is_some_and(|(index, rest)| index.len() == 2 && rest.starts_with("0x"))
+                })
+                .collect()
         }
 
         /// A call to `address`, where no code is, written as an access
@@ -965,14 +1008,33 @@ mod platform {
             );
             // On down through libtest to the thread's start.
             assert!(frames.len() > 4, "{native}");
-            // The fault and its caller are written before the frames
-            // below: each address once, numbered in order.
-            let addresses = native.split_once("Native stack (addresses):\n").expect("the raw stack").1;
-            let addresses: Vec<_> = addresses.lines().take_while(|line| !line.starts_with("Fault:")).collect();
+            // The fault and its caller are written, raw and by module,
+            // before the frames below: each frame once, numbered in order.
+            let first = native.split_once("Modules:\n").expect("the first module list").0;
+            assert_eq!(stack_by_module(first).len(), 2, "{native}");
+            let addresses = raw_addresses(&native);
             assert_eq!(addresses.len(), frames.len(), "{native}");
-            for (index, line) in addresses.iter().enumerate() {
-                assert!(line.starts_with(&format!("{index:02}: 0x")), "{native}");
+            for (index, (raw, frame)) in addresses.iter().zip(&frames).enumerate() {
+                assert!(raw.starts_with(&format!("{index:02}: 0x")), "{native}");
+                assert!(frame.starts_with(&format!("{index:02}: ")), "{native}");
             }
+            // Each module once, across the two lists.
+            let mut modules = Vec::new();
+            let mut inside = false;
+            for line in native.lines() {
+                if line == "Modules:" {
+                    inside = true;
+                } else if line.contains(": ") || line.ends_with(':') {
+                    inside = false;
+                } else if inside {
+                    modules.push(line);
+                }
+            }
+            assert!(modules.iter().any(|line| line.starts_with("aurora_viewer")), "{native}");
+            let listed = modules.len();
+            modules.sort_unstable();
+            modules.dedup();
+            assert_eq!(modules.len(), listed, "{native}");
         }
 
         // The first 64 KB of the address space are never mapped.

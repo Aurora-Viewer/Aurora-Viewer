@@ -2014,26 +2014,42 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// As crash/native.rs writes a call to an address where no code is:
+    /// the stack is unwound from the fault, so the address comes first,
+    /// then the caller, with none of the exception filter's frames. The
+    /// fault and its caller are written, raw and by module, before the
+    /// frames below them are unwound; those follow in a part of their own.
+    const NO_MODULE: &str = "Native exception 0xC0000005\nFault address: 0x000001F2A0B4C000\nNative stack (addresses):\n00: 0x000001F2A0B4C000\n01: 0x00007FF6A1B2C3D4\nFault: ?\nNative stack (modules):\n00: ?\n01: aurora_viewer+0x1b2c3d4\nModules:\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\n";
+    const NO_MODULE_BELOW: &str = "02: 0x00007FF6A1B00010\n03: 0x00007FFB12345678\nNative stack (modules):\n02: aurora_viewer+0x1b00010\n03: KERNEL32+0x5678\nModules:\nKERNEL32 id=0123456789ABCDEF0123456789ABCDEF1 code=6712ABCD3f0000\n";
+
     #[test]
     fn a_native_crash_in_no_module_publishes_the_code_that_called_it() {
-        // As crash/native.rs writes a call to an address where no code is:
-        // the stack is unwound from the fault, so the address comes first,
-        // then the caller, with none of the exception filter's frames.
         let (dir, record) = session();
-        std::fs::write(
-            dir.join("native.txt"),
-            "Native exception 0xC0000005\nFault address: 0x000001F2A0B4C000\nNative stack (addresses):\n00: 0x000001F2A0B4C000\n01: 0x00007FF6A1B2C3D4\n02: 0x00007FF6A1B00010\nFault: ?\nNative stack (modules):\n00: ?\n01: aurora_viewer+0x1b2c3d4\n02: aurora_viewer+0x1b00010\nModules:\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("native.txt"), format!("{NO_MODULE}{NO_MODULE_BELOW}")).unwrap();
         std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
         let summary = build(&record, &dir);
         assert_eq!(summary.title, "Crash: native exception 0xC0000005 (0.7.1+3.gabcdef)");
         let body = &summary.body;
         assert!(
-            body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n02 aurora_viewer+0x1b00010\n"),
+            body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n02 aurora_viewer+0x1b00010\n03 KERNEL32+0x5678\n"),
             "{body}"
         );
-        assert!(!body.contains("0x000001F2"), "{body}");
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
+        assert!(body.contains("KERNEL32 id=0123456789ABCDEF0123456789ABCDEF1"), "{body}");
+        assert!(!body.contains("0x000001F2") && !body.contains("0x00007FF"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_crash_in_no_module_keeps_its_caller_when_the_walk_below_fails() {
+        // The unwind of the frames below faulted in the filter: the file
+        // ends after the fault and its caller.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), NO_MODULE).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n"), "{body}");
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
