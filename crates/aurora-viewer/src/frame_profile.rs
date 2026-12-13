@@ -618,6 +618,11 @@ impl Default for FrameProfile {
 
 impl FrameProfile {
     pub fn new(enabled: bool) -> Self {
+        // the named steps follow the summaries; a profile turned off and on
+        // again (Dev Toolbox P6) starts without the steps of the frames in
+        // between
+        COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+        STEPS.with_borrow_mut(Vec::clear);
         FrameProfile {
             enabled,
             live: false,
@@ -1330,6 +1335,16 @@ fn profiling() -> bool {
     *PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
 }
 
+/// Whether the named steps are collected (`step`): while a frame profile
+/// logs its summaries, from AURORA_PROFILE or turned on later (Dev
+/// Toolbox P6), so that a summary's `steps:` is never empty for want of
+/// collecting them.
+static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn collecting() -> bool {
+    COLLECTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 thread_local! {
     /// The named steps of the frame so far (`step`).
     static STEPS: std::cell::RefCell<Vec<(&'static str, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1341,8 +1356,8 @@ thread_local! {
 /// pieces of the bars and of the name tags). Returns now, the start of
 /// the next step.
 pub fn step(name: &'static str, started: Instant) -> Instant {
-    // (nothing to read while not profiling: `started` stands for now)
-    if !profiling() {
+    // (nothing to read while not collecting: `started` stands for now)
+    if !collecting() {
         return started;
     }
     let now = Instant::now();
@@ -1357,7 +1372,7 @@ pub struct Scope(Option<(&'static str, Instant)>);
 
 impl Scope {
     pub fn new(name: &'static str) -> Self {
-        Scope(profiling().then(|| (name, Instant::now())))
+        Scope(collecting().then(|| (name, Instant::now())))
     }
 }
 
@@ -1794,6 +1809,13 @@ mod tests {
         p.end_frame(&RenderStats::default(), &SceneCounts::default(), &Parts::default());
         assert!(p.last.is_none());
         assert_eq!(p.period.frames, 0);
+    }
+
+    #[test]
+    fn a_new_profile_starts_without_the_steps_of_earlier_frames() {
+        STEPS.with_borrow_mut(|steps| add_step(steps, "before", 1.0));
+        let _profile = FrameProfile::new(true);
+        assert!(STEPS.with_borrow(Vec::is_empty));
     }
 
     #[test]

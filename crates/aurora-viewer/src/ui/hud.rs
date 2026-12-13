@@ -1156,7 +1156,8 @@ pub fn draw(
     // what else is painted for the world (the tracking beacon) stands nowhere
     aurora_render::world_label_at(ctx, None);
     // the highlighted text, in front of the scene too (LLHUDText::render:
-    // no depth test while highlighted)
+    // no depth test while highlighted), timed with the other floating texts
+    let highlighted_paint = crate::frame_profile::Scope::new("tags_texts_paint");
     for t in highlighted {
         super::floating_text::paint(
             &painter,
@@ -1168,6 +1169,7 @@ pub fn draw(
             t.background,
         );
     }
+    drop(highlighted_paint);
     voice_tags.prune(now_s);
     name_tags
 }
