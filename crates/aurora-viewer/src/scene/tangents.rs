@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
-//   newview/app_settings/shaders/class1/deferred/materialV.glsl
+//   [Second Life viewer] newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
+//     newview/app_settings/shaders/class1/avatar/objectSkinV.glsl,
+//     newview/app_settings/shaders/class1/deferred/materialV.glsl
 //     Copyright (C) 2007, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llmath/llvolume.cpp
+//   [Firestorm] llmath/llvolume.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -14,7 +15,7 @@
 // See NOTICE.md.
 
 //! Per-vertex tangents of the normal maps, packed into each vertex
-//! (aurora_render::pack_tangent), as the Legacy Viewer builds them when a
+//! (aurora_render::pack_tangent), as Firestorm builds them when a
 //! face is loaded:
 //! - prims and sculpts: LLVolumeFace::createTangents
 //!   (LLCalculateTangentArray, indra/llmath/llvolume.cpp, originally LGPL
@@ -148,8 +149,9 @@ impl MeshTangents {
         // LLVolumeFace::cacheOptimize returns to the normalized mesh frame.
         let mut t = (Vec3::from_array(t) * self.scale).normalize_or(Vec3::X);
         if let Some(m) = bind {
-            // A rigged face's tangents follow the bind shape, as in
-            // avatarSkinV.glsl and materialV.glsl. Keep both normalizations.
+            // The Second Life viewer builds skin matrices in avatarSkinV.glsl
+            // and objectSkinV.glsl. materialV.glsl transforms mesh tangents
+            // as directions. Keep both normalizations.
             t = m.transform_vector3(t).normalize_or(Vec3::X);
         }
         (t.to_array(), hand)
