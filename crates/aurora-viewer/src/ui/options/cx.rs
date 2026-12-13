@@ -1471,6 +1471,10 @@ impl<'a> Cx<'a> {
         if let Some((target, at)) = flash {
             let age = (now - at) as f32;
             if let Some(strength) = target.strength(age) {
+                #[cfg(test)]
+                {
+                    self.st.flashed_row = Some(label.to_owned());
+                }
                 // asked again for a quarter of a second: a window opened by
                 // "Preferences…" lays out its first frames without keeping
                 // a scroll, which left a row far down the page out of sight

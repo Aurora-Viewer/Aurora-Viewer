@@ -2970,6 +2970,49 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
+/// A link to a row behind a folded cog unfolds it and lights that very row;
+/// one refused after it was found (a binding started waiting) leaves the
+/// cog folded.
+#[test]
+fn a_folded_row_link_lights_that_row_and_a_refused_one_leaves_it_folded() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut close = false;
+    let capture = pages::game_controls::Capture {
+        mode: crate::game_control::Mode::Avatar,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(crate::game_control::Mode::Avatar)[0],
+    };
+    for refused in [false, true] {
+        let mut st = OptionsUi::default();
+        let mut result = OptionsResult::default();
+        st.open_setting("name_tag_show_seconds".to_owned());
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+        });
+        let parent = st.open_parent.expect("the row sits behind a cog");
+        let row = st.link_row.clone().expect("the link found its row");
+        if refused {
+            st.game_control_capture = Some(capture);
+        }
+        for _ in 0..2 {
+            run_ui(&ctx, egui::RawInput::default(), |ui| {
+                body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
+            });
+        }
+        assert_eq!(st.open_subs.contains(&parent), !refused);
+        assert_eq!(result.setting_unavailable, refused);
+        if refused {
+            assert!(st.flashed_row.is_none());
+        } else {
+            assert_eq!(st.page, Page::Avatars);
+            assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+        }
+    }
+}
+
 /// Closing Preferences drops a link found but not opened yet: the next
 /// opening shows the page left, with the mode the resident had.
 #[test]

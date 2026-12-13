@@ -531,6 +531,10 @@ pub struct OptionsUi {
     /// The label of the row a link found (the tests check the very row).
     #[cfg(test)]
     link_row: Option<String>,
+    /// The label of the row last lit by a link or "Go to" (the tests check
+    /// the very row receives it).
+    #[cfg(test)]
+    flashed_row: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
@@ -2201,10 +2205,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     // under the title bar (the body is flush with the window's edges)
     let full = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
-    // the rows behind a cog shown by "Go to"
-    if let Some(parent) = st.open_parent.take() {
-        st.open_subs.insert(parent);
-    }
+    // the rows behind a cog shown by "Go to", unfolded only once the
+    // destination is accepted below
+    let parent = st.open_parent.take();
     if let Some((page, tab, row)) = st.go_to.take() {
         let link = matches!(row, Some(RowFlash::Link(_)));
         // the resident chose another game-control mode after the count pass
@@ -2222,6 +2225,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
                 st.link_restore = None;
             } else {
                 st.undo_link_mode();
+            }
+            if let Some(parent) = parent {
+                st.open_subs.insert(parent);
             }
             st.show(page, tab);
             st.flash = row.map(|id| (id, now));
