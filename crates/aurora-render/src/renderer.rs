@@ -6284,8 +6284,15 @@ impl Backend {
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
-        if !external {
-            crate::present::configure_main(&surface, &device, &lost, &config);
+        // A surface whose first configuration wgpu refused must never be
+        // drawn: wgpu would panic at the first frame's `get_current_texture`
+        // (present.rs `try_configure`, #5341). The start stops with the
+        // reason instead: the message of a renderer that could not start, or
+        // after a device-lost recovery, the close it already makes for one.
+        // (A device lost meanwhile leaves it unconfigured: `lost_at_start`.)
+        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+            log::error!("presentation: the window's surface: {why}");
+            return Err(RenderError::Surface(why));
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -13824,7 +13831,11 @@ impl Backend {
                 self.oom.targets_failed(Instant::now());
             }
             // (a lost device, which ends the viewer: egui's renderer stays
-            // here, nothing is made on the lost device)
+            // here, nothing is made on the lost device; or the window's
+            // swapchain refused, `try_configure_main`: this one stays and a
+            // later try configures it again. The surface was configured
+            // before, so wgpu reports a refusal to the device's handler, never
+            // the panic of a first configuration)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
