@@ -1592,6 +1592,12 @@ impl Renderer {
         self.last_stats.snow_lying
     }
 
+    /// Aurora Weather: how deep the snow lies in the open and how much water
+    /// stands there (0..1 each), in the last frame the backend finished.
+    pub fn ground_weather(&self) -> (f32, f32) {
+        (self.last_stats.snow_depth, self.last_stats.standing_water)
+    }
+
     /// The last frame the backend finished was drawn with the settings last
     /// applied: false while the pipelines for new MSAA samples, SSR,
     /// another G-buffer format or a shader path turned on (the soft or sun

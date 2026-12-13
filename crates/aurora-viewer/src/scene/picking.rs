@@ -591,8 +591,10 @@ impl Scene {
 
     /// Aurora Weather: something solid within `far` m straight above
     /// `from` (a roof, a canopy, an umbrella held up): an object's face, not
-    /// an avatar's nor a rigged mesh.
-    pub fn covered_above(&self, world: &World, from: Vec3, far: f32) -> bool {
+    /// an avatar's nor a rigged mesh; nor, without `attachments`, what an
+    /// avatar wears (the footsteps: someone's hat is not a roof over their
+    /// feet).
+    pub fn covered_above(&self, world: &World, from: Vec3, far: f32, attachments: bool) -> bool {
         let ray = (from, Vec3::Z);
         let mut candidates = Vec::new();
         self.pick.ray_candidates(ray, &mut candidates);
@@ -601,7 +603,12 @@ impl Scene {
             let (Some(g), Some(o)) = (self.gpu.get(idx), world.objects.get(idx)) else {
                 return false;
             };
-            if g.hud || g.rigged || o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !ray_may_hit(g, ray) {
+            if g.hud
+                || g.rigged
+                || (!attachments && g.owner_avatar.is_some())
+                || o.pcode != aurora_prim::params::LL_PCODE_VOLUME
+                || !ray_may_hit(g, ray)
+            {
                 return false;
             }
             self.face_hit(world, idx, ray, now, false)

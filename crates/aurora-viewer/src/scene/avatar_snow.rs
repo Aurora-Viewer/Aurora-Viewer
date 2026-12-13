@@ -446,7 +446,7 @@ impl AvatarSnow {
                 s.next_look = now + LOOK;
                 let top = frames.iter().flatten().map(|m| m.w_axis.z).fold(f32::MIN, f32::max);
                 let columns = frames.map(|f| f.map(|m| m.w_axis.truncate().truncate()));
-                s.open = look_up(&columns, |xy| !scene.covered_above(world, xy.extend(top + ABOVE), COVER));
+                s.open = look_up(&columns, |xy| !scene.covered_above(world, xy.extend(top + ABOVE), COVER, true));
             }
             for (r, f) in frames.iter().enumerate().skip(1) {
                 let Some(m) = f else {

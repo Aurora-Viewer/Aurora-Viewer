@@ -134,7 +134,7 @@ impl Tumbleweeds {
             let radius = 0.25 + 0.25 * self.rand();
             if let Some(ground) = scene.ground_below(world, at.extend(eye.z + 30.0), 80.0) {
                 let pos = at.extend(ground + radius);
-                if (near || !in_view(pos)) && !scene.covered_above(world, pos + Vec3::Z * radius, 60.0) {
+                if (near || !in_view(pos)) && !scene.covered_above(world, pos + Vec3::Z * radius, 60.0, true) {
                     let variant = (self.rand() * VARIANTS as f32) as usize % VARIANTS as usize;
                     let record = renderer.records.alloc(DrawRecord::default());
                     let rot = Quat::from_rotation_z(self.rand() * std::f32::consts::TAU);

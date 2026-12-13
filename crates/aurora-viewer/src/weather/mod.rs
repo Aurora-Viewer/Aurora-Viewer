@@ -770,6 +770,8 @@ fn env_snow() -> Option<f32> {
         std::env::var("AURORA_SNOW")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
+            // (AURORA_DEMO_FOOTSTEPS=snow: snow falling)
+            .or((crate::demo::footsteps::mode() == Some(crate::demo::footsteps::Mode::Snow)).then_some(1.0))
             .map(|v| v.clamp(0.0, 1.0))
     })
 }
@@ -871,6 +873,8 @@ fn env_rain() -> Option<f32> {
         std::env::var("AURORA_RAIN")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
+            // (AURORA_DEMO_FOOTSTEPS=rain: heavy rain, its puddles within seconds)
+            .or((crate::demo::footsteps::mode() == Some(crate::demo::footsteps::Mode::Rain)).then_some(1.0))
             .map(|v| v.clamp(0.0, 1.0))
     })
 }

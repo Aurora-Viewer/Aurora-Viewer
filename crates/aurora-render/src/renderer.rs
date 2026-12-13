@@ -14011,6 +14011,8 @@ impl Backend {
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
+        stats.snow_depth = self.rain_wet.snow;
+        stats.standing_water = self.rain_wet.level;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that

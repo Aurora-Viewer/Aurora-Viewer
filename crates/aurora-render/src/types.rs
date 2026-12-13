@@ -3039,6 +3039,13 @@ pub struct RenderStats {
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
+    /// Aurora Weather: how deep the snow lies in the open (0..1) and how
+    /// much water stands there (0..1, the puddles' and the wet ground's
+    /// level), as the weather's memory gives them to places new to it: what
+    /// the footsteps judge a foot's ground by (aurora-viewer
+    /// `scene/footsteps.rs`).
+    pub snow_depth: f32,
+    pub standing_water: f32,
     /// DLSS drew this frame (a skipped frame: the last one that reached
     /// the upscale), and in which mode; None when FSR or another
     /// anti-aliasing did (the setting alone cannot tell: FSR stands in

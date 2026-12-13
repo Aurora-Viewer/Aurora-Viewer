@@ -186,6 +186,10 @@ pub mod fog;
 /// (AURORA_DEMO_FOOTPRINTS_OFF, #4019).
 #[path = "demo_footprints.rs"]
 pub mod footprints;
+/// Aurora Weather's footsteps heard all along: the other avatar walking
+/// round in snow or rain (AURORA_DEMO_FOOTSTEPS).
+#[path = "demo_footsteps.rs"]
+pub mod footsteps;
 /// A prop derezzed and particles started while the photo mode holds the
 /// world still (AURORA_DEMO_FREEZE_WORLD).
 #[path = "demo_freeze_world.rs"]
@@ -4227,6 +4231,7 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                 || std::env::var_os("AURORA_DEMO_DERENDER").is_some()
                 || std::env::var_os("AURORA_DEMO_RELOAD_AVATAR").is_some()
                 || std::env::var_os("AURORA_DEMO_FRIENDS_ONLY").is_some()
+                || footsteps::mode().is_some()
                 || seat_kill::on()
                 || std::env::var("AURORA_DEMO_WORLD_CLICKS").is_ok_and(|m| m.starts_with("worn-"))
                 || people::mode().is_some()

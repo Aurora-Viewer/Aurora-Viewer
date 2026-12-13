@@ -5193,6 +5193,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]` | n walkers circling in the snow about the arrival, after older prints: the footprints of a busy place |
+| `AURORA_DEMO_FOOTSTEPS=snow\|rain` | The other avatar walking round in snow or rain for the whole run: the weather's footsteps heard all along |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza, its sides past 45° |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
@@ -5412,7 +5413,20 @@ both open states and the selection count. Capture at frame 620.
   them in place; neither is saved. With `AURORA_PROFILE=1`,
   `g_deep_snow` is the GPU time of its two passes (the depth and the
   colour); it reads 0 with `AURORA_SNOW_DEPTH=0`, whose single pass is
-  counted with the scene. `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]`
+  counted with the scene. `AURORA_DEMO_FOOTSTEPS=snow|rain` (`1`: snow;
+  with `AURORA_DEMO_SOUND=1` to hear it) has Violet Wolf, taken off the
+  demo's block list for it, walk round a 5 m circle about where our avatar
+  arrives for as long as the demo runs, with the walk signalled and a
+  position ten times a second, as the simulator shows another avatar: each
+  footfall plays a snow step, or in the rain a wet step or a puddle's
+  splash (`scene/footsteps.rs`; the log's `footstep` lines, one a second
+  at most). Unless `AURORA_SNOW`, `AURORA_SNOW_LYING` or `AURORA_RAIN` say
+  otherwise it sets snow falling and 0.8 lying (with the snowfall's hush),
+  or heavy rain, whose puddles stand within seconds. Steps under the plaza's
+  sculpture are silent (covered), and our own click-to-walk has none: the
+  offline demo signals no walk for it, which the grid's simulator does.
+  `AURORA_DEMO_SNOW_WALKERS` walkers press prints only: they are no
+  avatars, and make no steps. `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]`
   (with `AURORA_SNOW` and `AURORA_SNOW_LYING`) lays `laid` prints (8,000
   by default) along the circles of n walkers about the arrival at frame
   300, then the walkers step on at walking pace, each on frames of its own

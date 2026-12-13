@@ -1050,6 +1050,14 @@ pub struct App {
     /// Rain prototype: the rain's sound (scene/rain_sound.rs).
     rain_sound: crate::scene::rain_sound::RainSound,
     rain_sound_dt: Instant,
+    /// Aurora Weather: the steps in snow, puddles and on wet ground
+    /// (scene/footsteps.rs), and the hush while snow falls
+    /// (scene/snow_hush.rs).
+    footsteps: crate::scene::footsteps::Footsteps,
+    snow_hush: crate::scene::snow_hush::SnowHush,
+    /// The renderer's snow depth and standing water, last frame
+    /// (`Renderer::ground_weather`).
+    ground_weather: (f32, f32),
     /// Rain prototype: when it last rained (the ground dries for a while).
     rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
@@ -2584,6 +2592,9 @@ impl App {
             wind_sound: Default::default(),
             rain_sound: Default::default(),
             rain_sound_dt: Instant::now(),
+            footsteps: Default::default(),
+            snow_hush: Default::default(),
+            ground_weather: (0.0, 0.0),
             rain_last: None,
             weather_saved: Default::default(),
             sea_saved: Default::default(),
@@ -7521,8 +7532,9 @@ impl App {
         self.scene.update_sound_occlusion(&self.world, engine, listener.pos, occlusion, now);
         // the reverb of the surroundings (Aurora's own)
         let reverb = crate::scene::sound_reverb::forced().unwrap_or(self.settings.audio.sound_reverb);
-        // (and while thunder rolls: indoors it stays muffled to its end)
-        let raining = self.weather_now.rain() > 0.0 || self.thunder.rumbling();
+        // (and while thunder rolls: indoors it stays muffled to its end; and
+        // while snow falls, for its hush)
+        let raining = self.weather_now.rain() > 0.0 || self.thunder.rumbling() || self.weather_now.snow_falling();
         self.scene
             .update_sound_reverb(&self.world, engine, listener.pos, reverb, raining, now);
         // rain prototype: its sound, leaning toward the open sky
@@ -7535,8 +7547,40 @@ impl App {
             // (not over the game of gaming mode: the weather is silent with it)
             audible: matches!(self.screen, Screen::World) && !demo_silent && !self.gaming_mode_pauses(),
         };
-        self.rain_sound.update(engine, &input, self.rain_sound_dt.elapsed().as_secs_f32());
+        let dt = self.rain_sound_dt.elapsed().as_secs_f32();
+        self.rain_sound.update(engine, &input, dt);
         self.rain_sound_dt = Instant::now();
+        // Aurora Weather: the hush while snow falls and the steps in snow,
+        // puddles and on wet ground; both on the Ambient channel, stopped at
+        // once with it muted or off, or the weather off
+        let ambient = engine.map(|e| e.settings(aurora_audio::Channel::Ambient));
+        let heard = input.audible && ambient.is_some_and(|a| a.enabled && !a.muted && a.volume > 0.0);
+        let w = &self.weather_now;
+        let hush = crate::scene::snow_hush::SnowHushInput {
+            snow: if w.snow_falling() { w.fall() } else { 0.0 },
+            sky: input.sky,
+            underwater: input.underwater > 0.0,
+            audible: heard && w.enabled,
+        };
+        self.snow_hush.update(engine, &hush, dt);
+        let (snow_depth, standing_water) = self.ground_weather;
+        // (in snow, or with the puddles frozen under lying snow, the water is
+        // ice: aurora-render `RainWet::advance`'s `frozen`)
+        let frozen = w.ice && w.puddles && w.rain() <= 0.0 && snow_depth > 0.05;
+        let steps = crate::scene::footsteps::FootstepInput {
+            ground: crate::scene::footsteps::GroundWeather {
+                on: w.enabled,
+                snow_lying: w.snow_settles,
+                snow_depth,
+                puddles: w.puddles,
+                standing_water,
+                liquid: !w.snowing() && !frozen,
+            },
+            camera: self.camera.position,
+            audible: heard,
+        };
+        self.footsteps
+            .update(&self.scene, &self.world, engine, &listener, &steps, Instant::now());
     }
 
     // ----------------------------------------------------------------------------
@@ -12374,6 +12418,7 @@ impl App {
             }
             crate::demo::snow_spin::tick(&mut self.world, self.frame_count);
             crate::demo::footprints::tick(&mut self.scene, self.frame_count);
+            crate::demo::footsteps::tick(&mut self.world, self.frame_count);
             if let Some((eye, at)) = crate::demo::footprints::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
@@ -12781,6 +12826,8 @@ impl App {
         let mut late_poser_auto_moves = true;
         let mut late_controls = None;
         if self.in_world() {
+            // (`self.gfx` is taken for the frame: the footsteps' ground read here)
+            self.ground_weather = gfx.renderer.ground_weather();
             self.update_sounds();
             self.update_attention();
         }
@@ -14689,7 +14736,12 @@ impl App {
                 {
                     static LYING: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
                     LYING
-                        .get_or_init(|| std::env::var("AURORA_SNOW_LYING").ok().and_then(|v| v.parse().ok()))
+                        .get_or_init(|| {
+                            std::env::var("AURORA_SNOW_LYING").ok().and_then(|v| v.parse().ok()).or(
+                                // (AURORA_DEMO_FOOTSTEPS: snow to walk in)
+                                (crate::demo::footsteps::mode() == Some(crate::demo::footsteps::Mode::Snow)).then_some(0.8),
+                            )
+                        })
                         .unwrap_or(0.0)
                 } else {
                     0.0

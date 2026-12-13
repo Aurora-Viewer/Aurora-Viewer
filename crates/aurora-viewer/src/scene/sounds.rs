@@ -759,7 +759,7 @@ impl SoundManager {
     }
 
     /// (left, right) gains of a sound at `pos` for the listener.
-    fn gains(l: &Listener, pos: Vec3, gain: f32) -> (f32, f32) {
+    pub(crate) fn gains(l: &Listener, pos: Vec3, gain: f32) -> (f32, f32) {
         let to = pos - l.pos;
         let d = to.length();
         let g = gain * Self::attenuation(l, d);
