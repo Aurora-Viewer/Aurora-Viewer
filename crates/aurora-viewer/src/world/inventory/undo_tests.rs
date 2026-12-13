@@ -178,6 +178,37 @@ fn pasted_links_and_copies_are_found_by_their_target_and_name() {
     assert!(history.next_redo().is_none(), "a new step ends the redo");
 }
 
+/// Links pasted into several folders at once (`paste_links_into`) are one
+/// step: one undo takes them all back, one redo brings them all again.
+#[test]
+fn links_pasted_into_several_folders_are_one_step() {
+    use crate::world::inventory::actions::paste_links_into;
+
+    let (mut inv, ids) = fixture();
+    let mut history = History::default();
+    let folders = [ids.clothes, ids.objects];
+    let links_in = |inv: &Inventory, folder: Uuid| {
+        inv.items
+            .values()
+            .filter(|it| it.parent == folder && it.asset_type == 24 && [ids.shirt, ids.hat].contains(&it.asset_id))
+            .count()
+    };
+
+    let links = paste_links_into(&inv, &[ids.shirt, ids.hat], &folders, &none(), &none()).expect("links");
+    user(&mut history, &mut inv, &ids, links);
+    assert_eq!(history.undo.len(), 1, "one step for every folder");
+    assert_eq!(history.next_undo().expect("step").count(), 4);
+    assert!(!history.next_undo().expect("step").what().is_empty());
+
+    step(&mut history, &mut inv, &ids, true, &none()).expect("undo");
+    assert_eq!(folders.map(|folder| links_in(&inv, folder)), [0, 0]);
+    assert_eq!(links_in(&inv, ids.trash), 4);
+
+    step(&mut history, &mut inv, &ids, false, &none()).expect("redo");
+    assert_eq!(folders.map(|folder| links_in(&inv, folder)), [2, 2]);
+    assert_eq!(history.undo.len(), 1);
+}
+
 #[test]
 fn the_history_keeps_fifty_steps() {
     let (mut inv, ids) = fixture();

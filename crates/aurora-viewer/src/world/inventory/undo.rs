@@ -83,6 +83,9 @@ pub enum Step {
         parent: Uuid,
         ids: Vec<Uuid>,
     },
+    /// Links one paste made in several folders (`actions::paste_links_into`):
+    /// a `Created` per folder, taken back and done again together.
+    Links(Vec<Step>),
 }
 
 /// Why a step cannot be taken back or done again.
@@ -107,6 +110,7 @@ impl Step {
             Step::Move { moves, .. } => moves.len(),
             Step::Rename { .. } => 1,
             Step::Created { ids, .. } => ids.len(),
+            Step::Links(steps) => steps.iter().map(Step::count).sum(),
         }
     }
 
@@ -119,7 +123,7 @@ impl Step {
             Step::Rename { .. } => aurora_i18n::tr!("inventory-history-rename").to_owned(),
             Step::Created { made: Made::Folder, .. } => aurora_i18n::tr!("inventory-history-new-folder").to_owned(),
             Step::Created { made: Made::Copy, .. } => aurora_i18n::tr!("inventory-history-copy", count = count),
-            Step::Created { made: Made::Link, .. } => aurora_i18n::tr!("inventory-history-link", count = count),
+            Step::Created { made: Made::Link, .. } | Step::Links(_) => aurora_i18n::tr!("inventory-history-link", count = count),
         }
     }
 
@@ -236,6 +240,28 @@ impl Step {
                     },
                 ))
             }
+            Step::Links(steps) => {
+                let mut change = Mutation::default();
+                let mut kept = Vec::new();
+                for step in steps {
+                    // a folder with nothing left is skipped, not the others
+                    let (one, step) = match step.plan(inv, undo, rules_of) {
+                        Ok(plan) => plan,
+                        Err(Refusal::Gone) => continue,
+                        Err(refused) => return Err(refused),
+                    };
+                    change.operations.extend(one.operations);
+                    change.refresh.extend(one.refresh);
+                    change.removed.extend(one.removed);
+                    kept.push(step);
+                }
+                if kept.is_empty() {
+                    return Err(Refusal::Gone);
+                }
+                finish(&mut change);
+
+                Ok((change, Step::Links(kept)))
+            }
         }
     }
 }
@@ -290,6 +316,8 @@ pub enum Draft {
         /// change whose item copies finish later.
         created: HashMap<Uuid, Uuid>,
     },
+    /// Links made in several folders: a `Made` per folder.
+    Links(Vec<Draft>),
 }
 
 /// Whether `change` touches the current outfit or the Marketplace listings,
@@ -305,6 +333,34 @@ fn kept_out(inv: &Inventory, change: &Mutation) -> bool {
             Operation::Patch { id, .. } => rules::parent(inv, *id).is_some_and(touched) || touched(*id),
             _ => false,
         })
+}
+
+/// A change that only makes links, in more than one folder
+/// (`actions::paste_links_into`), as one change per folder.
+fn link_folders(change: &Mutation) -> Option<Vec<Mutation>> {
+    if !change.copies.is_empty() {
+        return None;
+    }
+
+    let mut folders: Vec<(Uuid, Mutation)> = Vec::new();
+    for op in &change.operations {
+        let Operation::Links { parent, .. } = op else {
+            return None;
+        };
+        let at = folders.iter().position(|(folder, _)| folder == parent).unwrap_or_else(|| {
+            folders.push((
+                *parent,
+                Mutation {
+                    refresh: vec![*parent],
+                    ..Default::default()
+                },
+            ));
+            folders.len() - 1
+        });
+        folders[at].1.operations.push(op.clone());
+    }
+
+    (folders.len() > 1).then(|| folders.into_iter().map(|(_, one)| one).collect())
 }
 
 /// The step a change will be, when the history keeps it: moves, a rename,
@@ -345,6 +401,10 @@ pub fn draft(inv: &Inventory, change: &Mutation) -> Option<Draft> {
         let old = rules::name(inv, *id);
         let new = body["name"].to_string_value();
         return (old != new).then_some(Draft::Ready(Step::Rename { id: *id, old, new }));
+    }
+    if let Some(folders) = link_folders(change) {
+        let drafts = folders.into_iter().map(|one| draft(inv, &one)).collect::<Option<Vec<_>>>()?;
+        return Some(Draft::Links(drafts));
     }
     // made: folders, links and copies only, their tops in one folder
     let local: HashSet<Uuid> = change
@@ -466,6 +526,10 @@ impl Draft {
                     }
                 }
                 (!ids.is_empty()).then_some(Step::Created { made, parent, ids })
+            }
+            Draft::Links(drafts) => {
+                let steps: Vec<Step> = drafts.into_iter().filter_map(|one| one.finish(inv, created, claimed)).collect();
+                (!steps.is_empty()).then_some(Step::Links(steps))
             }
         }
     }
@@ -622,6 +686,10 @@ impl History {
         self.undo
             .iter()
             .chain(&self.redo)
+            .flat_map(|step| match step {
+                Step::Links(steps) => steps.iter().collect(),
+                step => vec![step],
+            })
             .filter_map(|step| match step {
                 Step::Created { ids, .. } => Some(ids),
                 _ => None,
