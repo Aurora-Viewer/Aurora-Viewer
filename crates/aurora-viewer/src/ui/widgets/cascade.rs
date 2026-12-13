@@ -36,9 +36,6 @@ pub(crate) enum Group {
     Gesture,
     /// A conversation in its own window (floater_fs_im_session.xml).
     Conversation,
-    /// Detached nearby chat (floater_fs_nearby_chat.xml, save_rect). Its own
-    /// rect, apart from Conversation: an IM must not overwrite it.
-    Nearby,
     /// Properties of an object's contents item: the Legacy Viewer's
     /// per-item "properties" instances stack in one group.
     TaskProperties,
@@ -48,6 +45,11 @@ pub(crate) enum Group {
         classic: bool,
     },
     Inventory(i32),
+    /// Detached nearby chat (floater_fs_nearby_chat.xml, save_rect). Its own
+    /// rect, apart from Conversation: an IM must not overwrite it. Last, so
+    /// that the saved rects of the variants above keep their keys
+    /// (`saved_id` hashes the variant's position).
+    Nearby,
 }
 
 impl Group {
