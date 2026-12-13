@@ -234,6 +234,8 @@ struct Depths {
     // x and -x support. Only the local user allocates these arrays.
     rays: Vec<[f32; 2]>,
     scratch: Vec<[f32; 2]>,
+    previous: Vec<[f32; 2]>,
+    rim: Vec<u8>,
     blocks: Vec<SkinBind>,
 }
 
@@ -242,6 +244,8 @@ impl Depths {
         Self {
             rays: vec![[MISS; 2]; WIDTH * HEIGHT],
             scratch: vec![[MISS; 2]; WIDTH * HEIGHT],
+            previous: vec![[MISS; 2]; WIDTH * HEIGHT],
+            rim: vec![4; WIDTH * HEIGHT],
             blocks: vec![EMPTY; DEPTH_BLOCKS],
         }
     }
@@ -301,48 +305,107 @@ impl Depths {
                 }
             }
         }
-        // A coarse dress triangle spans several samples. Guard the lip
-        // of a convex contact so its edges do not cut through a calf.
-        // Use one immutable neighbourhood, never propagate into open air.
-        self.scratch.copy_from_slice(&self.rays);
-        for v in 1..(Z0 - 0.17 * DENSITY) as usize {
-            for u in 1..WIDTH - 1 {
-                let i = v * WIDTH + u;
-                let cell = &mut self.rays[i];
-                if cell[0] + cell[1] <= 0.014 {
-                    continue;
-                }
-                for j in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
-                    let other = self.scratch[j];
-                    if other[0] + other[1] > 0.014 {
-                        for k in 0..2 {
-                            cell[k] = cell[k].max(other[k] - 0.012);
-                        }
-                    }
-                }
+    }
+
+    // A vertex near a silhouette can go from full contact to free fall
+    // within a fraction of one texel. Continue the support a short way
+    // down a slope there. Only measured rays are hard contacts. A real
+    // gap stays open and the extension fades to zero over three cells.
+    fn spread(&mut self, i: usize, from: usize, slope: f32) {
+        if self.rim[i] < 4 && self.rim[from] < 4 {
+            for k in 0..2 {
+                self.scratch[i][k] = self.scratch[i][k].max(self.scratch[from][k] - slope);
             }
         }
     }
 
-    fn finish(&mut self) -> bool {
+    fn finish(&mut self, dt: f32) -> bool {
         let mut covered = 0;
         for (i, cell) in self.rays.iter_mut().enumerate() {
-            // Require a pair of hits, so that the wrong side of an open
-            // mesh or a lone triangle cannot become a new collision wall.
-            let mut packed = 0;
             if cell[0] + cell[1] > 0.014 {
-                let [a, b] = cell.map(|d| (d * 2000.0 + 2048.0).round() as u32);
-                packed = a | (b << 12);
                 covered += 1;
+                self.rim[i] = 0;
             } else {
                 *cell = [MISS; 2];
+                self.rim[i] = 4;
             }
-            self.blocks[i / 16].inverse_bind[i / 4 % 4][i % 4] = packed as f32;
         }
-        covered >= 12
+        if covered < 12 {
+            return false;
+        }
+
+        self.scratch.copy_from_slice(&self.rays);
+        let end = (Z0 - 0.135 * DENSITY) as usize * WIDTH;
+        // Determine the extent first. Two rims can meet in the gap
+        // between staggered legs. Switching height fields at that line
+        // would pull adjacent vertices towards opposite legs.
+        for i in 0..end {
+            if i % WIDTH != 0 {
+                self.rim[i] = self.rim[i].min(self.rim[i - 1] + 1);
+            }
+            if i >= WIDTH {
+                self.rim[i] = self.rim[i].min(self.rim[i - WIDTH] + 1);
+            }
+        }
+        for i in (0..end).rev() {
+            if i % WIDTH != WIDTH - 1 {
+                self.rim[i] = self.rim[i].min(self.rim[i + 1] + 1);
+            }
+            if i + WIDTH < end {
+                self.rim[i] = self.rim[i].min(self.rim[i + WIDTH] + 1);
+            }
+        }
+        for row in (0..end).step_by(WIDTH) {
+            for i in row + 1..row + WIDTH {
+                self.spread(i, i - 1, 0.019);
+            }
+            for i in (row..row + WIDTH - 1).rev() {
+                self.spread(i, i + 1, 0.019);
+            }
+        }
+        for i in WIDTH..end {
+            self.spread(i, i - WIDTH, 0.013);
+        }
+        for i in (0..end - WIDTH).rev() {
+            self.spread(i, i + WIDTH, 0.013);
+        }
+
+        // Attack immediately to keep the cloth outside the current leg.
+        // Release exponentially so a disappearing triangle cannot pull
+        // the trim in and out. Do not carry history across an empty ray.
+        let retain = if (0.0..=0.16).contains(&dt) && dt > 0.0 {
+            (-17.0 * dt).exp()
+        } else {
+            0.0
+        };
+        for (i, cell) in self.scratch.iter_mut().enumerate() {
+            let mut packed = 0;
+            if self.rim[i] < 4 {
+                for (d, last) in cell.iter_mut().zip(self.previous[i]) {
+                    *d += (last - *d).clamp(0.0, 0.022) * retain;
+                }
+                let [a, b] = cell.map(|d| (d * 2000.0 + 2048.0).round().clamp(1.0, 4095.0) as u32);
+                packed = a | (b << 12);
+            }
+            self.previous[i] = *cell;
+            let block = &mut self.blocks[i / 16];
+            block.inverse_bind[i / 4 % 4][i % 4] = packed as f32;
+            // Four distances per unused joint word. No extra GPU buffer.
+            let word = &mut block.joint[i / 4 % 4];
+            if i % 4 == 0 {
+                *word = 0;
+            }
+            *word |= u32::from(self.rim[i]) << (8 * (i % 4));
+        }
+        true
     }
 
+    #[cfg(test)]
     fn sample(&self, p: Vec3, front: bool) -> Option<(f32, f32)> {
+        self.interpolate(p, front, false)
+    }
+
+    fn interpolate(&self, p: Vec3, front: bool, extend: bool) -> Option<(f32, f32)> {
         let u = p.y * DENSITY + Y0;
         let v = p.z * DENSITY + Z0;
         if !(0.0..(WIDTH - 1) as f32).contains(&u) || !(0.0..(HEIGHT - 1) as f32).contains(&v) {
@@ -352,19 +415,21 @@ impl Depths {
         let (x, y) = (u.fract(), v.fract());
         let mut sum = 0.0;
         let mut weight = 0.0;
+        let mut support = 0.0;
         for (k, w) in [
             (i, (1.0 - x) * (1.0 - y)),
             (i + 1, x * (1.0 - y)),
             (i + WIDTH, (1.0 - x) * y),
             (i + WIDTH + 1, x * y),
         ] {
-            let depth = self.rays[k][usize::from(!front)];
+            let depth = if extend { self.scratch[k] } else { self.rays[k] }[usize::from(!front)];
             if depth > MISS {
+                support += w * (1.0 - ramp(0.6, 4.7, f32::from(self.rim[k])));
                 sum += w * depth;
                 weight += w;
             }
         }
-        (weight > 0.04).then(|| (sum / weight, ramp(0.04, 0.44, weight)))
+        (weight > 1e-5).then(|| (sum / weight, support))
     }
 
     /// Interpolate the surface in pelvis space. Fade to the limb shapes
@@ -374,7 +439,7 @@ impl Depths {
         if blend < 1e-4 {
             return fallback;
         }
-        let Some((surface, coverage)) = self.sample(free, facing > 0.0) else {
+        let Some((surface, coverage)) = self.interpolate(free, facing > 0.0, true) else {
             return fallback;
         };
         let side = facing.signum();
@@ -897,6 +962,10 @@ impl Scene {
         } else if sleeping {
             true
         } else {
+            let dt = motion
+                .at
+                .filter(|_| motion.origin.distance_squared(origin) <= 0.9 && motion.rotation.dot(rotation).abs() >= 0.70)
+                .map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32());
             let surface = motion.surface.get_or_insert_with(Depths::new);
             surface.rays.fill([MISS; 2]);
             if let Some(mesh) = &skeleton.cloth_collider {
@@ -912,7 +981,7 @@ impl Scene {
                 );
             }
             surface.complete_legs(&body, &pattern.sections);
-            surface.finish()
+            surface.finish(dt)
         };
         if !ready {
             motion.surface = None;
@@ -937,6 +1006,7 @@ impl Scene {
 #[derive(Clone, Copy, Default)]
 struct Particle {
     p: Vec3,
+    draped: Vec3,
     before: Vec3,
     velocity: Vec3,
     goal: Vec3,
@@ -957,20 +1027,46 @@ pub(super) struct Motion {
     nodes: Vec<Particle>,
     surface: Option<Depths>,
     cut: Option<(f32, [usize; COLS])>,
+    // A short pose average distinguishes sustained movement from
+    // single-frame joint noise without delaying incoming contacts.
+    reference: Option<(Vec3, Quat, Body)>,
+    activity: f32,
+    resting_body: Option<Body>,
     quiet_for: f32,
     quiet_pose: Option<(Vec3, Quat, Body)>,
 }
 
 impl Motion {
+    fn activity(&mut self, origin: Vec3, rotation: Quat, body: Body, dt: f32) -> f32 {
+        let Some((pivot, q, legs)) = &mut self.reference else {
+            self.reference = Some((origin, rotation, body));
+            self.activity = 0.0;
+            return 0.0;
+        };
+        let blend = 1.0 - (-13.0 * dt).exp();
+        // A radian at the pelvis moves a knee about half a metre.
+        let mut motion = pivot.distance_squared(origin).max(1.0 - q.dot(rotation).abs().min(1.0).powi(2));
+        *pivot = pivot.lerp(origin, blend);
+        *q = q.slerp(rotation, blend);
+        for (a, b) in legs.0.iter_mut().zip(&body.0) {
+            motion = motion.max(a.a.distance_squared(b.a)).max(a.b.distance_squared(b.b));
+            a.a = a.a.lerp(b.a, blend);
+            a.b = a.b.lerp(b.b, blend);
+        }
+        // Let a real step act immediately and ease back into damping.
+        self.activity = ramp(0.005, 0.020, motion.sqrt()).max(self.activity * (-12.0 * dt).exp());
+        self.activity
+    }
+
     fn near_rest(&self, origin: Vec3, rotation: Quat, body: Body) -> bool {
         self.quiet_pose.is_some_and(|(pivot, q, legs)| {
-            pivot.distance_squared(origin) < 0.0025f32.powi(2)
-                && q.dot(rotation).abs() > 0.999997
+            pivot.distance_squared(origin) < 0.008f32.powi(2)
+                && q.dot(rotation).abs() > 0.99998
                 && legs
                     .0
                     .iter()
                     .zip(&body.0)
-                    .all(|(a, b)| a.a.distance_squared(b.a).max(a.b.distance_squared(b.b)) < 0.003f32.powi(2))
+                    .all(|(a, b)| a.a.distance_squared(b.a).max(a.b.distance_squared(b.b)) < 0.008f32.powi(2))
         })
     }
 
@@ -987,12 +1083,28 @@ impl Motion {
             || self.origin.distance_squared(origin) > 0.9
             || self.rotation.dot(rotation).abs() < 0.70
             || self.nodes.len() != N;
-        // Compare with the start of the quiet interval. Sub-millimeter
-        // animation noise stays quiet, but a slow lean still wakes the hem.
+        if reset {
+            self.reference = None;
+            self.resting_body = None;
+        }
+        let active = self.activity(origin, rotation, body, dt);
+        // Compare with the start of the quiet interval as well as the
+        // moving reference. A slow lean can build up enough to wake us.
         let quiet = !reset && self.near_rest(origin, rotation, body);
         if quiet {
+            // Do not anchor the entire rest interval to the first noisy
+            // frame. Centre it once after the short reference has settled.
+            if self.quiet_for < 0.14 && self.quiet_for + dt >= 0.14 && active < 0.10 {
+                self.quiet_pose = self.reference;
+            }
             self.quiet_for += dt;
             if self.quiet_for >= 0.80 {
+                // Hold the same joint fallback as the depth samples.
+                // Keep the moving frame current, otherwise waking injects
+                // the entire displacement since sleep in one substep.
+                self.resting_body.get_or_insert(body);
+                self.origin = origin;
+                self.rotation = rotation;
                 for n in &mut self.nodes {
                     n.velocity = Vec3::ZERO;
                 }
@@ -1002,6 +1114,7 @@ impl Motion {
             self.quiet_pose = Some((origin, rotation, body));
             self.quiet_for = 0.0;
         }
+        self.resting_body = None;
         let settle = ramp(0.16, 0.75, self.quiet_for);
         let down = rotation.conjugate() * Vec3::NEG_Z;
         let steps = if reset {
@@ -1136,8 +1249,11 @@ impl Motion {
             let t = sub as f32 / steps as f32;
             let q = self.rotation.slerp(rotation, t);
             let p = self.origin.lerp(origin, t);
-            let delta = q.conjugate() * old_rot;
-            let shift = q.conjugate() * (old_pos - p);
+            // The waist follows the actual pelvis. Couple only sustained
+            // motion into inertia so a noisy joint cannot shake the hem.
+            let inertia = 0.035 + 0.965 * active;
+            let delta = Quat::IDENTITY.slerp(q.conjugate() * old_rot, inertia);
+            let shift = q.conjugate() * (old_pos - p) * inertia;
             let gravity = q.conjugate() * (Vec3::NEG_Z * 9.81);
             old_rot = q;
             old_pos = p;
@@ -1152,7 +1268,7 @@ impl Motion {
                 node.before = delta * node.p + shift;
                 let omega = 22.0 - 11.0 * u;
                 let a = (node.goal - node.before) * (omega * omega) + gravity;
-                node.velocity = (delta * node.velocity + a * h) * ((-12.0 + 4.0 * u - settle * 22.0) * h).exp();
+                node.velocity = (delta * node.velocity + a * h) * ((-12.0 + 4.0 * u - settle * 22.0 - 14.0 * (1.0 - active)) * h).exp();
                 node.p = node.before + node.velocity * h;
             }
             let iterations = if local { 4 } else { 2 };
@@ -1212,21 +1328,39 @@ impl Motion {
                 n.velocity = if reset {
                     Vec3::ZERO
                 } else {
-                    ((n.p - n.before) / h).clamp_length_max(4.8)
+                    // A positional contact correction is not an impulse.
+                    // Keep tangential motion, but limit the kinetic energy
+                    // a projection can add, especially at high frame rates.
+                    let budget = n.velocity.length() + (2.0 + 80.0 * active) * h;
+                    ((n.p - n.before) / h).clamp_length_max(budget.min(4.8))
                 };
             }
+        }
+        // Irregular substep counts can slightly change the last projection
+        // of a resting fold. Filter the guide displacement once per frame,
+        // outside the velocity loop. Keep one rate across the panel so the
+        // trim cannot lag its neighbours. Fast movement and resets bypass
+        // the filter, and the vertex shader always tests current contact.
+        let keep = if reset || active >= 0.80 {
+            0.0
+        } else {
+            (-dt * (15.0 + 90.0 * active) / (1.0 - active)).exp()
+        };
+        for node in &mut self.nodes {
+            node.draped = node.p.lerp(node.draped, keep);
         }
         self.origin = origin;
         self.rotation = rotation;
     }
 
     fn pack(&self, pattern: &Pattern, body: Body) -> [SkinBind; FRAME] {
+        let body = self.resting_body.unwrap_or(body);
         let mut out = [EMPTY; FRAME];
         out[0].inverse_bind[0] = [pattern.length, (pattern.length * 0.48).min(0.13), 0.0, body.upright()];
         out[0].inverse_bind[1][0] = if pattern.split() { 1.0 } else { 0.0 };
         for i in 0..N {
             let j = i / COLS * COLS + pattern.columns[i % COLS];
-            out[1 + i / 4].inverse_bind[i % 4] = (self.nodes[j].p - pattern.grid[j]).extend(0.0).to_array();
+            out[1 + i / 4].inverse_bind[i % 4] = (self.nodes[j].draped - pattern.grid[j]).extend(0.0).to_array();
         }
         for (i, cap) in body.0.into_iter().enumerate() {
             let m = &mut out[1 + N / 4 + i / 2].inverse_bind;
@@ -1328,7 +1462,7 @@ mod tests {
         let legs = body(0.0, 0.41, 0.0);
         let mut surface = Depths::new();
         surface.complete_legs(&legs, &pat.sections);
-        assert!(surface.finish());
+        assert!(surface.finish(0.0));
         assert!(surface.sample(Vec3::new(0.0, 0.0, -0.60), true).is_none());
         let mut motion = Motion {
             surface: Some(surface),
@@ -1368,7 +1502,7 @@ mod tests {
                 let surface = motion.surface.get_or_insert_with(Depths::new);
                 surface.rays.fill([MISS; 2]);
                 surface.complete_legs(&legs, &pat.sections);
-                assert!(surface.finish());
+                assert!(surface.finish(0.0));
                 motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, now + Duration::from_secs_f32(t), true);
                 if frame >= rate {
                     let tip = motion.nodes[N - COLS].p;
@@ -1401,7 +1535,7 @@ mod tests {
             }
         }
         surface.complete_legs(&rest, &fit.finish(&rest));
-        assert!(surface.finish());
+        assert!(surface.finish(0.0));
         let thigh = Vec3::new(0.0, 0.105, -0.25);
         let calf = thigh.with_z(-0.67);
         assert!(surface.sample(thigh, true).unwrap().0 >= 0.141);
@@ -1466,6 +1600,99 @@ mod tests {
     }
 
     #[test]
+    fn a_noisy_idle_holds_the_drawn_trim_and_a_step_wakes_it_immediately() {
+        let pat = panels();
+        let mut motion = Motion::default();
+        let mut now = Instant::now();
+        let mut held = None;
+        for frame in 0..180 {
+            now += Duration::from_millis([9, 14, 15, 22, 12, 8, 26, 15][frame % 8]);
+            let i = frame as f32;
+            let noise = 0.0019 * (2.172 * i).cos() + 0.0007 * (0.91 * i).sin();
+            let legs = body(0.12 + 0.8 * noise, 0.05, 0.0);
+            let rotation = Quat::from_rotation_y(0.064 + 1.2 * noise);
+            let origin = Vec3::new(noise, 0.55 * noise, 0.80 * noise);
+            motion.step(&pat, rotation, origin, legs, now, true);
+            if frame > 100 {
+                assert!(motion.resting_body.is_some());
+                let draw = motion.pack(&pat, legs).map(|b| b.inverse_bind);
+                assert_eq!(held.get_or_insert(draw), &draw);
+            }
+        }
+        let before = motion.nodes[N - 1].draped;
+        motion.step(
+            &pat,
+            Quat::from_rotation_y(0.064),
+            Vec3::X * 0.052,
+            body(0.32, 0.05, 0.0),
+            now + Duration::from_millis(16),
+            true,
+        );
+        let tip = motion.nodes[N - 1];
+        assert!(motion.resting_body.is_none());
+        assert!(tip.draped.distance(before) > 0.005);
+        assert_eq!(tip.draped, tip.p);
+    }
+
+    #[test]
+    fn staggered_leg_contacts_bend_the_trim_across_a_silhouette_without_a_step() {
+        let mut surface = Depths::new();
+        for row in 16..34 {
+            for u in 12..22 {
+                surface.rays[row * WIDTH + u] = [0.245, -0.035];
+            }
+            for u in 26..36 {
+                surface.rays[row * WIDTH + u] = [-0.045, 0.265];
+            }
+        }
+        assert!(surface.finish(0.0));
+        let at = |x: f32| Vec3::new(0.0, (x - Y0) / DENSITY, (24.0 - Z0) / DENSITY);
+        for sign in [-1.0, 1.0] {
+            let edge = |x| {
+                let p = at(x).with_x(sign * 0.14);
+                surface.contact(p, p, sign, 1.0)
+            };
+            let mut last = edge(18.0);
+            for i in 1..=48 {
+                let p = edge(18.0 + 0.25 * i as f32);
+                assert!(p.distance(last) < 0.013, "{last:?} -> {p:?}");
+                last = p;
+            }
+            let free = at(5.0).with_x(sign * 0.14);
+            assert_eq!(edge(5.0), free);
+        }
+        // The GPU reads the same rim distances as the guide solver.
+        for (u, expected) in [(21, 0), (22, 1), (23, 2), (24, 2), (25, 1), (26, 0)] {
+            let i = 24 * WIDTH + u;
+            let word = surface.blocks[i / 16].joint[i / 4 % 4];
+            assert_eq!((word >> (8 * (i % 4))) & 255, expected);
+        }
+    }
+
+    #[test]
+    fn contact_releases_over_time_and_new_or_teleported_support_is_immediate() {
+        let p = Vec3::new(0.065, 0.0, -0.46);
+        let measure = |count: u32| {
+            let mut surface = Depths::new();
+            let mut position = |x: f32, dt: f32| {
+                surface.rays.fill([x, 0.11]);
+                assert!(surface.finish(dt));
+                surface.contact(p, p, 1.0, 1.0).x
+            };
+            assert!((position(0.14, 0.0) - 0.147).abs() < 1e-5);
+            assert!((position(0.19, 0.016) - 0.197).abs() < 1e-5);
+            let mut d = 0.197;
+            for _ in 0..count {
+                d = position(0.17, 0.05 / count as f32);
+            }
+            assert!((0.177..0.197).contains(&d));
+            assert!((position(0.13, 0.0) - 0.137).abs() < 1e-5);
+            d
+        };
+        assert!((measure(1) - measure(6)).abs() < 1e-5);
+    }
+
+    #[test]
     fn resting_cloth_sleeps_through_pose_noise_and_wakes_on_a_slow_step() {
         let pat = panels();
         let mut motion = Motion::default();
@@ -1526,7 +1753,7 @@ mod tests {
             let mut depths = Depths::new();
             mesh.rasterize(&palette, Mat4::IDENTITY, glam::Vec2::new(Y0, Z0), DENSITY, |i, x| depths.hit(i, x))
                 .unwrap();
-            assert!(depths.finish());
+            assert!(depths.finish(0.0));
             let shift = 0.75 * travel;
             let p = Vec3::new(0.11, 0.03, -0.27);
             let front = depths.contact(p, p, 1.0, 1.0);
@@ -1559,7 +1786,7 @@ mod tests {
         probes
             .rasterize(&palette, Mat4::IDENTITY, glam::Vec2::new(Y0, Z0), DENSITY, |i, x| surface.hit(i, x))
             .unwrap();
-        assert!(surface.finish());
+        assert!(surface.finish(0.0));
         let p = Vec3::new(0.0, 0.16, -0.48);
         assert!((surface.sample(p, true).unwrap().0 - 0.21).abs() < 0.0001);
         assert!((surface.sample(p, false).unwrap().0 - 0.10).abs() < 0.0001);

@@ -64,14 +64,19 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     let f = fract(uv);
     var sum = 0.0;
     var weight = 0.0;
+    var support = 0.0;
     for (var k = 0u; k < 4u; k++) {
         let r = first + (k & 1u) + (k >> 1u) * 48u;
-        let m = skin_binds[base + r / 16u].inverse_bind;
+        let block = skin_binds[base + r / 16u];
+        let m = block.inverse_bind;
         let pair = u32(m[(r >> 2u) & 3u][r & 3u]);
         if (pair != 0u) {
             let encoded = select(pair >> 12u, pair & 4095u, facing > 0.0);
             let w = select(1.0 - f.x, f.x, (k & 1u) != 0u) * select(1.0 - f.y, f.y, k >= 2u);
             sum += w * ((f32(encoded) - 2048.0) * 0.0005);
+            // Mirror the slope and fade at the edge of a leg in Depths.
+            let distance = (block.joint[(r >> 2u) & 3u] >> (8u * (r & 3u))) & 255u;
+            support += w * (1.0 - smoothstep(0.6, 4.7, f32(distance)));
             weight += w;
         }
     }
@@ -79,7 +84,7 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
     let reach = 0.28 + 0.14 * smoothstep(0.14, 0.32, -free.z);
     let draped = free + vec3<f32>(side * clamp(gap, 0.0, reach), 0.0, 0.0);
-    return mix(fallback, draped, smoothstep(0.04, 0.44, weight) * blend);
+    return mix(fallback, draped, support * blend);
 }
 
 fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x4<f32>,
