@@ -423,8 +423,10 @@ enum Limit {
     Cpu,
 }
 
-/// Frames this much longer than the held rate's are not held by it.
-const HELD_SLACK: f32 = 1.1;
+/// Frames this much longer than the held rate's are not held by it. The
+/// frame limiter itself runs a little long: 17.6 ms at 60 frames a second,
+/// 8.6 ms at 120, on an Apple GPU in the demo.
+const HELD_SLACK: f32 = 1.15;
 
 /// From this share of the frame, a processor that waits is waiting for the
 /// graphics card.
@@ -656,6 +658,8 @@ mod tests {
         assert_eq!(limit(17.6, 1.5, 16.1, Some(4.4), 60.0), Limit::Waiting);
         // a card that fills the frame at the limit is still on time
         assert_eq!(limit(16.7, 1.5, 15.2, Some(15.0), 60.0), Limit::Waiting);
+        // a 120 fps limit that runs a millisecond long, the card at half the frame
+        assert_eq!(limit(9.3, 1.3, 8.0, Some(4.7), 120.0), Limit::Waiting);
         // a 20 fps limit in the background
         assert_eq!(limit(50.0, 3.0, 47.0, Some(6.0), 20.0), Limit::Waiting);
     }
