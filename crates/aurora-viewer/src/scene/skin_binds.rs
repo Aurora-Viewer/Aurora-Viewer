@@ -43,6 +43,8 @@ pub(super) struct SkinBinds {
     // Two slots for the one local wearer. Motion vectors must still see
     // the surface referenced by the previous palette.
     live_slots: Option<[u32; 2]>,
+    /// Rest transforms and two alternating cloth frames per active wearer.
+    cloth: HashMap<Uuid, u32>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
@@ -314,6 +316,41 @@ impl SkinBinds {
                 }
                 false
             }
+        });
+    }
+
+    pub(super) fn cloth_rest(&mut self, owner: Uuid, rig: &Rig, rest: &[SkinBind]) -> u32 {
+        self.system(rig);
+        let base = if let Some(&start) = self.cloth.get(&owner) {
+            start
+        } else {
+            let start = self.alloc(super::cloth::BLOCKS as u32);
+            self.cloth.insert(owner, start);
+            start
+        };
+        let start = base as usize;
+        let end = start + super::cloth::REST;
+        self.list[start..end].copy_from_slice(rest);
+        self.mark(start..end);
+        base
+    }
+
+    pub(super) fn cloth_frame(&mut self, first: u32, blocks: &[SkinBind; super::cloth::FRAME]) {
+        let start = first as usize;
+        let end = start + blocks.len();
+        self.list[start..end].copy_from_slice(blocks);
+        self.mark(start..end);
+    }
+
+    pub(super) fn retain_cloth(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {
+        self.cloth.retain(|owner, base| {
+            if keep(owner) {
+                return true;
+            }
+            if let Some(free) = &mut self.free {
+                free.free(*base, super::cloth::BLOCKS as u32);
+            }
+            false
         });
     }
 

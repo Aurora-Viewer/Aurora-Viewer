@@ -501,6 +501,8 @@ pub struct Config {
     pub hair_wind: f32,
     /// Enhanced jewelry strengths in earring, necklace and bracelet order.
     pub jewelry: [f32; 3],
+    /// Enhanced skirt and dress simulation, zero restores the original pose.
+    pub skirts: f32,
 }
 
 impl Default for Config {
@@ -515,6 +517,7 @@ impl Default for Config {
             parts: PartStrengths::default(),
             hair_wind: 1.0,
             jewelry: [1.0; 3],
+            skirts: 1.0,
         }
     }
 }

@@ -4920,6 +4920,7 @@ pub(crate) fn source(parts: &[&str]) -> String {
         include_str!("shaders/rt_common.wgsl")
     );
     src.push_str(include_str!("shaders/jewelry.wgsl"));
+    src.push_str(include_str!("shaders/cloth.wgsl"));
     src.push('\n');
     for part in parts {
         src.push_str(part);

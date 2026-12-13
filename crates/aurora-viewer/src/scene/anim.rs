@@ -56,7 +56,8 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 /// (live_morphs.rs), the snow and water on it, its soft-tissue
 /// contact deformer (enhanced_physics.rs), then its GPU hair physics field
 /// (hair_physics.rs) and original attachment transforms (skin_binds.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_JEWELRY + aurora_render::AVATAR_JEWELRY_MATRICES as usize;
+pub const PALETTE_JOINTS: usize = AVATAR_CLOTH + 1;
+pub const AVATAR_CLOTH: usize = AVATAR_JEWELRY + aurora_render::AVATAR_JEWELRY_MATRICES as usize;
 pub const AVATAR_JEWELRY: usize = AVATAR_PELVIC_POSE + aurora_render::AVATAR_PELVIC_MATRICES as usize;
 pub const AVATAR_PELVIC_POSE: usize = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
 

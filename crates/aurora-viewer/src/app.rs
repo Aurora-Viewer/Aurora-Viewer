@@ -13118,6 +13118,7 @@ impl App {
                     ears: self.settings.avatar_physics_ears,
                 },
                 hair_wind: self.settings.avatar_physics_hair_wind,
+                skirts: self.settings.avatar_physics_skirts,
                 jewelry: [
                     self.settings.avatar_physics_earrings,
                     self.settings.avatar_physics_necklaces,

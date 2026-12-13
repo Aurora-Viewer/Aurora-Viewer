@@ -1835,8 +1835,21 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
 // ordinary prims. Keep current rotation for shading through the motion pass.
 var<private> cached_jewelry_rot: vec3<f32>;
 
+var<private> cached_cloth: ClothPose;
+
+fn has_cloth(rec: DrawRecord) -> bool {
+    return rec.hair.w == CLOTH_TAG && (rec.flags.x & FLAG_ANCHORED) != 0u;
+}
+
+fn cloth_vertex(rec: DrawRecord, in: VsIn, p: vec4<f32>, model: mat4x4<f32>,
+                eye: vec3<f32>, use_prev: bool, lighting: bool) -> ClothPose {
+    let pose = soft_palette(cloth_slot(rec.flags), use_prev);
+    let vp = vec4<f32>(vertex_position(rec, in), 1.0);
+    return cloth_pose(rec.flags, vp, p, model, in.joints, in.weights, pose, eye, lighting);
+}
+
 fn has_jewelry(rec: DrawRecord) -> bool {
-    return rec.hair.w >= 2u && (rec.flags.x & FLAG_ANCHORED) != 0u;
+    return rec.hair.w >= 2u && rec.hair.w != CLOTH_TAG && (rec.flags.x & FLAG_ANCHORED) != 0u;
 }
 
 fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool) -> JewelryPose {
@@ -1846,6 +1859,10 @@ fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool)
 
 fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
     let p = attached_eye_vertex(rec, in, model);
+    if (has_cloth(rec)) {
+        cached_cloth = cloth_vertex(rec, in, p, rec.model, frame.eye.xyz, false, true);
+        return cached_cloth.pos;
+    }
     if (has_jewelry(rec)) {
         let pose = jewelry_vertex(rec, p, frame.eye.xyz, false);
         cached_jewelry_rot = pose.rotation;
@@ -1877,6 +1894,9 @@ fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f3
 
 fn prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let p = attached_prev_eye_vertex(rec, in);
+    if (has_cloth(rec)) {
+        return cloth_vertex(rec, in, p, prev_models[in.instance], frame.eye.xyz, true, false).pos;
+    }
     if (has_jewelry(rec)) {
         return jewelry_vertex(rec, p, frame.eye.xyz, true).pos;
     }
@@ -1904,6 +1924,9 @@ fn attached_prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
 
 fn world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let p = attached_world_vertex(rec, in);
+    if (has_cloth(rec)) {
+        return cloth_vertex(rec, in, p, rec.model, vec3<f32>(0.0), false, false).pos;
+    }
     if (has_jewelry(rec)) {
         return jewelry_vertex(rec, p, vec3<f32>(0.0), false).pos;
     }
@@ -2031,6 +2054,12 @@ fn hair_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, anchor: mat4x4
 // avatars evaluate twice per vertex.
 fn eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec3<f32> {
     let n = attached_eye_normal(rec, in, model);
+    if (has_cloth(rec) && cached_cloth.weight > 0.0) {
+        let m = cached_cloth.linear;
+        let normal = mat3x3<f32>(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+        let draped = cloth_unit(normal * vertex_normal(rec, in), n);
+        return mix(cloth_unit(n, draped), draped, cached_cloth.weight);
+    }
     if (has_jewelry(rec)) {
         return jewelry_rotate(cached_jewelry_rot, n);
     }
@@ -2433,6 +2462,10 @@ fn vs_main(in: VsIn) -> VsOut {
         }
         if (has_jewelry(rec)) {
             t = jewelry_rotate(cached_jewelry_rot, t);
+        }
+        if (has_cloth(rec) && cached_cloth.weight > 0.0) {
+            let draped = cloth_unit(cached_cloth.linear * vt.xyz, t);
+            t = mix(cloth_unit(t, draped), draped, cached_cloth.weight);
         }
         if ((rec.flags.x & FLAG_SKINNED) != 0u) {
             if (has_soft_deform(rec) && dot(out.normal, out.normal) > 1e-20) {

@@ -1170,6 +1170,12 @@ fn quality(cx: &mut Cx) {
                     tr!("ui-options-avatar-physics-bracelets-help"),
                     true,
                 ),
+                (
+                    tr!("ui-options-avatar-physics-skirts"),
+                    field!(avatar_physics_skirts),
+                    tr!("ui-options-avatar-physics-skirts-help"),
+                    true,
+                ),
             ] {
                 cx.greyed(legacy && enhanced_only);
                 cx.row(label, hint, &part, |ui, s| {

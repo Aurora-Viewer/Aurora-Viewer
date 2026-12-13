@@ -53,7 +53,7 @@ const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 373u;
+const PALETTE_STRIDE: u32 = 374u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -1502,6 +1502,24 @@ fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
     let flags = record_vec(record, RECORD_FLAGS);
     let ident = record_vec(record, RECORD_HAIR);
     let p = attached_world_pos(record, v, flags, ident);
+    if (ident.w == CLOTH_TAG && (flags.x & FLAG_ANCHORED) != 0u) {
+        let vp = vec4<f32>(vertex_pos(v) + live_delta(record, v), 1.0);
+        var joints: vec4<u32>;
+        var weights: vec4<f32>;
+        if ((flags.x & FLAG_SKINNED) != 0u) {
+            let s = v * SKIN_WORDS;
+            let jw = skin[s];
+            joints = vec4<u32>(jw & 0xffu, (jw >> 8u) & 0xffu, (jw >> 16u) & 0xffu, jw >> 24u);
+            weights = vec4<f32>(
+                f32(skin[s + 1u] & 0xffffu),
+                f32(skin[s + 1u] >> 16u),
+                f32(skin[s + 2u] & 0xffffu),
+                f32(skin[s + 2u] >> 16u),
+            ) / 65535.0;
+        }
+        return cloth_pose(flags, vp, p, record_model(record), joints, weights,
+                          palettes[cloth_slot(flags)], vec3<f32>(0.0), false).pos;
+    }
     if (ident.w >= 2u && (flags.x & FLAG_ANCHORED) != 0u) {
         let i = jewelry_first(ident.w, flags.y);
         return jewelry_pose(ident, p, vec3<f32>(0.0), palettes[i], palettes[i + 1u]).pos;

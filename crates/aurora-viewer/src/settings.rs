@@ -2259,6 +2259,7 @@ pub struct Settings {
     pub avatar_physics_earrings: f32,
     pub avatar_physics_necklaces: f32,
     pub avatar_physics_bracelets: f32,
+    pub avatar_physics_skirts: f32,
     /// RenderAvatarPhysicsLODFactor, 0 to 1: at 1 every avatar moves; below,
     /// avatars small on screen keep their shape; 0 stops the physics.
     pub avatar_physics_detail: f32,
@@ -3425,6 +3426,7 @@ impl Default for Settings {
             avatar_physics_earrings: 1.0,
             avatar_physics_necklaces: 1.0,
             avatar_physics_bracelets: 1.0,
+            avatar_physics_skirts: 1.0,
             avatar_physics_detail: 1.0,
             physics_exceptions: Vec::new(),
             aurora_physics_profiles: std::collections::BTreeMap::new(),
@@ -4319,6 +4321,7 @@ impl Settings {
             &mut self.avatar_physics_earrings,
             &mut self.avatar_physics_necklaces,
             &mut self.avatar_physics_bracelets,
+            &mut self.avatar_physics_skirts,
             &mut self.avatar_physics_breasts,
             &mut self.avatar_physics_butt,
             &mut self.avatar_physics_belly,

@@ -392,7 +392,9 @@ pub(crate) const COMMON_SHADER: &str = concat!(
     "\n",
     include_str!("shaders/water_spectrum.wgsl"),
     "\n",
-    include_str!("shaders/jewelry.wgsl")
+    include_str!("shaders/jewelry.wgsl"),
+    "\n",
+    include_str!("shaders/cloth.wgsl")
 );
 
 /// The baked shader, or its files read from the source checkout: in the
@@ -430,6 +432,7 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
         std::borrow::Cow::Borrowed(_) => common,
         std::borrow::Cow::Owned(mut source) => {
             source.push_str(include_str!("shaders/jewelry.wgsl"));
+            source.push_str(include_str!("shaders/cloth.wgsl"));
             source.into()
         }
     }

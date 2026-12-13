@@ -1592,6 +1592,7 @@ fn the_cog_shows_the_rows_behind_it() {
         aurora_i18n::tr!("ui-options-avatar-physics-earrings"),
         aurora_i18n::tr!("ui-options-avatar-physics-necklaces"),
         aurora_i18n::tr!("ui-options-avatar-physics-bracelets"),
+        aurora_i18n::tr!("ui-options-avatar-physics-skirts"),
     ];
     let count = rows.len().to_string();
     let mut texts = Vec::new();

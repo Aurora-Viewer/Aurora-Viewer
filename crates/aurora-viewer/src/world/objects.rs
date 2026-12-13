@@ -188,6 +188,7 @@ pub struct Object {
     pub named_pelvic: bool,
     /// Classification of the worn linkset's root from ObjectProperties.
     pub(crate) jewelry: JewelryKind,
+    pub(crate) named_skirt: bool,
     pub text: String,
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
@@ -271,6 +272,62 @@ impl JewelryKind {
         }
         kind
     }
+}
+
+/// Worn root name only. Avoid substring matches like "headdress",
+/// "dresser" or "skirting" and exclude accessories sold separately.
+pub(crate) fn is_skirt_name(name: &str) -> bool {
+    let mut matched = false;
+    for word in name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        let is = |tag: &str| word.eq_ignore_ascii_case(tag);
+        if [
+            "hud",
+            "applier",
+            "alpha",
+            "belt",
+            "shoes",
+            "boots",
+            "stockings",
+            "tights",
+            "panties",
+            "shorts",
+            "pants",
+            "trousers",
+            "hair",
+        ]
+        .into_iter()
+        .any(is)
+        {
+            return false;
+        }
+        matched |= [
+            "skirt",
+            "skirts",
+            "miniskirt",
+            "microskirt",
+            "midiskirt",
+            "maxiskirt",
+            "overskirt",
+            "petticoat",
+            "dress",
+            "dresses",
+            "minidress",
+            "mididress",
+            "maxidress",
+            "sundress",
+            "gown",
+            "gowns",
+            "ballgown",
+            "jupe",
+            "robe",
+            "スカート",
+            "ワンピース",
+            "ドレス",
+        ]
+        .into_iter()
+        .any(is);
+    }
+    matched
 }
 
 /// A few products reuse the ear rig across several separately named
@@ -456,6 +513,7 @@ impl Object {
             named_hair: None,
             named_pelvic: false,
             jewelry: JewelryKind::None,
+            named_skirt: false,
             text: u.text,
             text_color: u.text_color,
             tex_anim: u.texture_anim,
@@ -522,6 +580,7 @@ impl Object {
             self.named_hair = None;
             self.named_pelvic = false;
             self.jewelry = JewelryKind::None;
+            self.named_skirt = false;
             self.name_values.clear();
             self.render.local_volume = None;
             self.render.local_scale = None;
