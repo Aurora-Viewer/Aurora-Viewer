@@ -430,23 +430,27 @@ impl Source {
 /// The stable releases a beta `current` may go back to, newest first: below
 /// it, no older than `oldest`, published as the Release workflow publishes a
 /// stable version. None for a stable, release-candidate or development
-/// `current`: only a beta tester is offered to go back.
+/// `current`: only a beta tester is offered to go back. None either while a
+/// stable release above `current` is listed, even one not signed yet (still
+/// being published, or made by hand): it is the update to come, not an
+/// older version to go back to.
 fn back_to_stable_candidates(releases: Vec<GithubRelease>, current: &str, oldest: &Version) -> Vec<(Version, GithubRelease)> {
     let Some(current) = version(current).filter(|v| is_beta(v) && v.build.is_empty()) else {
         return Vec::new();
     };
-    let mut older: Vec<(Version, GithubRelease)> = releases
+    let stable: Vec<(Version, GithubRelease)> = releases
         .into_iter()
         .filter_map(|r| {
             let v = version(&r.tag_name)?;
-            (r.tag_name.starts_with('v')
-                && !r.draft
-                && !r.prerelease
-                && Channel::Stable.accepts(&v)
-                && v.cmp_precedence(&current).is_lt()
-                && !v.cmp_precedence(oldest).is_lt())
-            .then_some((v, r))
+            (r.tag_name.starts_with('v') && !r.draft && !r.prerelease && Channel::Stable.accepts(&v)).then_some((v, r))
         })
+        .collect();
+    if stable.iter().any(|(v, _)| v.cmp_precedence(&current).is_gt()) {
+        return Vec::new();
+    }
+    let mut older: Vec<(Version, GithubRelease)> = stable
+        .into_iter()
+        .filter(|(v, _)| v.cmp_precedence(&current).is_lt() && !v.cmp_precedence(oldest).is_lt())
         .collect();
     older.sort_by(|a, b| b.0.cmp_precedence(&a.0));
     older
@@ -635,7 +639,32 @@ mod tests {
             ("0.0.0+0.gunknown", None),
             ("garbage", None),
         ] {
-            assert_eq!(back_to(current, &feed).as_deref(), expected, "{current}");
+            // the feed while `current` was the newest beta: no stable above it
+            let then: Vec<&str> = feed
+                .iter()
+                .copied()
+                .filter(|t| version(t).is_none_or(|v| !v.pre.is_empty() || version(current).is_none_or(|c| v.cmp_precedence(&c).is_lt())))
+                .collect();
+            assert_eq!(back_to(current, &then).as_deref(), expected, "{current}");
+        }
+    }
+
+    #[test]
+    fn a_stable_version_listed_above_the_beta_stops_going_back() {
+        let current = "0.9.16-beta.20270101.1";
+        // signed or not (still being published): it is the update to come
+        assert_eq!(back_to(current, &["v0.9.17", "v0.9.15"]), None);
+        assert_eq!(back_to(current, &["v0.9.16", "v0.9.15"]), None);
+        // a newer beta, a draft or a mislabelled one does not
+        assert_eq!(back_to(current, &["v0.9.17-beta.20270201.1", "v0.9.15"]).as_deref(), Some("0.9.15"));
+        let oldest = version(OLDEST_STABLE_TARGET).expect("floor");
+        let mut draft = listed("v0.9.17");
+        draft.draft = true;
+        let mut flagged = listed("v0.9.17");
+        flagged.prerelease = true;
+        for upcoming in [draft, flagged] {
+            let found = back_to_stable_candidates(vec![upcoming, listed("v0.9.15")], current, &oldest);
+            assert_eq!(found.first().map(|(v, _)| v.to_string()).as_deref(), Some("0.9.15"));
         }
     }
 

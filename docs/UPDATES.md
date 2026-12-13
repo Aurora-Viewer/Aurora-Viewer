@@ -73,9 +73,11 @@ main a few days before a stable version, to catch crashes before everyone.
   distance after the tag) never does.
 - **Back to Stable.** A tester who chooses Stable in the preferences while a
   beta runs, or checks for updates on Stable, is offered the newest signed
-  stable version below the beta, once no stable version above it is out
+  stable version below the beta, once no stable version above it is
+  listed, even one not signed yet: that one is the update to come
   (`Source::back_to_stable`). It is never offered by itself (a check at
-  launch, a periodic check, a settings file restored or reset), never to a
+  launch, a periodic check, a settings file restored or reset; a later
+  check forgets an offer, even when that check fails), never to a
   development build or a package manager's installation, and never needed
   to sign in. The window says what it does and offers "Install 0.9.14" or
   "Keep this beta"; keeping it leaves the beta until a newer stable, as
@@ -95,8 +97,9 @@ main a few days before a stable version, to catch crashes before everyone.
   A cache another program holds stops the install before any copy is
   made: the beta's files go back and its settings are left as they are.
   A start that fails puts the beta's files, its settings and its cache
-  back (a file that cannot go back does not stop the others, and the copy
-  then stays); a start that succeeds keeps the copy as
+  back (a file that cannot go back does not stop the others, the copy then
+  stays, and the beta's notice names that file and the copy); a start that
+  succeeds keeps the copy as
   `<folder>.aurora-before-downgrade`, replacing the one before, and
   empties the cache. Uninstalling lists the copies with the settings
   folder. The other viewers on the PC share the settings folder: the

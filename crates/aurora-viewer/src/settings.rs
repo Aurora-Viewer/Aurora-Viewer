@@ -8100,7 +8100,11 @@ mod tests {
     /// newer version (`tolerant::merge_over_newer`): the stable version a
     /// beta goes back to (`aurora_updater::feed::OLDEST_STABLE_TARGET`)
     /// keeps the beta's new settings only if adding them raised the version.
-    const SETTINGS_KEYS: (u32, &str) = (53, "8e029ddef1b27cf4");
+    /// The keys: every field `Settings` declares, written or not (those
+    /// saved only once set, `skip_serializing_if`, too), and every key the
+    /// default settings write inside them. A key written only once set
+    /// inside a nested setting is not seen.
+    const SETTINGS_KEYS: (u32, &str) = (53, "3fad0459bd8dd5a3");
 
     #[test]
     fn a_setting_added_or_removed_raises_the_settings_version() {
@@ -8113,10 +8117,36 @@ mod tests {
                 }
             }
         }
+        /// Reads the fields a struct declares to serde, then stops.
+        struct Declared<'a>(&'a mut Vec<&'static str>);
+        impl<'de> serde::Deserializer<'de> for Declared<'_> {
+            type Error = serde::de::value::Error;
+            fn deserialize_any<V: serde::de::Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+                Err(serde::de::Error::custom("not a struct"))
+            }
+            fn deserialize_struct<V: serde::de::Visitor<'de>>(
+                self,
+                _: &'static str,
+                fields: &'static [&'static str],
+                _: V,
+            ) -> Result<V::Value, Self::Error> {
+                self.0.extend(fields);
+                Err(serde::de::Error::custom("fields read"))
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+                unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+            }
+        }
         use sha2::Digest;
         let mut keys = Vec::new();
         paths(&serde_json::to_value(Settings::default()).expect("settings JSON"), "", &mut keys);
+        let mut declared = Vec::new();
+        let _ = <Settings as serde::Deserialize>::deserialize(Declared(&mut declared));
+        assert!(declared.contains(&"chat_log_accounts"), "a field saved only once set is declared");
+        keys.extend(declared.iter().map(|field| format!("/{field}")));
         keys.sort();
+        keys.dedup();
         let digest = sha2::Sha256::digest(keys.join("\n").as_bytes());
         let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(

@@ -178,7 +178,7 @@ impl ConfigCopy {
     /// it wrote, and the copy goes. Files it added stay (the beta never had
     /// them). Kept when anything could not go back.
     fn restore(self) -> Result<()> {
-        put_back(&self.copy, &self.original).context("settings folder restoration")?;
+        put_back(&self.copy, &self.original).with_context(|| format!("the beta's settings are kept in {}", self.copy.display()))?;
         fs::remove_dir_all(&self.copy)?;
         Ok(())
     }
@@ -335,7 +335,7 @@ impl Backup {
     /// must not read the beta's cache. It goes first, so that a held cache
     /// stops the install before any copy exists, and nothing then puts an
     /// older copy back over settings another viewer may have saved since.
-    fn for_downgrade(cache: &Path, config: &Path, token: &str, patience: std::time::Duration) -> Result<Self> {
+    pub(crate) fn for_downgrade(cache: &Path, config: &Path, token: &str, patience: std::time::Duration) -> Result<Self> {
         ensure!(uuid::Uuid::parse_str(token).is_ok(), "invalid data backup token");
         let (c, s) = (resolved(cache)?, resolved(config)?);
         ensure!(
@@ -435,7 +435,9 @@ impl Backup {
         }
     }
 
-    fn restore(&mut self) -> Result<()> {
+    /// Puts the cache and the settings back, at once (the helper's failed
+    /// start, which reports what could not go back) or when dropped.
+    pub(crate) fn restore(&mut self) -> Result<()> {
         let mut failures = Vec::new();
         for entry in self.entries.drain(..).rev() {
             let result = (|| -> Result<()> {
@@ -926,11 +928,15 @@ mod tests {
         // a file the stable version turned into a folder cannot be copied over
         fs::remove_file(profile.join("contacts.json")).expect("fixture");
         fs::create_dir(profile.join("contacts.json")).expect("fixture");
+        let mut backup = backup;
+        let error = format!("{:#}", backup.restore().expect_err("one file did not go back"));
         drop(backup);
         assert_eq!(fs::read(&settings).expect("settings"), b"old settings");
         assert_eq!(fs::read(profile.join("accounts/a/contact_sets.json")).expect("sets"), b"sets");
         let copy: Vec<String> = names(&tmp.0).into_iter().filter(|n| n.contains(BEFORE_DOWNGRADE)).collect();
         assert_eq!(copy.len(), 1, "the copy is kept for what did not go back");
+        // the helper writes it in `failure.txt`, which the beta then shows
+        assert!(error.contains(&copy[0]) && error.contains("contacts.json"), "{error}");
         assert_eq!(fs::read(tmp.0.join(&copy[0]).join("contacts.json")).expect("copy"), b"contacts");
     }
 

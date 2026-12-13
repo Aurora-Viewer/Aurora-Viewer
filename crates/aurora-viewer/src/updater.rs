@@ -356,6 +356,11 @@ impl Updater {
             self.rollback_notice = false;
         }
         self.prepared.take();
+        // an offer to go back is the answer to one question: a later check,
+        // even one that fails, never shows it again unasked
+        if self.release.as_ref().is_some_and(|r| r.downgrade) {
+            self.release = None;
+        }
         self.quiet_download = false;
         self.state = State::Checking;
         self.open = manual;
@@ -1224,6 +1229,32 @@ mod tests {
         );
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(updater.open && matches!(updater.state, State::Offer));
+    }
+
+    #[test]
+    fn a_failed_download_of_the_offer_to_go_back_is_not_shown_by_a_later_check() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_channel: Channel::Stable,
+            ..Default::default()
+        };
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        // the stable version's download failed, and its window was closed
+        updater.release = Some(Release {
+            downgrade: true,
+            ..release("v0.9.14", false)
+        });
+        updater.state = State::Error(Failure::Network);
+        updater.open = false;
+        // a later check fails too: its window tells of that check alone
+        updater.check(rt.handle(), true);
+        assert!(updater.release.is_none());
+        checked(&updater, Err(Failure::Network));
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.open && matches!(updater.state, State::Error(Failure::Network)));
+        assert!(updater.release.is_none(), "no offer to go back shown unasked");
     }
 
     #[test]
