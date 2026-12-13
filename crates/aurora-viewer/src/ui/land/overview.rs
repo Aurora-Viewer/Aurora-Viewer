@@ -697,8 +697,8 @@ const TEXT_BACKING: f32 = 0.78;
 /// The shade under the text at the bottom of the picture card `rect`, from
 /// `top` (nothing) to `full_at` (full) and full down to the card's bottom,
 /// whose corners it rounds by `radius`. The ease is smooth (smoothstep), so
-/// no edge shows where it starts. No blur: the mockup tried one and kept
-/// the plain shade.
+/// no edge shows where it starts; a neutral dark (no blue cast), and no
+/// blur: the mockup tried one and kept the plain shade.
 fn text_backing(p: &Palette, rect: Rect, top: f32, full_at: f32, radius: f32) -> egui::epaint::Mesh {
     use egui::epaint::{Mesh, Vertex, WHITE_UV};
     let mut ys: Vec<f32> = (0..=10).map(|i| top + (full_at - top) * i as f32 / 10.0).collect();
@@ -720,21 +720,32 @@ fn text_backing(p: &Palette, rect: Rect, top: f32, full_at: f32, radius: f32) ->
             radius - (radius * radius - dy * dy).max(0.0).sqrt()
         }
     };
+    // four vertices a row: a 1 px fringe fading to nothing at each side,
+    // and a last row 1 px under the bottom, so that the edge is smooth like
+    // the picture's own (a mesh has no anti-aliasing of its own)
     let mut shade = Mesh::default();
-    for y in &ys {
-        let a = ease(*y);
-        for x in [rect.left() + inset(*y), rect.right() - inset(*y)] {
+    let color = |a: f32| p.field.gamma_multiply(a * TEXT_BACKING);
+    let mut rows: Vec<(f32, f32, f32)> = ys.iter().map(|y| (*y, ease(*y), inset(*y))).collect();
+    if let Some(&(y, _, ins)) = rows.last() {
+        rows.push((y + 1.0, 0.0, ins));
+    }
+    for (y, a, ins) in &rows {
+        let (l, r) = (rect.left() + ins, rect.right() - ins);
+        for (x, alpha) in [(l - 1.0, 0.0), (l, *a), (r, *a), (r + 1.0, 0.0)] {
             shade.vertices.push(Vertex {
                 pos: pos2(x, *y),
                 uv: WHITE_UV,
-                color: p.navy.gamma_multiply(a * TEXT_BACKING),
+                color: color(alpha),
             });
         }
     }
-    for i in 0..ys.len() as u32 - 1 {
-        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
-        shade.add_triangle(a, b, d);
-        shade.add_triangle(a, d, c);
+    for i in 0..rows.len() as u32 - 1 {
+        for j in 0..3 {
+            let (a, b) = (4 * i + j, 4 * i + j + 1);
+            let (c, d) = (a + 4, b + 4);
+            shade.add_triangle(a, b, d);
+            shade.add_triangle(a, d, c);
+        }
     }
     shade
 }
@@ -787,8 +798,7 @@ fn covenant_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world
     let facts_h = 18.0;
     let box_h = (ui.available_height() - 10.0 - facts_h).max(24.0);
     let (bx, resp) = ui.allocate_exact_size(vec2(ui.available_width(), box_h), Sense::click());
-    ui.painter()
-        .rect_filled(bx, widgets::inner_radius(ui.visuals()), p.navy.gamma_multiply(0.3));
+    ui.painter().rect_filled(bx, widgets::inner_radius(ui.visuals()), p.field);
     let body = covenant
         .as_ref()
         .and_then(|c| c.text.clone())
@@ -882,7 +892,6 @@ fn covenant_fact(ui: &mut egui::Ui, p: &Palette, yes: bool, words: &str) -> egui
 /// Area, traffic and the land impact against what the parcel holds.
 fn figures_card(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, parcel: &ParcelInfo, rect: Rect) {
     card(ui, p, rect, false);
-    let mut ui = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
     let region_area = world
         .regions
         .get(&v.handle)
@@ -892,50 +901,70 @@ fn figures_card(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, parcel:
     let sub = |ui: &mut egui::Ui, text: &str| {
         ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).truncate());
     };
-    ui.columns(3, |cols| {
-        figure(
-            &mut cols[0],
-            p,
-            aurora_i18n::tr!("ui-land-facts-area"),
-            &format!("{} m²", aurora_i18n::integer(i64::from(parcel.area))),
-            None,
-        );
-        if let Some(share) = region_share(parcel.area, region_area) {
-            sub(&mut cols[0], &share);
-        }
-        figure(
-            &mut cols[1],
-            p,
-            aurora_i18n::tr!("ui-land-overview-traffic"),
-            &dwell.map_or("…".to_owned(), |d| aurora_i18n::number(f64::from(d), 0)),
-            None,
-        );
-        sub(&mut cols[1], aurora_i18n::tr!("ui-land-facts-traffic-daily"));
-        let of = aurora_i18n::tr!("ui-land-facts-of", max = aurora_i18n::integer(i64::from(usage.max)));
-        figure(
-            &mut cols[2],
-            p,
-            aurora_i18n::tr!("ui-land-facts-land-impact"),
-            &aurora_i18n::integer(i64::from(usage.used)),
-            (usage.max > 0).then_some(of.as_str()),
-        );
-        if usage.max > 0 {
-            let ui = &mut cols[2];
-            ui.add_space(4.0);
-            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(180.0), 4.0), Sense::hover());
-            let radius = ui.visuals().widgets.inactive.corner_radius;
-            ui.painter().rect_filled(bar, radius, p.ink.gamma_multiply(0.1));
-            let tint = match usage.room() {
-                PrimRoom::Plenty => p.violet_light,
-                PrimRoom::Low => p.warn,
-                PrimRoom::Critical => p.danger,
-            };
-            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * usage.fraction().clamp(0.0, 1.0), bar.height()));
-            ui.painter().rect_filled(fill, radius, tint);
-            ui.add_space(3.0);
-            sub(ui, &objects_left(usage.used, usage.max));
-        }
+    centered(ui, rect.shrink2(vec2(PAD, 12.0)), |ui| {
+        ui.columns(3, |cols| {
+            figure(
+                &mut cols[0],
+                p,
+                aurora_i18n::tr!("ui-land-facts-area"),
+                &format!("{} m²", aurora_i18n::integer(i64::from(parcel.area))),
+                None,
+            );
+            if let Some(share) = region_share(parcel.area, region_area) {
+                sub(&mut cols[0], &share);
+            }
+            figure(
+                &mut cols[1],
+                p,
+                aurora_i18n::tr!("ui-land-overview-traffic"),
+                &dwell.map_or("…".to_owned(), |d| aurora_i18n::number(f64::from(d), 0)),
+                None,
+            );
+            sub(&mut cols[1], aurora_i18n::tr!("ui-land-facts-traffic-daily"));
+            let of = aurora_i18n::tr!("ui-land-facts-of", max = aurora_i18n::integer(i64::from(usage.max)));
+            figure(
+                &mut cols[2],
+                p,
+                aurora_i18n::tr!("ui-land-facts-land-impact"),
+                &aurora_i18n::integer(i64::from(usage.used)),
+                (usage.max > 0).then_some(of.as_str()),
+            );
+            if usage.max > 0 {
+                let ui = &mut cols[2];
+                ui.add_space(4.0);
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(180.0), 4.0), Sense::hover());
+                let radius = ui.visuals().widgets.inactive.corner_radius;
+                ui.painter().rect_filled(bar, radius, p.ink.gamma_multiply(0.1));
+                let tint = match usage.room() {
+                    PrimRoom::Plenty => p.violet_light,
+                    PrimRoom::Low => p.warn,
+                    PrimRoom::Critical => p.danger,
+                };
+                let fill = Rect::from_min_size(bar.min, vec2(bar.width() * usage.fraction().clamp(0.0, 1.0), bar.height()));
+                ui.painter().rect_filled(fill, radius, tint);
+                ui.add_space(3.0);
+                sub(ui, &objects_left(usage.used, usage.max));
+            }
+        });
     });
+}
+
+/// `body` laid out in `rect`, centred on its height: measured first in an
+/// invisible sizing pass, then drawn.
+fn centered(ui: &mut egui::Ui, rect: Rect, body: impl Fn(&mut egui::Ui)) {
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+            .sizing_pass()
+            .invisible(),
+    );
+    probe.spacing_mut().item_spacing.y = 0.0;
+    body(&mut probe);
+    let h = probe.min_rect().height();
+    let top = rect.top() + ((rect.height() - h) / 2.0).max(0.0);
+    let mut child = inside(ui, Rect::from_min_max(pos2(rect.left(), top), rect.max));
+    body(&mut child);
 }
 
 /// A figure: its caption, its number and what it is out of.
@@ -1571,15 +1600,20 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
         let shade = &text_backing(&p, rect, 200.0, 250.0, 6.0);
-        assert_eq!(shade.vertices[0].color.a(), 0, "nothing where it starts");
-        let full = (p.navy.a() as f32 * TEXT_BACKING) as i32;
-        let last = shade.vertices.last().map(|v| i32::from(v.color.a())).unwrap_or(0);
+        // the inner left vertex of each row, then the fringes
+        let inner: Vec<_> = shade.vertices.iter().skip(1).step_by(4).collect();
+        assert_eq!(inner[0].color.a(), 0, "nothing where it starts");
+        let full = (p.field.a() as f32 * TEXT_BACKING) as i32;
+        let last = i32::from(inner[inner.len() - 2].color.a());
         assert!((last - full).abs() <= 1, "{last} vs {full}");
-        let alphas: Vec<u8> = shade.vertices.iter().step_by(2).map(|v| v.color.a()).collect();
+        let alphas: Vec<u8> = inner[..inner.len() - 1].iter().map(|v| v.color.a()).collect();
         assert!(alphas.windows(2).all(|w| w[1] >= w[0]), "{alphas:?}");
+        // a fringe fading to nothing at each side and under the bottom
+        assert!(shade.vertices.iter().step_by(4).all(|v| v.color.a() == 0));
+        assert!(shade.vertices.iter().skip(3).step_by(4).all(|v| v.color.a() == 0));
+        assert!(inner.last().is_some_and(|v| v.color.a() == 0 && v.pos.y > rect.bottom()));
         // the bottom corners are rounded: the last row is stepped in
-        let lefts: Vec<f32> = shade.vertices.iter().step_by(2).map(|v| v.pos.x).collect();
-        assert!(lefts.last().copied().unwrap_or(0.0) > 5.0);
+        assert!(inner[inner.len() - 2].pos.x > 5.0);
         assert!(shade.indices.iter().all(|&i| (i as usize) < shade.vertices.len()));
         assert!(shade.texture_id == egui::TextureId::default(), "a plain shade, no picture");
     }
