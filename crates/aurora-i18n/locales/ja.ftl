@@ -5187,6 +5187,7 @@ ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region =
 ui-land-files-could-not-read-the-file = ファイルを読み込めませんでした。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 複数のリージョンから同時にオブジェクトを取得できません。
 build-copy-no-permission = あなたには、オブジェクト「{ $name }」の複製権限がないため、複製に失敗しました。
+build-copy-no-permission-unnamed = あなたには、オブジェクトの複製権限がないため、複製に失敗しました。
 world-groups-could-not-join-the-session-it-no-longer-exists = セッションに参加できませんでした（すでに存在しません）。
 world-groups-could-not-join-the-session = セッションに参加できませんでした{ $value0 }
 ui-contacts-cannot-rename-contact-set-to-the-new-name-is = コンタクトセット「{ $set }」の名前を「{ $new }」に変更できません：新しい名前が無効か、すでに使用されています。

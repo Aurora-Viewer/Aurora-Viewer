@@ -5267,6 +5267,7 @@ ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region =
 ui-land-files-could-not-read-the-file = Could not read the file.
 build-mod-cannot-take-objects-from-multiple-regions-at-once = Cannot take objects from multiple regions at once
 build-copy-no-permission = Copy failed because you lack permission to copy the object '{ $name }'.
+build-copy-no-permission-unnamed = Copy failed because you lack permission to copy the object.
 world-groups-could-not-join-the-session-it-no-longer-exists = Could not join the session (it no longer exists).
 world-groups-could-not-join-the-session = Could not join the session{ $value0 }
 ui-contacts-cannot-rename-contact-set-to-the-new-name-is = Cannot rename contact set “{ $set }” to “{ $new }”: the new name is invalid or already in use.

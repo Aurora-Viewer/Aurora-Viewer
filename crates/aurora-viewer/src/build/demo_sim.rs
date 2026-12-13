@@ -660,6 +660,12 @@ impl DemoSim {
                     let Some((op, or)) = super::replace::region_transform(world, idx) else {
                         continue;
                     };
+                    if idx == root {
+                        // the root stays where it is in the region: an
+                        // ObjectDuplicate copies it from there (not from
+                        // where a drag has moved it since)
+                        self.history.entry(*id).or_default().placed = Some((op, or, o.scale));
+                    }
                     let mut o = super::replace::demo_update(o);
                     o.parent_id = if idx == root { 0 } else { ro.key.local_id };
                     o.position = if idx == root { op } else { r.inverse() * (op - p) };

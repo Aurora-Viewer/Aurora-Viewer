@@ -2200,7 +2200,8 @@ impl BuildTool {
 
     /// LLSelectMgr::selectDuplicate when !canDuplicate: the
     /// NoCopyPermsNoObject notice, naming the first selected root as its
-    /// properties gave it (LLSelectNode::mName, empty until they come).
+    /// properties gave it (LLSelectNode::mName). Before they come the
+    /// reference viewers name it ''; Aurora leaves the name out.
     fn copy_refused_notice(&self, world: &mut World, key: ObjKey) {
         let name = world
             .objects
@@ -2208,11 +2209,12 @@ impl BuildTool {
             .and_then(|idx| world.objects.get(idx))
             .and_then(|o| self.props.get(&o.full_id))
             .map(|p| p.name.clone())
-            .unwrap_or_default();
-        world.system_notice(
-            aurora_i18n::tr!("build-copy-no-permission", name = name),
-            crate::world::notice_topics::Topic::Warning,
-        );
+            .filter(|name| !name.trim().is_empty());
+        let text: String = match name {
+            Some(name) => aurora_i18n::tr!("build-copy-no-permission", name = name),
+            None => aurora_i18n::tr!("build-copy-no-permission-unnamed").into(),
+        };
+        world.system_notice(text, crate::world::notice_topics::Topic::Warning);
     }
 
     /// The selected roots a copy can be made of (LLSelectMgr::canDuplicate).

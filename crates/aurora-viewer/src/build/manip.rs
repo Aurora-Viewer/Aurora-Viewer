@@ -1,14 +1,19 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llmanip.cpp, newview/llmanip.h, newview/llmaniprotate.cpp,
-//   newview/llmaniprotate.h, newview/llmanipscale.cpp, newview/llmanipscale.h,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llmanip.cpp, newview/llmanip.h,
+//   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
 //   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Alchemy] newview/llselectmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -2588,6 +2593,14 @@ mod tests {
         sim.reply(
             &world,
             &BuildCmd::Select {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            },
+        );
+        // a Link forgets the root's undo history, not where it stands
+        sim.reply(
+            &world,
+            &BuildCmd::Link {
                 handle: key.region,
                 local_ids: vec![key.local_id],
             },
