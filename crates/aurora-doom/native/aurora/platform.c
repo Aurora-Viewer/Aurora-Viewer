@@ -1,0 +1,317 @@
+// The platform layer of the DOOM engine for Aurora Viewer: what the engine asks
+// of a computer (a screen, keys, a clock, a sound card), handed to
+// src/engine.rs. It takes the place of doomgeneric's doomgeneric.c, i_video.c,
+// i_input.c, i_sound.c, i_joystick.c and i_endoom.c, whose interfaces it
+// implements:
+//   Copyright (C) 1993-1996 by id Software, Inc.
+//   Copyright (C) 2005-2014 Simon Howard
+//   GNU General Public License, version 2 or (at your option) any later version
+// Distributed here under GPL-3.0-or-later. See NOTICE.md.
+
+#include <stdarg.h>
+#include <string.h>
+
+#include "config.h"
+#include "d_event.h"
+#include "d_main.h"
+#include "doomkeys.h"
+#include "doomstat.h"
+#include "doomgeneric.h"
+#include "g_game.h"
+#include "i_endoom.h"
+#include "i_joystick.h"
+#include "i_sound.h"
+#include "i_system.h"
+#include "i_video.h"
+#include "m_argv.h"
+#include "m_misc.h"
+#include "p_saveg.h"
+#include "tables.h"
+#include "v_video.h"
+#include "w_wad.h"
+#include "z_zone.h"
+
+// src/engine.rs
+extern void aurora_doom_frame(const byte *pixels, const byte *palette, const int *status);
+extern int aurora_doom_next_event(int *event);
+extern int aurora_doom_sound_known(int lump);
+extern void aurora_doom_sound_load(int lump, const byte *data, int length);
+extern void aurora_doom_sound_start(int lump, int channel, int volume, int separation);
+extern void aurora_doom_sound_params(int channel, int volume, int separation);
+extern void aurora_doom_sound_stop(int channel);
+extern int aurora_doom_sound_playing(int channel);
+
+void D_DoomMain(void);
+void M_ClearMenus(void);
+void G_DoSaveGame(void);
+extern boolean sendsave;
+extern boolean advancedemo;
+
+// ---------------------------------------------------------------- messages
+
+int aurora_doom_printf(const char *format, ...)
+{
+    va_list args;
+    int written;
+
+    va_start(args, format);
+    written = vfprintf(stderr, format, args);
+    va_end(args);
+    return written;
+}
+
+int aurora_doom_puts(const char *text)
+{
+    return fprintf(stderr, "%s\n", text);
+}
+
+int aurora_doom_putchar(int c)
+{
+    return fputc(c, stderr);
+}
+
+// ------------------------------------------------------------------ start
+
+// I_Quit returns in doomgeneric; here the process is the game. The first
+// function registered is the last one run, once the settings are saved.
+static void EndProcess(void)
+{
+    exit(0);
+}
+
+void aurora_doom_start(int argc, char **argv)
+{
+    myargc = argc;
+    myargv = argv;
+    I_AtExit(EndProcess, false);
+    D_DoomMain();
+}
+
+void aurora_doom_new_game(int skill, int episode, int map)
+{
+    // asked before its first tic, the engine would go to its title instead
+    advancedemo = false;
+    M_ClearMenus();
+    G_DeferedInitNew((skill_t) skill, episode, map);
+}
+
+int aurora_doom_save_game(int slot, char *description)
+{
+    if (!usergame || gamestate != GS_LEVEL || players[consoleplayer].playerstate != PST_LIVE)
+    {
+        return 0;
+    }
+    G_SaveGame(slot, description);
+    // It waits for the next tic, which may never come (the game is paused, or
+    // about to end): between two tics it can be written at once.
+    G_DoSaveGame();
+    sendsave = false;
+    return 1;
+}
+
+void aurora_doom_load_game(int slot)
+{
+    advancedemo = false;
+    M_ClearMenus();
+    G_LoadGame(P_SaveGameFile(slot));
+}
+
+// ---------------------------------------------------------------- picture
+
+byte *I_VideoBuffer = NULL;
+boolean screensaver_mode = false;
+boolean screenvisible = true;
+float mouse_acceleration = 1.0;
+int mouse_threshold = 10;
+int usegamma = 0;
+int vanilla_keyboard_mapping = 1;
+static byte current_palette[256 * 3];
+
+// 0: the engine leaves the mouse to this layer (v_video.c).
+int usemouse = 0;
+// Never a network game (dummy.c).
+boolean net_client_connected = false;
+boolean drone = false;
+
+void I_InitGraphics(void)
+{
+    // A large level saved past the size of 1993 ended the game with an error.
+    vanilla_savegame_limit = 0;
+    I_VideoBuffer = (byte *) Z_Malloc(SCREENWIDTH * SCREENHEIGHT, PU_STATIC, NULL);
+    memset(I_VideoBuffer, 0, SCREENWIDTH * SCREENHEIGHT);
+    screenvisible = true;
+}
+
+void I_FinishUpdate(void)
+{
+    player_t *player = &players[consoleplayer];
+    int status[8];
+
+    status[0] = gamestate;
+    status[1] = menuactive;
+    status[2] = usergame && !demoplayback;
+    status[3] = player->playerstate == PST_LIVE;
+    status[4] = gameepisode;
+    status[5] = gamemap;
+    status[6] = gameskill;
+    status[7] = gamemode;
+    aurora_doom_frame(I_VideoBuffer, current_palette, status);
+}
+
+void I_SetPalette(byte *palette)
+{
+    int i;
+
+    for (i = 0; i < 256 * 3; ++i)
+    {
+        current_palette[i] = gammatable[usegamma][palette[i]];
+    }
+}
+
+int I_GetPaletteIndex(int r, int g, int b)
+{
+    int best = 0;
+    int best_diff = INT_MAX;
+    int i;
+
+    for (i = 0; i < 256; ++i)
+    {
+        int dr = r - current_palette[i * 3];
+        int dg = g - current_palette[i * 3 + 1];
+        int db = b - current_palette[i * 3 + 2];
+        int diff = dr * dr + dg * dg + db * db;
+
+        if (diff < best_diff)
+        {
+            best = i;
+            best_diff = diff;
+        }
+    }
+    return best;
+}
+
+void I_ReadScreen(byte *scr)
+{
+    memcpy(scr, I_VideoBuffer, SCREENWIDTH * SCREENHEIGHT);
+}
+
+void I_ShutdownGraphics(void) {}
+void I_StartFrame(void) {}
+void I_UpdateNoBlit(void) {}
+void I_BeginRead(void) {}
+void I_EndRead(void) {}
+void I_SetWindowTitle(char *title) { (void) title; }
+void I_GraphicsCheckCommandLine(void) {}
+void I_SetGrabMouseCallback(grabmouse_callback_t func) { (void) func; }
+void I_EnableLoadingDisk(void) {}
+void I_BindVideoVariables(void) {}
+void I_DisplayFPSDots(boolean dots_on) { (void) dots_on; }
+void I_CheckIsScreensaver(void) {}
+
+// ------------------------------------------------------------------- keys
+
+void I_StartTic(void)
+{
+    int from[4];
+
+    while (aurora_doom_next_event(from))
+    {
+        event_t event;
+
+        memset(&event, 0, sizeof(event));
+        event.type = (evtype_t) from[0];
+        event.data1 = from[1];
+        event.data2 = from[2];
+        event.data3 = from[3];
+        D_PostEvent(&event);
+        // a key pressed and let go within one tic is still seen by the
+        // game, which looks at the keys held at the end of it
+        if (event.type == ev_keyup)
+        {
+            break;
+        }
+    }
+}
+
+// No joystick (the viewer's own mapping sends keys) and no farewell screen.
+void I_InitJoystick(void) {}
+void I_ShutdownJoystick(void) {}
+void I_UpdateJoystick(void) {}
+void I_BindJoystickVariables(void) {}
+void I_Endoom(byte *data) { (void) data; }
+
+// ------------------------------------------------------------------ sound
+
+int snd_sfxdevice = SNDDEVICE_SB;
+int snd_musicdevice = SNDDEVICE_NONE;
+int snd_samplerate = 48000;
+int snd_cachesize = 0;
+int snd_maxslicetime_ms = 28;
+char *snd_musiccmd = "";
+
+void I_InitSound(boolean use_sfx_prefix) { (void) use_sfx_prefix; }
+void I_ShutdownSound(void) {}
+void I_UpdateSound(void) {}
+
+int I_GetSfxLumpNum(sfxinfo_t *sfx)
+{
+    char name[9];
+
+    if (sfx->link != NULL)
+    {
+        sfx = sfx->link;
+    }
+    M_snprintf(name, sizeof(name), "ds%s", sfx->name);
+    return W_CheckNumForName(name);
+}
+
+int I_StartSound(sfxinfo_t *sfx, int channel, int vol, int sep)
+{
+    int lump = sfx->lumpnum;
+
+    if (lump < 0)
+    {
+        return -1;
+    }
+    if (!aurora_doom_sound_known(lump))
+    {
+        aurora_doom_sound_load(lump, W_CacheLumpNum(lump, PU_STATIC), W_LumpLength(lump));
+        W_ReleaseLumpNum(lump);
+    }
+    aurora_doom_sound_start(lump, channel, vol, sep);
+    return channel;
+}
+
+void I_UpdateSoundParams(int channel, int vol, int sep)
+{
+    aurora_doom_sound_params(channel, vol, sep);
+}
+
+void I_StopSound(int channel)
+{
+    aurora_doom_sound_stop(channel);
+}
+
+boolean I_SoundIsPlaying(int channel)
+{
+    return aurora_doom_sound_playing(channel) != 0;
+}
+
+void I_PrecacheSounds(sfxinfo_t *sounds, int num_sounds)
+{
+    (void) sounds;
+    (void) num_sounds;
+}
+
+// The music needs a synthesizer for the game's scores: not there yet.
+void I_InitMusic(void) {}
+void I_ShutdownMusic(void) {}
+void I_SetMusicVolume(int volume) { (void) volume; }
+void I_PauseSong(void) {}
+void I_ResumeSong(void) {}
+void *I_RegisterSong(void *data, int len) { (void) data; (void) len; return NULL; }
+void I_UnRegisterSong(void *handle) { (void) handle; }
+void I_PlaySong(void *handle, boolean looping) { (void) handle; (void) looping; }
+void I_StopSong(void) {}
+boolean I_MusicIsPlaying(void) { return false; }
+void I_BindSoundVariables(void) {}

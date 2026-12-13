@@ -1,0 +1,29 @@
+//! DOOM for Aurora Viewer: the engine id Software released, as doomgeneric
+//! packages it (`native/doomgeneric`), in a process of its own.
+//!
+//! * `engine`: the engine's side. The viewer starts its own executable again
+//!   with [`ARGUMENT`]; that process runs the game and nothing else of the
+//!   viewer. The engine is C of 1993 that keeps everything in globals, trusts
+//!   its game file and ends the process on an error: apart, none of it can
+//!   reach the viewer.
+//! * `host`: the viewer's side, [`Game`]: the last picture, the sound, the
+//!   keys.
+//! * `wire`: what travels between the two, over the process's standard input
+//!   and output.
+//! * `mixer`: the sounds of the game, mixed for the viewer's audio output.
+//!
+//! The game file (a WAD) is never part of the viewer: see `doom/` in
+//! `aurora-viewer`.
+
+mod engine;
+mod host;
+mod mixer;
+pub mod wire;
+
+pub use engine::run_if_asked;
+pub use host::{End, Game};
+pub use wire::{Command, HEIGHT, Picture, SAMPLE_RATE, Status, WIDTH, key};
+
+/// The argument that makes the viewer's executable run the game; the name of
+/// the game file in the current folder follows.
+pub const ARGUMENT: &str = "--aurora-doom-engine";
