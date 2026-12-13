@@ -27,6 +27,9 @@ pub(super) struct Pattern {
     rest: Vec<SkinBind>,
     grid: Box<[Vec3; N]>,
     edges: Vec<Edge>,
+    // Columns in a real slit borrow the closest panel's displacement
+    // for interpolation, without a spring spanning the open space.
+    columns: [usize; COLS],
     length: f32,
     sizes: Sizes,
     neutral: Body,
@@ -142,6 +145,11 @@ impl Body {
         Some(Self(shapes))
     }
 
+    fn upright(&self) -> f32 {
+        let thigh = (self.0[0].b - self.0[0].a) + (self.0[1].b - self.0[1].a);
+        ramp(0.38, 0.82, -thigh.normalize_or(Vec3::NEG_Z).z)
+    }
+
     fn middle(&self, depth: f32, rest: &Self) -> Vec3 {
         let mid = |body: &Self, i: usize| (body.0[i].a + body.0[i + 1].a) * 0.5;
         let sample = |i| {
@@ -151,6 +159,104 @@ impl Body {
             mid(self, i).lerp(mid(self, i + 2), t) - mid(rest, i).lerp(mid(rest, i + 2), t)
         };
         if depth <= -mid(rest, 2).z { sample(0) } else { sample(2) }
+    }
+}
+
+// A pair of 12-bit half-millimeter depths per ray. Both sides can be
+// on the same side of the pelvis during a step, so retain signed depths.
+// Zero denotes a missing sample. Keep the layout in sync with cloth.wgsl.
+const WIDTH: usize = 48;
+const HEIGHT: usize = 64;
+const DENSITY: f32 = 48.0;
+const Y0: f32 = 23.5;
+const Z0: f32 = 58.0;
+pub(super) const DEPTH_BLOCKS: usize = WIDTH * HEIGHT / 16;
+const MISS: f32 = -2.0;
+
+fn ramp(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+struct Depths {
+    // x and -x support. Only the local user allocates these arrays.
+    rays: Vec<[f32; 2]>,
+    blocks: Vec<SkinBind>,
+}
+
+impl Depths {
+    fn new() -> Self {
+        Self {
+            rays: vec![[MISS; 2]; WIDTH * HEIGHT],
+            blocks: vec![EMPTY; DEPTH_BLOCKS],
+        }
+    }
+
+    fn hit(&mut self, i: usize, x: f32) {
+        if x.abs() < 1.0 {
+            let cell = &mut self.rays[i];
+            cell[0] = cell[0].max(x);
+            cell[1] = cell[1].max(-x);
+        }
+    }
+
+    fn finish(&mut self) -> bool {
+        let mut covered = 0;
+        for (i, cell) in self.rays.iter_mut().enumerate() {
+            // Require a pair of hits, so that the wrong side of an open
+            // mesh or a lone triangle cannot become a new collision wall.
+            let mut packed = 0;
+            if cell[0] + cell[1] > 0.014 {
+                let [a, b] = cell.map(|d| (d * 2000.0 + 2048.0).round() as u32);
+                packed = a | (b << 12);
+                covered += 1;
+            } else {
+                *cell = [MISS; 2];
+            }
+            self.blocks[i / 16].inverse_bind[i / 4 % 4][i % 4] = packed as f32;
+        }
+        covered >= 12
+    }
+
+    fn sample(&self, p: Vec3, front: bool) -> Option<(f32, f32)> {
+        let u = p.y * DENSITY + Y0;
+        let v = p.z * DENSITY + Z0;
+        if !(0.0..(WIDTH - 1) as f32).contains(&u) || !(0.0..(HEIGHT - 1) as f32).contains(&v) {
+            return None;
+        }
+        let i = u as usize + v as usize * WIDTH;
+        let (x, y) = (u.fract(), v.fract());
+        let mut sum = 0.0;
+        let mut weight = 0.0;
+        for (k, w) in [
+            (i, (1.0 - x) * (1.0 - y)),
+            (i + 1, x * (1.0 - y)),
+            (i + WIDTH, (1.0 - x) * y),
+            (i + WIDTH + 1, x * y),
+        ] {
+            let depth = self.rays[k][usize::from(!front)];
+            if depth > MISS {
+                sum += w * depth;
+                weight += w;
+            }
+        }
+        (weight > 0.10).then(|| (sum / weight, ramp(0.10, 0.72, weight)))
+    }
+
+    /// Interpolate the surface in pelvis space. Fade to the limb shapes
+    /// on side seams, uncovered rays and when a knee lifts into the lap.
+    fn contact(&self, free: Vec3, fallback: Vec3, facing: f32, upright: f32) -> Vec3 {
+        let blend = ramp(0.28, 0.64, facing.abs()) * upright;
+        if blend < 1e-4 {
+            return fallback;
+        }
+        let Some((surface, coverage)) = self.sample(free, facing > 0.0) else {
+            return fallback;
+        };
+        let side = facing.signum();
+        let mut draped = free;
+        draped.x += side * (surface + 0.007 - side * free.x).clamp(0.0, 0.28);
+        fallback.lerp(draped, coverage * blend)
     }
 }
 
@@ -185,9 +291,37 @@ impl Pattern {
         // Require fabric around the lower body, not an isolated ornament
         // on an otherwise fitted garment or a mesh whose name collided.
         let sectors = points.iter().filter(|p| p.z < -0.035).fold(0u32, |m, &p| m | 1 << column(p));
-        if sectors.count_ones() < 5 {
+        // Look for fabric near both center lines and an opening on
+        // each side. A single trim vertex must not sew up the opening.
+        let mut counts = [0usize; COLS];
+        for &p in &points {
+            if -p.z > 0.40 * length {
+                counts[column(p)] += 1;
+            }
+        }
+        let samples_below = counts.iter().sum::<usize>();
+        let lower = counts.iter().enumerate().fold(
+            0u32,
+            |mask, (k, &count)| {
+                if count > samples_below / 256 { mask | (1 << k) } else { mask }
+            },
+        );
+        let front = (1 << 0) | (1 << 1) | (1 << (COLS - 1));
+        let back = (1 << (COLS / 2 - 1)) | (1 << (COLS / 2)) | (1 << (COLS / 2 + 1));
+        let sides = (1 << (COLS / 4)) | (1 << (3 * COLS / 4));
+        let panels = samples_below >= 8 && lower & front != 0 && lower & back != 0 && lower & sides == 0;
+        if sectors.count_ones() < 5 && !panels {
             return None;
         }
+        let columns = std::array::from_fn(|col| {
+            if !panels || lower & (1 << col) != 0 {
+                return col;
+            }
+            (0..COLS)
+                .filter(|&k| lower & (1 << k) != 0)
+                .min_by_key(|&k| col.abs_diff(k).min(COLS - col.abs_diff(k)))
+                .unwrap_or(col)
+        });
         let step = length / (ROWS - 1) as f32;
         let mut samples: Vec<Vec<f32>> = (0..N).map(|_| Vec::new()).collect();
         for p in points.drain(..) {
@@ -230,9 +364,11 @@ impl Pattern {
             };
             if i >= COLS {
                 join(i - COLS, i, 0.88);
-                join(i, next, 0.68);
-                join(i - COLS, next, 0.30);
-                join(next - COLS, i, 0.30);
+                if columns[i % COLS] == i % COLS && columns[next % COLS] == next % COLS {
+                    join(i, next, 0.68);
+                    join(i - COLS, next, 0.30);
+                    join(next - COLS, i, 0.30);
+                }
             }
             if i >= 2 * COLS {
                 join(i - 2 * COLS, i, 0.20);
@@ -242,6 +378,7 @@ impl Pattern {
             rest,
             grid,
             edges,
+            columns,
             length,
             sizes,
             neutral,
@@ -284,6 +421,83 @@ fn rigid_frame(m: Mat4) -> Option<(Quat, Vec3)> {
 }
 
 impl Scene {
+    /// Reuse the async lower-body skin data when available. Independent
+    /// of the hair switch, and never include the garment in its own collider.
+    pub(super) fn cloth_collider(
+        &mut self,
+        world: &World,
+        members: &[usize],
+        skirts: &[usize],
+    ) -> (Option<std::sync::Arc<super::hair_live::LiveMesh>>, Option<u64>) {
+        let mut candidates = Vec::new();
+        let mut waiting = false;
+        let rig = &self.avatar_lib.rig;
+        for &i in members {
+            if skirts.contains(&i) || candidates.len() >= 8 {
+                continue;
+            }
+            let Some(g) = self.gpu.get(i) else { continue };
+            if g.hud
+                || Self::attachment_root(world, i).is_none_or(|r| r.pelvic || r.hair == Some(true) || r.jewelry != super::JewelryKind::None)
+            {
+                continue;
+            }
+            let Some(key @ GeomKey::Mesh { id, .. }) = g.geom else { continue };
+            let Some(geom) = self.geom_ready(&key) else { continue };
+            let Some(skin) = self.meshes.meta(&id).and_then(|m| m.skin) else {
+                continue;
+            };
+            let mut thighs = 0;
+            let mut shins = 0;
+            for b in &geom.joint_bounds {
+                let Some(j) = skin.joint_names.get(b.joint as usize).and_then(|name| rig.names.get(name)) else {
+                    continue;
+                };
+                match rig.canonical_names[*j].as_str() {
+                    "mHipLeft" | "L_UPPER_LEG" => thighs |= 1,
+                    "mHipRight" | "R_UPPER_LEG" => thighs |= 2,
+                    "mKneeLeft" | "L_LOWER_LEG" => shins |= 1,
+                    "mKneeRight" | "R_LOWER_LEG" => shins |= 2,
+                    _ => {}
+                }
+            }
+            if thighs != 3 && shins != 3 && thighs & shins == 0 {
+                continue;
+            }
+            let Some(view) = self.meshes.view(&id) else { continue };
+            let Some(lod) = [3usize, 2, 1]
+                .into_iter()
+                .find(|&lod| view.header.lods[lod].and_then(|r| view.bytes.section(r)).is_some())
+            else {
+                continue;
+            };
+            let hidden = if g.faces.is_empty() {
+                0
+            } else {
+                g.faces
+                    .iter()
+                    .filter(|f| f.te_index < 64 && f.pass != super::Pass::Hidden && !f.fully_transparent())
+                    .fold(u64::MAX, |mask, f| mask & !(1u64 << f.te_index))
+            };
+            if hidden == u64::MAX {
+                continue;
+            }
+            let (cached, pending) = self.chest_decode_cache.get_or_spawn(id, lod, true, view, &self.jobs);
+            waiting |= pending;
+            if let Some(sampled) = cached {
+                candidates.push((skin, sampled, hidden));
+            }
+        }
+        let mesh = super::hair_live::LiveMesh::collect_for(
+            rig,
+            candidates
+                .iter()
+                .map(|(skin, decoded, hidden)| (skin.as_ref(), decoded.as_ref(), *hidden)),
+            |name| rig.names.get(name).is_some_and(|&j| cloth_joint(&rig.canonical_names[j])),
+        );
+        (mesh, waiting.then_some(self.chest_decode_cache.generation))
+    }
+
     /// Sample the picking copy on an outfit cache miss, never read the
     /// GPU back. A representative weighted joint estimates the section
     /// radii here. The shader uses each vertex's full neutral bind pose.
@@ -427,7 +641,10 @@ impl Scene {
                                 2 | 3 => side + 2,
                                 _ => b + 2,
                             }];
-                            let r = p.distance(cap.at(p).0);
+                            // A diagonal from the outer hip is not the
+                            // depth behind the seat. Measure the two central
+                            // shapes along the forward axis only.
+                            let r = if b >= 4 { (p.x - cap.a.x).abs() } else { p.distance(cap.at(p).0) };
                             if widths[b].len() < 4096 && r > 0.025 && r < 0.21 * scale {
                                 widths[b].push(r);
                             }
@@ -436,16 +653,21 @@ impl Scene {
                 }
             }
         }
-        for (samples, r) in widths.iter_mut().zip([
-            &mut sizes.thigh,
-            &mut sizes.knee,
-            &mut sizes.calf,
-            &mut sizes.ankle,
-            &mut sizes.pelvis,
-            &mut sizes.seat,
-        ]) {
+        for (band, (samples, r)) in widths
+            .iter_mut()
+            .zip([
+                &mut sizes.thigh,
+                &mut sizes.knee,
+                &mut sizes.calf,
+                &mut sizes.ankle,
+                &mut sizes.pelvis,
+                &mut sizes.seat,
+            ])
+            .enumerate()
+        {
             if samples.len() >= 12 {
-                *r = percentile(samples, 0.85, *r).clamp(*r * 0.82, *r * 1.32);
+                let fraction = if band < 4 { 0.93 } else { 0.85 };
+                *r = percentile(samples, fraction, *r).clamp(*r * 0.82, *r * 1.32);
             }
         }
         let neutral = Body::from_joints(rig, local, sizes)?;
@@ -480,9 +702,9 @@ impl Scene {
             let (rotation, origin) = rigid_frame(model * bone(rig.pelvis))?;
             let (q, p) = rigid_frame(bone(rig.pelvis))?;
             let body = Body::from_joints(rig, |j| q.conjugate() * (bone(j).w_axis.truncate() - p), pattern.sizes)?;
-            Some((body, rotation, origin, gain))
+            Some((body, rotation, origin, gain, q, p))
         })();
-        let Some((body, rotation, origin, gain)) = active else {
+        let Some((body, rotation, origin, gain, q, p)) = active else {
             self.cloth_motion.remove(&owner);
             return;
         };
@@ -493,12 +715,60 @@ impl Scene {
         if motion.fit != Some(key) {
             motion.base = self.skin_binds.cloth_rest(owner, &self.avatar_lib.rig, &pattern.rest);
             motion.fit = Some(key);
-            motion.at = None;
+            motion.surface = None;
+            motion.quiet_for = 0.0;
+            // A different attachment changing LOD need not restart the
+            // skirt. Reset only when the actual cut changes appreciably.
+            if motion
+                .cut
+                .is_none_or(|(length, columns)| columns != pattern.columns || (length - pattern.length).abs() > 0.035)
+            {
+                motion.at = None;
+                motion.cut = Some((pattern.length, pattern.columns));
+            }
+        }
+        const {
+            assert!(WIDTH == super::hair_live::WIDTH && HEIGHT == super::hair_live::HEIGHT);
+        }
+        // Keep the same contact field for a sleeping dress. A tiny
+        // movement near a silhouette otherwise flickers between the last
+        // visible triangle and the fallback shape while the hem is still.
+        let sleeping = motion.surface.is_some()
+            && motion.quiet_for >= 0.80
+            && motion
+                .at
+                .is_some_and(|last| now.saturating_duration_since(last).as_secs_f32() <= 0.16)
+            && motion.near_rest(origin, rotation, body);
+        let ready = owner == world.agent_id
+            && skeleton.cloth_collider.as_ref().is_some_and(|mesh| {
+                if sleeping {
+                    return true;
+                }
+                let surface = motion.surface.get_or_insert_with(Depths::new);
+                surface.rays.fill([MISS; 2]);
+                // Staying local avoids subtracting the region altitude from every
+                // vertex, which can shake a fitted seam at high elevations.
+                let to_pelvis = Mat4::from_rotation_translation(q, p).inverse();
+                mesh.rasterize(
+                    &self.palettes[first..first + anim::PALETTE_JOINTS],
+                    to_pelvis,
+                    glam::Vec2::new(Y0, Z0),
+                    DENSITY,
+                    |i, x| surface.hit(i, x),
+                )
+                .is_some()
+                    && surface.finish()
+            });
+        if !ready {
+            motion.surface = None;
         }
         motion.step(pattern, rotation, origin, body, now, local);
         motion.flip = !motion.flip;
         let data = motion.base + (REST + usize::from(motion.flip) * FRAME) as u32;
-        let blocks = motion.pack(pattern, body);
+        let mut blocks = motion.pack(pattern, body);
+        if let Some(surface) = &motion.surface {
+            blocks[0].inverse_bind[0][2] = self.skin_binds.cloth_depths(motion.flip, &surface.blocks) as f32;
+        }
         self.skin_binds.cloth_frame(data, &blocks);
         self.palettes[frame] = [
             (rotation * Vec3::X).extend(motion.base as f32).to_array(),
@@ -529,18 +799,55 @@ pub(super) struct Motion {
     rotation: Quat,
     origin: Vec3,
     nodes: Vec<Particle>,
+    surface: Option<Depths>,
+    cut: Option<(f32, [usize; COLS])>,
+    quiet_for: f32,
+    quiet_pose: Option<(Vec3, Quat, Body)>,
 }
 
 impl Motion {
+    fn near_rest(&self, origin: Vec3, rotation: Quat, body: Body) -> bool {
+        self.quiet_pose.is_some_and(|(pivot, q, legs)| {
+            pivot.distance_squared(origin) < 0.0025f32.powi(2)
+                && q.dot(rotation).abs() > 0.999997
+                && legs
+                    .0
+                    .iter()
+                    .zip(&body.0)
+                    .all(|(a, b)| a.a.distance_squared(b.a).max(a.b.distance_squared(b.b)) < 0.003f32.powi(2))
+        })
+    }
+
     /// Simulate in a moving pelvis frame, carrying velocity across
     /// rotations. A discontinuity puts the cloth directly on its new
     /// supports rather than turning a teleport into a large impulse.
     fn step(&mut self, pattern: &Pattern, rotation: Quat, origin: Vec3, body: Body, now: Instant, local: bool) {
-        let dt = self.at.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        let dt = self.at.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        if self.at.is_some() && dt < 0.0001 {
+            return;
+        }
+        self.at = Some(now);
         let reset = !(0.0001..=0.16).contains(&dt)
             || self.origin.distance_squared(origin) > 0.9
             || self.rotation.dot(rotation).abs() < 0.70
             || self.nodes.len() != N;
+        // Compare with the start of the quiet interval. Sub-millimeter
+        // animation noise stays quiet, but a slow lean still wakes the hem.
+        let quiet = !reset && self.near_rest(origin, rotation, body);
+        if quiet {
+            self.quiet_for += dt;
+            if self.quiet_for >= 0.80 {
+                for n in &mut self.nodes {
+                    n.velocity = Vec3::ZERO;
+                }
+                return;
+            }
+        } else {
+            self.quiet_pose = Some((origin, rotation, body));
+            self.quiet_for = 0.0;
+        }
+        let settle = ramp(0.16, 0.75, self.quiet_for);
+        let down = rotation.conjugate() * Vec3::NEG_Z;
         let steps = if reset {
             1
         } else {
@@ -558,6 +865,17 @@ impl Motion {
         // to turn so it has room to go around the seat.
         let advance = (body.middle(0.38, &pattern.neutral) - body.middle(0.085, &pattern.neutral)).with_z(0.0) / 0.295;
         let advance = advance.clamp_length_max(1.0);
+        let upright = body.upright();
+        let long = ramp(0.12, 0.42, pattern.length);
+        let split = pattern.columns.iter().enumerate().any(|(k, &col)| k != col);
+        let tilt = ramp(0.004, 0.10, down.with_z(0.0).length());
+        // Transport the crosswise direction too, or a sideways fold
+        // aligns the panel width with its length and pinches the hem.
+        let roll = if split {
+            (Quat::from_rotation_arc(Vec3::NEG_Z, down) * Vec3::Y - Vec3::Y) * (1.0 - ramp(0.75, 0.98, down.z))
+        } else {
+            Vec3::ZERO
+        };
         for row in 0..ROWS {
             let d = row as f32 * spacing;
             let center = body.middle(d, &pattern.neutral);
@@ -581,7 +899,27 @@ impl Motion {
                 node.goal.z -= swing.z * front * 0.38;
                 // Resist doubling back into the lap while allowing
                 // side panels to slide up and around a raised knee.
-                node.fold = advance * (front * support);
+                // Let the unsupported length fall in world space. A short
+                // curved transition at the hip keeps material length even
+                // when the wearer is horizontal. Inward gravity still has
+                // to go around the body and over a raised thigh.
+                let facing = direction(k);
+                // An open panel can also fall sideways. Use the panel's
+                // overall facing so its two edges take the same turn.
+                let free_side = if split {
+                    ramp(-0.28, -0.015, down.x * facing.x.signum())
+                } else {
+                    ramp(-0.12, 0.24, down.dot(node.outward))
+                };
+                let hanging = long * tilt * free_side;
+                let held = 0.048 + 0.075 * (-facing.x).max(0.0);
+                let loose = (d - held).max(0.0);
+                let bend = loose.min(0.085);
+                let arc = (Vec3::NEG_Z + down).normalize_or(down);
+                let fall = panel + roll * (panel.y * ramp(0.0, 0.21, loose)) - Vec3::Z * d.min(held) + arc * bend + down * (loose - bend);
+                let hang = hanging * ramp(0.0, 0.065, loose);
+                node.goal = node.goal.lerp(fall, hang);
+                node.fold = advance * (front * support * (1.0 - hang));
                 // A swept pair of legs must stay inside one skirt, even if a
                 // quick step takes the leading knee past an entire panel.
                 let leg = if d <= -pattern.neutral.0[0].b.z { 0 } else { 2 };
@@ -595,7 +933,12 @@ impl Motion {
                     let limit = point.dot(node.outward) + rad * (0.80 - 0.70 * direction(k).y.abs() * (1.0 - front));
                     node.support = node.support.max(limit);
                 }
+                node.support -= hang * loose;
+                let tailored = node.goal;
                 node.goal += node.outward * (node.support - node.goal.dot(node.outward)).max(0.0);
+                if let Some(surface) = &self.surface {
+                    node.goal = surface.contact(tailored, node.goal, facing.x, upright);
+                }
 
                 if reset {
                     node.p = node.goal;
@@ -625,7 +968,7 @@ impl Motion {
                 node.before = delta * node.p + shift;
                 let omega = 22.0 - 11.0 * u;
                 let a = (node.goal - node.before) * (omega * omega) + gravity;
-                node.velocity = (delta * node.velocity + a * h) * ((-11.0 + 4.0 * u) * h).exp();
+                node.velocity = (delta * node.velocity + a * h) * ((-12.0 + 4.0 * u - settle * 22.0) * h).exp();
                 node.p = node.before + node.velocity * h;
             }
             let iterations = if local { 4 } else { 2 };
@@ -657,15 +1000,22 @@ impl Motion {
                     // moves through it in one frame. Contact always wins.
                     node.p = node.goal + (node.p - node.goal).clamp_length_max(0.046 + 0.55 * d);
                     node.p += ((node.goal - node.p).dot(node.fold) - 0.026).max(0.0) * node.fold;
+                    let free = node.p;
                     node.p += node.outward * (node.support - node.p.dot(node.outward)).max(0.0);
-                    for cap in body.0 {
-                        cap.project(&mut node.p, 0.009, node.outward);
+                    for (j, cap) in body.0.iter().enumerate() {
+                        cap.project(&mut node.p, if j < 6 { 0.010 } else { 0.004 }, node.outward);
+                    }
+                    if let Some(surface) = &self.surface {
+                        node.p = surface.contact(free, node.p, direction(i).x, upright);
                     }
                 }
             }
             for n in self.nodes.iter_mut().skip(COLS) {
                 if !n.p.is_finite() {
                     n.p = n.goal;
+                }
+                if !reset && settle > 0.0 {
+                    n.p = n.p.lerp(n.before, 0.92 * settle);
                 }
                 n.velocity = if reset {
                     Vec3::ZERO
@@ -680,9 +1030,10 @@ impl Motion {
 
     fn pack(&self, pattern: &Pattern, body: Body) -> [SkinBind; FRAME] {
         let mut out = [EMPTY; FRAME];
-        out[0].inverse_bind[0] = [pattern.length, (pattern.length * 0.48).min(0.13), 0.0, 0.0];
-        for (i, node) in self.nodes.iter().enumerate() {
-            out[1 + i / 4].inverse_bind[i % 4] = (node.p - pattern.grid[i]).extend(0.0).to_array();
+        out[0].inverse_bind[0] = [pattern.length, (pattern.length * 0.48).min(0.13), 0.0, body.upright()];
+        for i in 0..N {
+            let j = i / COLS * COLS + pattern.columns[i % COLS];
+            out[1 + i / 4].inverse_bind[i % 4] = (self.nodes[j].p - pattern.grid[j]).extend(0.0).to_array();
         }
         for (i, cap) in body.0.into_iter().enumerate() {
             let m = &mut out[1 + N / 4 + i / 2].inverse_bind;
@@ -763,6 +1114,146 @@ mod tests {
 
     fn pattern(length: f32) -> Box<Pattern> {
         Pattern::fit(skirt_points(length), vec![], body(0.0, 0.0, 0.0), sizes()).unwrap()
+    }
+
+    fn panels() -> Box<Pattern> {
+        let mut points = skirt_points(0.88);
+        points.retain(|p| p.y.abs() < 0.091);
+        Pattern::fit(points, vec![], body(0.0, 0.0, 0.0), sizes()).unwrap()
+    }
+
+    #[test]
+    fn a_split_dress_drapes_towards_gravity_in_both_directions() {
+        let pat = panels();
+        assert_ne!(pat.columns[4], 4);
+        assert_ne!(pat.columns[12], 12);
+        let now = Instant::now();
+        for pitch in [30.0_f32, 60.0, 90.0, -90.0] {
+            let mut motion = Motion::default();
+            let mut rotation = Quat::IDENTITY;
+            for i in 0..145 {
+                rotation = Quat::from_rotation_y(pitch.to_radians() * (i as f32 / 55.0).min(1.0));
+                motion.step(
+                    &pat,
+                    rotation,
+                    Vec3::ZERO,
+                    pat.neutral,
+                    now + Duration::from_secs_f32(i as f32 / 60.0),
+                    true,
+                );
+            }
+            let k = if pitch > 0.0 { 0 } else { COLS / 2 };
+            let lower = rotation * (motion.nodes[N - COLS + k].p - motion.nodes[COLS * 4 + k].p);
+            assert!(
+                lower.z < -0.36 && lower.truncate().length() < 0.04,
+                "pitch={pitch}, lower={lower:?}"
+            );
+            assert!((lower.length() - 0.44).abs() < 0.035);
+        }
+    }
+
+    #[test]
+    fn sideways_gravity_keeps_a_split_panel_open() {
+        let pat = panels();
+        let mut motion = Motion::default();
+        let now = Instant::now();
+        let mut rotation = Quat::IDENTITY;
+        for i in 0..144 {
+            rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 * (i as f32 / 60.0).min(1.0));
+            motion.step(
+                &pat,
+                rotation,
+                Vec3::ZERO,
+                pat.neutral,
+                now + Duration::from_secs_f32(i as f32 / 60.0),
+                true,
+            );
+        }
+        let lower = rotation * (motion.nodes[N - COLS].p - motion.nodes[4 * COLS].p);
+        let width = rotation * (motion.nodes[N - COLS + 1].p - motion.nodes[N - 1].p);
+        assert!(lower.z < -0.36 && lower.truncate().length() < 0.085, "{lower:?}");
+        assert!(width.truncate().length() > 0.80 * pat.grid[N - COLS + 1].distance(pat.grid[N - 1]));
+    }
+
+    #[test]
+    fn resting_cloth_sleeps_through_pose_noise_and_wakes_on_a_slow_step() {
+        let pat = panels();
+        let mut motion = Motion::default();
+        let mut now = Instant::now();
+        let mut sample = None;
+        for i in 0..160 {
+            now += Duration::from_millis([8, 15, 12, 17][i % 4]);
+            let noise = 0.00035 * ((i % 3) as f32 - 1.0);
+            motion.step(&pat, Quat::IDENTITY, Vec3::X * noise, body(noise, 0.0, 0.0), now, true);
+            if i > 100 {
+                let tip = motion.nodes[N - COLS].p;
+                assert_eq!(*sample.get_or_insert(tip), tip);
+            }
+        }
+        for i in 1..=22 {
+            now += Duration::from_millis(16);
+            motion.step(
+                &pat,
+                Quat::IDENTITY,
+                Vec3::X * (0.001 * i as f32),
+                body(0.018 * i as f32, 0.0, 0.0),
+                now,
+                true,
+            );
+        }
+        assert!(motion.nodes[N - COLS].p.distance(sample.unwrap()) > 0.004);
+        assert!(motion.quiet_for < 0.02);
+    }
+
+    #[test]
+    fn cloth_surface_tracks_a_posed_leg_and_releases_the_seat() {
+        use super::super::{avatar::AvatarLibrary, hair_chest::SampledChestMesh, hair_live::LiveMesh, skin_binds::SkinBinds};
+        let library = AvatarLibrary::load();
+        let rig = &library.rig;
+        let skin = aurora_assets::SkinInfo {
+            joint_names: vec!["mHipLeft".into(), "mKneeLeft".into()],
+            inverse_bind: vec![Mat4::IDENTITY; 2],
+            bind_shape: Mat4::IDENTITY,
+            ..Default::default()
+        };
+        let plane = |x| aurora_assets::MeshFace {
+            positions: vec![[x, -0.16, -0.48], [x, 0.16, -0.48], [x, 0.16, -0.04], [x, -0.16, -0.04]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            joints: vec![[0, 1, 0, 0]; 4],
+            weights: vec![[0.25, 0.75, 0.0, 0.0]; 4],
+            normals: vec![],
+            uvs: vec![],
+            normalized_scale: None,
+        };
+        let sampled = SampledChestMesh::decoded(&[plane(-0.13), plane(0.18), plane(0.39)], true);
+        let mesh = LiveMesh::collect_for(rig, [(&skin, &sampled, 4)].into_iter(), cloth_joint).unwrap();
+        let mut binds = SkinBinds::default();
+        binds.system(rig);
+        let mut palette = vec![Mat4::IDENTITY.to_cols_array_2d(); rig.len()];
+        let mut starts = Vec::new();
+        for (step, travel) in [0.0_f32, 0.20, 0.04].into_iter().enumerate() {
+            palette[rig.names["mKneeLeft"]] = Mat4::from_translation(Vec3::X * travel).to_cols_array_2d();
+            let mut depths = Depths::new();
+            mesh.rasterize(&palette, Mat4::IDENTITY, glam::Vec2::new(Y0, Z0), DENSITY, |i, x| depths.hit(i, x))
+                .unwrap();
+            assert!(depths.finish());
+            let shift = 0.75 * travel;
+            let p = Vec3::new(0.11, 0.03, -0.27);
+            let front = depths.contact(p, p, 1.0, 1.0);
+            let rear = depths.contact(p.with_x(-0.13 + shift), p.with_x(-0.27), -1.0, 1.0);
+            assert!((front.x - 0.187 - shift).abs() < 0.0001);
+            assert!((rear.x + 0.137 - shift).abs() < 0.0001);
+            assert_eq!(depths.contact(p, Vec3::ZERO, 1.0, 0.0), Vec3::ZERO);
+            assert!(depths.sample(p.with_y(0.45), true).is_none());
+            let start = binds.cloth_depths(step % 2 == 1, &depths.blocks);
+            starts.push(start);
+            let idx = 45 * WIDTH + 25;
+            let packed = binds.list()[start as usize + idx / 16].inverse_bind[idx / 4 % 4][idx % 4] as u32;
+            assert_eq!(packed & 4095, ((0.18 + shift) * 2000.0 + 2048.0).round() as u32);
+            assert_eq!(packed >> 12, ((0.13 - shift) * 2000.0 + 2048.0).round() as u32);
+        }
+        assert_eq!(starts[0], starts[2]);
+        assert_eq!(starts[1] - starts[0], DEPTH_BLOCKS as u32);
     }
 
     #[test]

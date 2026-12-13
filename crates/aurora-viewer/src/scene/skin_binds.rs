@@ -45,6 +45,8 @@ pub(super) struct SkinBinds {
     live_slots: Option<[u32; 2]>,
     /// Rest transforms and two alternating cloth frames per active wearer.
     cloth: HashMap<Uuid, u32>,
+    // One ping-pong buffer for the local wearer's live lower-body depths.
+    cloth_depths: Option<u32>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
@@ -340,6 +342,23 @@ impl SkinBinds {
         let end = start + blocks.len();
         self.list[start..end].copy_from_slice(blocks);
         self.mark(start..end);
+    }
+
+    pub(super) fn cloth_depths(&mut self, flip: bool, data: &[SkinBind]) -> u32 {
+        let count = super::cloth::DEPTH_BLOCKS;
+        debug_assert_eq!(count, data.len());
+        let first = match self.cloth_depths {
+            Some(value) => value,
+            None => {
+                let base = self.alloc((count * 2) as u32);
+                self.cloth_depths = Some(base);
+                base
+            }
+        };
+        let start = first as usize + usize::from(flip) * count;
+        self.list[start..start + count].copy_from_slice(data);
+        self.mark(start..start + count);
+        start as u32
     }
 
     pub(super) fn retain_cloth(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {

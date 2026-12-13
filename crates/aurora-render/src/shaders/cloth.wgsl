@@ -47,6 +47,40 @@ fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>) -> v
     return p;
 }
 
+// The local wearer has a 48 x 64 grid of signed front and back
+// intersections from the current skinned mesh. Each pair fits exactly
+// in one float. A missing ray falls back to the articulated shapes.
+fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f32>) -> vec3<f32> {
+    let base = u32(info.z);
+    let blend = smoothstep(0.28, 0.64, abs(facing)) * info.w;
+    if (base == 0u || base + 192u > arrayLength(&skin_binds) || blend < 0.0001) {
+        return fallback;
+    }
+    let uv = free.yz * 48.0 + vec2<f32>(23.5, 58.0);
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(47.0, 63.0))) {
+        return fallback;
+    }
+    let first = u32(uv.x) + u32(uv.y) * 48u;
+    let f = fract(uv);
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let r = first + (k & 1u) + (k >> 1u) * 48u;
+        let m = skin_binds[base + r / 16u].inverse_bind;
+        let pair = u32(m[(r >> 2u) & 3u][r & 3u]);
+        if (pair != 0u) {
+            let encoded = select(pair >> 12u, pair & 4095u, facing > 0.0);
+            let w = select(1.0 - f.x, f.x, (k & 1u) != 0u) * select(1.0 - f.y, f.y, k >= 2u);
+            sum += w * ((f32(encoded) - 2048.0) * 0.0005);
+            weight += w;
+        }
+    }
+    let side = sign(facing);
+    let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
+    let draped = free + vec3<f32>(side * clamp(gap, 0.0, 0.28), 0.0, 0.0);
+    return mix(fallback, draped, smoothstep(0.10, 0.72, weight) * blend);
+}
+
 fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x4<f32>,
               joints: vec4<u32>, weights: vec4<f32>, pose: mat4x4<f32>, eye: vec3<f32>, lighting: bool) -> ClothPose {
     var result: ClothPose;
@@ -90,7 +124,10 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     let origin = pose[3].xyz - eye;
     let fitted = transpose(basis) * (original.xyz - origin);
     let gain = amount * pose[2].w;
-    let release = smoothstep(0.0, info.y, drop);
+    // Retain the wearer's fitted seat higher up. Let the rear panel
+    // release below the curve, avoiding a second bulge at the waist.
+    let rear = smoothstep(0.30, 0.80, -neutral.x / radius);
+    let release = smoothstep(rear * min(0.065, 0.16 * info.x), info.y + rear * min(0.075, 0.16 * info.x), drop);
 
     // A periodic quadratic spline of the simulated *offsets*. Positions
     // in an authored pleat remain distinct, even across material seams.
@@ -141,7 +178,8 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let travel = start - outside;
         if (dot(travel, travel) < 1e-8) { break; }
     }
-    let target_pos = mix(free, outside, smoothstep(0.0, 0.02, drop));
+    outside = cloth_surface(free, outside, radial.x, info);
+    let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
     return result;
 }

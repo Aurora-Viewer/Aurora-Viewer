@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 // 1 cm between rays. Each value is two 12-bit depths in an exact f32
 // integer. Zero means the ray did not meet that side of the mesh.
-const WIDTH: usize = 48;
-const HEIGHT: usize = 64;
+pub(super) const WIDTH: usize = 48;
+pub(super) const HEIGHT: usize = 64;
 const ORIGIN: Vec2 = Vec2::new(23.5, 37.0);
 const STEP: f32 = 0.00015;
 pub(super) const BLOCKS: usize = WIDTH * HEIGHT / 16;
@@ -38,16 +38,26 @@ impl LiveMesh {
     // Resolve attachment joint aliases and the bind shape once. Meshes are
     // immutable until the hair/outfit signature changes.
     pub(super) fn collect<'a>(rig: &Rig, meshes: impl Iterator<Item = (&'a SkinInfo, &'a SampledChestMesh, u64)>) -> Option<Arc<Self>> {
+        Self::collect_for(rig, meshes, |name| {
+            is_body_map_trunk_joint(name) || matches!(name, "LEFT_PEC" | "RIGHT_PEC")
+        })
+    }
+
+    pub(super) fn collect_for<'a>(
+        rig: &Rig,
+        meshes: impl Iterator<Item = (&'a SkinInfo, &'a SampledChestMesh, u64)>,
+        accepts: impl Fn(&str) -> bool,
+    ) -> Option<Arc<Self>> {
         let mut mesh = Self::default();
         for (skin, sampled, hidden) in meshes {
             let base = mesh.binds.len();
-            let mut torso = Vec::new();
+            let mut included = Vec::new();
             for (name, &inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
                 let (j, bind) = rig.skin_bind(name, inverse);
                 mesh.binds.push((j, bind * skin.bind_shape));
-                torso.push(is_body_map_trunk_joint(name) || matches!(name.as_str(), "LEFT_PEC" | "RIGHT_PEC"));
+                included.push(accepts(name));
             }
-            if !torso.contains(&true) {
+            if !included.contains(&true) {
                 continue;
             }
             for (fi, face) in sampled.faces.iter().enumerate() {
@@ -67,12 +77,12 @@ impl LiveMesh {
                     for (k, &w) in v.weights.iter().enumerate() {
                         if w > 0.0 {
                             let j = v.joints[k] as usize;
-                            if j >= torso.len() {
+                            if j >= included.len() {
                                 sum = f32::NAN;
                                 break;
                             }
                             sum += w;
-                            if torso[j] {
+                            if included[j] {
                                 body += w;
                             }
                             joints[k] = base + j;
@@ -107,12 +117,32 @@ impl LiveMesh {
 
     pub(super) fn pose(&self, palette: &[[[f32; 4]; 4]], chest: ChestSurface) -> Option<Arc<Surface>> {
         let to_chest = Mat4::from_rotation_translation(chest.rotation, chest.origin).inverse();
-        if !to_chest.is_finite() {
+        let mut depths = vec![[0.0f32; 2]; WIDTH * HEIGHT];
+        self.rasterize(palette, to_chest, ORIGIN, 100.0, |cell, depth| {
+            if (0.015..0.45).contains(&depth.abs()) {
+                let hit = &mut depths[cell][usize::from(depth > 0.0)];
+                *hit = hit.max(depth.abs());
+            }
+        })?;
+        Surface::from_depths(&depths).map(Arc::new)
+    }
+
+    /// Project the wearer's skin onto a bounded 48 x 64 set of rays. Hair
+    /// uses a chest frame and cloth uses a wider field about the pelvis.
+    pub(super) fn rasterize(
+        &self,
+        palette: &[[[f32; 4]; 4]],
+        to_local: Mat4,
+        origin: Vec2,
+        density: f32,
+        mut hit: impl FnMut(usize, f32),
+    ) -> Option<()> {
+        if !to_local.is_finite() {
             return None;
         }
         let mut poses = Vec::with_capacity(self.binds.len());
         for &(j, bind) in &self.binds {
-            poses.push(to_chest * Mat4::from_cols_array_2d(palette.get(j)?) * bind);
+            poses.push(to_local * Mat4::from_cols_array_2d(palette.get(j)?) * bind);
         }
         let points: Vec<_> = self
             .vertices
@@ -124,10 +154,9 @@ impl LiveMesh {
                         point += poses[j].transform_point3(v.pos) * w;
                     }
                 }
-                (Vec2::new(point.y, point.z) * 100.0 + ORIGIN).extend(point.x)
+                (Vec2::new(point.y, point.z) * density + origin).extend(point.x)
             })
             .collect();
-        let mut depths = vec![[0.0f32; 2]; WIDTH * HEIGHT];
         let mut remaining = MAX_RAY_TESTS;
         for &indices in &self.triangles {
             let [a, b, c] = indices.map(|i| points[i]);
@@ -162,15 +191,11 @@ impl LiveMesh {
                         continue;
                     }
                     let depth = a.z + ab.z * u + ac.z * v;
-                    if !(0.015..0.45).contains(&depth.abs()) {
-                        continue;
-                    }
-                    let hit = &mut depths[y * WIDTH + x][usize::from(depth > 0.0)];
-                    *hit = hit.max(depth.abs());
+                    hit(y * WIDTH + x, depth);
                 }
             }
         }
-        Surface::from_depths(&depths).map(Arc::new)
+        Some(())
     }
 }
 

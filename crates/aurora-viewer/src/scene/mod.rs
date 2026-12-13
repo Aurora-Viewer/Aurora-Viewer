@@ -8273,6 +8273,11 @@ impl Scene {
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         let cloth = self.fit_cloth(world, &base, &skirts, &members);
+        let (cloth_collider, cloth_wait_gen) = if owner == world.agent_id && cloth.is_some() {
+            self.cloth_collider(world, &members, &skirts)
+        } else {
+            (None, None)
+        };
         let jewelry_fits = self.fit_jewelry(world, &base, &jewelry_links);
         for (i, root, kind) in jewelry_links {
             let old = self.skeletons.get(&owner).and_then(|s| s.jewelry_fits.get(&root));
@@ -8698,6 +8703,7 @@ impl Scene {
                 jewelry,
                 jewelry_fits,
                 cloth,
+                cloth_collider,
                 at: now,
                 appearance_gen: generation,
                 signature,
@@ -8714,7 +8720,7 @@ impl Scene {
                 hair,
                 hair_sig,
                 hair_lods,
-                chest_wait_gen,
+                chest_wait_gen: chest_wait_gen.or(cloth_wait_gen),
             },
         );
         (base, shape_dz)
@@ -9227,6 +9233,7 @@ struct AvatarSkeleton {
     /// One neutral fit per worn linkset, shared by all its pieces.
     jewelry_fits: FastMap<usize, jewelry::Fit>,
     cloth: Option<Box<cloth::Pattern>>,
+    cloth_collider: Option<Arc<hair_live::LiveMesh>>,
     signature: u64,
     at: Instant,
     appearance_gen: u64,
