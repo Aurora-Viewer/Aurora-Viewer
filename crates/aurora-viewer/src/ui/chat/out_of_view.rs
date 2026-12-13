@@ -17,11 +17,10 @@
 //! there, and scrolls to them. It speaks of who waits and never of
 //! messages, so that it is not read as `latest.rs`' "1 new message".
 //!
-//! LLTabContainer::draw does it with its arrows, which flash while a tab
-//! beyond them does (the same in Firestorm and Alchemy; horizontal tabs
-//! only). Here it stays until the entry is in sight or read, in every chat
-//! style. It scrolls without opening the conversation: opening would mark
-//! it read. The nearby chat does not count: in a busy place it always has
+//! LLTabContainer::draw marks its arrows as flashing while a tab beyond
+//! them flashes (the same in Firestorm and Alchemy; horizontal tabs only).
+//! Here it stays until the entry is in sight or read, in every chat style.
+//! It scrolls without opening the conversation: opening would mark it read. The nearby chat does not count: in a busy place it always has
 //! unread lines, and the button would never go.
 
 use super::sidebar::Kind;
@@ -42,6 +41,10 @@ const ARROW: f32 = 13.0;
 const TEXT: f32 = 12.0;
 /// Narrower than this (the rail of pictures), the arrow and the number only.
 const NAME_ROOM: f32 = 100.0;
+/// There, its gap from the sides and between its parts, and the most it
+/// counts ("9+"): two digits more would push the arrow out.
+const TIGHT: f32 = 2.0;
+const TIGHT_MOST: usize = 9;
 /// The names its tooltip lists.
 const TIP_NAMES: usize = 10;
 
@@ -201,8 +204,10 @@ fn button(
             .size()
             .x
     };
-    let room = view.width() - 2.0 * MARGIN;
-    let ends = 2.0 * PAD + GAP + ARROW;
+    let narrow = view.width() - 2.0 * MARGIN < NAME_ROOM;
+    let (margin, pad, gap) = if narrow { (TIGHT / 2.0, TIGHT, TIGHT) } else { (MARGIN, PAD, GAP) };
+    let room = view.width() - 2.0 * margin;
+    let ends = 2.0 * pad + gap + ARROW;
     let others = match pill.count {
         0 | 1 => String::new(),
         n => format!("+{}", n - 1),
@@ -210,11 +215,12 @@ fn button(
     let others_w = if others.is_empty() { 0.0 } else { GAP + measure(&others) };
     // the name beside its picture, cut if need be; else the count in words,
     // or its number alone where the words do not fit
-    let named = pill.named.as_ref().filter(|_| room >= NAME_ROOM);
+    let named = pill.named.as_ref().filter(|_| !narrow);
     let (label, lead, tail) = match named {
         Some((_, name)) => (name.clone(), PIC + GAP, others_w),
-        None if measure(&all) + ends <= room => (all.clone(), 0.0, 0.0),
-        None => (widgets::count_text(pill.count), 0.0, 0.0),
+        None if !narrow && measure(&all) + ends <= room => (all.clone(), 0.0, 0.0),
+        None if pill.count > TIGHT_MOST => (format!("{TIGHT_MOST}+"), 0.0, 0.0),
+        None => (pill.count.to_string(), 0.0, 0.0),
     };
     let text_w = measure(&label).min(room - ends - lead - tail).max(0.0);
     let size = egui::vec2((lead + text_w + tail + ends).min(room), HEIGHT);
@@ -225,15 +231,31 @@ fn button(
         Side::Below => view.bottom() - MARGIN - HEIGHT + slide,
     };
     let rect = egui::Rect::from_min_size(egui::pos2(view.center().x - size.x / 2.0, y), size);
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("conversations_out_of_view", side)).max_rect(rect));
+    // an id of its own: one counted from the widgets before it would change
+    // under the pointer when the button of the other edge comes or goes
+    let id = egui::Id::unique(("conversations_out_of_view_button", side));
+    let mut child = ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(rect));
     child.multiply_opacity(t);
     let ui = &mut child;
     // the theme's main button, its content painted over its face: the flat
     // one blended in with the entries behind it (the human's remark)
     let resp = widgets::action_button(ui, p, "", "", widgets::ActionKind::Primary, rect.size());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &all));
+    // it takes the drags too: else the entry beneath, which senses them, is
+    // hovered with it (its name shown as the tooltip) and carried off by a
+    // press that moves
+    let resp = resp.interact(egui::Sense::drag());
+    // who waits, for its tooltip and the screen readers
+    let mut who = all.clone();
+    for name in pill.names.iter().take(TIP_NAMES) {
+        who.push('\n');
+        who.push_str(name);
+    }
+    if pill.names.len() > TIP_NAMES {
+        who.push_str("\n…");
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &who));
     let y = rect.center().y;
-    let mut x = rect.left() + PAD;
+    let mut x = rect.left() + pad;
     if let Some((kind, name)) = named {
         let pic = egui::Rect::from_min_size(egui::pos2(x, y - PIC / 2.0), egui::Vec2::splat(PIC));
         match kind {
@@ -258,18 +280,9 @@ fn button(
         Side::Above => "arrow-up",
         Side::Below => "arrow-down",
     };
-    let at = egui::Rect::from_center_size(egui::pos2(x + GAP + ARROW / 2.0, y), egui::Vec2::splat(ARROW));
+    let at = egui::Rect::from_center_size(egui::pos2(x + gap + ARROW / 2.0, y), egui::Vec2::splat(ARROW));
     super::thread::paint_icon(ui.painter(), arrow, at, p.on_accent);
-    resp.on_hover_ui(|ui| {
-        ui.label(&all);
-        for name in pill.names.iter().take(TIP_NAMES) {
-            ui.label(name);
-        }
-        if pill.names.len() > TIP_NAMES {
-            ui.label("…");
-        }
-    })
-    .clicked()
+    resp.on_hover_text(who).clicked()
 }
 
 #[cfg(test)]

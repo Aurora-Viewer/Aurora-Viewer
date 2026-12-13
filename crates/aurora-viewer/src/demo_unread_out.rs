@@ -1,10 +1,11 @@
 //! AURORA_DEMO_UNREAD_OUT=one|mixed|several|above|both[:compact|bubbles|legacy|narrow]:
 //! unread conversations out of the view of the Conversations list
 //! (`ui/chat/out_of_view.rs`), without a grid. Sixteen residents have a
-//! conversation, all read, the first one shown (the last one with `above`),
-//! in a window too low for the list. At frame 700 some write: Kira Vale
-//! alone (`one`; Theo Marsh with `above`), Kira and two groups (`mixed`), or Kira, two more
-//! residents and a group (`several`).
+//! conversation, all read, the first one shown (the last one with `above`,
+//! one in the middle with `both`), in a window too low for the list. At
+//! frame 700 some write: Kira Vale alone (`one`; Theo Marsh with `above`),
+//! Kira and two groups (`mixed`), Kira, two more residents and a group
+//! (`several`), or Theo above, Amara Wells and a group below (`both`).
 
 use super::{DEMO_GROUP1, DEMO_GROUP2};
 use crate::settings::ChatStyle;
