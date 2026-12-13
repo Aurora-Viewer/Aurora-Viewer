@@ -2038,8 +2038,8 @@ struct SnowDerivs {
 // (avatar_snow: it gathered there facing the sky, melts or slides off as
 // it turns away), in patches laid out on the body (avatar_snow_at: they
 // stay put as it moves, and run on across a seam), the more of it the more
-// snow. Fresh powder as the ground's (env.wgsl snow_cover_lit): about 0.92
-// white, a breath of blue, soft lumps, a soft sheen, and tiny ice facets
+// snow. Fresh powder as the ground's (env.wgsl snow_cover_lit): its mean
+// colour (`SNOW_MEAN_BASE`), soft lumps, a soft sheen, and tiny ice facets
 // that glint toward the sun, each its own way, so they come and go as the
 // view or the body moves; far off, a soft shimmer rather than a flicker.
 fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Material {
@@ -2085,7 +2085,7 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
         let grad = sign(det) * (dot(slope, d.at_x) * r1 + dot(slope, d.at_y) * r2);
         sn = normalize(abs(det) * sn - grad);
     }
-    let white = vec3<f32>(0.92, 0.94, 0.97) * (0.985 + 0.015 * lump.w) * tint.rgb;
+    let white = vec3<f32>(0.784, 0.794, 0.804) * (0.985 + 0.015 * lump.w) * tint.rgb;
     m.color = vec4<f32>(mix(m.color.rgb, white, cover), m.color.a);
     m.n = normalize(mix(m.n, sn, cover));
     m.roughness = mix(m.roughness, 0.7, cover);

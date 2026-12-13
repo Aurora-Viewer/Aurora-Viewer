@@ -1,4 +1,4 @@
-//! Aurora Weather: the detail of the snow lying on the ground ("Snow 004",
+//! Aurora Weather: the detail of the snow lying on the ground ("Snow 007 A",
 //! ambientCG, CC0; assets/snow/README.md): a normal and height map, and a
 //! colour and roughness map, uploaded once as bindless textures with their
 //! mips, their slots given to the wet ground pass (`RainLook::snow_detail`:
@@ -130,6 +130,58 @@ mod tests {
             let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).expect("decodes");
             assert_eq!((image.width(), image.height()), (512, 512));
             assert_eq!(image.color(), image::ColorType::Rgba8);
+        }
+    }
+
+    // Twins of env.wgsl's hex tiling of the detail (`SNOW_TILE`,
+    // `SNOW_HEX_SCALE`, `SNOW_HEX_PERIOD`, `snow_hex_cell`): the skewed lattice
+    // coordinate of a place (m), and a cell id wrapped into one period.
+    fn hex_skewed(x: f32, y: f32) -> (f32, f32) {
+        let (sx, sy) = (x / 1.6 * 1.75, y / 1.6 * 1.732_050_8);
+        (sx - 0.577_350_27 * sy, 1.154_700_5 * sy)
+    }
+
+    fn hex_id(x: f32, y: f32) -> (f32, f32) {
+        let k = (y / 320.0).floor();
+        let x = x + 160.0 * k;
+        (x - 280.0 * (x / 280.0).floor(), y - 320.0 * k)
+    }
+
+    #[test]
+    fn the_snow_detail_hex_cells_repeat_with_the_regions() {
+        // a region crossing moves the render origin by whole regions (256 m)
+        let pts = [(13.37, 41.9), (250.3, 3.1), (97.7, 211.9), (-40.2, -170.6)];
+        let steps = [
+            (256.0, 0.0),
+            (0.0, 256.0),
+            (256.0, 256.0),
+            (768.0, 0.0),
+            (0.0, -768.0),
+            (-512.0, 768.0),
+        ];
+        for (x, y) in pts {
+            let s0 = hex_skewed(x, y);
+            let id0 = hex_id(s0.0.floor(), s0.1.floor());
+            for (dx, dy) in steps {
+                let s1 = hex_skewed(x + dx, y + dy);
+                let shift = (s1.0 - s0.0, s1.1 - s0.1);
+                assert!((shift.0 - shift.0.round()).abs() < 2e-3, "whole x step {shift:?}");
+                assert!((shift.1 - shift.1.round()).abs() < 2e-3, "whole y step {shift:?}");
+                assert_eq!(hex_id(s1.0.floor(), s1.1.floor()), id0, "same cell at ({x}, {y}) + ({dx}, {dy})");
+            }
+        }
+        // the steps themselves: x (280, 0), y (-160, 320)
+        let (sx, sy) = (hex_skewed(256.0, 0.0), hex_skewed(0.0, 256.0));
+        assert!((sx.0 - 280.0).abs() < 2e-3 && sx.1.abs() < 2e-3, "{sx:?}");
+        assert!((sy.0 + 160.0).abs() < 2e-3 && (sy.1 - 320.0).abs() < 2e-3, "{sy:?}");
+        // and the shader holds the same numbers
+        let env = include_str!("../../../aurora-render/src/shaders/env.wgsl");
+        for line in [
+            "const SNOW_TILE: f32 = 1.6;",
+            "const SNOW_HEX_SCALE: vec2<f32> = vec2<f32>(1.75, 1.7320508);",
+            "const SNOW_HEX_PERIOD: vec2<f32> = vec2<f32>(280.0, 320.0);",
+        ] {
+            assert!(env.contains(line), "env.wgsl: {line}");
         }
     }
 

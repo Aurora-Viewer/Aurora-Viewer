@@ -17,10 +17,12 @@
 // did before it (skipped, it still took registers: 1.3% of the rays' time).
 override RT_SNOW: bool = false;
 
-// Fresh snow's albedo (env.wgsl `snow_cover_lit`'s base).
-const SNOW_HIT_ALBEDO: f32 = 0.92;
-// Snow's roughness, for a hit with a material: no mirror under it.
-const SNOW_HIT_ROUGHNESS: f32 = 0.7;
+// Fresh snow's albedo: the mean of env.wgsl `snow_cover_lit`'s base
+// (`SNOW_MEAN_BASE`, snow-color-roughness.png's mean times `SNOW_ALBEDO`).
+const SNOW_HIT_ALBEDO: vec3<f32> = vec3<f32>(0.784, 0.794, 0.804);
+// Snow's roughness, for a hit with a material: no mirror under it (the
+// texture's mean).
+const SNOW_HIT_ROUGHNESS: f32 = 0.715;
 
 // How much of a hit at `at` metres above the topmost surface the snow
 // lands on takes it (env.wgsl `snow_gate_sloped`): all on that surface,
@@ -87,5 +89,5 @@ fn snow_on_hit(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // The snow's colour on a hit (its tint).
 fn snow_hit_albedo(lit: HitLight) -> vec3<f32> {
-    return vec3<f32>(SNOW_HIT_ALBEDO) * lit.snow_tint.rgb;
+    return SNOW_HIT_ALBEDO * lit.snow_tint.rgb;
 }

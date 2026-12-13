@@ -4915,7 +4915,125 @@ fn snow_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// The tile of the lying snow's fine grain (m): Snow 004's lumps again, about
+// The tile of the lying snow's detail (m): 160 tiles in a 256 m region, so
+// it stays in place where a region crossing moves the render origin.
+const SNOW_TILE: f32 = 1.6;
+// The colour map scaled so its brightest (99th percentile) is 0.83 linear,
+// like real snow: at full value a quarter of the close ground clipped to white
+// and its detail flattened (assets/snow/README.md)
+const SNOW_ALBEDO: f32 = 0.972;
+// The mean of snow-color-roughness.png, linear, times SNOW_ALBEDO, and its
+// mean roughness (rt_snow.wgsl SNOW_HIT_ROUGHNESS): update them with
+// the texture
+const SNOW_MEAN_BASE: vec3<f32> = vec3<f32>(0.784, 0.794, 0.804);
+
+// The detail is hex tiled (Mikkelsen 2022, "Practical Real-Time
+// Hex-Tiling", JCGT 11(2)) so its tile never reads as a grid: laid on
+// hexagonal cells, each shifted and turned at random, three blended per
+// pixel, steered by the detail's height; cell centres about 0.93 m apart.
+// The cells repeat with the tile every 256 m (and so every 768 m), or they
+// would pop at a region crossing: the lattice coordinate per tile is 1.75
+// in x (stretched about 1% from the regular sqrt 3, so 256 m is whole: 280)
+// and sqrt 3 in y. A 256 m step moves the skewed cell ids by (280, 0) along x
+// and by (-160, 320) along y; the ids are wrapped by those before hashing,
+// and both steps move the cell centres by 160 whole tiles (twin:
+// scene/snow_detail.rs tests).
+const SNOW_HEX_SCALE: vec2<f32> = vec2<f32>(1.75, 1.7320508);
+const SNOW_HEX_PERIOD: vec2<f32> = vec2<f32>(280.0, 320.0);
+
+// Hashes without sin(): stable for large coordinates.
+fn snow_hash12(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+    p3 += vec3<f32>(dot(p3, p3.yzx + vec3<f32>(33.33)));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+fn snow_hash32(p: vec2<f32>) -> vec3<f32> {
+    var p3 = fract(vec3<f32>(p.x, p.y, p.x) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    p3 += vec3<f32>(dot(p3, p3.yxz + vec3<f32>(33.33)));
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+// One hex cell: where to read the tile, and its rotation (turn a fetched
+// tangent space xy back with `xy * rot`).
+struct SnowCell {
+    uv: vec2<f32>,
+    rot: mat2x2<f32>,
+}
+
+// The three hex cells round `uv` (in tiles) and their barycentric weights.
+struct SnowHex {
+    c0: SnowCell,
+    c1: SnowCell,
+    c2: SnowCell,
+    bary: vec3<f32>,
+}
+
+fn snow_hex_cell(uv: vec2<f32>, vtx: vec2<f32>) -> SnowCell {
+    // the id the hashes see, wrapped into one period; the centre keeps vtx
+    let k = floor(vtx.y / SNOW_HEX_PERIOD.y);
+    let x = vtx.x + 0.5 * SNOW_HEX_PERIOD.y * k;
+    let id = vec2<f32>(x - SNOW_HEX_PERIOD.x * floor(x / SNOW_HEX_PERIOD.x), vtx.y - SNOW_HEX_PERIOD.y * k);
+    let angle = (snow_hash12(id + vec2<f32>(7.13, 3.71)) * 2.0 - 1.0) * 3.14159265;
+    let rot = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
+    // the cell vertex back from the skewed grid to texture space
+    let centre = vec2<f32>(vtx.x + 0.5 * vtx.y, vtx.y * (1.0 / 1.15470054)) / SNOW_HEX_SCALE;
+    return SnowCell(rot * (uv - centre) + centre + snow_hash32(id).xy * 4.0, rot);
+}
+
+// Mikkelsen's TriangleGrid: the triangle of hex cell centres round `uv`.
+fn snow_hex(uv: vec2<f32>) -> SnowHex {
+    let st = uv * SNOW_HEX_SCALE;
+    let skewed = vec2<f32>(st.x - 0.57735027 * st.y, 1.15470054 * st.y);
+    let base_id = floor(skewed);
+    let f = fract(skewed);
+    let z = 1.0 - f.x - f.y;
+    let s = step(0.0, -z);
+    let s2 = 2.0 * s - 1.0;
+    return SnowHex(
+        snow_hex_cell(uv, base_id + vec2<f32>(s, s)),
+        snow_hex_cell(uv, base_id + vec2<f32>(s, 1.0 - s)),
+        snow_hex_cell(uv, base_id + vec2<f32>(1.0 - s, s)),
+        vec3<f32>(-z * s2, s - f.y * s2, s - f.x * s2),
+    );
+}
+
+// The three cells' blend weights (sum 1): the barycentric weights sharpened
+// (7), steered by a value per cell (0.6 of the height: higher wins), so the
+// seams follow the snow's lumps.
+fn snow_hex_weights(bary: vec3<f32>, steer: vec3<f32>) -> vec3<f32> {
+    let w = mix(vec3<f32>(1.0), steer, 0.6) * pow(max(bary, vec3<f32>(0.0)), vec3<f32>(7.0));
+    return w / max(w.x + w.y + w.z, 1e-6);
+}
+
+// Another texture of the snow's detail (the colour) in the same cells at
+// `lod`, blended by `w`.
+fn snow_hex_sample(slot: u32, h: SnowHex, lod: f32, w: vec3<f32>) -> vec4<f32> {
+    return sample_tex_level(slot, h.c0.uv, lod) * w.x + sample_tex_level(slot, h.c1.uv, lod) * w.y
+        + sample_tex_level(slot, h.c2.uv, lod) * w.z;
+}
+
+// The detail's normal and height at `xy`, hex tiled: the cells, their
+// weights (steered by the height) and the blended texel.
+struct SnowDetail {
+    h: SnowHex,
+    w: vec3<f32>,
+    t: vec4<f32>,
+}
+fn snow_detail_at(slot: u32, xy: vec2<f32>, lod: f32) -> SnowDetail {
+    let h = snow_hex(xy / SNOW_TILE);
+    let a = sample_tex_level(slot, h.c0.uv, lod);
+    let b = sample_tex_level(slot, h.c1.uv, lod);
+    let c = sample_tex_level(slot, h.c2.uv, lod);
+    let w = snow_hex_weights(h.bary, vec3<f32>(a.w, b.w, c.w));
+    let n = ((a.xy * 2.0 - vec2<f32>(1.0)) * h.c0.rot) * w.x
+        + ((b.xy * 2.0 - vec2<f32>(1.0)) * h.c1.rot) * w.y
+        + ((c.xy * 2.0 - vec2<f32>(1.0)) * h.c2.rot) * w.z;
+    let nz = a.z * w.x + b.z * w.y + c.z * w.z;
+    return SnowDetail(h, w, vec4<f32>(n * 0.5 + vec2<f32>(0.5), nz, a.w * w.x + b.w * w.y + c.w * w.z));
+}
+
+// The tile of the lying snow's fine grain (m): Snow 007 A's lumps again, about
 // eight times smaller, turned (no line with the big tile), seen only close.
 const SNOW_GRAIN_TILE: f32 = 0.21;
 
@@ -5070,7 +5188,7 @@ fn snow_covers(lying: f32, pressed: f32, xy: vec2<f32>, dist: f32) -> f32 {
     // view's, the edge would move as the camera turns)
     var lumps_fixed = 0.5;
     let slot = u32(frame.snow_cover.w + 0.5) % 4096u;
-    if (slot > 0u) { lumps_fixed = sample_tex_level(slot, xy / 1.6, 4.0).w; }
+    if (slot > 0u) { lumps_fixed = snow_detail_at(slot, xy, 4.0).t.w; }
     let gathered = (lying * 1.3 + (0.5 - lumps_fixed) * 0.45 * (1.0 - lying)) * (1.0 - pressed * (1.0 - lying) * 0.85);
     // a dusting (frost, the first snow) is patchy and lets what is under
     // it show; settled snow, from about half its depth, covers it whole
@@ -5112,8 +5230,8 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     let lit_n = lies.lit_n;
     let cam = frame.camera_pos.xyz;
     let dist = distance(world, cam);
-    // the snow's own surface (Snow 004: its normal and height, a tile of
-    // 1.6 m), read at the mip the pixel covers: soft lumps and grain
+    // the snow's own surface (Snow 007 A: its normal and height, a tile of
+    // 1.6 m, hex tiled), read at the mip the pixel covers: soft lumps and grain
     // the textures' slots: normal and height, colour and roughness
     // (scene/snow_detail.rs packs the second times 4096)
     let packed = u32(frame.snow_cover.w + 0.5);
@@ -5126,7 +5244,7 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     var height = 0.5;
     let along = max(abs(dot(normalize(cam - world), n)), 0.08);
     let footprint = dist * 1.15 * frame.screen.w / along;
-    let lod = max(log2(footprint / (1.6 / 512.0)), 0.0);
+    let lod = max(log2(footprint / (SNOW_TILE / 512.0)), 0.0);
     // Deep snow (experimental): where the view meets the snow's own surface,
     // a few centimetres above what it lies on, its lumps and footprints
     // standing up from it (parallax), not the surface below
@@ -5135,8 +5253,11 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     var risen = 1.0;
     // (deep snow is a surface of its own now, `vs_snow_mesh`: drawn before
     // this pass, it is what the depth shows here)
+    // (the hex cells and their weights, for the colour below)
+    var hex: SnowDetail;
     if (slot > 0u) {
-        let t = sample_tex_level(slot, xy / 1.6, lod);
+        hex = snow_detail_at(slot, xy, lod);
+        let t = hex.t;
         let tn = t.xyz * 2.0 - vec3<f32>(1.0);
         height = t.w;
         // its bumps over the surface's own facing (the snow lies level-ish)
@@ -5269,28 +5390,25 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     // it: what shows their shape under an overcast sky, where a facing
     // alone barely does)
     let cavity = (0.93 + 0.07 * height) * (1.0 - 0.16 * trough) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
-    // Snow 004's colour (nearly white, a little blue in the hollows) and
-    // roughness: the colour against its mean (about 0.93), so the snow
-    // keeps its brightness and only varies; the smoother patches a soft
+    // Snow 007 A's colour (grey-white, a faint blue only in the hollows) and
+    // roughness, in the detail's hex cells, at SNOW_ALBEDO (Snow 004's
+    // blue blotches and white clipping are gone); the smoother patches a soft
     // sheen toward the sun
-    var albedo = vec3<f32>(1.0);
+    var albedo = SNOW_MEAN_BASE;
     var sheen = vec3<f32>(0.0);
-    if (color_slot > 0u) {
-        let cr = sample_tex_level(color_slot, xy / 1.6, lod);
-        // (its colour's variation at 40 %: its blue blotches, at full,
-        // spotted every snowfield)
-        albedo = mix(vec3<f32>(1.0), clamp(cr.rgb / 0.93, vec3<f32>(0.6), vec3<f32>(1.15)), 0.4);
+    if (slot > 0u && color_slot > 0u) {
+        let cr = snow_hex_sample(color_slot, hex.h, lod, hex.w);
+        albedo = srgb_to_linear(cr.rgb) * SNOW_ALBEDO;
         let smooth_ = 1.0 - cr.a;
         sheen = sunlit * lifted * pow(max(dot(sn, half), 0.0), mix(12.0, 60.0, smooth_)) * smooth_ * 0.25;
     }
     // lit as the terrain beside it is (the classic sky's atmospherics and
-    // haze, or the PBR shading, the lamps with them), its albedo about
-    // 0.85: lit by its own light, brighter than all else, it clipped to a
+    // haze, or the PBR shading, the lamps with them), its albedo at most
+    // 0.83 (SNOW_ALBEDO): lit by its own light, brighter than all else, it clipped to a
     // flat white and its lumps and colour were lost
     // the snow's tint (ash, coloured snow; white by default)
     let tint = snow_tint();
-    // (fresh snow's albedo, about 0.92: 0.85 drew it grey)
-    var base = vec3<f32>(0.92) * albedo * cavity * tint.rgb;
+    var base = albedo * cavity * tint.rgb;
     // Snow is translucent. Light goes into it and comes out again
     // nearby, losing its red on the way: the edge between lit and shaded
     // softens, rims and thin walls glow against the sun, and what the sun
@@ -7761,7 +7879,7 @@ fn fs_snow_fill_g(in: SnowMeshOut) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(c.rgb / max(c.a, 0.001) * snow_mesh_tint(in), 1.0);
     o.gbuf = vec4<f32>(oct_encode(normalize(in.n)), 1.0, 0.0);
-    o.albedo = vec4<f32>(vec3<f32>(0.92) * snow_tint().rgb, 1.0);
+    o.albedo = vec4<f32>(SNOW_MEAN_BASE * snow_tint().rgb, 1.0);
     return o;
 }
 
