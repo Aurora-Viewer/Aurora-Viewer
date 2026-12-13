@@ -519,7 +519,13 @@ pub fn decode_skin(section: &[u8]) -> Result<SkinInfo, AssetError> {
     }
 
     if skin.has("bind_shape_matrix") {
-        info.bind_shape = mat4_from_llsd(&skin["bind_shape_matrix"]);
+        // This matrix is baked into the vertex positions before the
+        // renderer sees the joint bindings. Keep the missing-field
+        // identity if a value cannot safely take part in f32 products.
+        let shape = mat4_from_llsd(&skin["bind_shape_matrix"]);
+        if shape.to_cols_array().iter().all(|v| v.abs() <= (1u64 << 60) as f32) {
+            info.bind_shape = shape;
+        }
     }
 
     if skin.has("alt_inverse_bind_matrix") {
@@ -809,6 +815,16 @@ mod tests {
             let mut m = Map::new();
             m.insert(key.into(), Llsd::Array(vec![Llsd::Undef; MAX_SKIN_JOINTS + 1]));
             assert!(matches!(decode_skin(&zip(&Llsd::Map(m))), Err(AssetError::TooLarge(_))), "{key}");
+        }
+    }
+
+    #[test]
+    fn invalid_bind_shape_does_not_poison_vertex_positions() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::from(f32::MAX)] {
+            let mut shape = [0.0; 16];
+            shape[12] = invalid;
+            let skin = decode_skin(&zip(&llsd_map! { "bind_shape_matrix" => arr(&shape) })).unwrap();
+            assert_eq!(skin.bind_shape, Mat4::IDENTITY);
         }
     }
 

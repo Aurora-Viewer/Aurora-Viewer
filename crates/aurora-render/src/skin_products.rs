@@ -415,7 +415,7 @@ mod tests {
         writes.replay(&mut crate::writes::QueueSink(&queue));
         let dst = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: crate::readback::readback_size(32),
+            size: crate::readback::readback_size(128),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -440,7 +440,11 @@ mod tests {
         };
         let binds = storage(4 * 80);
         let identity = Mat4::IDENTITY.to_cols_array();
-        queue.write_buffer(&binds, 3 * 80, bytemuck::bytes_of(&identity));
+        let bind = crate::SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [0; 4],
+        };
+        queue.write_buffer(&binds, 3 * 80, bytemuck::bytes_of(&bind));
         let mut palettes = storage(8 * 64);
         let previous = storage(8 * 64);
         let mut prepare = Prepare::new(&device);
@@ -482,16 +486,18 @@ mod tests {
                 (&palettes, history, &binds),
                 None,
             );
-            encoder.copy_buffer_to_buffer(&frame.buffer, WET_BYTES, &dst, 0, 16);
+            encoder.copy_buffer_to_buffer(&frame.buffer, WET_BYTES, &dst, 0, 64);
             let offset = WET_BYTES + (frame.buffer.size() - WET_BYTES) / 2;
-            encoder.copy_buffer_to_buffer(&frame.buffer, offset, &dst, 16, 16);
+            encoder.copy_buffer_to_buffer(&frame.buffer, offset, &dst, 64, 64);
             queue.submit([encoder.finish()]);
             dst.map_async(wgpu::MapMode::Read, .., |_| {});
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
             {
                 let bytes = dst.get_mapped_range(..).expect("mapped");
-                assert_eq!(&bytes[..16], bytemuck::cast_slice::<f32, u8>(&pose[..4]));
-                assert_eq!(&bytes[16..32], bytemuck::cast_slice::<f32, u8>(&saved[..4]));
+                let values = crate::readback::f32s(&bytes[..128]);
+                assert!(values.iter().all(|v| v.is_finite()));
+                assert_eq!(&values[..16], &pose);
+                assert_eq!(&values[16..], &saved);
             }
             dst.unmap();
         }

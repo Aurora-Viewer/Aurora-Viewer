@@ -1107,6 +1107,16 @@ fn finish_face(f: &aurora_assets::MeshFace, mut verts: Vec<Vertex>, xform: Optio
                 })
                 .collect(),
         ),
+        // All the faces of a rigged mesh share the SKINNED flag. A face
+        // with no Weights field must never read a recycled vertex stream.
+        // Match unpack_weights' default for a missing vertex.
+        Some(map) if !map.is_empty() => Some(vec![
+            SkinVertex {
+                joints: [map[0]; 4],
+                weights: [u16::MAX, 0, 0, 0],
+            };
+            f.positions.len()
+        ]),
         _ => None,
     };
     let skin = match (skin, &sources) {
@@ -1534,6 +1544,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_rigged_face_with_missing_weights_initializes_every_vertex() {
+        let face = aurora_assets::MeshFace {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let (faces, _, _) = mesh_to_faces(std::slice::from_ref(&face), None, Some(&[7, 3]));
+        let geom = faces[0].as_ref().unwrap();
+        let skin = geom.skin.as_ref().unwrap();
+        assert_eq!(skin.len(), geom.vertices.len());
+        assert!(skin.iter().all(|s| s.joints == [7; 4] && s.weights == [u16::MAX, 0, 0, 0]));
+        let (faces, _, _) = mesh_to_faces(&[face], None, None);
+        assert!(faces[0].as_ref().unwrap().skin.is_none());
     }
 
     #[test]

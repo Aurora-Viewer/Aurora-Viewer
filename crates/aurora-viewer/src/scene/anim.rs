@@ -315,7 +315,7 @@ impl Rig {
     /// ran. Keep the rig and its attachments together until their first pose.
     pub(super) fn write_rest(&self, palette: &mut [[[f32; 4]; 4]]) {
         self.for_each_world_matrix(&self.local_rot, Vec3::ZERO, &self.local_pos, &self.scale, |j, matrix| {
-            palette[j] = matrix.to_cols_array_2d();
+            palette[j] = super::skin_binds::safe_columns(matrix);
         });
     }
 

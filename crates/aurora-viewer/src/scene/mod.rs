@@ -5160,12 +5160,14 @@ impl Scene {
         let ignored = !g.hud && o.click_action == crate::interaction::code::IGNORE;
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
         let rigged_owner = match g.geom {
-            Some(GeomKey::Mesh { id, .. }) => match self.meshes.skin(&id).filter(|s| !s.joint_names.is_empty()) {
-                Some(skin) => Self::skeleton_owner(world, idx).map(|(owner, _)| {
-                    let count = skin.joint_names.len().min(skin.inverse_bind.len());
-                    (owner, count as u32, self.skin_binds.mesh(id, skin, &self.avatar_lib.rig))
-                }),
-                None => None,
+            Some(GeomKey::Mesh { id, .. }) => match self.meshes.skin(&id) {
+                Some(skin) if !skin.joint_names.is_empty() && skin.joint_names.len() == skin.inverse_bind.len() => {
+                    Self::skeleton_owner(world, idx).map(|(owner, _)| {
+                        let count = skin.joint_names.len();
+                        (owner, count as u32, self.skin_binds.mesh(id, skin, &self.avatar_lib.rig))
+                    })
+                }
+                _ => None,
             },
             _ => None,
         };
@@ -7806,10 +7808,10 @@ impl Scene {
                 // palette hot. Attachment points are in the default pose.
                 dst.extend(
                     chunk
-                        .iter()
+                        .iter_mut()
                         .take(rig.len())
                         .zip(&rig.default_world_inv)
-                        .map(|(m, inv)| Mat4::from_cols_array_2d(m) * *inv),
+                        .map(|(m, inv)| skin_binds::checked_pose(m) * *inv),
                 );
             },
         );
