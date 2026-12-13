@@ -1,15 +1,38 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/llimview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llimprocessing.cpp
+//     Copyright (C) 2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llchatservicehistorycore.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/fsfloaterimcontainer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The second copy of one chat session message, arriving by the other path
 //! (#6319). A group chat that Aurora rejoined at login
 //! (IM_SESSION_GROUP_START, "Reopen conversations at login") can later
 //! receive a ChatterBoxInvitation from the grid that carries a message
 //! which also arrives as a regular IM_SESSION_SEND. The Second Life viewer
 //! shows whatever comes by both paths (LLViewerChatterBoxInvitation::post
-//! and the IM_SESSION_SEND case of LLIMProcessing::processNewMessage both
-//! call LLIMMgr::addMessage), and neither Firestorm nor Alchemy filters
-//! live copies: they only drop server history lines already shown
-//! (LLIMSession::addMessagesFromServerHistory). The grid seldom sends both
-//! to them because only Aurora rejoins group chats at login (Firestorm's
-//! FSRestoreOpenIMs reopens private IMs only).
+//! in indra/newview/llimview.cpp and the IM_SESSION_SEND case of
+//! LLIMProcessing::processNewMessage in llimprocessing.cpp both call
+//! LLIMMgr::addMessage, llimview.cpp), and neither Firestorm nor Alchemy
+//! filters live copies: they only drop server history lines already shown
+//! (LLIMSession::addMessagesFromServerHistory, llimview.cpp). The grid
+//! seldom sends both to them because only Aurora rejoins group chats at
+//! login (Firestorm's FSRestoreOpenIMs reopens private IMs only:
+//! FSFloaterIMContainer::saveOpenIMs, indra/newview/fsfloaterimcontainer.cpp,
+//! keeps P2P sessions alone).
 //!
 //! Aurora drops the later copy only when the two copies came by different
 //! paths, carry the same sender (UUID, never the name, which the paths can
@@ -31,8 +54,9 @@ use uuid::Uuid;
 /// after its IM_SESSION_SEND, through a slow event queue poll. The minute
 /// is the delivery delay Aurora already allows when it pairs a live message
 /// with its other copy in the Chat Service history (`MAX_DELIVERY_DELAY` in
-/// `chat_log/service/merge.rs`, from the Second Life viewer 26.5's
-/// LLChatServiceHistory). That is a precedent for how late the grid
+/// `chat_log/service/merge.rs`, from `MAX_DELIVERY_DELAY` of the Second Life
+/// viewer 26.5's LLChatServiceHistoryCore,
+/// indra/newview/llchatservicehistorycore.cpp). That is a precedent for how late the grid
 /// delivers one message, not the same rule: here two live copies are
 /// matched.
 ///
