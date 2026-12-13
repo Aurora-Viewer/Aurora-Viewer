@@ -14022,9 +14022,11 @@ impl Backend {
         let t_acquire = Instant::now();
         // Linux: with sl-ngx's presenter, the frame is drawn into its ring
         // and handed over at its end, no window image acquired (never on a
-        // lost device: the ring is not made or waited on)
+        // lost device: the ring is not made or waited on; nor while
+        // minimised, where the window has no image to give: the frame is
+        // skipped, as the desktop's)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
