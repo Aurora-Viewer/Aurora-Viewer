@@ -32,9 +32,6 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// New residents and tab changes have a short crash-recovery window.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
-/// How long the end of a session waits for an initial read still under way,
-/// on the frame thread: what happened since the login is merged into it.
-const LATE_READ: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Saved {
@@ -53,24 +50,62 @@ impl Default for Saved {
     }
 }
 
+/// What the worker is given to write.
+struct State {
+    saved: Saved,
+    /// The session ended before its first read: the worker merges that read.
+    unread: Option<Unread>,
+}
+
+/// What the frame thread would have taken from the first read.
+struct Unread {
+    /// The saved tabs not to keep: closed since the login, or our own id.
+    closed: HashSet<Uuid>,
+    /// `History::restore_tabs`: false when the open tabs are the whole list.
+    restore_tabs: bool,
+}
+
+impl State {
+    /// The state to write, `read` being what the file held at first: as
+    /// `World::apply_social_history` merges it.
+    fn merged(&self, read: &Saved) -> std::borrow::Cow<'_, Saved> {
+        let Some(unread) = &self.unread else {
+            return std::borrow::Cow::Borrowed(&self.saved);
+        };
+        let mut merged = self.saved.clone();
+        let mut recent = super::recent::RecentPeople::default();
+        recent.merge(Uuid::nil(), merged.recent.drain(..).chain(read.recent.iter().cloned()));
+        merged.recent = recent.list().to_vec();
+        if unread.restore_tabs {
+            for tab in &read.conversations {
+                let id = tab.id();
+                if !id.is_nil() && !unread.closed.contains(&id) && !merged.conversations.iter().any(|c| c.id() == id) {
+                    merged.conversations.push(*tab);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(merged)
+    }
+}
+
 /// The bounded, newest-snapshot queue follows world/rlva/login.rs::Writer.
 /// Load/poll follows notification_history.rs.
 struct Storage {
     file: PathBuf,
     loaded: Receiver<io::Result<Saved>>,
-    writer: Option<Sender<Saved>>,
-    discard: Receiver<Saved>,
+    writer: Option<Sender<State>>,
+    discard: Receiver<State>,
     done: Receiver<()>,
 }
 
 impl Storage {
-    fn save(&self, mut saved: Saved) {
+    fn save(&self, mut state: State) {
         let Some(writer) = &self.writer else { return };
         loop {
-            match writer.try_send(saved) {
+            match writer.try_send(state) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => return,
                 Err(TrySendError::Full(latest)) => {
-                    saved = latest;
+                    state = latest;
                     let _ = self.discard.try_recv();
                 }
             }
@@ -209,7 +244,8 @@ fn read(path: &Path) -> io::Result<Option<Saved>> {
 
 fn run(
     loaded: Sender<io::Result<Saved>>,
-    writes: Receiver<Saved>,
+    writes: Receiver<State>,
+    previous: Receiver<()>,
     path: PathBuf,
     legacy: Option<PathBuf>,
     log_recent: bool,
@@ -218,19 +254,19 @@ fn run(
     // The session before this one may still be writing its last changes (a
     // slow disk, the log setting just switched): they are read, never
     // overwritten. No limit here: no frame waits for this thread.
-    let (ended, previous) = crossbeam_channel::bounded::<()>(0);
-    crate::saves::change(&path, move || drop(ended));
-    let _ = previous.recv();
-    let saved = read_profile(&path, log_recent, legacy.as_deref());
-    let mut last_recent = saved.as_ref().ok().map(|s| s.recent.clone()).unwrap_or_default();
-    let mut last_tabs = None;
-    let writable = saved.is_ok();
-    let _ = loaded.send(saved);
-    if !writable {
-        return;
+    if previous.recv_timeout(crate::saves::BEFORE_READ) == Err(crossbeam_channel::RecvTimeoutError::Timeout) {
+        log::warn!("Social history: the previous session's save is still being written; read once it ends");
+        let _ = previous.recv();
     }
+    let saved = read_profile(&path, log_recent, legacy.as_deref());
+    let read = saved.as_ref().ok().cloned();
+    let _ = loaded.send(saved);
+    let Some(read) = read else { return };
+    let mut last_recent = read.recent.clone();
+    let mut last_tabs = None;
     // A refused write is tried again, once more when the session ends.
-    crate::save_retry::write_latest("social history", &writes, |saved| {
+    crate::save_retry::write_latest("social history", &writes, |state: &State| {
+        let saved = state.merged(&read);
         if last_tabs.as_ref() != Some(&saved.conversations) {
             write(
                 &path.with_file_name(TABS_FILE),
@@ -277,9 +313,13 @@ impl History {
         let (finished, done) = crossbeam_channel::bounded(1);
         let file = path(accounts, agent, grid);
         let worker_file = file.clone();
+        // Queued here, not by the worker: a session dropped before its worker
+        // runs queues its own end behind this, never in front.
+        let (ended, previous) = crossbeam_channel::bounded::<()>(0);
+        crate::saves::change(&file, move || drop(ended));
         let legacy = (grid == "agni").then(|| accounts.join(agent.to_string()).join(super::open_ims::FILE));
         match std::thread::Builder::new().name("aurora-social-history".into()).spawn(move || {
-            run(loaded_tx, writes, worker_file, legacy, log_recent, write);
+            run(loaded_tx, writes, previous, worker_file, legacy, log_recent, write);
             let _ = finished.send(());
         }) {
             Ok(_) => Self {
@@ -309,11 +349,11 @@ impl History {
         }
     }
 
-    fn take_loaded(&mut self, timeout: Duration) -> Option<Saved> {
+    fn take_loaded(&mut self) -> Option<Saved> {
         if !self.loading {
             return None;
         }
-        let result = self.storage.as_ref()?.loaded.recv_timeout(timeout).ok()?;
+        let result = self.storage.as_ref()?.loaded.try_recv().ok()?;
         self.loading = false;
         match result {
             Ok(mut saved) => {
@@ -339,11 +379,41 @@ impl History {
         self.membership_revision = recent.membership_revision;
         self.conversations = conversations.clone();
         if let Some(storage) = &self.storage {
-            storage.save(Saved {
-                recent: if self.log_recent { recent.list().to_vec() } else { Vec::new() },
-                conversations,
-                ..Saved::default()
+            storage.save(State {
+                saved: self.snapshot(recent, conversations),
+                unread: None,
             });
+        }
+    }
+
+    /// The session ends before its first read was seen: its state and what
+    /// the worker needs to merge that read.
+    fn save_unread(&mut self, me: Uuid, recent: &super::recent::RecentPeople, conversations: Vec<Conversation>) {
+        if !self.loading {
+            return;
+        }
+        let saved = self.snapshot(recent, conversations);
+        if saved.recent.is_empty() && saved.conversations.is_empty() && self.closed.is_empty() {
+            return;
+        }
+        let mut closed = std::mem::take(&mut self.closed);
+        closed.insert(me);
+        if let Some(storage) = &self.storage {
+            storage.save(State {
+                saved,
+                unread: Some(Unread {
+                    closed,
+                    restore_tabs: self.restore_tabs,
+                }),
+            });
+        }
+    }
+
+    fn snapshot(&self, recent: &super::recent::RecentPeople, conversations: Vec<Conversation>) -> Saved {
+        Saved {
+            recent: if self.log_recent { recent.list().to_vec() } else { Vec::new() },
+            conversations,
+            ..Saved::default()
         }
     }
 }
@@ -360,33 +430,34 @@ impl World {
         let Some((accounts, agent, grid)) = self.social_history.profile.clone() else {
             return;
         };
-        self.finish_social_history();
+        // the saved tabs not read yet are still to be restored
+        let restore_tabs = self.finish_social_history();
         if enabled {
             self.recent = Default::default();
         }
         self.social_history = History::load(&accounts, agent, &grid, enabled);
-        self.social_history.restore_tabs = false;
+        self.social_history.restore_tabs = restore_tabs;
     }
 
     pub fn poll_social_history(&mut self) {
-        self.apply_social_history(Duration::ZERO);
+        self.apply_social_history();
     }
 
     /// The session ends (a logout, the exit, the log setting switched): its
-    /// last state is handed to the worker. Only an initial read still under
-    /// way is waited for here, so that a fast logout is merged into it.
-    pub fn finish_social_history(&mut self) {
-        self.finish_social_history_within(LATE_READ);
-    }
-
-    fn finish_social_history_within(&mut self, late_read: Duration) {
-        self.apply_social_history(late_read);
+    /// last state is handed to the worker, which nothing here waits for. A
+    /// fast logout may precede the first read: the worker merges it. Returns
+    /// whether the saved tabs were still to be restored.
+    pub fn finish_social_history(&mut self) -> bool {
+        self.apply_social_history();
         self.save_social_history_at(Instant::now(), true);
-        self.social_history = History::default();
+        let conversations = self.open_conversations().collect();
+        self.social_history.save_unread(self.agent_id, &self.recent, conversations);
+        let ended = std::mem::take(&mut self.social_history);
+        ended.loading && ended.restore_tabs
     }
 
-    fn apply_social_history(&mut self, timeout: Duration) {
-        if let Some(saved) = self.social_history.take_loaded(timeout) {
+    fn apply_social_history(&mut self) {
+        if let Some(saved) = self.social_history.take_loaded() {
             if self.social_history.log_recent {
                 self.recent.merge(self.agent_id, saved.recent);
             }
@@ -471,7 +542,7 @@ mod tests {
 
     /// The session ends as at a logout, its last save on the disk.
     fn finish(w: &mut World, file: &Path) {
-        w.finish_social_history_within(HUNG);
+        w.finish_social_history();
         written(file);
     }
 
@@ -811,6 +882,96 @@ mod tests {
         assert_eq!(next.reopen_ims, [Conversation::Resident(peer)]);
         drop(next);
         written(&file);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Keeps the first read of `file` waiting until the sender is dropped, as
+    /// the last save of the session before does.
+    fn hold(file: &Path) -> Sender<()> {
+        let (release, gate) = crossbeam_channel::bounded::<()>(0);
+        crate::saves::change(file, move || {
+            let _ = gate.recv();
+        });
+        release
+    }
+
+    fn one_tab(id: Uuid) -> Saved {
+        Saved {
+            recent: vec![Met {
+                id,
+                when: SystemTime::UNIX_EPOCH,
+                region: String::new(),
+            }],
+            conversations: vec![Conversation::Resident(id)],
+            ..Saved::default()
+        }
+    }
+
+    /// The session ends while its first read has not been made: the worker
+    /// merges what happened meanwhile, without the tab closed meanwhile.
+    #[test]
+    fn social_history_merges_a_logout_made_before_the_first_read() {
+        let root = root();
+        let (me, a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        let file = path(&root, me, "agni");
+        let mut previous = one_tab(a);
+        previous.conversations.push(Conversation::Resident(c));
+        write(&file, &previous).unwrap();
+        let release = hold(&file);
+        let mut w = world();
+        w.agent_id = me;
+        w.social_history = History::load(&root, me, "agni", true);
+        w.recent.add(me, b, false, "", SystemTime::UNIX_EPOCH + Duration::from_secs(10));
+        w.social.session_mut(b);
+        w.cancel_saved_im(c);
+        w.reset();
+        drop(release);
+        written(&file);
+        let saved = read(&file).unwrap().unwrap();
+        assert_eq!(saved.recent.iter().map(|m| m.id).collect::<Vec<_>>(), [b, a]);
+        assert_eq!(saved.conversations, [Conversation::Resident(b), Conversation::Resident(a)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The log setting switched before the first read: the saved tabs are
+    /// still restored, not replaced by the empty list of before it.
+    #[test]
+    fn logging_switched_before_the_first_read_keeps_the_saved_tabs() {
+        let root = root();
+        let (me, a) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let file = path(&root, me, "agni");
+        write(&file, &one_tab(a)).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let release = hold(&file);
+        let mut w = world();
+        w.agent_id = me;
+        w.social_history = History::load(&root, me, "agni", true);
+        w.chat_log.cfg.log_conversations = false;
+        w.sync_recent_logging();
+        drop(release);
+        loaded(&mut w);
+        assert_eq!(w.reopen_ims, [Conversation::Resident(a)]);
+        save_during_use(&mut w);
+        finish(&mut w, &file);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(read(&file).unwrap().unwrap().conversations, [Conversation::Resident(a)]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A session dropped before its worker runs ends all the same, and the
+    /// next one reads the file.
+    #[test]
+    fn social_history_dropped_at_once_does_not_block_the_next_login() {
+        let root = root();
+        let (me, a) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let file = path(&root, me, "agni");
+        write(&file, &one_tab(a)).unwrap();
+        for _ in 0..50 {
+            drop(History::load(&root, me, "agni", true));
+        }
+        let mut w = start(&root, me, "agni");
+        assert_eq!(w.reopen_ims, [Conversation::Resident(a)]);
+        finish(&mut w, &file);
         std::fs::remove_dir_all(root).unwrap();
     }
 
