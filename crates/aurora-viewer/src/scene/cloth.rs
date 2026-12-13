@@ -403,6 +403,14 @@ impl Depths {
         };
         for (i, cell) in self.scratch.iter_mut().enumerate() {
             let mut packed = 0;
+            // A slope continued from the leading leg can reach across
+            // the other thigh. Preserve how much of the front support
+            // is synthetic, excluding the short release history.
+            let excess = if self.rim[i] == 0 {
+                ((cell[0] - self.rays[i][0]) * 200.0).clamp(0.0, 31.0) as u32
+            } else {
+                0
+            };
             if self.rim[i] < 4 {
                 for (d, last) in cell.iter_mut().zip(self.previous[i]) {
                     *d += (last - *d).clamp(0.0, 0.022) * retain;
@@ -413,12 +421,13 @@ impl Depths {
             self.previous[i] = *cell;
             let block = &mut self.blocks[i / 16];
             block.inverse_bind[i / 4 % 4][i % 4] = packed as f32;
-            // Four distances per unused joint word. No extra GPU buffer.
+            // Three bits of rim distance, five of excess in 5 mm steps.
+            // Round down so the decoded front stays outside the hit.
             let word = &mut block.joint[i / 4 % 4];
             if i % 4 == 0 {
                 *word = 0;
             }
-            *word |= u32::from(self.rim[i]) << (8 * (i % 4));
+            *word |= (u32::from(self.rim[i]) | (excess << 3)) << (8 * (i % 4));
         }
         true
     }
@@ -1987,7 +1996,13 @@ mod tests {
         for (u, expected) in [(21, 0), (22, 1), (23, 2), (24, 2), (25, 1), (26, 0)] {
             let i = 24 * WIDTH + u;
             let word = surface.blocks[i / 16].joint[i / 4 % 4];
-            assert_eq!((word >> (8 * (i % 4))) & 255, expected);
+            let sample = (word >> (8 * (i % 4))) & 255;
+            assert_eq!(sample & 7, expected);
+            let recovered = surface.scratch[i][0] - (sample >> 3) as f32 * 0.005;
+            assert!(recovered >= surface.rays[i][0] - 1e-6);
+            if u == 26 {
+                assert!(recovered < surface.scratch[i][0] - 0.10);
+            }
         }
     }
 

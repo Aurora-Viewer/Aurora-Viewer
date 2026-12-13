@@ -58,21 +58,24 @@ fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>, fitt
 // The local wearer has a 48 x 64 grid of signed front and back
 // intersections from the current skinned mesh. Each pair fits exactly
 // in one float. A missing ray falls back to the articulated shapes.
-fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f32>) -> vec3<f32> {
+// Return the projected position and the part of the front depth
+// extended from another cell. Only the latter can be relaxed.
+fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f32>) -> vec4<f32> {
     let base = u32(info.z);
     let blend = smoothstep(0.28, 0.64, abs(facing)) * info.w;
     if (base == 0u || base + 192u > arrayLength(&skin_binds) || blend < 0.0001) {
-        return fallback;
+        return vec4<f32>(fallback, 0.0);
     }
     let uv = free.yz * 48.0 + vec2<f32>(23.5, 58.0);
     if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(47.0, 63.0))) {
-        return fallback;
+        return vec4<f32>(fallback, 0.0);
     }
     let first = u32(uv.x) + u32(uv.y) * 48u;
     let f = fract(uv);
     var sum = 0.0;
     var weight = 0.0;
     var support = 0.0;
+    var extension = 0.0;
     for (var k = 0u; k < 4u; k++) {
         let r = first + (k & 1u) + (k >> 1u) * 48u;
         let block = skin_binds[base + r / 16u];
@@ -83,7 +86,9 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
             let w = select(1.0 - f.x, f.x, (k & 1u) != 0u) * select(1.0 - f.y, f.y, k >= 2u);
             sum += w * ((f32(encoded) - 2048.0) * 0.0005);
             // Mirror the slope and fade at the edge of a leg in Depths.
-            let distance = (block.joint[(r >> 2u) & 3u] >> (8u * (r & 3u))) & 255u;
+            let sample = (block.joint[(r >> 2u) & 3u] >> (8u * (r & 3u))) & 255u;
+            let distance = sample & 7u;
+            extension += w * f32(sample >> 3u);
             support += w * (1.0 - smoothstep(0.6, 4.7, f32(distance)));
             weight += w;
         }
@@ -92,7 +97,7 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
     let reach = 0.28 + 0.14 * smoothstep(0.14, 0.32, -free.z);
     let draped = free + vec3<f32>(side * clamp(gap, 0.0, reach), 0.0, 0.0);
-    return mix(fallback, draped, support * blend);
+    return vec4<f32>(mix(fallback, draped, support * blend), extension * (0.005 * support * blend));
 }
 
 fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x4<f32>,
@@ -238,7 +243,8 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     // Keep the outer edges of an open flap on the same side of the
     // leg as its centre. A closed skirt still wraps around the side.
     let facing = radial.x * (1.0 + 2.0 * split * smoothstep(0.14, 0.24, drop));
-    outside = cloth_surface(free, outside, facing, info);
+    let surface = cloth_surface(free, outside, facing, info);
+    outside = surface.xyz;
     if (info.z > 0.0 && fitted_part > 0.0) {
         // The live field spans the whole hip. Do not push an already
         // fitted waist out to the broadest point of every depth sample.
@@ -256,12 +262,15 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let inward = dot(fitted - free, normal);
         let slide = length(fitted - free - inward * normal);
         let allowance = max(0.0, inward) + motion * (0.005 + slide + max(0.0, dot(remaining, normal.xy)));
-        // A closed front pleat spans both legs. A crossed thigh can
-        // occupy the midline even if the other hip barely moves. Let
-        // the live contact clear it below the waistband. Keep the
-        // single-leg limit on the sides and the back of the skirt.
-        let centre = (1.0 - split) * smoothstep(0.68, 0.96, radial.x) * smoothstep(0.31 * cut.z, 0.58 * cut.z, drop);
-        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part * (1.0 - centre));
+        // The front of a closed skirt spans both legs. Use the live
+        // surface across each thigh below the waistband. Fade the
+        // single-leg limit out with the same angles as cloth_surface
+        // so the inside edge of a pleat clears a crossing knee too.
+        let front = (1.0 - split) * smoothstep(0.28, 0.64, radial.x) * smoothstep(0.22 * cut.z, 0.52 * cut.z, drop);
+        let extra = max(0.0, length(contact) - allowance);
+        let centre = smoothstep(0.68, 0.96, radial.x);
+        let excess = min(extra, surface.w) * (1.0 - centre);
+        outside -= normal * (mix(extra, excess, front) * fitted_part);
     }
     let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
