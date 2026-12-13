@@ -4220,8 +4220,9 @@ prepass buffer. Colour and shadow draws keep their original commands.
 The vertex path makes the same decision for smaller lists. Devices without
 the extra vertex storage binding keep the regular depth shaders.
 `pipeline_fold.rs` keys the colour passes by transparency mode and sample
-count. The render thread tracks the uploaded joint palettes so a dry
-variant stops drawing on the first frame with water or snow on an avatar.
+count. The main thread tracks the uploaded joint palettes and sends their
+weather state to the renderer. The first frame with water or snow on an
+avatar uses the full material shader.
 
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse
