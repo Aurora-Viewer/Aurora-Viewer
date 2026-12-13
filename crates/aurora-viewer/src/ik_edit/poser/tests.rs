@@ -2799,7 +2799,12 @@ fn poser_a_refused_lock_names_the_joints_that_still_follow_the_animation() {
     editor.select(shoulder, &rig, &frame);
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
     assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
-    let name = bones::label(&rig.canonical_names[chest]);
+    let name = bones::sided_label(&rig.canonical_names[chest]);
+    assert_eq!(
+        name,
+        bones::label(&rig.canonical_names[chest]),
+        "a joint without a side keeps its label"
+    );
     let notice = aurora_i18n::tr!("poser-lock-needs-export", joints = name.as_str()).to_string();
     assert_eq!(editor.poser.storage.message.as_deref(), Some(notice.as_str()));
     // once the chest is turned, it shows what the export writes and the
@@ -2811,6 +2816,18 @@ fn poser_a_refused_lock_names_the_joints_that_still_follow_the_animation() {
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
     assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&shoulder));
     assert!(editor.poser.storage.message.is_none());
+    // both wrists asked together, each elbow bent by the animation: each is
+    // named with its side
+    let (world, mut editor, left, right, _) = captured_with(&[("mElbowRight", Quat::from_rotation_z(-0.7))]);
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    editor.select(rig.names["mWristLeft"], &rig, &frame);
+    editor.click_pose_bone(rig.names["mWristRight"], &rig, &frame, true);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    let both = [left, right].map(|b| bones::sided_label(&rig.canonical_names[b])).join(", ");
+    let notice = aurora_i18n::tr!("poser-lock-needs-export", joints = both.as_str()).to_string();
+    assert_eq!(editor.poser.storage.message.as_deref(), Some(notice.as_str()));
+    assert!(both.contains(aurora_i18n::text("poser-side-word-left")) && both.contains(aurora_i18n::text("poser-side-word-right")));
 }
 #[test]
 fn a_press_right_after_a_release_begins_a_drag_of_its_own() {
@@ -2940,7 +2957,8 @@ fn poser_a_world_lock_holds_only_a_chain_that_shows_the_export() {
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
     assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
     // the window names the joint to turn first: the elbow the animation bends
-    let elbow = bones::label(&rig.canonical_names[left]);
+    let elbow = bones::sided_label(&rig.canonical_names[left]);
+    assert!(elbow.contains(aurora_i18n::text("poser-side-word-left")), "with its side");
     let notice = aurora_i18n::tr!("poser-lock-needs-export", joints = elbow.as_str()).to_string();
     assert_eq!(editor.poser.storage.message.as_deref(), Some(notice.as_str()));
     assert!(notice.contains(&elbow));

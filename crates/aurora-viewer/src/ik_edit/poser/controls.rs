@@ -160,7 +160,7 @@ impl Editor {
         // the locks of its chain were read on
         pose.forget_locks_since(rig, &before);
         if !held.is_empty() {
-            let joints: Vec<String> = held.iter().map(|&b| bones::label(&rig.canonical_names[b])).collect();
+            let joints: Vec<String> = held.iter().map(|&b| bones::sided_label(&rig.canonical_names[b])).collect();
             let joints = joints.join(", ");
             self.poser.storage.message = Some(aurora_i18n::tr!("poser-lock-needs-export", joints = joints.as_str()).to_string());
         }
