@@ -952,6 +952,9 @@ impl World {
                     s.active = false;
                     s.failed_conference_start |= was_starting;
                     s.pending_messages.clear();
+                    // the record outlives the session: a rejoin must not take
+                    // its messages for the other copies of new ones (#6319)
+                    s.echoes = Default::default();
                     self.session_system(
                         session,
                         match session_error(&r) {

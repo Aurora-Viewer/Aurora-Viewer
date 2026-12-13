@@ -455,3 +455,23 @@ fn a_dropped_invitation_still_sets_the_history_cutoff() {
         "it stops before the message"
     );
 }
+
+/// The grid closes the session and the chat is joined again: the record is
+/// kept, but the messages of the closed session are never taken for the
+/// other copies of the new one's.
+#[test]
+fn a_session_the_grid_closed_forgets_its_messages() {
+    let mut w = reopened();
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "hi")));
+    assert!(
+        w.on_group_event(NetEvent::SessionClosed {
+            session: GROUP,
+            reason: String::new(),
+        })
+        .is_none()
+    );
+    assert!(w.groups.sessions.contains_key(&GROUP), "the record is kept");
+    joined(&mut w, GROUP);
+    invited(&mut w, invite(GROUP, TESS, "hi"));
+    assert_eq!(texts(&w, GROUP), ["hi", "hi"], "a message of the new session");
+}
