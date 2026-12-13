@@ -542,15 +542,12 @@ impl LandUi {
             return;
         };
         self.pass_wanted = None;
-        let why = match overview::pass_refusal(&parcel, world.agent_id, overview::collision_banned(world)) {
-            None => {
-                self.dialog = Some(Dialog::Confirm(dialogs::Confirm::BuyPass));
-                return;
-            }
-            Some(overview::NoPass::Own) => aurora_i18n::tr!("ui-land-pass-own-land"),
-            Some(overview::NoPass::NotSold) => aurora_i18n::tr!("ui-land-pass-not-sold"),
-            Some(overview::NoPass::Banned) => aurora_i18n::tr!("ui-land-pass-banned"),
-        };
+        let refusal = overview::pass_refusal(&parcel, world.agent_id, overview::collision_banned(world));
+        if refusal.is_none() {
+            self.dialog = Some(Dialog::Confirm(dialogs::Confirm::BuyPass));
+            return;
+        }
+        let why = overview::pass_refusal_words(refusal);
         world.notifications.push(
             crate::world::notifications::Kind::Info,
             aurora_i18n::tr!("ui-context-buy-access"),

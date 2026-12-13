@@ -362,6 +362,16 @@ pub(super) fn pass_refusal(parcel: &ParcelInfo, agent: Uuid, banned: bool) -> Op
     }
 }
 
+/// Why no pass can be bought, in words (empty when one can).
+pub(super) fn pass_refusal_words(refusal: Option<NoPass>) -> &'static str {
+    match refusal {
+        None => "",
+        Some(NoPass::Own) => aurora_i18n::tr!("ui-land-pass-own-land"),
+        Some(NoPass::NotSold) => aurora_i18n::tr!("ui-land-pass-not-sold"),
+        Some(NoPass::Banned) => aurora_i18n::tr!("ui-land-pass-banned"),
+    }
+}
+
 pub(super) fn can_buy_pass(parcel: &ParcelInfo, agent: Uuid, banned: bool) -> bool {
     pass_refusal(parcel, agent, banned).is_none()
 }
@@ -1420,7 +1430,8 @@ pub(super) fn foot_face(ui: &egui::Ui, p: &Palette, foot: Rect) {
 }
 
 /// The bottom bar across the window: the map, the SLurl, a landmark and
-/// home; at its right end the passes and the purchase where they apply.
+/// home; at its right end the pass and the purchase (greyed out with the
+/// reason when they do not apply).
 /// The compact layout
 /// shows their icons alone, their names in the tooltips.
 #[allow(clippy::too_many_arguments)]
@@ -1501,20 +1512,26 @@ fn footer(
     {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::SetHomeHere);
     }
-    // the passes and the purchase, where they apply, at the right end
-    let pass = can_buy_pass(parcel, v.agent, collision_banned(world));
+    // at the right end the pass and the purchase, always there as in
+    // Firestorm's General tab, greyed out with the reason when they do not
+    // apply; the group's purchase only when it does
+    let refusal = pass_refusal(parcel, v.agent, collision_banned(world));
     let for_group = parcel_for_group(parcel, v, world);
     // onClickBuyLand: startBuyLand on the selection (LLFloaterBuyLand)
     let land = can_agent_buy(parcel, &v.rights(), None, true);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if land {
-            let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
-            if widgets::action_button(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text))
-                .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
-                .clicked()
-            {
-                world.land.request_buy(false);
-            }
+        let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
+        let not_for_you = if parcel.flags & pf::FOR_SALE == 0 {
+            aurora_i18n::tr!("ui-land-general-not-for-sale")
+        } else {
+            aurora_i18n::tr!("ui-land-general-this-land-is-not-for-sale-to-you")
+        };
+        if widgets::action_button_if(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text), land)
+            .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
+            .on_disabled_hover_text(not_for_you)
+            .clicked()
+        {
+            world.land.request_buy(false);
         }
         if for_group {
             let text = label(aurora_i18n::tr!("ui-land-general-buy-for-group"));
@@ -1525,14 +1542,21 @@ fn footer(
                 world.land.request_buy(true);
             }
         }
-        if pass {
-            let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
-            if widgets::action_button(ui, p, "ticket-filled", text, widgets::ActionKind::Flat, btn(text))
-                .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
-                .clicked()
-            {
-                s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
-            }
+        let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
+        if widgets::action_button_if(
+            ui,
+            p,
+            "ticket-filled",
+            text,
+            widgets::ActionKind::Flat,
+            btn(text),
+            refusal.is_none(),
+        )
+        .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
+        .on_disabled_hover_text(pass_refusal_words(refusal))
+        .clicked()
+        {
+            s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
         }
     });
 }

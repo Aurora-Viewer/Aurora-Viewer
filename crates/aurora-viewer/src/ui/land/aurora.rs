@@ -673,10 +673,19 @@ fn header(
     ui.allocate_rect(head, Sense::hover());
     let mut out = HeadChoice::default();
 
-    // the name's row, at the top; the pages beside it in the wide layout
-    let row = Rect::from_min_size(head.min, vec2(head.width(), HEAD_ROW));
+    // the name's row, centred on the pages and "View as" in the wide
+    // layout, at the top in the compact one
+    let row_top = match size {
+        Size::Wide => head.top() + (head.height() - HEAD_ROW) / 2.0,
+        Size::Compact => head.top(),
+    };
+    let row = Rect::from_min_size(pos2(head.left(), row_top), vec2(head.width(), HEAD_ROW));
     let top = match size {
-        Size::Wide => head.top() + (HEAD_ROW - TABS_H).max(0.0) / 2.0,
+        // the pages and "View as" under them, as one stack centred
+        Size::Wide => {
+            let stack = TABS_H + if choices.is_empty() { 0.0 } else { AS_GAP + AS_H };
+            head.top() + (head.height() - stack) / 2.0
+        }
         Size::Compact => row.center().y - TABS_H / 2.0,
     };
     let dots = Rect::from_min_size(pos2(row.right() - TABS_H, top), Vec2::splat(TABS_H));
