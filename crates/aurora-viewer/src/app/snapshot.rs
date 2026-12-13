@@ -1049,14 +1049,17 @@ impl App {
             return Some(profile::Web {
                 profile: server.url.clone(),
                 openid: profile::demo::OPENID.into(),
+                openid_host: profile::demo::SIGN_IN_HOST.into(),
                 user_agent,
             });
         }
         let login = self.world.login.as_ref()?;
         let base = profile::grid_web_profile(&self.settings.grid, &login.raw["web_profile_url"].to_string_value())?;
+        let (cookie, raw) = self.media.openid.current()?;
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
-            openid: self.media.openid.raw()?,
+            openid: raw,
+            openid_host: cookie.domain,
             user_agent,
         })
     }
@@ -1065,7 +1068,7 @@ impl App {
     pub(super) fn photo_profile_view(&self, window: (u32, u32)) -> ProfileView {
         ProfileView {
             connected: self.demo || self.world.login.is_some(),
-            ready: self.demo || (self.world.login.is_some() && self.media.openid.raw().is_some()),
+            ready: self.demo || (self.world.login.is_some() && self.media.openid.current().is_some()),
             size: self.photo_size(window),
         }
     }
@@ -1852,6 +1855,9 @@ impl App {
             }
             Err(e) => {
                 log::warn!("photo: not posted to the profile feed: {e}");
+                // the web profile's session may be the cause: the next post
+                // asks for a new one instead of failing the same way again
+                *s.web_auth.lock() = None;
                 s.reel.done(None, None);
                 // CannotUploadSnapshotWebTooBig when the PNG is over the limit
                 let text = if too_big {
