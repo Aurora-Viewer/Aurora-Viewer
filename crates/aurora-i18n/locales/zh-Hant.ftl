@@ -11280,7 +11280,6 @@ ui-land-overview-tab = 概覽
 ui-land-overview-manage-tab = 管理
 ui-land-overview-change-picture = 更換圖片
 ui-land-overview-public-land = 公共土地
-ui-land-overview-group-owner = 歸群組所有
 ui-land-overview-objects-free = { $n ->
     [one] { $count } 可用
    *[other] { $count } 可用
@@ -11330,12 +11329,10 @@ ui-land-overview-estate = 領地
 ui-land-overview-in-search = 在搜尋中
 ui-land-overview-traffic = 人氣
 ui-land-overview-land-id = 土地 ID
-ui-land-overview-media = 媒體
 ui-land-overview-none = 無
 ui-land-overview-visitor = 訪客
 ui-land-overview-officer = 管理員
 ui-land-overview-view-as = 檢視方式
-ui-land-overview-view-as-tip = 以訪客視角檢視地塊：開啟時無法更改任何內容
 region-title = 區域/領地
 region-help = 您所在區域及其領地：規則、模擬主機狀態、契約
 region-people-tab = 人員

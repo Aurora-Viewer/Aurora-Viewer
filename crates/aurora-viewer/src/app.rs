@@ -25558,14 +25558,13 @@ impl ApplicationHandler for App {
             if let Some(scenario) = crate::demo::land::scenario() {
                 self.land_ui.set_tab(&scenario.tab);
                 self.land_ui.demo_view_as(scenario.view_as.as_deref());
+                // always one of the two layouts' sizes (`aurora::SIZE` and
+                // `MIN_SIZE`), whatever size the window was left at
                 let size = match scenario.size.as_deref() {
-                    Some("medium") => Some(egui::vec2(1000.0, 740.0)),
-                    Some("compact") => Some(egui::vec2(740.0, 600.0)),
-                    _ => None,
+                    Some("compact") => egui::vec2(500.0, 600.0),
+                    _ => egui::vec2(1000.0, 720.0),
                 };
-                if let Some(size) = size {
-                    ui::widgets::place_floater(&self.egui_ctx, "about_land_aurora", egui::pos2(120.0, 60.0), size);
-                }
+                ui::widgets::place_floater(&self.egui_ctx, "about_land_aurora", egui::pos2(120.0, 60.0), size);
                 self.panels.about_land = true;
                 self.panels.perf = false;
             }

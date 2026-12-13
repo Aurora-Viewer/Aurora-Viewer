@@ -11295,7 +11295,6 @@ ui-land-overview-tab = Oversikt
 ui-land-overview-manage-tab = Administrer
 ui-land-overview-change-picture = Endre bildet
 ui-land-overview-public-land = Offentlig land
-ui-land-overview-group-owner = Eid av gruppen
 ui-land-overview-objects-free = { $n ->
     [one] { $count } ledig
    *[other] { $count } ledige
@@ -11345,12 +11344,10 @@ ui-land-overview-estate = Eiendom
 ui-land-overview-in-search = I søk
 ui-land-overview-traffic = Trafikk
 ui-land-overview-land-id = Land-ID
-ui-land-overview-media = Medier
 ui-land-overview-none = Ingen
 ui-land-overview-visitor = Besøkende
 ui-land-overview-officer = Offiser
 ui-land-overview-view-as = Vis som
-ui-land-overview-view-as-tip = Se parsellen slik en besøkende ser den: ingenting kan endres mens dette er på
 region-title = Region / eiendom
 region-help = Regionen du er i, og eiendommen den hører til: regler, simulatorstatus, avtale
 region-people-tab = Personer

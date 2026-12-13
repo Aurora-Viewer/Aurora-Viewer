@@ -11413,7 +11413,6 @@ ui-land-overview-tab = Übersicht
 ui-land-overview-manage-tab = Verwalten
 ui-land-overview-change-picture = Bild ändern
 ui-land-overview-public-land = Öffentliches Land
-ui-land-overview-group-owner = Im Besitz der Gruppe
 ui-land-overview-objects-free =
     { $n ->
         [one] { $count } frei
@@ -11466,12 +11465,10 @@ ui-land-overview-estate = Grundbesitz
 ui-land-overview-in-search = In der Suche
 ui-land-overview-traffic = Traffic
 ui-land-overview-land-id = Land-ID
-ui-land-overview-media = Medien
 ui-land-overview-none = Keine
 ui-land-overview-visitor = Besucher
 ui-land-overview-officer = Offizier
 ui-land-overview-view-as = Anzeigen als
-ui-land-overview-view-as-tip = Die Parzelle so sehen, wie ein Besucher sie sieht: Während diese Funktion aktiviert ist, kann nichts geändert werden
 region-title = Region / Grundbesitz
 region-help = Die Region, in der Sie sich befinden, und ihr Grundbesitz: Regeln, Simulatorgesundheit, Vertrag
 region-people-tab = Personen

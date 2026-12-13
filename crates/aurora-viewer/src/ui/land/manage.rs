@@ -922,15 +922,13 @@ pub(super) fn show(
     let body = Rect::from_min_max(avail.min, pos2(avail.right(), (foot.top() - GAP).max(avail.top())));
     ui.allocate_rect(avail, Sense::hover());
     let side_w = match size {
-        Size::Full => 232.0,
-        Size::Medium => 214.0,
+        Size::Wide => 200.0,
         Size::Compact => 52.0,
     };
     let side = Rect::from_min_size(body.min, vec2(side_w, body.height()));
     let pane = Rect::from_min_max(pos2(side.right() + 24.0, body.top()), body.max);
     let control_w = match size {
-        Size::Full => 372.0,
-        Size::Medium => 300.0,
+        Size::Wide => 340.0,
         Size::Compact => 0.0,
     };
 

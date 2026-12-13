@@ -10,8 +10,8 @@
 //! resident and a group the avatar is not in. `classic` shows Firestorm's
 //! nine tabs for the session, whatever Preferences › Aurora says.
 //! `as-officer` and `as-visitor` open the Aurora window already previewing
-//! ("View as"); `medium` and `compact` open it at 1000 × 740 and
-//! 740 × 600 (its two narrower layouts).
+//! ("View as"); it opens at 1000 × 720 (the wide layout), or with
+//! `compact` at 500 × 600.
 //! `AURORA_DEMO_LAND_PRIMS=<used>[,<step>]` sets the objects on the owner's
 //! land and makes them grow at each answer (the floater's refresh).
 //! `AURORA_DEMO_BUY_LAND` puts the parcel up for sale, and a ParcelBuy
@@ -69,7 +69,7 @@ pub struct Scenario {
     pub classic: bool,
     /// "View as" at the start: `officer` or `visitor`.
     pub view_as: Option<String>,
-    /// The window's size: `medium` or `compact` (else the full size).
+    /// The window's size: `compact` (else the wide one).
     pub size: Option<String>,
 }
 
@@ -93,7 +93,7 @@ fn parse(v: &str) -> Scenario {
             "classic" => s.classic = true,
             "as-officer" => s.view_as = Some("officer".into()),
             "as-visitor" => s.view_as = Some("visitor".into()),
-            "medium" | "compact" => s.size = Some(part.trim().into()),
+            "compact" => s.size = Some(part.trim().into()),
             _ => {}
         }
     }

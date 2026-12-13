@@ -11365,7 +11365,6 @@ ui-land-overview-tab = Vista general
 ui-land-overview-manage-tab = Gestionar
 ui-land-overview-change-picture = Cambiar la imagen
 ui-land-overview-public-land = Terreno público
-ui-land-overview-group-owner = Propiedad del grupo
 ui-land-overview-objects-free = { $n ->
     [one] { $count } libre
    *[other] { $count } libres
@@ -11416,12 +11415,10 @@ ui-land-overview-estate = Finca
 ui-land-overview-in-search = En la búsqueda
 ui-land-overview-traffic = Tráfico
 ui-land-overview-land-id = ID del terreno
-ui-land-overview-media = Medios
 ui-land-overview-none = Ninguno
 ui-land-overview-visitor = Visitante
 ui-land-overview-officer = Oficial
 ui-land-overview-view-as = Ver como
-ui-land-overview-view-as-tip = Ver la parcela como la ve un visitante: no se puede cambiar nada mientras esto está activado
 region-title = Región / Finca
 region-help = La región en la que se encuentra y su finca: reglas, estado del simulador, contrato
 region-people-tab = Gente

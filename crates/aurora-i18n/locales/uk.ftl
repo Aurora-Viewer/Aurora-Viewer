@@ -11539,7 +11539,6 @@ ui-land-overview-tab = Огляд
 ui-land-overview-manage-tab = Керування
 ui-land-overview-change-picture = Змінити зображення
 ui-land-overview-public-land = Громадська земля
-ui-land-overview-group-owner = Належить групі
 ui-land-overview-objects-free = { $n ->
     [one] вільно: { $count }
     [few] вільно: { $count }
@@ -11591,12 +11590,10 @@ ui-land-overview-estate = Землеволодіння
 ui-land-overview-in-search = У пошуку
 ui-land-overview-traffic = Відвідуваність
 ui-land-overview-land-id = ID землі
-ui-land-overview-media = Медіа
 ui-land-overview-none = Немає
 ui-land-overview-visitor = Відвідувач
 ui-land-overview-officer = Офіцер
 ui-land-overview-view-as = Переглянути як
-ui-land-overview-view-as-tip = Побачити ділянку так, як її бачить відвідувач: поки це ввімкнено, нічого не можна змінити
 region-title = Регіон / землеволодіння
 region-help = Регіон, у якому ви перебуваєте, і його землеволодіння: правила, стан симулятора, угода
 region-people-tab = Люди

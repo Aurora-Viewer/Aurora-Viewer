@@ -11545,7 +11545,6 @@ ui-land-overview-tab = Przegląd
 ui-land-overview-manage-tab = Zarządzanie
 ui-land-overview-change-picture = Zmień zdjęcie
 ui-land-overview-public-land = Teren publiczny
-ui-land-overview-group-owner = Własność grupy
 ui-land-overview-objects-free = { $n ->
     [one] { $count } wolny
     [few] { $count } wolne
@@ -11598,12 +11597,10 @@ ui-land-overview-estate = Majątek
 ui-land-overview-in-search = W wyszukiwarce
 ui-land-overview-traffic = Ruch
 ui-land-overview-land-id = ID działki
-ui-land-overview-media = Media
 ui-land-overview-none = Brak
 ui-land-overview-visitor = Gość
 ui-land-overview-officer = Oficer
 ui-land-overview-view-as = Zobacz jako
-ui-land-overview-view-as-tip = Pokazuje działkę tak, jak widzi ją gość: gdy to jest włączone, nic nie można zmienić
 region-title = Region / majątek
 region-help = Region, w którym znajduje się awatar, i jego majątek: zasady, stan symulatora, umowa
 region-people-tab = Ludzie

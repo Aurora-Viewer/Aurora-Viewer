@@ -11264,7 +11264,6 @@ ui-land-overview-tab = 概览
 ui-land-overview-manage-tab = 管理
 ui-land-overview-change-picture = 更换图片
 ui-land-overview-public-land = 公共土地
-ui-land-overview-group-owner = 归群组所有
 ui-land-overview-objects-free = { $n ->
     [one] { $count } 可用
    *[other] { $count } 可用
@@ -11314,12 +11313,10 @@ ui-land-overview-estate = 领地
 ui-land-overview-in-search = 在搜索中
 ui-land-overview-traffic = 人气
 ui-land-overview-land-id = 土地 ID
-ui-land-overview-media = 媒体
 ui-land-overview-none = 无
 ui-land-overview-visitor = 访客
 ui-land-overview-officer = 管理员
 ui-land-overview-view-as = 查看方式
-ui-land-overview-view-as-tip = 以访客视角查看地块：开启时无法更改任何内容
 region-title = 区域/领地
 region-help = 您所在区域及其领地：规则、模拟主机状态、契约
 region-people-tab = 人员

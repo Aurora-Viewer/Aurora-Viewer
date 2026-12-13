@@ -81,28 +81,27 @@ impl Page {
     }
 }
 
-/// Default size: the mockup's full size.
-pub(super) const SIZE: Vec2 = Vec2::new(1240.0, 880.0);
-pub(super) const MIN_SIZE: Vec2 = Vec2::new(740.0, 600.0);
+/// Default size: the mockup's wide window, the size of Region / Estate.
+pub(super) const SIZE: Vec2 = Vec2::new(1000.0, 720.0);
+/// The compact window of the mockup (its boards are 450 wide; the window
+/// takes 500 so that every row of Manage still fits on one line).
+pub(super) const MIN_SIZE: Vec2 = Vec2::new(500.0, 600.0);
 
-/// The three layouts of the mockup (1240, 1000 and 740 px wide).
+/// The two layouts of the mockup: wide, and compact under `WIDE_FROM`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Size {
-    Full,
-    Medium,
+    Wide,
     Compact,
 }
+
+/// The narrowest window the wide layout takes: the square picture's 360 px
+/// column, the cards beside it, the margins.
+const WIDE_FROM: f32 = 800.0;
 
 impl Size {
     /// The layout for a window `width` wide.
     pub(super) fn of(width: f32) -> Size {
-        if width > 1120.0 {
-            Size::Full
-        } else if width > 880.0 {
-            Size::Medium
-        } else {
-            Size::Compact
-        }
+        if width >= WIDE_FROM { Size::Wide } else { Size::Compact }
     }
 }
 
@@ -233,8 +232,9 @@ pub(super) struct Pictures<'a> {
     pub avatars: &'a HashMap<Uuid, egui::TextureHandle>,
 }
 
-/// The band's share of the window's height.
-const BAND: f32 = 0.25;
+/// How far the band runs under the header, fading out (the mockup's
+/// round 22: the title bar and the header, then the fade).
+const BAND_BELOW: f32 = 36.0;
 /// Its rows: the fade is drawn in this many steps.
 const BAND_ROWS: usize = 16;
 
@@ -414,9 +414,10 @@ const BORDER: f32 = 1.0;
 /// The rows that draw the round of a top corner.
 const CORNER_ROWS: usize = 6;
 
-/// The parcel's picture blurred over the top quarter of the window, title
-/// bar included (`Floater::backdrop`), once `App::land_band` has made it.
-fn band(ui: &egui::Ui, p: &Palette, s: &mut LandUi, parcel: &ParcelInfo) {
+/// The parcel's picture blurred behind the title bar and the header, down to
+/// `BAND_BELOW` under `head_bottom` (`Floater::backdrop`), once
+/// `App::land_band` has made it.
+fn band(ui: &egui::Ui, p: &Palette, s: &mut LandUi, parcel: &ParcelInfo, head_bottom: f32) {
     if parcel.snapshot_id.is_nil() {
         return;
     }
@@ -428,7 +429,8 @@ fn band(ui: &egui::Ui, p: &Palette, s: &mut LandUi, parcel: &ParcelInfo) {
     let Some((_, tex)) = s.band.as_ref().filter(|(id, _)| *id == parcel.snapshot_id) else {
         return;
     };
-    let rect = Rect::from_min_size(window.min, vec2(window.width(), window.height() * BAND));
+    let bottom = (head_bottom + BAND_BELOW).clamp(window.top() + 1.0, window.bottom());
+    let rect = Rect::from_min_max(window.min, pos2(window.right(), bottom));
     let radius = f32::from(ui.visuals().window_corner_radius.nw);
     let [picture, shade] = band_meshes(p, rect, tex.id(), tex.size(), radius);
     let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(window);
@@ -599,79 +601,49 @@ pub(super) fn scrim_mesh(color: Color32, rings: &[(Rect, f32)]) -> Mesh {
     mesh
 }
 
-/// What the agent is to the parcel, in words (the line under the name).
-fn acting_line(v: &View, world: &mut World, parcel: &ParcelInfo, role: Role, preview: Option<Preview>, group: &str) -> String {
+/// What the header says in place of the region line while previewing.
+fn preview_line(preview: Preview, group: &str) -> String {
     match preview {
-        Some(Preview::Visitor) => return aurora_i18n::tr!("ui-land-head-previewing-visitor").to_owned(),
-        Some(Preview::Officer) => return aurora_i18n::tr!("ui-land-head-previewing-officer", group = group.to_owned()),
-        None => {}
-    }
-    let line = if parcel.owner_id.is_nil() {
-        aurora_i18n::tr!("ui-land-overview-public-land").to_owned()
-    } else if parcel.owner_id == v.agent {
-        if parcel.group_id.is_nil() || group.is_empty() {
-            aurora_i18n::tr!("ui-land-head-you-own").to_owned()
-        } else {
-            aurora_i18n::tr!("ui-land-head-you-own-shared", group = group.to_owned())
-        }
-    } else if parcel.is_group_owned && role == Role::Owner {
-        aurora_i18n::tr!("ui-land-head-managing-owner", group = group.to_owned())
-    } else if parcel.is_group_owned && role == Role::Officer {
-        aurora_i18n::tr!("ui-land-head-managing-officer", group = group.to_owned())
-    } else {
-        let owner = if parcel.is_group_owned {
-            group.to_owned()
-        } else {
-            world.social.want_name(parcel.owner_id);
-            world.social.name_in(crate::world::names::NameScope::Roster, &parcel.owner_id)
-        };
-        aurora_i18n::tr!("ui-land-head-visiting", owner = owner)
-    };
-    if parcel.status == aurora_net::land::OS_LEASE_PENDING {
-        format!("{line} · {}", aurora_i18n::tr!("ui-land-general-sale-pending"))
-    } else {
-        line
+        Preview::Visitor => aurora_i18n::tr!("ui-land-head-previewing-visitor").to_owned(),
+        Preview::Officer => aurora_i18n::tr!("ui-land-head-previewing-officer", group = group.to_owned()),
     }
 }
 
 /// The room added at each side of the window's body, inside its margin.
 const SIDE: f32 = 6.0;
 
-/// The header's height in each layout (compact: one row, and the preview's
-/// words under it while previewing).
-fn head_height(size: Size, previewing: bool) -> f32 {
+/// The name's row: the name's line, 2 px, the region line.
+const HEAD_ROW: f32 = NAME_SIZE * 1.25 + 2.0 + LINE_H;
+/// The parcel's name: the one large text of the window, like the figures
+/// of AO and Inspect.
+const NAME_SIZE: f32 = 22.0;
+/// The region line under the name.
+const LINE_H: f32 = 16.0;
+/// The page switch and the "…" button.
+const TABS_H: f32 = 30.0;
+
+/// The header's height: the name's row, and in the compact layout the page
+/// switch across the window under it.
+fn head_height(size: Size) -> f32 {
     match size {
-        Size::Full | Size::Medium => HEAD_STACK + HEAD_BOTTOM,
-        Size::Compact if previewing => 66.0,
-        Size::Compact => 46.0,
+        Size::Wide => HEAD_ROW,
+        Size::Compact => HEAD_ROW + 8.0 + TABS_H,
     }
 }
 
-/// The words of the full header from the region line to the acting line
-/// (18 + 4 + the name's line + 4 + 20): the header is no taller, so no
-/// empty band sits under the title bar.
-const HEAD_STACK: f32 = 18.0 + 4.0 + 36.0 * 1.25 + 4.0 + 20.0;
-/// Room under the acting line, before the page.
-const HEAD_BOTTOM: f32 = 4.0;
-
-/// The parcel's name, a line it fits in (smaller in the narrower layouts).
-fn name_size(size: Size) -> f32 {
-    match size {
-        Size::Full => 36.0,
-        Size::Medium => 32.0,
-        Size::Compact => 25.0,
-    }
-}
-
-/// What the header was asked: a page, and who to look at the parcel as.
+/// What the header was asked: a page, who to look at the parcel as, and
+/// an action of its "…" menu.
+#[derive(Default)]
 struct HeadChoice {
     page: Option<Page>,
     view_as: Option<Option<Preview>>,
+    more: overview::More,
 }
 
-/// The header under the title bar: the region line (rating, region, area),
-/// the name, what the agent is to the parcel; at the right the pages and
-/// "View as" (`choices`, the agent's own first).
+/// The header under the title bar: the parcel's name and under it the
+/// region line (region, place, rating), or while previewing who the parcel
+/// is seen as; at the right the pages and "…" ("View as" and the rarer
+/// actions). The compact layout puts the pages across under the name.
 #[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut egui::Ui,
@@ -691,9 +663,13 @@ fn header(
     // Visibility section's name field, never while previewing
     let editable = preview.is_none() && v.can(crate::world::land::powers::LAND_CHANGE_IDENTITY);
     let full = ui.available_rect_before_wrap();
-    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size, preview.is_some())));
+    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size)));
     ui.allocate_rect(head, Sense::hover());
-    let mut out = HeadChoice { page: None, view_as: None };
+    let mut out = HeadChoice::default();
+
+    let row = Rect::from_min_size(head.min, vec2(head.width(), HEAD_ROW));
+    let dots = Rect::from_min_size(pos2(row.right() - TABS_H, row.center().y - TABS_H / 2.0), Vec2::splat(TABS_H));
+    more_button(ui, p, v, parcel, role, choices, preview, dots, &mut out);
 
     let page_choices: Vec<Choice> = pages
         .iter()
@@ -704,115 +680,74 @@ fn header(
         })
         .collect();
     let lit_page = pages.iter().position(|pg| *pg == s.page).unwrap_or(0);
-    let own_label = match role {
-        Role::Owner => aurora_i18n::tr!("common-owner"),
-        _ => aurora_i18n::tr!("ui-land-overview-officer"),
+    let (tabs, name_right) = match size {
+        Size::Wide => {
+            let w = switch_width(ui, &page_choices, true, 14.0).max(248.0);
+            let r = Rect::from_min_size(pos2(dots.left() - 10.0 - w, row.center().y - TABS_H / 2.0), vec2(w, TABS_H));
+            (r, r.left() - 20.0)
+        }
+        Size::Compact => (
+            Rect::from_min_size(pos2(head.left(), row.bottom() + 8.0), vec2(head.width(), TABS_H)),
+            dots.left() - 12.0,
+        ),
     };
-    let as_choices: Vec<Choice> = choices
-        .iter()
-        .map(|c| match c {
-            None => Choice {
-                icon: Some(if role == Role::Owner { "crown-filled" } else { "users-group" }),
-                label: own_label,
-                tip: aurora_i18n::tr!("ui-land-head-view-as-me-tip"),
-            },
-            Some(Preview::Officer) => Choice {
-                icon: Some("users-group"),
-                label: aurora_i18n::tr!("ui-land-overview-officer"),
-                tip: aurora_i18n::tr!("ui-land-head-view-as-officer-tip"),
-            },
-            Some(Preview::Visitor) => Choice {
-                icon: Some("world-filled"),
-                label: aurora_i18n::tr!("ui-land-overview-visitor"),
-                tip: aurora_i18n::tr!("ui-land-overview-view-as-tip"),
-            },
-        })
-        .collect();
-    let lit_as = choices.iter().position(|c| *c == preview).unwrap_or(0);
-    let soft = p.ink.lerp_to_gamma(p.muted, 0.3);
-    let line_ink = if preview.is_some() { p.amber } else { soft };
-    let line_icon = if preview.is_some() { "eye-filled" } else { "user-filled" };
-    let line_text = acting_line(v, world, parcel, role, preview, group);
-
-    if size == Size::Compact {
-        let row = Rect::from_min_size(head.min, vec2(head.width(), 40.0));
-        // at the right: the view-as icons, then the pages
-        let mut right = row.right();
-        if !as_choices.is_empty() {
-            let w = switch_width(ui, &as_choices, false, 9.0);
-            let r = Rect::from_min_size(pos2(right - w, row.center().y - 15.0), vec2(w, 30.0));
-            if let Some(i) = switch(
-                ui,
-                p,
-                r,
-                ui.scope_id().with("land-view-as"),
-                &as_choices,
-                lit_as,
-                preview.is_some(),
-                false,
-            ) {
-                out.view_as = Some(choices[i]);
-            }
-            right = r.left() - 10.0;
-        }
-        let w = switch_width(ui, &page_choices, true, 8.0);
-        let r = Rect::from_min_size(pos2(right - w, row.center().y - 17.0), vec2(w, 34.0));
-        if let Some(i) = switch(ui, p, r, ui.scope_id().with("land-pages"), &page_choices, lit_page, false, true) {
-            out.page = Some(pages[i]);
-        }
-        let name_w = (r.left() - 16.0 - row.left()).max(40.0);
-        let name_rect = Rect::from_min_size(pos2(row.left(), row.center().y - 18.0), vec2(name_w, 36.0));
-        name(ui, p, s, world, parcel, name_rect, name_size(size), editable);
-        if preview.is_some() {
-            let line = Rect::from_min_size(pos2(head.left(), row.bottom() + 2.0), vec2(head.width(), 18.0));
-            acting(ui, p, line, line_icon, &line_text, line_ink);
-        }
-        return out;
-    }
-
-    // at the right: the pages, "View as" under them
-    let tabs_w = switch_width(ui, &page_choices, true, 14.0).max(if size == Size::Full { 380.0 } else { 310.0 });
-    let bottom = head.bottom() - HEAD_BOTTOM;
-    let as_row = Rect::from_min_max(pos2(head.right() - tabs_w, bottom - 26.0), pos2(head.right(), bottom));
-    let tabs = Rect::from_min_size(pos2(head.right() - tabs_w, as_row.top() - 8.0 - 34.0), vec2(tabs_w, 34.0));
     if let Some(i) = switch(ui, p, tabs, ui.scope_id().with("land-pages"), &page_choices, lit_page, false, true) {
         out.page = Some(pages[i]);
     }
-    let mut left_room = tabs.left();
-    if !as_choices.is_empty() {
-        let w = switch_width(ui, &as_choices, true, 9.0);
-        let r = Rect::from_min_size(pos2(as_row.right() - w, as_row.top()), vec2(w, 26.0));
-        if let Some(i) = switch(
-            ui,
-            p,
-            r,
-            ui.scope_id().with("land-view-as"),
-            &as_choices,
-            lit_as,
-            preview.is_some(),
-            true,
-        ) {
-            out.view_as = Some(choices[i]);
-        }
-        let caps = caps_galley(ui, aurora_i18n::tr!("ui-land-overview-view-as"), 11.0, soft);
-        let pos = widgets::row_text_origin(ui.painter(), &caps, r.left() - 12.0 - caps.size().x, r.center().y);
-        left_room = left_room.min(pos.x);
-        shadowed(ui, p, caps, pos, soft);
-    }
 
-    // at the left: the region line, the name, what the agent is to it
-    let left = Rect::from_min_max(head.min, pos2(left_room - 20.0, bottom));
-    let line = Rect::from_min_max(pos2(left.left(), bottom - 20.0), pos2(left.right(), bottom));
-    acting(ui, p, line, line_icon, &line_text, line_ink);
-    let name_h = name_size(size) * 1.25;
-    let name_rect = Rect::from_min_max(pos2(left.left(), line.top() - 4.0 - name_h), pos2(left.right(), line.top() - 4.0));
-    name(ui, p, s, world, parcel, name_rect, name_size(size), editable);
-    let region_rect = Rect::from_min_max(
-        pos2(left.left(), name_rect.top() - 4.0 - 18.0),
-        pos2(left.right(), name_rect.top() - 4.0),
-    );
-    region_line(ui, p, v, parcel, region_rect, soft);
+    let name_h = NAME_SIZE * 1.25;
+    let name_rect = Rect::from_min_max(row.min, pos2(name_right.max(row.left() + 40.0), row.top() + name_h));
+    name(ui, p, s, world, parcel, name_rect, NAME_SIZE, editable);
+    let line = Rect::from_min_max(pos2(row.left(), name_rect.bottom() + 2.0), pos2(name_rect.right(), row.bottom()));
+    match preview {
+        Some(pv) => acting(ui, p, line, "eye-filled", &preview_line(pv, group), p.amber),
+        None => region_line(ui, p, v, world, parcel, line, p.ink.lerp_to_gamma(p.muted, 0.35)),
+    }
     out
+}
+
+/// The "…" button of the header: "View as" for who may change something,
+/// then the rarer actions of Firestorm's floater.
+#[allow(clippy::too_many_arguments)]
+fn more_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    v: &View,
+    parcel: &ParcelInfo,
+    role: Role,
+    choices: &[Option<Preview>],
+    preview: Option<Preview>,
+    rect: Rect,
+    out: &mut HeadChoice,
+) {
+    let Some(t) = crate::ui::icons::global("dots-filled") else {
+        return;
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    // amber while previewing: the way back is in there
+    let ink = if preview.is_some() { p.amber } else { p.ink };
+    let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(ink);
+    let button = egui::Button::image(img).min_size(rect.size());
+    crate::ui::menu::button(&mut child, p, button, |ui| {
+        if !choices.is_empty() {
+            crate::ui::menu::submenu(ui, p, "eye-filled", aurora_i18n::tr!("ui-land-overview-view-as"), true, |ui| {
+                for c in choices {
+                    let (icon, label) = match c {
+                        None if role == Role::Owner => ("crown-filled", aurora_i18n::tr!("common-owner")),
+                        None => ("users-group", aurora_i18n::tr!("ui-land-overview-officer")),
+                        Some(Preview::Officer) => ("users-group", aurora_i18n::tr!("ui-land-overview-officer")),
+                        Some(Preview::Visitor) => ("world-filled", aurora_i18n::tr!("ui-land-overview-visitor")),
+                    };
+                    if crate::ui::menu::check(ui, p, icon, label, *c == preview, true) {
+                        out.view_as = Some(*c);
+                    }
+                }
+            });
+            crate::ui::menu::separator(ui, p);
+        }
+        overview::more_items(ui, p, v, parcel, &mut out.more);
+    })
+    .on_hover_text(aurora_i18n::tr!("ui-land-overview-more"));
 }
 
 /// The parcel's name in large over the band: a field without a frame for
@@ -902,33 +837,32 @@ pub(super) fn caps_galley(ui: &egui::Ui, text: &str, size: f32, ink: Color32) ->
     ui.painter().layout_job(job)
 }
 
-/// The line under the name: an icon and what the agent is to the parcel.
+/// The line under the name while previewing: an icon and who the parcel
+/// is seen as.
 fn acting(ui: &egui::Ui, p: &Palette, rect: Rect, icon: &str, text: &str, ink: Color32) {
-    icon_at(ui, icon, pos2(rect.left() + 7.0, rect.center().y), 13.0, ink);
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(13.0), ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 22.0);
+    icon_at(ui, icon, pos2(rect.left() + 6.0, rect.center().y), 12.0, ink);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), egui::FontId::proportional(11.5), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 18.0);
     let galley = ui.painter().layout_job(job);
-    let pos = widgets::row_text_origin(ui.painter(), &galley, rect.left() + 21.0, rect.center().y);
+    let pos = widgets::row_text_origin(ui.painter(), &galley, rect.left() + 17.0, rect.center().y);
     shadowed(ui, p, galley, pos, ink);
 }
 
-/// The region line over the name: the rating, the region and the area; the
-/// region opens Region / Estate when the agent is in it.
-fn region_line(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, rect: Rect, ink: Color32) {
-    let mut x = rect.left();
-    if let Some(r) = v.region.as_ref() {
-        let name = crate::ui::bars::maturity_name(r.sim_access);
-        if !name.is_empty() {
-            let badge = Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
-            widgets::paint_maturity_badge(ui.painter(), p, name, badge, widgets::inner_radius(ui.visuals()));
-            x = badge.right() + 9.0;
-        }
-    }
+/// The region line under the name: the region, the place and the rating;
+/// the region opens Region / Estate when the agent is in it.
+fn region_line(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, parcel: &ParcelInfo, rect: Rect, ink: Color32) {
     let region = v.region.as_ref().map_or("", |r| r.name.as_str());
-    let area = format!("{} m²", aurora_i18n::integer(i64::from(parcel.area)));
-    let text = if region.is_empty() { area } else { format!("{region} · {area}") };
-    let galley = caps_galley(ui, &text, 11.0, ink);
-    let pos = widgets::row_text_origin(ui.painter(), &galley, x, rect.center().y);
+    let rating = v.region.as_ref().map_or("", |r| crate::ui::bars::maturity_name(r.sim_access));
+    let place = overview::position(overview::point_of(v, parcel, world));
+    let text = [region, place.as_str(), rating]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let mut job = egui::text::LayoutJob::simple_singleline(text, egui::FontId::proportional(11.5), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+    let galley = ui.painter().layout_job(job);
+    let pos = widgets::row_text_origin(ui.painter(), &galley, rect.left(), rect.center().y);
     let shown = Rect::from_min_size(pos, galley.size());
     shadowed(ui, p, galley, pos, ink);
     if v.same_region
@@ -962,7 +896,6 @@ pub(super) fn show(
     };
     let width = widgets::floater_backdrop(ui).map_or(ui.available_width() + 24.0, |(_, r)| r.width());
     let size = Size::of(width);
-    band(ui, p, s, &parcel);
     // a little more room at the sides than the window's own margin: the
     // band's picture runs to the edges, the words and cards stand off it
     let room = ui.available_rect_before_wrap();
@@ -1011,6 +944,8 @@ pub(super) fn show(
 
     let before = (s.page, s.view_as);
     let asked = header(ui, p, s, v, world, &parcel, size, me, &pages, &choices, &group);
+    band(ui, p, s, &parcel, ui.min_rect().bottom());
+    overview::run_more(ui, s, v, world, &parcel, &asked.more);
     if let Some(page) = asked.page {
         s.page = page;
     }
@@ -1025,11 +960,10 @@ pub(super) fn show(
     if (s.page, s.view_as) != before {
         ui.ctx().request_repaint();
     }
-    ui.add_space(if size == Size::Compact { 6.0 } else { 8.0 });
+    ui.add_space(14.0);
     let mut streams_changed = false;
-    let manages = me != Role::Visitor && s.view_as.is_none();
     match s.page {
-        Page::Overview => overview::show(ui, p, s, &shown, world, pics, size, manages),
+        Page::Overview => overview::show(ui, p, s, &shown, world, pics, size),
         Page::Manage => {
             let preview = s.view_as;
             streams_changed = manage::show(ui, p, s, &shown, world, pics, streams, preview, has_xp, size);
@@ -1258,11 +1192,10 @@ mod tests {
     }
 
     #[test]
-    fn three_layouts_by_width() {
-        assert_eq!(Size::of(1240.0), Size::Full);
-        assert_eq!(Size::of(1000.0), Size::Medium);
-        assert_eq!(Size::of(740.0), Size::Compact);
-        assert_eq!(Size::of(1121.0), Size::Full);
-        assert_eq!(Size::of(880.0), Size::Compact);
+    fn two_layouts_by_width() {
+        assert_eq!(Size::of(SIZE.x), Size::Wide);
+        assert_eq!(Size::of(800.0), Size::Wide);
+        assert_eq!(Size::of(799.0), Size::Compact);
+        assert_eq!(Size::of(MIN_SIZE.x), Size::Compact);
     }
 }

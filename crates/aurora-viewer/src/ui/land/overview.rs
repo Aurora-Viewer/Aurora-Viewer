@@ -275,7 +275,7 @@ pub(super) fn arrival(parcel: &ParcelInfo) -> String {
 }
 
 /// "x, y, z" rounded, as Firestorm writes a position in a region.
-fn position(v: Vec3) -> String {
+pub(super) fn position(v: Vec3) -> String {
     format!("{}, {}, {}", v.x.round() as i64, v.y.round() as i64, v.z.round() as i64)
 }
 
@@ -373,7 +373,7 @@ pub(super) fn collision_banned(world: &World) -> bool {
 }
 
 /// The point of the region the floater talks about, on the ground.
-fn point_of(v: &View, parcel: &ParcelInfo, world: &World) -> Vec3 {
+pub(super) fn point_of(v: &View, parcel: &ParcelInfo, world: &World) -> Vec3 {
     let ground = |x: f32, y: f32| world.regions.get(&v.handle).map_or(0.0, |r| r.heightmap.sample(x, y));
     place_point(parcel, ground)
 }
@@ -396,11 +396,26 @@ pub(super) fn can_change_picture(v: &View) -> bool {
 }
 
 /// Space between the cards.
-pub(super) const GAP: f32 = 14.0;
+pub(super) const GAP: f32 = 12.0;
 /// Height of the bottom bar.
-pub(super) const FOOT_H: f32 = 56.0;
+pub(super) const FOOT_H: f32 = 46.0;
 /// The cards' inner margin.
-const PAD: f32 = 16.0;
+const PAD: f32 = 14.0;
+/// The picture's side in the wide layout: a square, as the parcels'
+/// pictures mostly are (power-of-two textures).
+const PICTURE: f32 = 360.0;
+/// The least the covenant card takes under the picture (wide), and its
+/// height in the compact layout.
+const COVENANT_MIN: f32 = 150.0;
+const COVENANT_COMPACT: f32 = 200.0;
+/// The figures card's height.
+const FIGURES_H: f32 = 96.0;
+/// A row of Details, and the width of its labels.
+const DETAIL_H: f32 = 30.0;
+const DETAIL_LABEL: f32 = 100.0;
+/// How wide the rules card must be for "On this land" to sit on one row
+/// with its caption.
+const RULES_INLINE: f32 = 540.0;
 
 /// A card of the page: the cards' glass and a fine edge; `amber`: the
 /// covenant's warm wash, edge and stripe.
@@ -492,26 +507,15 @@ fn faded(galley: &Arc<egui::Galley>, from: f32, to: f32) -> Arc<egui::Galley> {
     Arc::new(g)
 }
 
-/// The page: the cards, then the bottom bar. `manages`: the agent may
-/// change something and looks as themselves ("Manage this land").
-#[allow(clippy::too_many_arguments)]
-pub(super) fn show(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    s: &mut LandUi,
-    v: &View,
-    world: &mut World,
-    pics: &Pictures,
-    size: Size,
-    manages: bool,
-) {
+/// The page: the cards, then the bottom bar.
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures, size: Size) {
     let Some(parcel) = v.parcel.clone() else {
         return;
     };
     let avail = ui.available_rect_before_wrap();
     let window = widgets::floater_backdrop(ui).map_or(avail.expand(8.0), |(_, r)| r);
     let foot = Rect::from_min_max(pos2(window.left(), window.bottom() - FOOT_H), window.max);
-    let body = Rect::from_min_max(avail.min, pos2(avail.right(), (foot.top() - GAP).max(avail.top())));
+    let body = Rect::from_min_max(avail.min, pos2(avail.right(), (foot.top() - PAD).max(avail.top())));
     ui.allocate_rect(avail, Sense::hover());
 
     match size {
@@ -521,54 +525,57 @@ pub(super) fn show(
                 .id_salt("about_land_overview")
                 .auto_shrink([false, false])
                 .show(&mut child, |ui| {
-                    let w = ui.available_width() - 8.0;
+                    // room for the scroll bar
+                    let w = ui.available_width() - 10.0;
                     let at = |ui: &mut egui::Ui, h: f32| ui.allocate_exact_size(vec2(w, h), Sense::hover()).0;
-                    let pic = at(ui, 190.0);
+                    // 16:9 across the window
+                    let pic = at(ui, (w * 9.0 / 16.0).round());
                     picture_card(ui, p, s, v, &parcel, pics, pic, size);
                     ui.add_space(GAP);
-                    let cov = at(ui, covenant_height(size));
-                    covenant_card(ui, p, s, v, world, cov, size);
+                    let cov = at(ui, COVENANT_COMPACT);
+                    covenant_card(ui, p, s, v, world, cov);
                     ui.add_space(GAP);
-                    let rules = at(ui, rules_height(size));
+                    let figs = at(ui, FIGURES_H);
+                    figures_card(ui, p, v, world, &parcel, figs);
+                    ui.add_space(GAP);
+                    let rules = at(ui, rules_height(w));
                     rules_card(ui, p, v, &parcel, rules, size);
                     ui.add_space(GAP);
-                    let facts = at(ui, 420.0);
-                    facts_card(ui, p, s, v, world, &parcel, pics, facts, size);
+                    let details = at(ui, details_height(false));
+                    details_card(ui, p, s, v, world, &parcel, pics, details, false);
                 });
         }
-        Size::Full | Size::Medium => {
-            let left_w = if size == Size::Full {
-                540.0_f32.min((body.width() - GAP) * 0.5)
-            } else {
-                (body.width() - GAP) / 2.0
-            };
+        Size::Wide => {
+            let left_w = PICTURE.min((body.width() - 16.0) * 0.45);
             let left = Rect::from_min_size(body.min, vec2(left_w, body.height()));
-            let right = Rect::from_min_max(pos2(left.right() + GAP, body.top()), body.max);
-            // left: the picture, the covenant under it
-            let (pic, cov) = if size == Size::Full {
-                let pic_h = 318.0_f32.min(left.height() * 0.55);
-                let pic = Rect::from_min_size(left.min, vec2(left.width(), pic_h));
-                (pic, Rect::from_min_max(pos2(left.left(), pic.bottom() + GAP), left.max))
-            } else {
-                let cov_h = covenant_height(size).min(left.height() * 0.5);
-                let cov = Rect::from_min_max(pos2(left.left(), left.bottom() - cov_h), left.max);
-                (Rect::from_min_max(left.min, pos2(left.right(), cov.top() - GAP)), cov)
-            };
+            let right = Rect::from_min_max(pos2(left.right() + 16.0, body.top()), body.max);
+            // the picture square while the window is tall enough, the
+            // covenant under it
+            let side = left_w.min(left.height() - GAP - COVENANT_MIN).max(120.0);
+            let pic = Rect::from_min_size(left.min, vec2(left_w, side));
+            let cov = Rect::from_min_max(pos2(left.left(), pic.bottom() + GAP), left.max);
             picture_card(ui, p, s, v, &parcel, pics, pic, size);
-            covenant_card(ui, p, s, v, world, cov, size);
-            // right: who can, the owner and the facts under it
-            let rules = Rect::from_min_size(right.min, vec2(right.width(), rules_height(size)));
+            covenant_card(ui, p, s, v, world, cov);
+            // the figures, who can, the details
+            let figs = Rect::from_min_size(right.min, vec2(right.width(), FIGURES_H));
+            figures_card(ui, p, v, world, &parcel, figs);
+            let rules = Rect::from_min_size(
+                pos2(right.left(), figs.bottom() + GAP),
+                vec2(right.width(), rules_height(right.width())),
+            );
             rules_card(ui, p, v, &parcel, rules, size);
-            let facts = Rect::from_min_max(pos2(right.left(), rules.bottom() + GAP), right.max);
-            facts_card(ui, p, s, v, world, &parcel, pics, facts, size);
+            let details = Rect::from_min_max(pos2(right.left(), rules.bottom() + GAP), right.max);
+            let two = details.width() - 2.0 * PAD >= 440.0;
+            details_card(ui, p, s, v, world, &parcel, pics, details, two);
         }
     }
-    footer(ui, p, s, v, world, &parcel, foot, avail, size, manages);
+    footer(ui, p, s, v, world, &parcel, foot, avail, size);
 }
 
-/// The parcel's picture, sharp, with its description over a shade at its
-/// bottom ("More" opens it in full); a dropped texture changes it for who
-/// may (LLPanelLandOptions' snapshot).
+/// The parcel's picture, sharp and filling its frame, with its description
+/// on it along the bottom over a dark shade: the first sentence as a lead
+/// ("More" opens the whole text when it is cut); a dropped texture changes
+/// it for who may (LLPanelLandOptions' snapshot).
 #[allow(clippy::too_many_arguments)]
 fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel: &ParcelInfo, pics: &Pictures, rect: Rect, size: Size) {
     let radius = ui.visuals().window_corner_radius;
@@ -589,65 +596,39 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
         }
         None => {
             card(ui, p, rect, false);
-            icon_at(ui, "mountain-filled", rect.center() - vec2(0.0, 20.0), 44.0, p.muted_dim);
+            icon_at(ui, "mountain-filled", rect.center() - vec2(0.0, 20.0), 40.0, p.muted_dim);
         }
     }
     ui.painter()
         .rect_stroke(rect, radius, Stroke::new(1.0, p.ink.gamma_multiply(0.08)), StrokeKind::Inside);
     s.texture.drop_target_slot_copy_transfer(ui, rect, can_change_picture(v), 1);
 
-    let desc = parcel.desc.trim();
-    let text_size = if size == Size::Full { 18.0 } else { 16.0 };
-    let width = rect.width() - 36.0;
-    let rows = if size == Size::Compact { 2 } else { 3 };
-    let ink = p.ink;
-    let (text, ink) = if desc.is_empty() {
-        (aurora_i18n::tr!("ui-land-overview-no-description").to_owned(), p.muted)
-    } else {
-        (desc.to_owned(), ink)
-    };
-    let mut job = egui::text::LayoutJob::single_section(text.clone(), egui::TextFormat::simple(egui::FontId::proportional(text_size), ink));
-    job.wrap = egui::text::TextWrapping {
-        max_width: width,
-        max_rows: rows,
-        break_anywhere: false,
-        overflow_character: Some('…'),
-    };
+    let width = rect.width() - 2.0 * PAD;
+    let rows = if size == Size::Compact { 2 } else { 4 };
+    let job = description_job(ui, p, parcel.desc.trim(), width, rows);
     let galley = ui.painter().layout_job(job.clone());
     let cut = galley.elided;
-    let more_h = if cut { 22.0 } else { 0.0 };
+    let more_h = if cut { 18.0 } else { 0.0 };
     let text_h = galley.size().y;
-    // what the text reads on: the picture blurred, then darkened, both
-    // easing in above the text and full behind it
-    let text_top = rect.bottom() - 16.0 - more_h - text_h;
-    let shade_top = (text_top - 72.0).max(rect.top());
-    let full_at = (text_top - 6.0).max(shade_top + 1.0);
-    let blurred = tex.and(
-        s.band
-            .as_ref()
-            .filter(|(id, _)| *id == parcel.snapshot_id)
-            .map(|(_, t)| (t.id(), t.size())),
-    );
-    let r = f32::from(radius.sw);
-    for m in text_backing(p, rect, shade_top, full_at, r, blurred) {
-        ui.painter().add(egui::Shape::mesh(m));
-    }
-    let text_rect = Rect::from_min_size(
-        pos2(rect.left() + 20.0, rect.bottom() - 16.0 - more_h - text_h),
-        vec2(width, text_h),
-    );
+    let text_top = rect.bottom() - 12.0 - more_h - text_h;
+    // the shade eases in above the text and is full from its middle down
+    let shade_top = (text_top - 56.0).max(rect.top());
+    let full_at = (text_top + text_h * 0.4).max(shade_top + 1.0);
+    ui.painter()
+        .add(egui::Shape::mesh(text_backing(p, rect, shade_top, full_at, f32::from(radius.sw))));
+    let text_rect = Rect::from_min_size(pos2(rect.left() + PAD, text_top), vec2(width, text_h));
     let mut child = inside(ui, text_rect);
     // selectable, like Firestorm's description field (#5416)
     child.add(egui::Label::new(egui::WidgetText::LayoutJob(Arc::new(job))).selectable(true));
     if cut {
-        let link = Rect::from_min_size(pos2(text_rect.left(), text_rect.bottom() + 4.0), vec2(width, 18.0));
+        let link = Rect::from_min_size(pos2(text_rect.left(), text_rect.bottom() + 2.0), vec2(width, 16.0));
         let mut child = inside(ui, link);
         let r = child
             .add(
                 egui::Label::new(semibold(
                     &child,
                     aurora_i18n::tr!("ui-land-overview-read-more"),
-                    12.5,
+                    12.0,
                     p.violet_pale,
                 ))
                 .sense(Sense::click()),
@@ -659,23 +640,66 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
     }
 }
 
-/// How dark the backing of the picture's description is behind the text.
-const TEXT_BACKING: f32 = 0.5;
+/// The description's words on the picture: the first sentence semibold as
+/// a lead, the rest regular; all regular when it is one sentence or none.
+fn description_job(ui: &egui::Ui, p: &Palette, desc: &str, width: f32, rows: usize) -> egui::text::LayoutJob {
+    let line = Some(18.0);
+    let soft = p.ink.lerp_to_gamma(p.muted, 0.15);
+    let regular = |ink: Color32| egui::TextFormat {
+        line_height: line,
+        ..egui::TextFormat::simple(egui::FontId::proportional(12.5), ink)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    if desc.is_empty() {
+        job.append(
+            aurora_i18n::tr!("ui-land-overview-no-description"),
+            0.0,
+            regular(p.ink.gamma_multiply(0.7)),
+        );
+    } else if let Some((lead, rest)) = lead_split(desc) {
+        let bold = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 12.5, p.ink);
+        job.append(lead, 0.0, egui::TextFormat { line_height: line, ..bold });
+        job.append(rest, 0.0, regular(soft));
+    } else {
+        job.append(desc, 0.0, regular(soft));
+    }
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: rows,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    job
+}
 
-/// The backing of the text at the bottom of the picture card `rect`, from
+/// The first sentence of `text` and the rest (which starts with the space
+/// or the line break after it): up to the first '.', '!' or '?' followed by
+/// a space, a full stop of Japanese or Chinese, or the first line break.
+/// None when the text is a single sentence.
+pub(super) fn lead_split(text: &str) -> Option<(&str, &str)> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let end = match c {
+            '\n' => i,
+            '。' | '！' | '？' => i + c.len_utf8(),
+            '.' | '!' | '?' if chars.peek().is_some_and(|(_, n)| n.is_whitespace()) => i + c.len_utf8(),
+            _ => continue,
+        };
+        let (lead, rest) = text.split_at(end);
+        return (!lead.trim().is_empty() && !rest.trim().is_empty()).then_some((lead, rest));
+    }
+    None
+}
+
+/// How dark the shade under the picture's description gets.
+const TEXT_BACKING: f32 = 0.78;
+
+/// The shade under the text at the bottom of the picture card `rect`, from
 /// `top` (nothing) to `full_at` (full) and full down to the card's bottom,
-/// whose corners it rounds by `radius`: the picture blurred (`blurred`, the
-/// header band's texture of the same picture, when it is made), then a
-/// dark shade to `TEXT_BACKING`. The ease is smooth (smoothstep), so no
-/// edge shows where it starts.
-fn text_backing(
-    p: &Palette,
-    rect: Rect,
-    top: f32,
-    full_at: f32,
-    radius: f32,
-    blurred: Option<(egui::TextureId, [usize; 2])>,
-) -> Vec<egui::epaint::Mesh> {
+/// whose corners it rounds by `radius`. The ease is smooth (smoothstep), so
+/// no edge shows where it starts. No blur: the mockup tried one and kept
+/// the plain shade.
+fn text_backing(p: &Palette, rect: Rect, top: f32, full_at: f32, radius: f32) -> egui::epaint::Mesh {
     use egui::epaint::{Mesh, Vertex, WHITE_UV};
     let mut ys: Vec<f32> = (0..=10).map(|i| top + (full_at - top) * i as f32 / 10.0).collect();
     let round_from = rect.bottom() - radius;
@@ -696,29 +720,12 @@ fn text_backing(
             radius - (radius * radius - dy * dy).max(0.0).sqrt()
         }
     };
-    let uv = blurred.map(|(_, [w, h])| cover_uv(w, h, rect.size()));
-    let uv_at = |pos: egui::Pos2| match uv {
-        Some(uv) => {
-            let f = (pos - rect.min) / rect.size();
-            pos2(uv.min.x + f.x * uv.width(), uv.min.y + f.y * uv.height())
-        }
-        None => WHITE_UV,
-    };
-    let mut picture = blurred.map(|(id, _)| Mesh::with_texture(id));
     let mut shade = Mesh::default();
     for y in &ys {
         let a = ease(*y);
         for x in [rect.left() + inset(*y), rect.right() - inset(*y)] {
-            let pos = pos2(x, *y);
-            if let Some(m) = picture.as_mut() {
-                m.vertices.push(Vertex {
-                    pos,
-                    uv: uv_at(pos),
-                    color: widgets::PICTURE_TINT.gamma_multiply(a),
-                });
-            }
             shade.vertices.push(Vertex {
-                pos,
+                pos: pos2(x, *y),
                 uv: WHITE_UV,
                 color: p.navy.gamma_multiply(a * TEXT_BACKING),
             });
@@ -726,55 +733,62 @@ fn text_backing(
     }
     for i in 0..ys.len() as u32 - 1 {
         let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
-        for m in picture.iter_mut().chain(std::iter::once(&mut shade)) {
-            m.add_triangle(a, b, d);
-            m.add_triangle(a, d, c);
-        }
+        shade.add_triangle(a, b, d);
+        shade.add_triangle(a, d, c);
     }
-    picture.into_iter().chain(std::iter::once(shade)).collect()
+    shade
 }
 
-/// The covenant card's height outside the full layout (it fills the column
-/// there).
-fn covenant_height(size: Size) -> f32 {
-    match size {
-        Size::Full => 260.0,
-        Size::Medium => 178.0,
-        Size::Compact => 200.0,
-    }
-}
-
-/// The estate covenant: its estate and date, an excerpt fading out, what
-/// it allows, and "Read the covenant" in full.
-fn covenant_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, rect: Rect, size: Size) {
-    card(ui, p, rect, true);
+/// The estate covenant: a tile, its estate and date, "View"; the opening of
+/// its text (a click reads it all); what it allows of the land.
+fn covenant_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, rect: Rect) {
+    card(ui, p, rect, false);
     let covenant = world.land.covenant.clone().filter(|c| c.handle == v.handle);
-    let inner = rect.shrink2(vec2(PAD + 2.0, 14.0));
+    let can = covenant
+        .as_ref()
+        .is_some_and(|c| c.text.as_ref().is_some_and(|t| !t.trim().is_empty()));
+    let inner = rect.shrink2(vec2(PAD, 12.0));
     let mut ui = inside(ui, inner);
-    let warm = p.ink.lerp_to_gamma(p.amber, 0.22);
-    // its title, the estate, its owner, when it changed
+    let mut open = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        widgets::glyph(ui, "file-description-filled", p.amber, 15.0);
-        ui.label(semibold(ui, aurora_i18n::tr!("ui-land-overview-covenant"), 15.0, p.amber));
-        if let Some(c) = &covenant {
-            let when = if c.timestamp == 0 {
-                aurora_i18n::tr!("ui-land-overview-never-modified").to_owned()
-            } else {
-                aurora_i18n::tr!("ui-land-covenant-updated", date = day(c.timestamp as i64))
-            };
-            let line = if c.estate_name.is_empty() {
-                when
-            } else {
-                format!("{} · {when}", c.estate_name)
-            };
-            ui.add(egui::Label::new(RichText::new(line).size(12.5).color(warm.gamma_multiply(0.8))).truncate())
-                .on_hover_text(aurora_i18n::tr!("ui-land-overview-estate"));
-        }
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+        ui.painter()
+            .rect_filled(tile, widgets::inner_radius(ui.visuals()), p.amber.gamma_multiply(0.16));
+        icon_at(ui, "file-description-filled", tile.center(), 15.0, p.amber);
+        let view = aurora_i18n::tr!("ui-land-covenant-view");
+        let view_w = widgets::action_button_fit(ui, "", view);
+        let text_w = (ui.available_width() - view_w - 10.0).max(40.0);
+        ui.allocate_ui_with_layout(vec2(text_w, 32.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(egui::Label::new(semibold(ui, aurora_i18n::tr!("ui-land-overview-covenant"), 13.5, p.ink)).truncate());
+            if let Some(c) = &covenant {
+                let when = if c.timestamp == 0 {
+                    aurora_i18n::tr!("ui-land-overview-never-modified").to_owned()
+                } else {
+                    aurora_i18n::tr!("ui-land-covenant-updated", date = day(c.timestamp as i64))
+                };
+                let line = if c.estate_name.is_empty() {
+                    when
+                } else {
+                    format!("{} · {when}", c.estate_name)
+                };
+                ui.add(egui::Label::new(RichText::new(line).size(11.5).color(p.muted)).truncate())
+                    .on_hover_text(aurora_i18n::tr!("ui-land-overview-estate"));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            open |= widgets::action_button_if(ui, p, "", view, widgets::ActionKind::Flat, vec2(0.0, 28.0), can)
+                .on_hover_text(aurora_i18n::tr!("ui-land-covenant-read"))
+                .clicked();
+        });
     });
-    ui.add_space(8.0);
-    let foot_h = 30.0;
-    let text_h = (ui.available_height() - foot_h - 10.0).max(20.0);
+    ui.add_space(10.0);
+    let facts_h = 18.0;
+    let box_h = (ui.available_height() - 10.0 - facts_h).max(24.0);
+    let (bx, resp) = ui.allocate_exact_size(vec2(ui.available_width(), box_h), Sense::click());
+    ui.painter()
+        .rect_filled(bx, widgets::inner_radius(ui.visuals()), p.navy.gamma_multiply(0.3));
     let body = covenant
         .as_ref()
         .and_then(|c| c.text.clone())
@@ -784,83 +798,163 @@ fn covenant_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world
     } else {
         body
     };
-    let text_size = if size == Size::Full { 13.5 } else { 13.0 };
-    let mut job = egui::text::LayoutJob::single_section(body, egui::TextFormat::simple(egui::FontId::proportional(text_size), warm));
-    job.wrap.max_width = ui.available_width();
-    job.wrap.max_rows = (text_h / (text_size * 1.35)).ceil() as usize + 1;
+    let text = bx.shrink2(vec2(10.0, 8.0));
+    let ink = p.ink.lerp_to_gamma(p.muted, 0.12);
+    let mut job = egui::text::LayoutJob::single_section(
+        body,
+        egui::TextFormat {
+            line_height: Some(17.5),
+            ..egui::TextFormat::simple(egui::FontId::proportional(12.5), ink)
+        },
+    );
+    job.wrap.max_width = text.width();
+    job.wrap.max_rows = (text.height() / 17.5).ceil() as usize + 1;
     let galley = ui.painter().layout_job(job);
-    let (text_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), text_h), Sense::hover());
-    let long = galley.size().y > text_h;
-    let shown = if long { faded(&galley, text_h * 0.62, text_h) } else { galley };
-    let clip = text_rect.intersect(ui.clip_rect());
-    ui.painter().with_clip_rect(clip).galley(text_rect.min, shown, warm);
+    // the last 12 px fade when the text goes on
+    let shown = if galley.size().y > text.height() {
+        faded(&galley, text.height() - 12.0, text.height())
+    } else {
+        galley
+    };
+    ui.painter()
+        .with_clip_rect(text.intersect(ui.clip_rect()))
+        .galley(text.min, shown, ink);
+    if can {
+        open |= resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(aurora_i18n::tr!("ui-land-covenant-read"))
+            .clicked();
+    }
     ui.add_space(10.0);
-    // what it allows, and the whole text
+    // what it allows of the land bought here
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 14.0;
-        let soft = warm.gamma_multiply(0.75);
+        ui.spacing_mut().item_spacing.x = 16.0;
         let resell = !v.region_flag(rf::BLOCK_LAND_RESELL);
-        let (icon, words) = if resell {
-            ("arrows-split", aurora_i18n::tr!("ui-land-covenant-resale-allowed"))
-        } else {
-            ("lock-filled", aurora_i18n::tr!("ui-land-covenant-resale-not-allowed"))
-        };
-        small_fact(ui, icon, words, soft).on_hover_text(if resell {
+        covenant_fact(
+            ui,
+            p,
+            resell,
+            if resell {
+                aurora_i18n::tr!("ui-land-covenant-resale-allowed")
+            } else {
+                aurora_i18n::tr!("ui-land-covenant-resale-not-allowed")
+            },
+        )
+        .on_hover_text(if resell {
             aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-can-be-resold")
         } else {
             aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-cannot-be-resold")
         });
-        if size != Size::Medium {
-            let changes = v.region_flag(rf::ALLOW_PARCEL_CHANGES);
-            let (icon, words) = if changes {
-                ("layout-grid-filled", aurora_i18n::tr!("ui-land-covenant-join-allowed"))
+        let changes = v.region_flag(rf::ALLOW_PARCEL_CHANGES);
+        covenant_fact(
+            ui,
+            p,
+            changes,
+            if changes {
+                aurora_i18n::tr!("ui-land-covenant-join-allowed")
             } else {
-                ("lock-filled", aurora_i18n::tr!("ui-land-covenant-join-not-allowed"))
-            };
-            small_fact(ui, icon, words, soft).on_hover_text(if changes {
-                aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-can-be-joined-or")
-            } else {
-                aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-cannot-be-joined-or")
-            });
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can = covenant
-                .as_ref()
-                .is_some_and(|c| c.text.as_ref().is_some_and(|t| !t.trim().is_empty()));
-            if widgets::action_button_if(
-                ui,
-                p,
-                "arrow-right",
-                aurora_i18n::tr!("ui-land-covenant-read"),
-                widgets::ActionKind::Caution,
-                vec2(0.0, foot_h),
-                can,
-            )
-            .clicked()
-            {
-                s.dialog = Some(Dialog::Read(Reading::Covenant));
-            }
+                aurora_i18n::tr!("ui-land-covenant-join-not-allowed")
+            },
+        )
+        .on_hover_text(if changes {
+            aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-can-be-joined-or")
+        } else {
+            aurora_i18n::tr!("ui-land-covenant-land-bought-in-this-region-cannot-be-joined-or")
         });
     });
+    if open {
+        s.dialog = Some(Dialog::Read(Reading::Covenant));
+    }
 }
 
-/// An icon and a few words, small (the covenant's facts).
-fn small_fact(ui: &mut egui::Ui, icon: &str, words: &str, ink: Color32) -> egui::Response {
+/// A fact of the covenant: a check or a cross and its words, plain (no
+/// face: they are not buttons).
+fn covenant_fact(ui: &mut egui::Ui, p: &Palette, yes: bool, words: &str) -> egui::Response {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        widgets::glyph(ui, icon, ink, 13.0);
-        ui.label(RichText::new(words).size(12.0).color(ink));
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let (icon, ink) = if yes { ("check", p.teal) } else { ("x", p.danger) };
+        widgets::glyph(ui, icon, ink, 12.0);
+        ui.label(RichText::new(words).size(11.5).color(p.ink.gamma_multiply(0.78)));
     })
     .response
 }
 
-/// The height of "Who can" and "On this land".
-fn rules_height(size: Size) -> f32 {
-    match size {
-        Size::Full => 204.0,
-        Size::Medium => 214.0,
-        Size::Compact => 214.0,
-    }
+/// Area, traffic and the land impact against what the parcel holds.
+fn figures_card(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, parcel: &ParcelInfo, rect: Rect) {
+    card(ui, p, rect, false);
+    let mut ui = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
+    let region_area = world
+        .regions
+        .get(&v.handle)
+        .map_or(0.0, |r| r.heightmap.size_x as f32 * r.heightmap.size_y as f32);
+    let dwell = world.land.sel.as_ref().and_then(|s| s.dwell);
+    let usage = PrimUsage::of(parcel, v.region.as_ref().map_or(0, |r| r.max_tasks));
+    let sub = |ui: &mut egui::Ui, text: &str| {
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).truncate());
+    };
+    ui.columns(3, |cols| {
+        figure(
+            &mut cols[0],
+            p,
+            aurora_i18n::tr!("ui-land-facts-area"),
+            &format!("{} m²", aurora_i18n::integer(i64::from(parcel.area))),
+            None,
+        );
+        if let Some(share) = region_share(parcel.area, region_area) {
+            sub(&mut cols[0], &share);
+        }
+        figure(
+            &mut cols[1],
+            p,
+            aurora_i18n::tr!("ui-land-overview-traffic"),
+            &dwell.map_or("…".to_owned(), |d| aurora_i18n::number(f64::from(d), 0)),
+            None,
+        );
+        sub(&mut cols[1], aurora_i18n::tr!("ui-land-facts-traffic-daily"));
+        let of = aurora_i18n::tr!("ui-land-facts-of", max = aurora_i18n::integer(i64::from(usage.max)));
+        figure(
+            &mut cols[2],
+            p,
+            aurora_i18n::tr!("ui-land-facts-land-impact"),
+            &aurora_i18n::integer(i64::from(usage.used)),
+            (usage.max > 0).then_some(of.as_str()),
+        );
+        if usage.max > 0 {
+            let ui = &mut cols[2];
+            ui.add_space(4.0);
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(180.0), 4.0), Sense::hover());
+            let radius = ui.visuals().widgets.inactive.corner_radius;
+            ui.painter().rect_filled(bar, radius, p.ink.gamma_multiply(0.1));
+            let tint = match usage.room() {
+                PrimRoom::Plenty => p.violet_light,
+                PrimRoom::Low => p.warn,
+                PrimRoom::Critical => p.danger,
+            };
+            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * usage.fraction().clamp(0.0, 1.0), bar.height()));
+            ui.painter().rect_filled(fill, radius, tint);
+            ui.add_space(3.0);
+            sub(ui, &objects_left(usage.used, usage.max));
+        }
+    });
+}
+
+/// A figure: its caption, its number and what it is out of.
+fn figure(ui: &mut egui::Ui, p: &Palette, caption_text: &str, number: &str, of: Option<&str>) {
+    ui.add(egui::Label::new(RichText::new(caption_text).size(11.5).color(p.muted)).truncate());
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.add(egui::Label::new(semibold(ui, number, 20.0, p.ink)).selectable(true));
+        if let Some(of) = of {
+            ui.label(RichText::new(of).size(12.0).color(p.muted));
+        }
+    });
+}
+
+/// The rules card's height: "On this land" on the row of its caption when
+/// the card is wide enough, else under it.
+fn rules_height(width: f32) -> f32 {
+    if width - 2.0 * PAD >= RULES_INLINE { 178.0 } else { 196.0 }
 }
 
 /// "Who can" (five round marks, each with its badge and its word) and "On
@@ -868,14 +962,13 @@ fn rules_height(size: Size) -> f32 {
 fn rules_card(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, rect: Rect, size: Size) {
     card(ui, p, rect, false);
     let region_flags = v.region.as_ref().map_or(0, |r| r.flags);
-    let inner = rect.shrink2(vec2(PAD + 2.0, 14.0));
-    let mut ui = inside(ui, inner);
+    let mut ui = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
     caption(&mut ui, p, aurora_i18n::tr!("ui-land-who-can"));
-    ui.add_space(12.0);
+    ui.add_space(10.0);
     let who = who_can(parcel, region_flags);
-    let circle = if size == Size::Full { 42.0 } else { 36.0 };
+    let circle = if size == Size::Wide { 38.0 } else { 34.0 };
     let cell_w = ui.available_width() / who.len() as f32;
-    let row_h = circle + 46.0;
+    let row_h = circle + 40.0;
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
     for (i, w) in who.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(row.left() + i as f32 * cell_w, row.top()), vec2(cell_w, row_h));
@@ -886,45 +979,46 @@ fn rules_card(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, rec
         } else {
             p.muted
         };
-        let label = ui.painter().layout_job(semibold(&ui, w.label, 12.5, ink));
-        let y = cell.top() + circle + 8.0;
+        let mut job = semibold(&ui, w.label, 12.5, ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(cell_w - 4.0);
+        let label = ui.painter().layout_job(job);
+        let y = cell.top() + circle + 6.0;
         ui.painter()
             .galley(pos2(cell.center().x - label.size().x / 2.0, y), label.clone(), ink);
         let word = ui
             .painter()
-            .layout_no_wrap(w.reach.word().to_owned(), egui::FontId::proportional(12.0), reach_ink(p, w.reach));
+            .layout_no_wrap(w.reach.word().to_owned(), egui::FontId::proportional(11.5), reach_ink(p, w.reach));
         ui.painter().galley(
-            pos2(cell.center().x - word.size().x / 2.0, y + label.size().y + 2.0),
+            pos2(cell.center().x - word.size().x / 2.0, y + label.size().y + 1.0),
             word,
             reach_ink(p, w.reach),
         );
         ui.interact(cell, ui.scope_id().with(("who", i)), Sense::hover())
             .on_hover_text(format!("{}: {}\n{}", w.label, w.reach.word(), w.tip));
     }
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     rule(&mut ui, p);
     ui.add_space(10.0);
     let toggles = on_this_land(parcel, region_flags);
-    let pill_h = 34.0;
-    let draw = |ui: &mut egui::Ui| {
-        for t in &toggles {
-            toggle_pill(ui, p, t, pill_h);
-        }
-    };
-    if size == Size::Full {
+    let pill_h = 32.0;
+    if ui.available_width() >= RULES_INLINE {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let cap = caps_galley(ui, aurora_i18n::tr!("ui-land-on-this-land"), 10.5, p.muted);
-            let (r, _) = ui.allocate_exact_size(vec2(cap.size().x + 8.0, pill_h), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(cap.size().x + 10.0, pill_h), Sense::hover());
             ui.painter().galley(pos2(r.left(), r.center().y - cap.size().y / 2.0), cap, p.muted);
-            draw(ui);
+            for t in &toggles {
+                toggle_pill(ui, p, t, pill_h);
+            }
         });
     } else {
         caption(&mut ui, p, aurora_i18n::tr!("ui-land-on-this-land"));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            draw(ui);
+            for t in &toggles {
+                toggle_pill(ui, p, t, pill_h);
+            }
         });
     }
 }
@@ -973,9 +1067,9 @@ fn reach_mark(ui: &egui::Ui, p: &Palette, center: egui::Pos2, side: f32, icon: &
     icon_at(ui, icon, center, side * 0.4, icon_ink);
     // the badge at its bottom right
     let b = center + vec2(radius * 0.72, radius * 0.72);
-    painter.circle_filled(b, 9.5, p.bar);
-    painter.circle_stroke(b, 9.5, Stroke::new(2.0, p.navy.gamma_multiply(0.55)));
-    icon_at(ui, r.badge(), b, 10.0, reach_ink(p, r));
+    painter.circle_filled(b, 8.5, p.bar);
+    painter.circle_stroke(b, 8.5, Stroke::new(2.0, p.navy.gamma_multiply(0.55)));
+    icon_at(ui, r.badge(), b, 9.0, reach_ink(p, r));
 }
 
 /// A pill of "On this land": its icon in a disc, its name and its state.
@@ -985,10 +1079,10 @@ fn toggle_pill(ui: &mut egui::Ui, p: &Palette, t: &Toggle, height: f32) {
     } else {
         aurora_i18n::tr!("ui-land-state-off")
     };
-    let name = ui.painter().layout_job(semibold(ui, t.label, 13.0, p.ink));
+    let name = ui.painter().layout_job(semibold(ui, t.label, 12.5, p.ink));
     let value = ui
         .painter()
-        .layout_no_wrap(format!("· {state}"), egui::FontId::proportional(13.0), p.ink.gamma_multiply(0.9));
+        .layout_no_wrap(format!("· {state}"), egui::FontId::proportional(12.5), p.ink.gamma_multiply(0.85));
     let disc = height - 8.0;
     let w = 4.0 + disc + 8.0 + name.size().x + 6.0 + value.size().x + 12.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
@@ -998,7 +1092,7 @@ fn toggle_pill(ui: &mut egui::Ui, p: &Palette, t: &Toggle, height: f32) {
         .rect_stroke(rect, radius, Stroke::new(1.0, p.ink.gamma_multiply(0.07)), StrokeKind::Inside);
     let c = pos2(rect.left() + 4.0 + disc / 2.0, rect.center().y);
     ui.painter().circle_filled(c, disc / 2.0, p.ink.gamma_multiply(0.1));
-    icon_at(ui, t.icon, c, 15.0, p.ink);
+    icon_at(ui, t.icon, c, 13.0, p.ink);
     let x = rect.left() + 4.0 + disc + 8.0;
     let pos = widgets::row_text_origin(ui.painter(), &name, x, rect.center().y);
     let name_w = name.size().x;
@@ -1008,10 +1102,19 @@ fn toggle_pill(ui: &mut egui::Ui, p: &Palette, t: &Toggle, height: f32) {
     resp.on_hover_text(t.tip);
 }
 
-/// The owner, who comes in, then the figures and the facts of the General
-/// tab, and the parcel's UUID.
+/// The Details card's height in the compact layout (its caption, ten rows,
+/// the margins); the wide one fills the column.
+fn details_height(two: bool) -> f32 {
+    let rows = if two { 6.0 } else { 10.0 };
+    24.0 + 18.0 + rows * DETAIL_H
+}
+
+/// The facts of the General tab as label and value rows: the owner, the
+/// group, who comes in, the sale; the rating, the type, since when it is
+/// owned, Search; then the music and the parcel's UUID. `two`: in two
+/// columns.
 #[allow(clippy::too_many_arguments)]
-fn facts_card(
+fn details_card(
     ui: &mut egui::Ui,
     p: &Palette,
     s: &mut LandUi,
@@ -1020,149 +1123,100 @@ fn facts_card(
     parcel: &ParcelInfo,
     pics: &Pictures,
     rect: Rect,
-    size: Size,
+    two: bool,
 ) {
     card(ui, p, rect, false);
-    let inner = rect.shrink2(vec2(PAD + 2.0, 16.0));
-    let mut outer = inside(ui, inner);
+    let mut outer = inside(ui, rect.shrink2(vec2(PAD, 12.0)));
     egui::ScrollArea::vertical()
-        .id_salt("about_land_facts")
+        .id_salt("about_land_details")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show(&mut outer, |ui| {
-            let gap = if size == Size::Full { 14.0 } else { 10.0 };
-            owner_row(ui, p, s, world, parcel, pics, size);
-            ui.add_space(gap);
-            rule(ui, p);
-            ui.add_space(gap);
-            figures(ui, p, v, world, parcel, size);
-            ui.add_space(gap);
-            rule(ui, p);
-            ui.add_space(gap);
-            minis(ui, p, v, world, parcel);
-            ui.add_space(gap);
-            rule(ui, p);
-            ui.add_space(gap);
-            parcel_id(ui, p, world);
+            caption(ui, p, aurora_i18n::tr!("ui-land-details"));
+            ui.add_space(4.0);
+            if two {
+                ui.columns(2, |cols| {
+                    cols[0].spacing_mut().item_spacing.y = 0.0;
+                    cols[1].spacing_mut().item_spacing.y = 0.0;
+                    who_rows(&mut cols[0], p, s, world, parcel, pics);
+                    place_rows(&mut cols[1], p, v, parcel);
+                });
+            } else {
+                who_rows(ui, p, s, world, parcel, pics);
+                place_rows(ui, p, v, parcel);
+            }
+            detail(ui, p, aurora_i18n::tr!("common-music"), |ui| {
+                let url = parcel.music_url.trim();
+                if url.is_empty() {
+                    value(ui, p, aurora_i18n::tr!("ui-land-overview-none"));
+                } else {
+                    value(ui, p, stream_host(url)).on_hover_text(url);
+                }
+            });
+            detail(ui, p, aurora_i18n::tr!("ui-land-overview-land-id"), |ui| parcel_id(ui, p, world));
         });
 }
 
-/// The owner: their round picture, their name (their profile), the group
-/// the land is shared with; at the right, who comes in.
-#[allow(clippy::too_many_arguments)]
-fn owner_row(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parcel: &ParcelInfo, pics: &Pictures, size: Size) {
+/// One row of Details: its label, then what `body` draws.
+fn detail(ui: &mut egui::Ui, p: &Palette, label: &str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), DETAIL_H),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(DETAIL_H);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (r, _) = ui.allocate_exact_size(vec2(DETAIL_LABEL, DETAIL_H), Sense::hover());
+            let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), egui::FontId::proportional(12.5), p.muted);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(DETAIL_LABEL - 8.0);
+            let g = ui.painter().layout_job(job);
+            ui.painter()
+                .galley(widgets::row_text_origin(ui.painter(), &g, r.left(), r.center().y), g, p.muted);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            body(ui);
+        },
+    );
+}
+
+/// A value of Details: selectable and copyable, as the read-only fields of
+/// Firestorm's About Land are (#5416).
+fn value(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
+    ui.add(
+        egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
+            .truncate()
+            .selectable(true),
+    )
+}
+
+/// Owner, group, access, for sale.
+fn who_rows(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parcel: &ParcelInfo, pics: &Pictures) {
     let groups = world.groups.groups.clone();
     let group_name = (!parcel.group_id.is_nil())
         .then(|| world.land.group_name(&parcel.group_id, &groups))
         .flatten()
         // a group's name may end in spaces: none before the next words
         .map(|g| g.trim().to_owned());
-    let face = if size == Size::Full { 44.0 } else { 38.0 };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(face), Sense::hover());
-        let (name, person) = if parcel.owner_id.is_nil() {
-            (aurora_i18n::tr!("ui-land-overview-public-land").to_owned(), None)
-        } else if parcel.is_group_owned {
-            (group_name.clone().unwrap_or_else(|| "…".to_owned()), None)
-        } else {
-            world.social.want_name(parcel.owner_id);
-            (
-                world.social.name_in(crate::world::names::NameScope::Roster, &parcel.owner_id),
-                Some(parcel.owner_id),
-            )
-        };
-        match person {
-            Some(id) => {
-                let pic = pics.avatars.get(&id);
-                if pic.is_none() {
-                    s.wanted_pics.insert(id);
-                }
-                widgets::avatar_disc(ui, p, rect, pic, &name, false);
-                let status = if id == world.agent_id {
-                    crate::ui::presence::Status::Online
-                } else {
-                    crate::ui::presence::of(world, &id)
-                };
-                if status != crate::ui::presence::Status::Unknown {
-                    crate::ui::presence::paint_dot(ui.painter(), p, rect, status, p.field);
-                }
-            }
-            None if parcel.owner_id.is_nil() => icon_at(ui, "world-filled", rect.center(), 22.0, p.muted),
-            // a group: the square of the group lists, not a disc
-            None => widgets::avatar_picture(ui, p, rect, None, &name, false),
-        }
-        let room = ui.available_width();
-        let box_w = (room * 0.45).min(240.0);
-        ui.allocate_ui_with_layout(vec2(room - box_w - 12.0, face), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            let role = if parcel.owner_id.is_nil() {
-                aurora_i18n::tr!("ui-land-facts-owner")
-            } else if parcel.is_group_owned {
-                aurora_i18n::tr!("ui-land-overview-group-owner")
-            } else {
-                aurora_i18n::tr!("ui-land-facts-owner")
-            };
-            caption(ui, p, role);
+    detail(ui, p, aurora_i18n::tr!("ui-land-facts-owner"), |ui| {
+        owner_value(ui, p, s, world, parcel, pics, group_name.as_deref());
+    });
+    detail(ui, p, aurora_i18n::tr!("common-group"), |ui| match group_name.as_ref() {
+        Some(g) => {
             let r = ui
                 .add(
-                    egui::Label::new(semibold(ui, &name, if size == Size::Full { 19.0 } else { 17.0 }, p.ink))
+                    egui::Label::new(RichText::new(g).size(12.5).color(p.ink))
                         .truncate()
                         .sense(Sense::click()),
                 )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(aurora_i18n::tr!("ui-group-profile-view"));
             if r.clicked() {
-                if let Some(id) = person {
-                    crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, id);
-                } else if parcel.is_group_owned {
-                    crate::ui::group_profile::request_open(ui.ctx(), parcel.group_id);
-                }
+                crate::ui::group_profile::request_open(ui.ctx(), parcel.group_id);
             }
-            if let Some(group) = group_name.as_ref().filter(|_| !parcel.is_group_owned) {
-                let r = ui
-                    .add(
-                        egui::Label::new(
-                            RichText::new(aurora_i18n::tr!("ui-land-facts-shared-with", group = group.clone()))
-                                .size(12.0)
-                                .color(p.muted),
-                        )
-                        .truncate()
-                        .sense(Sense::click()),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(aurora_i18n::tr!("ui-group-profile-view"));
-                if r.clicked() {
-                    crate::ui::group_profile::request_open(ui.ctx(), parcel.group_id);
-                }
-            }
-        });
-        // who comes in, and how they arrive
-        let (bx, _) = ui.allocate_exact_size(vec2(box_w, face.max(40.0)), Sense::hover());
-        let radius = ui.visuals().window_corner_radius;
-        ui.painter().rect_filled(bx, radius, p.violet_light.gamma_multiply(0.1));
-        ui.painter().rect_stroke(
-            bx,
-            radius,
-            Stroke::new(1.0, p.violet_light.gamma_multiply(0.28)),
-            StrokeKind::Inside,
-        );
-        icon_at(ui, "door-enter", pos2(bx.left() + 18.0, bx.center().y), 16.0, p.violet_pale);
-        let text_left = bx.left() + 34.0;
-        let cap = caps_galley(
-            ui,
-            aurora_i18n::tr!("ui-land-facts-who-comes-in"),
-            10.0,
-            p.violet_pale.gamma_multiply(0.85),
-        );
-        let words = access_words(access(parcel));
-        let mut job = semibold(ui, words, 13.0, p.ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(bx.right() - text_left - 8.0);
-        let value = ui.painter().layout_job(job);
-        let total = cap.size().y + 2.0 + value.size().y;
-        let top = bx.center().y - total / 2.0;
-        let cap_h = cap.size().y;
-        ui.painter().galley(pos2(text_left, top), cap, p.violet_pale);
-        ui.painter().galley(pos2(text_left, top + cap_h + 2.0), value, p.ink);
+        }
+        None => {
+            value(ui, p, "—");
+        }
+    });
+    detail(ui, p, aurora_i18n::tr!("ui-land-details-access"), |ui| {
         let passes = (parcel.flags & pf::USE_PASS_LIST != 0).then(|| {
             aurora_i18n::tr!(
                 "ui-land-facts-passes",
@@ -1174,216 +1228,146 @@ fn owner_row(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, 
             Some(pass) => format!("{}\n{pass}", arrival(parcel)),
             None => arrival(parcel),
         };
-        ui.interact(bx, ui.scope_id().with("who-comes-in"), Sense::hover())
-            .on_hover_text(tip);
+        value(ui, p, access_words(access(parcel))).on_hover_text(tip);
     });
-}
-
-/// Area, traffic and the objects the owner may still put down here.
-fn figures(ui: &mut egui::Ui, p: &Palette, v: &View, world: &World, parcel: &ParcelInfo, size: Size) {
-    let big = if size == Size::Full { 30.0 } else { 24.0 };
-    let region_area = world
-        .regions
-        .get(&v.handle)
-        .map_or(0.0, |r| r.heightmap.size_x as f32 * r.heightmap.size_y as f32);
-    let dwell = world.land.sel.as_ref().and_then(|s| s.dwell);
-    let usage = PrimUsage::of(parcel, v.region.as_ref().map_or(0, |r| r.max_tasks));
-    ui.columns(3, |cols| {
-        figure(
-            &mut cols[0],
-            p,
-            aurora_i18n::tr!("ui-land-facts-area"),
-            &aurora_i18n::integer(i64::from(parcel.area)),
-            Some("m²"),
-            big,
-        );
-        if let Some(share) = region_share(parcel.area, region_area) {
-            cols[0].label(RichText::new(share).size(12.0).color(p.muted));
-        }
-        figure(
-            &mut cols[1],
-            p,
-            aurora_i18n::tr!("ui-land-overview-traffic"),
-            &dwell.map_or("…".to_owned(), |d| aurora_i18n::number(f64::from(d), 0)),
-            None,
-            big,
-        );
-        cols[1].label(
-            RichText::new(aurora_i18n::tr!("ui-land-facts-traffic-sub"))
-                .size(12.0)
-                .color(p.muted),
-        );
-        let of = aurora_i18n::tr!("ui-land-facts-of", max = aurora_i18n::integer(i64::from(usage.max)));
-        figure(
-            &mut cols[2],
-            p,
-            aurora_i18n::tr!("ui-land-facts-land-impact"),
-            &aurora_i18n::integer(i64::from(usage.used)),
-            (usage.max > 0).then_some(of.as_str()),
-            big,
-        );
-        if usage.max > 0 {
-            let ui = &mut cols[2];
-            ui.add_space(4.0);
-            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width().min(220.0), 5.0), Sense::hover());
-            let radius = ui.visuals().widgets.inactive.corner_radius;
-            ui.painter().rect_filled(bar, radius, p.ink.gamma_multiply(0.1));
-            let tint = match usage.room() {
-                PrimRoom::Plenty => p.teal,
-                PrimRoom::Low => p.warn,
-                PrimRoom::Critical => p.danger,
-            };
-            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * usage.fraction().clamp(0.0, 1.0), bar.height()));
-            ui.painter().rect_filled(fill, radius, tint);
-            ui.add_space(2.0);
-            ui.label(RichText::new(objects_left(usage.used, usage.max)).size(12.0).color(p.muted));
+    detail(ui, p, aurora_i18n::tr!("ui-land-facts-for-sale"), |ui| {
+        if parcel.flags & pf::FOR_SALE != 0 {
+            value(ui, p, &format!("L$ {}", super::money(parcel.sale_price)));
+            if !parcel.auth_buyer.is_nil() {
+                super::agent_link(ui, p, world, parcel.auth_buyer);
+            }
+        } else if parcel.status == OS_LEASE_PENDING {
+            value(ui, p, aurora_i18n::tr!("ui-land-general-sale-pending"));
+        } else {
+            value(ui, p, aurora_i18n::tr!("common-no"));
         }
     });
 }
 
-/// A figure: its caption, its number in large and its unit.
-fn figure(ui: &mut egui::Ui, p: &Palette, caption_text: &str, number: &str, unit: Option<&str>, big: f32) {
-    caption(ui, p, caption_text);
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let font = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), big, p.ink);
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            number,
-            0.0,
-            egui::TextFormat {
-                extra_letter_spacing: -big * 0.02,
-                ..font
-            },
-        );
-        ui.add(egui::Label::new(job).selectable(true));
-        if let Some(unit) = unit {
-            ui.label(semibold(ui, unit, 13.0, p.muted));
-        }
-    });
-}
-
-/// For sale, rating, type, claimed; in search, music, media.
-fn minis(ui: &mut egui::Ui, p: &Palette, v: &View, world: &mut World, parcel: &ParcelInfo) {
+/// Rating, type, owned since, Search.
+fn place_rows(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo) {
     let region = v.region.as_ref();
-    ui.columns(4, |cols| {
-        mini(&mut cols[0], p, aurora_i18n::tr!("ui-land-facts-for-sale"), |ui| {
-            if parcel.flags & pf::FOR_SALE != 0 {
-                mini_value(ui, p, &format!("L$ {}", super::money(parcel.sale_price)));
-                if !parcel.auth_buyer.is_nil() {
-                    super::agent_link(ui, p, world, parcel.auth_buyer);
-                }
-            } else if parcel.status == OS_LEASE_PENDING {
-                mini_value(ui, p, aurora_i18n::tr!("ui-land-general-sale-pending"));
-            } else {
-                mini_value(ui, p, aurora_i18n::tr!("ui-land-general-not-for-sale"));
-            }
-        });
-        mini(&mut cols[1], p, aurora_i18n::tr!("ui-land-facts-rating"), |ui| {
-            let name = region.map_or("", |r| crate::ui::bars::maturity_name(r.sim_access));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if !name.is_empty() {
-                    widgets::maturity_badge(ui, p, name, 15.0);
-                }
-                mini_value(ui, p, if name.is_empty() { "—" } else { name });
-            });
-        });
-        mini(&mut cols[2], p, aurora_i18n::tr!("ui-land-facts-type"), |ui| {
-            let product = super::product_name(region.map_or("", |r| r.product.as_str()));
-            mini_value(ui, p, if product.is_empty() { "—" } else { &product });
-        });
-        mini(&mut cols[3], p, aurora_i18n::tr!("ui-land-facts-claimed"), |ui| {
-            if parcel.owner_id.is_nil() {
-                mini_value(ui, p, "—");
-            } else {
-                mini_value(ui, p, &day(parcel.claim_date as i64));
-            }
-        });
+    detail(ui, p, aurora_i18n::tr!("ui-land-facts-rating"), |ui| {
+        let name = region.map_or("", |r| crate::ui::bars::maturity_name(r.sim_access));
+        value(ui, p, if name.is_empty() { "—" } else { name });
     });
-    ui.add_space(12.0);
-    ui.columns(4, |cols| {
-        mini(&mut cols[0], p, aurora_i18n::tr!("ui-land-overview-in-search"), |ui| {
-            mini_value(
-                ui,
-                p,
-                if parcel.flags & pf::SHOW_DIRECTORY != 0 {
-                    aurora_i18n::tr!("common-yes")
-                } else {
-                    aurora_i18n::tr!("common-no")
-                },
-            );
-        });
-        mini(&mut cols[1], p, aurora_i18n::tr!("common-music"), |ui| {
-            let url = parcel.music_url.trim();
-            if url.is_empty() {
-                mini_value(ui, p, aurora_i18n::tr!("ui-land-overview-none"));
-            } else {
-                mini_value(ui, p, stream_host(url)).on_hover_text(url);
-            }
-        });
-        mini(&mut cols[2], p, aurora_i18n::tr!("ui-land-overview-media"), |ui| {
-            let kind = super::media::widget(&parcel.media.mime).map_or(aurora_i18n::tr!("ui-land-media-no-contents"), |w| w.1);
-            let url = parcel.media_url.trim();
-            let r = mini_value(ui, p, kind);
-            if !url.is_empty() {
-                r.on_hover_text(url);
-            }
-        });
-        mini(&mut cols[3], p, aurora_i18n::tr!("ui-land-facts-category"), |ui| {
-            mini_value(ui, p, super::options::category_name(parcel.category).unwrap_or("—"));
-        });
+    detail(ui, p, aurora_i18n::tr!("ui-land-facts-type"), |ui| {
+        let product = super::product_name(region.map_or("", |r| r.product.as_str()));
+        value(ui, p, if product.is_empty() { "—" } else { &product });
+    });
+    detail(ui, p, aurora_i18n::tr!("ui-land-facts-claimed"), |ui| {
+        if parcel.owner_id.is_nil() {
+            value(ui, p, "—");
+        } else {
+            value(ui, p, &day(parcel.claim_date as i64));
+        }
+    });
+    detail(ui, p, aurora_i18n::tr!("ui-land-overview-in-search"), |ui| {
+        value(ui, p, in_search(parcel)).on_hover_text(aurora_i18n::tr!("ui-land-facts-category"));
     });
 }
 
-/// A small fact: its caption and its value under it.
-fn mini(ui: &mut egui::Ui, p: &Palette, caption_text: &str, value: impl FnOnce(&mut egui::Ui)) {
-    caption(ui, p, caption_text);
-    ui.add_space(3.0);
-    value(ui);
+/// "In Search": its category when the parcel is listed, else No.
+pub(super) fn in_search(parcel: &ParcelInfo) -> &'static str {
+    if parcel.flags & pf::SHOW_DIRECTORY == 0 {
+        aurora_i18n::tr!("common-no")
+    } else {
+        super::options::category_name(parcel.category).unwrap_or(aurora_i18n::tr!("common-yes"))
+    }
 }
 
-/// The value of a small fact: selectable and copyable, as the read-only
-/// fields of Firestorm's About Land are (#5416).
-fn mini_value(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Response {
-    ui.add(egui::Label::new(semibold(ui, text, 14.0, p.ink)).truncate().selectable(true))
+/// The owner: their small round picture and their name (their profile),
+/// "(you)" for the agent; a group's name; public land.
+#[allow(clippy::too_many_arguments)]
+fn owner_value(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut LandUi,
+    world: &mut World,
+    parcel: &ParcelInfo,
+    pics: &Pictures,
+    group_name: Option<&str>,
+) {
+    if parcel.owner_id.is_nil() {
+        value(ui, p, aurora_i18n::tr!("ui-land-overview-public-land"));
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+    let (name, person) = if parcel.is_group_owned {
+        (group_name.unwrap_or("…").to_owned(), None)
+    } else {
+        world.social.want_name(parcel.owner_id);
+        (
+            world.social.name_in(crate::world::names::NameScope::Roster, &parcel.owner_id),
+            Some(parcel.owner_id),
+        )
+    };
+    match person {
+        Some(id) => {
+            let pic = pics.avatars.get(&id);
+            if pic.is_none() {
+                s.wanted_pics.insert(id);
+            }
+            widgets::avatar_disc(ui, p, rect, pic, &name, false);
+        }
+        // a group: the square of the group lists, not a disc
+        None => widgets::avatar_picture(ui, p, rect, None, &name, false),
+    }
+    let shown = if person == Some(world.agent_id) {
+        aurora_i18n::tr!("ui-land-details-you", name = name.clone())
+    } else {
+        name
+    };
+    let r = ui
+        .add(
+            egui::Label::new(RichText::new(shown).size(12.5).color(p.ink))
+                .truncate()
+                .sense(Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if r.clicked() {
+        if let Some(id) = person {
+            crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, id);
+        } else {
+            crate::ui::group_profile::request_open(ui.ctx(), parcel.group_id);
+        }
+    }
 }
 
 /// The parcel's UUID and its copy button (LLPanelLandGeneral's land ID).
 fn parcel_id(ui: &mut egui::Ui, p: &Palette, world: &World) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        caption(ui, p, aurora_i18n::tr!("ui-land-overview-land-id"));
-        match world.land.sel.as_ref().and_then(|s| s.parcel_uuid) {
-            Some(Some(id)) => {
-                ui.add(
-                    egui::Label::new(RichText::new(id.to_string()).monospace().size(11.5).color(p.muted))
-                        .truncate()
-                        .selectable(true),
-                );
-                let r = widgets::action_button(ui, p, "copy-filled", "", widgets::ActionKind::Flat, Vec2::splat(24.0))
-                    .on_hover_text(aurora_i18n::tr!("ui-land-overview-copy-land-id"));
-                if r.clicked() {
-                    ui.ctx().copy_text(id.to_string());
-                }
-            }
-            Some(None) => {
-                ui.label(
-                    RichText::new(aurora_i18n::tr!("ui-land-general-could-not-resolve-parcel-id"))
-                        .size(12.0)
-                        .color(p.muted),
-                );
-            }
-            None => {
-                ui.label(RichText::new(aurora_i18n::tr!("common-loading")).size(12.0).color(p.muted));
+    match world.land.sel.as_ref().and_then(|s| s.parcel_uuid) {
+        Some(Some(id)) => {
+            let copy_w = 24.0;
+            ui.allocate_ui_with_layout(
+                vec2((ui.available_width() - copy_w - 6.0).max(40.0), DETAIL_H),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(RichText::new(id.to_string()).monospace().size(11.5).color(p.muted))
+                            .truncate()
+                            .selectable(true),
+                    );
+                },
+            );
+            let r = widgets::action_button(ui, p, "copy-filled", "", widgets::ActionKind::Flat, Vec2::splat(copy_w))
+                .on_hover_text(aurora_i18n::tr!("ui-land-overview-copy-land-id"));
+            if r.clicked() {
+                ui.ctx().copy_text(id.to_string());
             }
         }
-    });
+        Some(None) => {
+            value(ui, p, aurora_i18n::tr!("ui-land-general-could-not-resolve-parcel-id"));
+        }
+        None => {
+            value(ui, p, aurora_i18n::tr!("common-loading"));
+        }
+    }
 }
 
 /// Height of a button of the bottom bar.
-const ACTION_H: f32 = 30.0;
+const ACTION_H: f32 = 28.0;
 
 /// The face of the bottom bar across the window (Overview's and Manage's).
 pub(super) fn foot_face(ui: &egui::Ui, p: &Palette, foot: Rect) {
@@ -1408,8 +1392,8 @@ pub(super) fn foot_face(ui: &egui::Ui, p: &Palette, foot: Rect) {
 }
 
 /// The bottom bar across the window: the map, the SLurl, a landmark and
-/// home; the passes and the purchase where they apply; "…" for the rarer
-/// actions; at the right "Manage this land" for who may.
+/// home; the passes and the purchase where they apply. The compact layout
+/// shows their icons alone, their names in the tooltips.
 #[allow(clippy::too_many_arguments)]
 fn footer(
     ui: &mut egui::Ui,
@@ -1421,7 +1405,6 @@ fn footer(
     foot: Rect,
     avail: Rect,
     size: Size,
-    manages: bool,
 ) {
     foot_face(ui, p, foot);
     let inner = Rect::from_min_max(pos2(avail.left(), foot.top()), pos2(avail.right(), foot.bottom()));
@@ -1433,9 +1416,9 @@ fn footer(
     child.set_clip_rect(foot);
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 8.0;
-    let labels = size != Size::Compact;
+    let labels = size == Size::Wide;
     let label = |text: &'static str| if labels { text } else { "" };
-    let btn = |text: &str| vec2(if text.is_empty() { ACTION_H + 8.0 } else { 0.0 }, ACTION_H);
+    let btn = |text: &str| vec2(if text.is_empty() { ACTION_H + 2.0 } else { 0.0 }, ACTION_H);
 
     let point = point_of(v, parcel, world);
     let region = v.region.as_ref().map_or(String::new(), |r| r.name.clone());
@@ -1473,7 +1456,7 @@ fn footer(
     {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::CreateLandmark);
     }
-    let text = label(aurora_i18n::tr!("world-set-home-here"));
+    let text = label(aurora_i18n::tr!("ui-land-foot-set-home"));
     if widgets::action_button_if(
         ui,
         p,
@@ -1483,7 +1466,7 @@ fn footer(
         btn(text),
         here && world.can_set_home(),
     )
-    .on_hover_text(aurora_i18n::tr!("world-set-home-here"))
+    .on_hover_text(aurora_i18n::tr!("ui-land-foot-set-home"))
     .on_disabled_hover_text(aurora_i18n::tr!("ui-land-foot-home-here"))
     .clicked()
     {
@@ -1499,8 +1482,7 @@ fn footer(
             s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
         }
     }
-    let for_group = parcel_for_group(parcel, v, world);
-    if for_group {
+    if parcel_for_group(parcel, v, world) {
         let text = label(aurora_i18n::tr!("ui-land-general-buy-for-group"));
         if widgets::action_button(ui, p, "users-group", text, widgets::ActionKind::Flat, btn(text))
             .on_hover_text(aurora_i18n::tr!("ui-land-general-buy-for-group"))
@@ -1519,9 +1501,41 @@ fn footer(
             world.land.request_buy(false);
         }
     }
-    let mut more = More::default();
-    more_menu(ui, p, v, parcel, &mut more);
+}
+
+/// What the header's "…" menu asked for.
+#[derive(Default)]
+pub(super) struct More {
+    go: bool,
+    report: bool,
+    scripts: bool,
+}
+
+/// The rarer actions of Firestorm's floater, in the header's "…": the
+/// teleport to the landing point (FIRE-10043), the report, the script info.
+pub(super) fn more_items(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, more: &mut More) {
+    let go = if parcel.user_location != Vec3::ZERO {
+        aurora_i18n::tr!("ui-land-overview-go-to-landing-point")
+    } else {
+        aurora_i18n::tr!("ui-land-overview-go-to-parcel")
+    };
+    if menu::item(ui, p, "send-filled", go) {
+        more.go = true;
+    }
+    if menu::item(ui, p, "flag-filled", aurora_i18n::tr!("ui-land-overview-report")) {
+        more.report = true;
+    }
+    if v.region.as_ref().is_some_and(|r| r.has_land_resources) && menu::item(ui, p, "code", aurora_i18n::tr!("ui-land-general-script-info"))
+    {
+        more.scripts = true;
+    }
+}
+
+/// Does what `more_items` asked for.
+pub(super) fn run_more(ui: &egui::Ui, s: &mut LandUi, v: &View, world: &mut World, parcel: &ParcelInfo, more: &More) {
     if more.go {
+        let point = point_of(v, parcel, world);
+        let (ox, oy) = aurora_net::handle_to_origin(v.handle);
         world.map.track_location(
             f64::from(ox) + f64::from(point.x),
             f64::from(oy) + f64::from(point.y),
@@ -1538,63 +1552,6 @@ fn footer(
     if more.scripts {
         s.scripts.open(ui.ctx());
     }
-    if manages {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = ui
-                .horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let label = if labels {
-                        aurora_i18n::tr!("ui-land-foot-manage")
-                    } else {
-                        aurora_i18n::tr!("ui-land-overview-manage-tab")
-                    };
-                    let r =
-                        ui.add(egui::Label::new(RichText::new(label).size(12.5).color(p.ink.gamma_multiply(0.85))).sense(Sense::click()));
-                    widgets::glyph(ui, "adjustments-horizontal-filled", p.ink.gamma_multiply(0.85), 14.0);
-                    r
-                })
-                .inner;
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                s.page = super::aurora::Page::Manage;
-            }
-        });
-    }
-}
-
-/// What the "…" menu asked for.
-#[derive(Default)]
-struct More {
-    go: bool,
-    report: bool,
-    scripts: bool,
-}
-
-/// "…": the rarer actions of Firestorm's floater.
-fn more_menu(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, more: &mut More) {
-    let Some(t) = crate::ui::icons::global("dots-filled") else {
-        return;
-    };
-    let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(p.ink);
-    let button = egui::Button::image(img).min_size(vec2(ACTION_H + 4.0, ACTION_H));
-    menu::button(ui, p, button, |ui| {
-        let go = if parcel.user_location != Vec3::ZERO {
-            aurora_i18n::tr!("ui-land-overview-go-to-landing-point")
-        } else {
-            aurora_i18n::tr!("ui-land-overview-go-to-parcel")
-        };
-        if menu::item(ui, p, "send-filled", go) {
-            more.go = true;
-        }
-        if menu::item(ui, p, "flag-filled", aurora_i18n::tr!("ui-land-overview-report")) {
-            more.report = true;
-        }
-        if v.region.as_ref().is_some_and(|r| r.has_land_resources)
-            && menu::item(ui, p, "code", aurora_i18n::tr!("ui-land-general-script-info"))
-        {
-            more.scripts = true;
-        }
-    })
-    .on_hover_text(aurora_i18n::tr!("ui-land-overview-more"));
 }
 
 #[cfg(test)]
@@ -1613,9 +1570,7 @@ mod tests {
     fn the_text_backing_eases_in_and_holds() {
         let p = crate::theme::Theme::default().palette();
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
-        let ms = text_backing(&p, rect, 200.0, 250.0, 6.0, Some((egui::TextureId::default(), [96, 64])));
-        assert_eq!(ms.len(), 2, "the blurred picture and the shade");
-        let shade = &ms[1];
+        let shade = &text_backing(&p, rect, 200.0, 250.0, 6.0);
         assert_eq!(shade.vertices[0].color.a(), 0, "nothing where it starts");
         let full = (p.navy.a() as f32 * TEXT_BACKING) as i32;
         let last = shade.vertices.last().map(|v| i32::from(v.color.a())).unwrap_or(0);
@@ -1626,8 +1581,27 @@ mod tests {
         let lefts: Vec<f32> = shade.vertices.iter().step_by(2).map(|v| v.pos.x).collect();
         assert!(lefts.last().copied().unwrap_or(0.0) > 5.0);
         assert!(shade.indices.iter().all(|&i| (i as usize) < shade.vertices.len()));
-        // no blurred picture yet: the shade alone
-        assert_eq!(text_backing(&p, rect, 200.0, 250.0, 6.0, None).len(), 1);
+        assert!(shade.texture_id == egui::TextureId::default(), "a plain shade, no picture");
+    }
+
+    #[test]
+    fn the_lead_is_the_first_sentence() {
+        assert_eq!(
+            lead_split("A quiet harbour. Everyone is welcome."),
+            Some(("A quiet harbour.", " Everyone is welcome."))
+        );
+        assert_eq!(lead_split("Welcome! Have fun"), Some(("Welcome!", " Have fun")));
+        assert_eq!(lead_split("Shop\nOpen daily"), Some(("Shop", "\nOpen daily")));
+        assert_eq!(lead_split("静かな港。ようこそ"), Some(("静かな港。", "ようこそ")));
+        // one sentence, or none: no lead
+        assert_eq!(lead_split("Just one sentence."), None);
+        assert_eq!(lead_split("No full stop here"), None);
+        // a dot inside a word or a number does not end the sentence
+        assert_eq!(lead_split("Version 1.5 is out"), None);
+        assert_eq!(
+            lead_split("Visit example.com today. Bye"),
+            Some(("Visit example.com today.", " Bye"))
+        );
     }
 
     #[test]

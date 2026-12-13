@@ -11306,7 +11306,6 @@ ui-land-overview-tab = Genel Bakış
 ui-land-overview-manage-tab = Yönet
 ui-land-overview-change-picture = Resmi değiştir
 ui-land-overview-public-land = Kamu arazisi
-ui-land-overview-group-owner = Grubun sahip olduğu
 ui-land-overview-objects-free = { $n ->
     [one] { $count } boş
    *[other] { $count } boş
@@ -11357,12 +11356,10 @@ ui-land-overview-estate = Gayrimenkul
 ui-land-overview-in-search = Aramada
 ui-land-overview-traffic = Trafik
 ui-land-overview-land-id = Arazi kimliği
-ui-land-overview-media = Medya
 ui-land-overview-none = Yok
 ui-land-overview-visitor = Ziyaretçi
 ui-land-overview-officer = Yetkili
 ui-land-overview-view-as = Şu olarak görüntüle
-ui-land-overview-view-as-tip = Parseli bir ziyaretçinin gördüğü gibi görün: bu açıkken hiçbir şey değiştirilemez
 region-title = Bölge / Gayrimenkul
 region-help = Bulunduğunuz bölge ve gayrimenkulü: kurallar, simülatör sağlığı, sözleşme
 region-people-tab = Kişiler
