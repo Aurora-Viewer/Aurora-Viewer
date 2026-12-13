@@ -15459,7 +15459,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
 | `AURORA_FRAME_PRIORITY=normal` or `alt` | The frame's threads at normal priority, or both priorities alternately |
-| `AURORA_BACKGROUND_QOS=eco` or `alt` | The background decoding pools on EcoQoS (efficiency cores first), or two seconds in three |
+| `AURORA_BACKGROUND_QOS=eco`, `alt` or `ecores` | The background decoding pools on EcoQoS (efficiency cores first), two seconds in three, or on the efficiency cores only at full clock |
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
@@ -18086,7 +18086,7 @@ What the inventory must show with these scenarios:
   Windows only: on Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
-- **`AURORA_BACKGROUND_QOS=eco|alt`**: by default the system chooses the
+- **`AURORA_BACKGROUND_QOS=eco|alt|ecores`**: by default the system chooses the
   cores of the background pools (`aurora-jobs-*` and pnj2k's shared pool,
   `aurora-j2k-*`). `eco` puts their threads on EcoQoS
   (`SetThreadInformation`, `ThreadPowerThrottling`): on a hybrid processor
@@ -18097,8 +18097,13 @@ What the inventory must show with these scenarios:
   of the `perf summary` line, `xmode=new` for the others): with
   `AURORA_PROFILE=1`, read `slow=`, `ft=` and `cores:` per mode while the
   textures load (a busy region, a turn of the camera). The log says once
-  which mode the pools run (`background quality of service:`). Windows
-  only: elsewhere the variable changes nothing.
+  which mode the pools run (`background quality of service:`). EcoQoS
+  also lowers the pools' clock; `ecores` keeps them on the efficiency
+  cores at their full clock instead (`SetThreadSelectedCpuSets`; the log
+  says how many processors: `background cores:`), and does nothing on a
+  processor of one kind. Compare the loading time of each mode with
+  `AURORA_DEMO_STREAM` (`demo stream: loaded in … s`). Windows only:
+  elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
   (`allocator.rs`). The choice holds for the whole run, read before

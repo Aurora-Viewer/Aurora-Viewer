@@ -19,6 +19,9 @@
 //!   `ThreadPowerThrottling`). Windows 11 then runs them on the
 //!   efficiency cores first, leaving the performance cores to the frame's
 //!   threads. `alt` does so two seconds in three (`xmode=old` the third).
+//!   EcoQoS also lowers their clock: a decode took two to three times
+//!   longer at KB. `ecores` keeps them on the efficiency cores at full
+//!   clock instead (`SetThreadSelectedCpuSets`), to compare.
 //!
 //! Windows only: elsewhere a thread's core kind is not read and the pools
 //! keep their threads as they are.
@@ -34,6 +37,8 @@ pub enum BackgroundQos {
     Eco,
     /// EcoQoS two seconds in three, the system's choice the third.
     Alternate,
+    /// The efficiency cores only, at their full clock (CPU sets).
+    ECores,
 }
 
 impl BackgroundQos {
@@ -41,6 +46,7 @@ impl BackgroundQos {
         match value.map(str::trim) {
             Some("eco" | "1" | "on") => BackgroundQos::Eco,
             Some("alt") => BackgroundQos::Alternate,
+            Some("ecores" | "e-cores") => BackgroundQos::ECores,
             _ => BackgroundQos::Default,
         }
     }
@@ -134,10 +140,12 @@ mod win {
     static THREADS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
     pub fn register() {
-        use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_SET_INFORMATION};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThreadId, OpenThread, THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+        };
         // SAFETY: `GetCurrentThreadId` has no precondition; `OpenThread`
         // only reads integers, and its null result is checked.
-        let handle = unsafe { OpenThread(THREAD_SET_INFORMATION, 0, GetCurrentThreadId()) };
+        let handle = unsafe { OpenThread(THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
         if handle.is_null() {
             log::warn!("background quality of service: this thread could not be opened");
             return;
@@ -161,8 +169,63 @@ mod win {
         }
     }
 
-    /// EcoQoS (execution speed throttled), or back to the system's choice.
+    /// The efficiency cores for the thread (EcoQoS, or their CPU sets with
+    /// AURORA_BACKGROUND_QOS=ecores), or back to the system's choice.
     fn set(handle: HANDLE, eco: bool) {
+        if super::BackgroundQos::from_env() == super::BackgroundQos::ECores {
+            set_cpu_sets(handle, eco);
+        } else {
+            set_power_throttling(handle, eco);
+        }
+    }
+
+    /// The thread runs on the efficiency cores only (their CPU set ids), or
+    /// on any core again.
+    fn set_cpu_sets(handle: HANDLE, efficient: bool) {
+        use windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets;
+        let ids = efficient_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let (ptr, len) = if efficient {
+            (ids.as_ptr(), ids.len() as u32)
+        } else {
+            (std::ptr::null(), 0)
+        };
+        // SAFETY: the handle was opened with THREAD_SET_LIMITED_INFORMATION
+        // and is never closed; the ids live in a static, `len` of them.
+        let ok = unsafe { SetThreadSelectedCpuSets(handle, ptr, len) };
+        if ok == 0 {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!(
+                    "background cores: SetThreadSelectedCpuSets refused ({})",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+    }
+
+    /// The CPU set ids of the efficiency cores' logical processors; none on
+    /// a processor of one kind.
+    fn efficient_ids() -> &'static [u32] {
+        static IDS: OnceLock<Vec<u32>> = OnceLock::new();
+        IDS.get_or_init(|| {
+            let processors = processors();
+            let Some(best) = processors.iter().map(|p| p.2).max() else {
+                return Vec::new();
+            };
+            let ids: Vec<u32> = processors.iter().filter(|p| p.2 < best).map(|p| p.3).collect();
+            log::info!(
+                "background cores: {} efficiency processors kept for the background pools",
+                ids.len()
+            );
+            ids
+        })
+    }
+
+    /// EcoQoS (execution speed throttled), or back to the system's choice.
+    fn set_power_throttling(handle: HANDLE, eco: bool) {
         use windows_sys::Win32::System::Threading::{
             SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION, THREAD_POWER_THROTTLING_EXECUTION_SPEED,
             THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
@@ -210,7 +273,7 @@ mod win {
     fn table() -> &'static Option<Vec<Vec<bool>>> {
         static TABLE: OnceLock<Option<Vec<Vec<bool>>>> = OnceLock::new();
         TABLE.get_or_init(|| {
-            let processors = processors();
+            let processors: Vec<(u16, u8, u8)> = processors().iter().map(|p| (p.0, p.1, p.2)).collect();
             let table = efficiency_table(&processors);
             let efficient = processors
                 .iter()
@@ -232,8 +295,9 @@ mod win {
         })
     }
 
-    /// `(group, number, efficiency class)` of each logical processor.
-    fn processors() -> Vec<(u16, u8, u8)> {
+    /// `(group, number, efficiency class, CPU set id)` of each logical
+    /// processor.
+    fn processors() -> Vec<(u16, u8, u8, u32)> {
         use windows_sys::Win32::System::SystemInformation::{CpuSetInformation, GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
         let mut length = 0u32;
         // SAFETY: with no buffer the call only writes the length it needs.
@@ -271,7 +335,7 @@ mod win {
                     let entry = bytes.add(at).cast::<SYSTEM_CPU_SET_INFORMATION>().read_unaligned();
                     entry.Anonymous.CpuSet
                 };
-                out.push((set.Group, set.LogicalProcessorIndex, set.EfficiencyClass));
+                out.push((set.Group, set.LogicalProcessorIndex, set.EfficiencyClass, set.Id));
             }
             at += size;
         }
@@ -289,6 +353,7 @@ mod tests {
         assert_eq!(BackgroundQos::parse(Some("normal")), BackgroundQos::Default);
         assert_eq!(BackgroundQos::parse(Some(" eco ")), BackgroundQos::Eco);
         assert_eq!(BackgroundQos::parse(Some("alt")), BackgroundQos::Alternate);
+        assert_eq!(BackgroundQos::parse(Some("ecores")), BackgroundQos::ECores);
     }
 
     #[test]
