@@ -279,9 +279,12 @@ pub(crate) fn band_image(w: usize, h: usize, rgba: &[u8]) -> egui::ColorImage {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = (y * w + x) * 4;
-                    if let Some(c) = rgba.get(i..i + 3) {
+                    // weighed by its alpha: a see-through part is dark,
+                    // as the picture shows on the window's dark card
+                    if let Some(c) = rgba.get(i..i + 4) {
+                        let a = f32::from(c[3]) / 255.0;
                         for k in 0..3 {
-                            sum[k] += f32::from(c[k]);
+                            sum[k] += f32::from(c[k]) * a;
                         }
                         n += 1.0;
                     }
@@ -1223,6 +1226,14 @@ mod tests {
             picture.vertices.iter().rev().take(6).all(|v| v.color.a() == 0),
             "nothing at the bottom"
         );
+    }
+
+    #[test]
+    fn a_see_through_picture_blurs_dark() {
+        // lilac but fully transparent: the card shows dark there, so does the blur
+        let clear = [200_u8, 180, 255, 0].repeat(64 * 32);
+        let img = band_image(64, 32, &clear);
+        assert!(img.pixels.iter().all(|c| c.r() == 0 && c.g() == 0 && c.b() == 0));
     }
 
     #[test]

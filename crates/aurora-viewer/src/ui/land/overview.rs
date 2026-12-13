@@ -617,22 +617,21 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
     let cut = galley.elided;
     let more_h = if cut { 22.0 } else { 0.0 };
     let text_h = galley.size().y;
-    // the shade the text reads on
-    let shade_top = (rect.bottom() - text_h - more_h - 70.0).max(rect.top());
-    let shade = Rect::from_min_max(pos2(rect.left(), shade_top), rect.max);
-    let mut m = egui::epaint::Mesh::default();
-    let (clear, dark) = (p.navy.gamma_multiply(0.0), p.navy.gamma_multiply(0.85));
-    for (pos, c) in [
-        (shade.left_top(), clear),
-        (shade.right_top(), clear),
-        (shade.right_bottom(), dark),
-        (shade.left_bottom(), dark),
-    ] {
-        m.colored_vertex(pos, c);
+    // what the text reads on: the picture blurred, then darkened, both
+    // easing in above the text and full behind it
+    let text_top = rect.bottom() - 16.0 - more_h - text_h;
+    let shade_top = (text_top - 72.0).max(rect.top());
+    let full_at = (text_top - 6.0).max(shade_top + 1.0);
+    let blurred = tex.and(
+        s.band
+            .as_ref()
+            .filter(|(id, _)| *id == parcel.snapshot_id)
+            .map(|(_, t)| (t.id(), t.size())),
+    );
+    let r = f32::from(radius.sw);
+    for m in text_backing(p, rect, shade_top, full_at, r, blurred) {
+        ui.painter().add(egui::Shape::mesh(m));
     }
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(m));
     let text_rect = Rect::from_min_size(
         pos2(rect.left() + 20.0, rect.bottom() - 16.0 - more_h - text_h),
         vec2(width, text_h),
@@ -658,6 +657,81 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
             s.dialog = Some(Dialog::Read(Reading::Description));
         }
     }
+}
+
+/// How dark the backing of the picture's description is behind the text.
+const TEXT_BACKING: f32 = 0.5;
+
+/// The backing of the text at the bottom of the picture card `rect`, from
+/// `top` (nothing) to `full_at` (full) and full down to the card's bottom,
+/// whose corners it rounds by `radius`: the picture blurred (`blurred`, the
+/// header band's texture of the same picture, when it is made), then a
+/// dark shade to `TEXT_BACKING`. The ease is smooth (smoothstep), so no
+/// edge shows where it starts.
+fn text_backing(
+    p: &Palette,
+    rect: Rect,
+    top: f32,
+    full_at: f32,
+    radius: f32,
+    blurred: Option<(egui::TextureId, [usize; 2])>,
+) -> Vec<egui::epaint::Mesh> {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    let mut ys: Vec<f32> = (0..=10).map(|i| top + (full_at - top) * i as f32 / 10.0).collect();
+    let round_from = rect.bottom() - radius;
+    if radius > 0.0 {
+        ys.extend((0..=6).map(|k| round_from + radius * k as f32 / 6.0).filter(|y| *y > full_at));
+    } else {
+        ys.push(rect.bottom());
+    }
+    let ease = |y: f32| {
+        let t = ((y - top) / (full_at - top)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let inset = |y: f32| {
+        let dy = y - round_from;
+        if radius <= 0.0 || dy <= 0.0 {
+            0.0
+        } else {
+            radius - (radius * radius - dy * dy).max(0.0).sqrt()
+        }
+    };
+    let uv = blurred.map(|(_, [w, h])| cover_uv(w, h, rect.size()));
+    let uv_at = |pos: egui::Pos2| match uv {
+        Some(uv) => {
+            let f = (pos - rect.min) / rect.size();
+            pos2(uv.min.x + f.x * uv.width(), uv.min.y + f.y * uv.height())
+        }
+        None => WHITE_UV,
+    };
+    let mut picture = blurred.map(|(id, _)| Mesh::with_texture(id));
+    let mut shade = Mesh::default();
+    for y in &ys {
+        let a = ease(*y);
+        for x in [rect.left() + inset(*y), rect.right() - inset(*y)] {
+            let pos = pos2(x, *y);
+            if let Some(m) = picture.as_mut() {
+                m.vertices.push(Vertex {
+                    pos,
+                    uv: uv_at(pos),
+                    color: widgets::PICTURE_TINT.gamma_multiply(a),
+                });
+            }
+            shade.vertices.push(Vertex {
+                pos,
+                uv: WHITE_UV,
+                color: p.navy.gamma_multiply(a * TEXT_BACKING),
+            });
+        }
+    }
+    for i in 0..ys.len() as u32 - 1 {
+        let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+        for m in picture.iter_mut().chain(std::iter::once(&mut shade)) {
+            m.add_triangle(a, b, d);
+            m.add_triangle(a, d, c);
+        }
+    }
+    picture.into_iter().chain(std::iter::once(shade)).collect()
 }
 
 /// The covenant card's height outside the full layout (it fills the column
@@ -1535,6 +1609,27 @@ mod tests {
 
     /// The demo parcel of the mockup: building, entry and scripts for the
     /// group, flying for all, the terrain for the owner.
+    #[test]
+    fn the_text_backing_eases_in_and_holds() {
+        let p = crate::theme::Theme::default().palette();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let ms = text_backing(&p, rect, 200.0, 250.0, 6.0, Some((egui::TextureId::default(), [96, 64])));
+        assert_eq!(ms.len(), 2, "the blurred picture and the shade");
+        let shade = &ms[1];
+        assert_eq!(shade.vertices[0].color.a(), 0, "nothing where it starts");
+        let full = (p.navy.a() as f32 * TEXT_BACKING) as i32;
+        let last = shade.vertices.last().map(|v| i32::from(v.color.a())).unwrap_or(0);
+        assert!((last - full).abs() <= 1, "{last} vs {full}");
+        let alphas: Vec<u8> = shade.vertices.iter().step_by(2).map(|v| v.color.a()).collect();
+        assert!(alphas.windows(2).all(|w| w[1] >= w[0]), "{alphas:?}");
+        // the bottom corners are rounded: the last row is stepped in
+        let lefts: Vec<f32> = shade.vertices.iter().step_by(2).map(|v| v.pos.x).collect();
+        assert!(lefts.last().copied().unwrap_or(0.0) > 5.0);
+        assert!(shade.indices.iter().all(|&i| (i as usize) < shade.vertices.len()));
+        // no blurred picture yet: the shade alone
+        assert_eq!(text_backing(&p, rect, 200.0, 250.0, 6.0, None).len(), 1);
+    }
+
     #[test]
     fn who_can_says_who_may_do_what() {
         let parcel = ParcelInfo {
