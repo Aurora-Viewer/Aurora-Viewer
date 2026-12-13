@@ -256,7 +256,12 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let inward = dot(fitted - free, normal);
         let slide = length(fitted - free - inward * normal);
         let allowance = max(0.0, inward) + motion * (0.005 + slide + max(0.0, dot(remaining, normal.xy)));
-        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part);
+        // A closed front pleat spans both legs. A crossed thigh can
+        // occupy the midline even if the other hip barely moves. Let
+        // the live contact clear it below the waistband. Keep the
+        // single-leg limit on the sides and the back of the skirt.
+        let centre = (1.0 - split) * smoothstep(0.68, 0.96, radial.x) * smoothstep(0.31 * cut.z, 0.58 * cut.z, drop);
+        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part * (1.0 - centre));
     }
     let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
