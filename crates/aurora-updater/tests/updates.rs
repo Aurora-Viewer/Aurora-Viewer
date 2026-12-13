@@ -1080,6 +1080,14 @@ fn a_beta_going_back_is_offered_the_newest_signed_stable_below_it() {
     assert_eq!(back("0.9.16").map(|r| r.version), None);
     assert_eq!(back("0.9.17-beta.20261220.1+3.gabc123").map(|r| r.version), None);
     assert_eq!(back("0.9.14-beta.20261201.1").map(|r| r.version), None);
+    // a stable version above the beta, listed before its signatures are
+    // up: the update to come, not a reason to go back to an older one
+    let mut upcoming = Feed::new();
+    upcoming.release("v0.9.18", None, None).release("v0.9.15", Some(&signer), None);
+    let server = upcoming.serve();
+    let source = server.trusting(&signer);
+    let back = run(source.back_to_stable("0.9.17-beta.20261220.1")).expect("back to stable");
+    assert_eq!(back.map(|r| r.version), None);
 }
 
 #[test]

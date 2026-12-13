@@ -612,28 +612,37 @@ pub fn run_helper(stage: &mut dyn FnMut(&str, HelperStage)) -> Result<bool> {
                 stage(HelperStage::ClearingCache);
             }
             let mut data = crate::user_data::Backup::prepare(&plan.install, &plan.token, plan.maintenance, plan.downgrade.as_ref())?;
-            stage(HelperStage::Launching);
-            let mut command = Command::new(plan.install.join(EXE));
-            // a viewer restored by an earlier failure passes its notice on:
-            // the new one would open with "the update did not complete"
-            command
-                .args(&plan.args)
-                .env(ACK_ENV, &work)
-                .env_remove(ROLLBACK_ENV)
-                .current_dir(&plan.install);
-            hidden(&mut command);
-            fs::write(work.join(LAUNCHING), b"")?;
-            let mut child = command.spawn()?;
-            let result = await_frame(&mut child, &work, &plan.token, &plan.version, &mut || stage(HelperStage::Handed));
-            if !matches!(result, Ok(true)) {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            if result? {
-                data.commit();
-                Ok(())
-            } else {
-                anyhow::bail!("updated viewer did not render a frame")
+            let launched = (|| -> Result<bool> {
+                stage(HelperStage::Launching);
+                let mut command = Command::new(plan.install.join(EXE));
+                // a viewer restored by an earlier failure passes its notice on:
+                // the new one would open with "the update did not complete"
+                command
+                    .args(&plan.args)
+                    .env(ACK_ENV, &work)
+                    .env_remove(ROLLBACK_ENV)
+                    .current_dir(&plan.install);
+                hidden(&mut command);
+                fs::write(work.join(LAUNCHING), b"")?;
+                let mut child = command.spawn()?;
+                let result = await_frame(&mut child, &work, &plan.token, &plan.version, &mut || stage(HelperStage::Handed));
+                if !matches!(result, Ok(true)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                result
+            })();
+            match launched {
+                Ok(true) => {
+                    data.commit();
+                    Ok(())
+                }
+                failed => {
+                    let error = failed
+                        .err()
+                        .unwrap_or_else(|| anyhow::anyhow!("updated viewer did not render a frame"));
+                    restored(data, error)
+                }
             }
         })
     })();
@@ -655,6 +664,17 @@ pub fn run_helper(stage: &mut dyn FnMut(&str, HelperStage)) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// The cache and settings put back after a failed start, now rather than
+/// when the backup drops: what could not go back, and where the beta's
+/// settings are then kept, joins the reason in `failure.txt`, which the
+/// restored viewer shows (the helper has no log of its own).
+fn restored(mut data: crate::user_data::Backup, error: anyhow::Error) -> Result<()> {
+    match data.restore() {
+        Ok(()) => Err(error),
+        Err(kept) => Err(error.context(format!("{kept:#}"))),
+    }
 }
 
 /// The rollback path is shared with tests using an intentionally failing child.
@@ -1001,6 +1021,162 @@ impl Parent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disposable folder with an installation of `version`, a cache and a
+    /// settings folder beside it.
+    struct Going(PathBuf);
+    impl Going {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("aurora-going-back-{}", uuid::Uuid::new_v4()));
+            installed(&root.join("install"), b"beta");
+            fs::create_dir_all(root.join("cache")).expect("cache");
+            fs::write(root.join("cache/texture"), b"beta cache").expect("cache");
+            fs::create_dir_all(root.join("profile")).expect("profile");
+            fs::write(root.join("profile/settings.json"), b"beta settings").expect("settings");
+            Self(root)
+        }
+        fn install(&self) -> PathBuf {
+            self.0.join("install")
+        }
+        fn cache(&self) -> PathBuf {
+            self.0.join("cache")
+        }
+        fn profile(&self) -> PathBuf {
+            self.0.join("profile")
+        }
+        /// A transaction with the stable version prepared, as the helper finds it.
+        fn stable(&self) -> Workspace {
+            let work = Workspace::new(&self.install()).expect("workspace");
+            installed(&work.root.join("prepared"), b"stable");
+            work
+        }
+        /// What the helper does between the swap and the start (`run_helper`),
+        /// the start failing after `stable_runs` (`Backup::for_downgrade`, the
+        /// helper's real call, from `Backup::prepare`).
+        fn failed_start(&self, work: &Workspace, stable_runs: impl FnOnce(&Self)) -> Result<()> {
+            apply(&self.install(), &work.root, || {
+                let data = crate::user_data::Backup::for_downgrade(&self.cache(), &self.profile(), &work.token, Duration::ZERO)?;
+                assert_eq!(fs::read(self.install().join(EXE))?, b"stable");
+                stable_runs(self);
+                restored(data, anyhow::anyhow!("updated viewer did not render a frame"))
+            })
+        }
+        fn copies(&self) -> Vec<String> {
+            fs::read_dir(&self.0)
+                .expect("root")
+                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains("aurora-before"))
+                .collect()
+        }
+    }
+    impl Drop for Going {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn installed(path: &Path, version: &[u8]) {
+        fs::create_dir_all(path.join("assets")).expect("assets");
+        fs::write(path.join(EXE), version).expect("viewer");
+        fs::write(path.join("assets/dictionary.dic"), version).expect("asset");
+        fs::write(path.join("LICENSE"), b"license").expect("license");
+        fs::write(path.join(MANIFEST), version).expect("manifest");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path.join(EXE), fs::Permissions::from_mode(0o755)).expect("executable");
+        }
+    }
+
+    #[test]
+    fn a_plan_to_go_back_names_the_cache_to_set_aside() {
+        let plan = Plan {
+            install: PathBuf::from("/opt/aurora"),
+            token: uuid::Uuid::new_v4().to_string(),
+            parent: 0,
+            args: Vec::new(),
+            version: "0.9.14".into(),
+            maintenance: Default::default(),
+            downgrade: Some(crate::Downgrade {
+                cache: PathBuf::from("/data/AuroraViewerCache"),
+            }),
+        };
+        let read: Plan = serde_json::from_slice(&serde_json::to_vec(&plan).expect("plan")).expect("parse");
+        assert_eq!(read.downgrade, plan.downgrade);
+        // an update's plan carries none
+        let update: Plan = serde_json::from_slice(&serde_json::to_vec(&Plan { downgrade: None, ..plan }).expect("plan")).expect("parse");
+        assert_eq!(update.downgrade, None);
+    }
+
+    #[test]
+    fn a_failed_start_after_going_back_puts_the_files_cache_and_settings_back() {
+        let going = Going::new();
+        let work = going.stable();
+        let error = going
+            .failed_start(&work, |g| {
+                assert!(!g.cache().exists(), "the stable version starts with an empty cache");
+                fs::write(g.profile().join("settings.json"), b"stable settings").expect("the stable version saves");
+            })
+            .expect_err("rolled back");
+        assert_eq!(format!("{error:#}"), "updated viewer did not render a frame");
+        assert_eq!(fs::read(going.install().join(EXE)).expect("viewer"), b"beta");
+        assert_eq!(fs::read(going.cache().join("texture")).expect("cache"), b"beta cache");
+        assert_eq!(fs::read(going.profile().join("settings.json")).expect("settings"), b"beta settings");
+        assert!(going.copies().is_empty(), "everything went back: no copy left");
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_go_back_is_told_with_where_the_copy_is() {
+        let going = Going::new();
+        let work = going.stable();
+        let error = going
+            .failed_start(&work, |g| {
+                // the stable version turned the file into a folder
+                fs::remove_file(g.profile().join("settings.json")).expect("fixture");
+                fs::create_dir(g.profile().join("settings.json")).expect("fixture");
+            })
+            .expect_err("rolled back");
+        let copies = going.copies();
+        assert_eq!(copies.len(), 1, "the copy is kept");
+        // `failure.txt` holds it, and the restored beta shows it
+        let reason = format!("{error:#}");
+        for said in [copies[0].as_str(), "settings.json", "did not render a frame"] {
+            assert!(reason.contains(said), "{said}: {reason}");
+        }
+        assert_eq!(fs::read(going.install().join(EXE)).expect("viewer"), b"beta");
+        assert_eq!(fs::read(going.cache().join("texture")).expect("cache"), b"beta cache");
+    }
+
+    #[test]
+    fn a_held_cache_stops_going_back_and_puts_the_betas_files_back_untouched() {
+        let going = Going::new();
+        // a cache another program holds: a file open in it on Windows, a
+        // link elsewhere here (never moved either)
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(going.cache().join("texture"))
+                .expect("held file")
+        };
+        #[cfg(not(windows))]
+        {
+            let real = going.0.join("elsewhere");
+            fs::rename(going.cache(), &real).expect("fixture");
+            std::os::unix::fs::symlink(&real, going.cache()).expect("link");
+        }
+        let work = going.stable();
+        let error = going
+            .failed_start(&work, |_| panic!("the stable version never starts"))
+            .expect_err("refused");
+        assert!(!format!("{error:#}").contains("did not render a frame"), "{error:#}");
+        assert_eq!(fs::read(going.install().join(EXE)).expect("viewer"), b"beta");
+        assert_eq!(fs::read(going.profile().join("settings.json")).expect("settings"), b"beta settings");
+        assert_eq!(fs::read(going.cache().join("texture")).expect("cache"), b"beta cache");
+        assert!(going.copies().is_empty(), "no copy was made");
+    }
 
     #[test]
     fn a_start_that_says_nothing_is_ended_after_90_s_as_before() {
