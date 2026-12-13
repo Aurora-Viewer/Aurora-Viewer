@@ -151,13 +151,17 @@ objc2 = "0.6.5"
 # both helpers already in the tree through rfd (MIT / Apache-2.0 / Zlib).
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-quartz-core", "NSAnimation", "NSAnimationContext", "NSApplication", "NSColor", "NSEvent", "NSGraphics", "NSMenu", "NSMenuItem", "NSResponder", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSScreen", "NSView", "NSWindow"] }
 # The Window menu's titles (mac_window_menu.rs); already in the tree through
 # objc2-app-kit
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSURL"] }
 # The graphics card box (app/gpu_stall.rs): a CFUserNotification kept to be
 # cancelled; already in the tree through rfd
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDate", "CFDictionary", "CFString", "CFUserNotification"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFCGTypes", "CFData", "CFDate", "CFDictionary", "CFString", "CFUserNotification"] }
+# The startup splash (splash/mac.rs): Core Animation's layer and the image
+# it shows; both already in the tree through wgpu (Zlib / Apache-2.0 / MIT)
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor", "CGColorSpace", "CGDataProvider", "CGImage"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATransaction"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The freedesktop notification service (system_notify.rs), over the session

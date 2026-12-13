@@ -5364,12 +5364,68 @@ fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @locati
     return vec4<f32>(s.color.rgb, 1.0);
 }
 
-// Blended faces (hair, lace): kept where mostly opaque.
+// The lowest alpha of a blended face's texel in an impostor's picture: the
+// Second Life viewer's (MINIMUM_IMPOSTOR_ALPHA, lldrawpoolalpha.cpp, which
+// alphaF.glsl discards under with FOR_IMPOSTOR).
+const IMPOSTOR_MIN_ALPHA: f32 = 0.1;
+// From here a blended texel is drawn solid, with its depth.
+const IMPOSTOR_SOLID_ALPHA: f32 = 0.5;
+
+// Blended faces (hair, lace), where mostly opaque: solid, with their depth.
+// By the tests fs_blend makes before its lighting, neither the back of a
+// single-sided face nor a texel under its mask's cutoff is in the picture,
+// as on the avatar drawn in full. The rest leaves before the lighting,
+// unless the lighting can raise its alpha (the rule of fs_blend's invisible
+// fragments): the empty texels of a hair cost their texture samples only.
 @fragment
 fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let s = shade(in, front);
-    if (s.color.a < 0.5) {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    if (m.color.a < IMPOSTOR_SOLID_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_SOLID_ALPHA) {
         discard;
     }
     return vec4<f32>(s.color.rgb, 1.0);
+}
+
+// Their fainter texels (thin and layered hair, lace), drawn after the solid
+// ones: blended over the picture behind no depth of their own, so that the
+// layers of a hair add up to what they cover together, and the card shows a
+// pixel from half covered (impostor_color). The Second Life viewer blends
+// them over a black picture and takes the card's shape from every texel it
+// kept (LLPipeline::generateImpostor's depth pass, pipeline.cpp): one thin
+// layer there is a dark solid patch. Here its colour is its own (the
+// picture is premultiplied) and one layer under half is left out. Without
+// this pass every texel under half was, and a layered hair, each layer
+// faint, was missing from its impostor.
+@fragment
+fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    // (the lighting only raises an alpha: a solid texel stays the other
+    // pass's, an empty one stays empty unless it may glare)
+    if (m.color.a >= IMPOSTOR_SOLID_ALPHA ||
+        (m.color.a < IMPOSTOR_MIN_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy))) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_MIN_ALPHA || s.color.a >= IMPOSTOR_SOLID_ALPHA) {
+        discard;
+    }
+    return vec4<f32>(s.color.rgb * s.color.a, s.color.a);
 }

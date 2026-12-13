@@ -11,6 +11,7 @@ pub(super) struct WindowPlan {
     pub position: Option<winit::dpi::PhysicalPosition<i32>>,
     /// Automated captures must not steal the user's keyboard focus.
     pub active: bool,
+    pub maximized: bool,
     pub fullscreen: Option<winit::window::Fullscreen>,
 }
 
@@ -18,13 +19,13 @@ impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
-            // Metal needs a visible layer to present its first drawable.
-            // Other platforms keep the unpainted client area hidden.
-            .with_visible(cfg!(target_os = "macos"))
+            // unpainted yet: not to be seen before its first frame
+            // (window_show.rs)
+            .with_visible(false)
             .with_active(plan.active)
             .with_inner_size(plan.size)
             .with_min_inner_size(winit::dpi::LogicalSize::new(800, 560))
-            .with_fullscreen(plan.fullscreen.clone())
+            .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW))
             // none yet at start (it is decoded in the background)
             .with_window_icon(self.window_icon.clone());
         if let Some(position) = plan.position {
@@ -34,6 +35,11 @@ impl App {
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        #[cfg(target_os = "macos")]
+        {
+            crate::window_show::open_unseen(&window, plan.active, plan.maximized);
+            crate::splash::mac::over(&window);
+        }
         Ok(window)
     }
 
@@ -335,7 +341,7 @@ impl App {
     /// its own: the failed start may have left its configured surface to the
     /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
     /// window keeps one swapchain (the reason the recovery opens a new
-    /// window at all). The failed window was never shown, except on macOS.
+    /// window at all). The failed window was never seen.
     /// None when no renderer could be made: the caller closes as before, and
     /// reports the loss (`crash::gpu_lost`; for the VR reopen, when the new
     /// device was lost).
@@ -376,6 +382,9 @@ impl App {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
                 }
             }
+            // a start that panicked may have no loss on record, and a reopen
+            // without the VR runtime that then succeeds records no recovery
+            crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
             }
@@ -394,6 +403,7 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
+            maximized: old.window.is_maximized(),
             // (borderless again only on a screen the system still
             // describes, screen_info.rs: winit would panic sizing it; a
             // kept screen it no longer describes gives way to the one the
@@ -414,7 +424,6 @@ impl App {
         if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let maximized = old.window.is_maximized();
         let Gfx { mut renderer, window, .. } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
@@ -446,7 +455,9 @@ impl App {
             egui_state,
             window,
             shown: false,
-            maximize_on_show: maximized,
+            maximize_on_show: plan.maximized,
+            fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
+            unpresented: None,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session

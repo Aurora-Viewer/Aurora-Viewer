@@ -1143,7 +1143,7 @@ import-explode-hulls = 凸包を広げる
 import-local-free = 無料のローカルプレビュー
 import-local-apply = 選択に適用
 import-local-images-only = ローカルプレビュー用のテクスチャまたはマテリアルを選択してください。
-import-local-staging-busy = ＧＰＵの準備処理が混んでいます。しばらくしてから再試行してください。
+import-local-gpu-refused = ビデオメモリにこのテクスチャを置く空きがありません。しばらくしてから再試行してください。
 import-base-standing = 立つ
 import-base-walking = 歩く
 import-base-sitting = 座る
@@ -5513,6 +5513,7 @@ build-land-region-does-not-allow-terraforming = { "リージョン「" }{ $value
 world-groups-the-session-was-closed = セッションが閉じられました{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = 選択項目にコピー不可のアイテムが含まれています。
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = 選択項目に保護されたアイテムまたは装着中のアイテムが含まれています。
+world-inventory-actions-the-selection-contains-a-protected-item = 選択範囲に保護されたアイテムが含まれています。
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = 選択項目に保護されたアイテム、システムアイテム、または装着中のアイテムが含まれています。
 world-inventory-actions-the-selection-exceeds-marketplace-limits = 選択項目がマーケットプレイスの上限を超えています。
 inventory-operations-the-selection-is-empty-or-too-large = 選択項目が空か、大きすぎます。
@@ -5787,12 +5788,6 @@ busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
 shader-notice-compiling = シェーダーをコンパイル中
 shader-notice-loading = シェーダーを読み込み中
-shader-notice-compiling-lines =
-    シェーダーを
-    コンパイル中
-shader-notice-loading-lines =
-    シェーダーを
-    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
@@ -9460,6 +9455,7 @@ login-too-many-redirects = リダイレクトが多すぎます
 login-next-server-refused = ログインサーバーが暗号化なし、または無効なアドレスでのログイン継続を求めたため、ログインを中止しました。
 login-server-error = ログインサーバーがログインを完了できませんでした（ＨＴＴＰ { $status }）。多くの場合、グリッド側の問題です。数分後にもう一度お試しいただき、グリッドのステータスページで既知の問題がないか確認してください。問題が続く場合は、ネットワークとファイアウォールの設定を確認してください。
 login-not-a-login-server = このアドレスは応答しましたが、ログインサーバーとしての応答ではありませんでした（ウェブページなど、ログイン応答以外のものが返されました）。グリッドのログインＵＲＩを確認してから、もう一度お試しください（グリッドのウェブサイトのアドレスとは異なることがよくあります）。
+login-timed-out = ログインサーバーから{ $seconds }秒以内に応答がありませんでした。ネットワーク接続（ログイン中にオンまたはオフにしたＶＰＮやプロキシなど）を確認してから、もう一度お試しください。問題が続く場合は、グリッドのステータスページで既知の問題がないか確認してください。
 build-ui-floaters-transfer = 再販・譲渡
 fetch-transport-error = 転送エラー
 ui-debug-overlay-too-small = 小さすぎ
@@ -13483,6 +13479,7 @@ gesture-demo-animation-name = デモポーズ
 gesture-demo-sound-name = デモチャイム
 gesture-demo-clap-name = デモ拍手
 gesture-demo-hug-name = デモハグ
+gesture-demo-voice-level = ボイスレベル{ $level }
 gesture-demo-channel-name = デモチャンネルコマンド
 gesture-demo-channel-replace-name = デモチャンネル置換
 demo-channel-listener-name = デモリスナー

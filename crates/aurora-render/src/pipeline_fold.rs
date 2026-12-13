@@ -2012,6 +2012,7 @@ mod tests {
     /// without one).
     #[test]
     fn wgpu_names_an_invalid_folded_pipeline_as_the_net_reads_it() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
