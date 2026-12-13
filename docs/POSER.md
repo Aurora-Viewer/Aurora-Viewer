@@ -269,8 +269,10 @@ bends no joint and releases none. A world lock holds only a chain that shows
 what the export writes, as in Firestorm (`pullPinnedJointToPin` clears a pin
 whose joint, parent or grandparent still has its captured rotation while
 "Also save BVH" is ticked): a joint whose chain still follows the animation
-cannot be locked while the option is on (the window says so; move or change
-its joints first), and such a lock goes when the option is ticked or at
+cannot be locked while the option is on (the window says so; turn the joints
+of that limb first, or move the joint with "Move this joint only" off: moved
+alone, it bends no joint and its limb keeps following the animation), and
+such a lock goes when the option is ticked or at
 **Upload as animation…**. With the option on or off, a lock also goes when a
 joint of the chain it bends starts to count from the rest rotation (shown as
 exported, a hand preset, a loaded file, a counterpart given by Mirror or a
