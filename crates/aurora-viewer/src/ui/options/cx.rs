@@ -1197,7 +1197,14 @@ impl<'a> Cx<'a> {
         }
         if (measured - control).abs().max_elem() > 0.5 {
             self.st.control_sizes.insert(size_key, (cell.width(), measured));
-            ctx.request_discard("preferences row measured");
+            // egui's sizing pass (the window's first frame in the session,
+            // not shown) needs no second pass: the frame after it, the
+            // first one shown, has the measures. A second pass there ran
+            // the whole interface again on the frame that first opened
+            // the Preferences.
+            if !self.ui.is_sizing_pass() {
+                ctx.request_discard("preferences row measured");
+            }
         }
 
         // the label

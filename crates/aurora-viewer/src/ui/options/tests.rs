@@ -27,6 +27,8 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
     };
 
     crate::ui::fonts::FONT_LIST_HELD.set(true);
+    // (the window's first frame measures it, not shown)
+    frame(&mut st);
     let shown = frame(&mut st);
     crate::ui::fonts::FONT_LIST_HELD.set(false);
     assert!(st.system_fonts.is_none(), "the frame took the list itself");
@@ -912,6 +914,41 @@ fn the_pages_are_counted_again_only_when_something_may_have_changed() {
     assert_eq!(counting(&st, 9.0, false, false), Next, "a clock started again");
     st.reveal = Some((Page::Graphics, 0, "x"));
     assert_eq!(counting(&st, 10.01, false, true), All, "a row asked by its label");
+}
+
+#[test]
+fn the_first_opening_runs_the_interface_once_per_frame() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let icons = Icons::load(&ctx, None);
+    let mut s = Settings::default();
+    let mut st = OptionsUi::default();
+    let frame = |s: &mut Settings, st: &mut OptionsUi| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let mut open = true;
+            show(ui.ctx(), &p, &icons, s, st, &mut open);
+        });
+        output.textures_delta.clear();
+        output.platform_output.num_completed_passes
+    };
+    let passes: Vec<usize> = (0..4).map(|_| frame(&mut s, &mut st)).collect();
+    // the first frame measures the rows unseen (egui's sizing pass), the
+    // next ones show them measured: no second pass of the whole interface
+    assert_eq!(passes, [1, 1, 1, 1]);
+    // and the round counts every page in the frames after the opening
+    for _ in 0..Page::ALL.len() {
+        if st.counted.is_some() {
+            break;
+        }
+        assert_eq!(frame(&mut s, &mut st), 1, "one pass while the round counts");
+    }
+    assert!(st.counted.is_some(), "a page a frame at least");
 }
 
 #[test]

@@ -523,6 +523,9 @@ pub struct OptionsUi {
     /// The next page of the round that counts one page at a time
     /// (`Counting::Next`), an index of `Page::ALL`.
     count_next: usize,
+    /// The frame that opened the window (`cumulative_frame_nr`): all its
+    /// passes are the opening's.
+    opened_frame: Option<u64>,
     count_stale: bool,
     /// "Go to" (search, crumbs, links): the page, its tab, the row to light.
     go_to: Option<(Page, usize, Option<RowFlash>)>,
@@ -1790,9 +1793,12 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
-    // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
-    if *open && !st.was_open && crate::frame_profile::collecting() {
-        log::info!("preferences shown: page {}", st.page.key());
+    if *open && !st.was_open {
+        st.opened_frame = Some(ctx.cumulative_frame_nr());
+        // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+        if crate::frame_profile::collecting() {
+            log::info!("preferences shown: page {}", st.page.key());
+        }
     }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
@@ -2129,7 +2135,8 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.reveal = reveal;
     }
     let input = interaction(ui);
-    let opening = !st.was_open;
+    // (by the frame: a second pass of that frame opens it too)
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr());
     match counting(st, now, input, opening) {
         Counting::All => {
             let _count = crate::frame_profile::Scope::new("options_count");
