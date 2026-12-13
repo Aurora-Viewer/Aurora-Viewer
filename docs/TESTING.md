@@ -4378,7 +4378,7 @@ To check with these scenarios:
 | `AURORA_DEMO_CLOUD=1` | Avatar loading clouds |
 | `AURORA_DEMO_CLASSIC=1` | Classic avatars: shapes and bakes with alpha |
 | `AURORA_DEMO_SHAPE_MORPH=1` | The Wolf and the crowd change shape every 200 frames, gliding over 0.65 s (see Details) |
-| `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self` or `self-reset` | An avatar deformed by a finished pose, and "Reset skeleton" |
+| `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
 | `AURORA_DEMO_PHYSICS=1\|still\|off\|classic` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
@@ -5089,6 +5089,15 @@ tests do not establish that this report uses an invalid joint or index.
   at frame 700 (the log shows `skeleton reset: <id>`). Screenshots with
   `AURORA_FPS_LIMIT=60` and `AURORA_CAPTURE_FRAMES=650` (deformed) or
   `780` (reset).
+  `legs` (issue #6044) shortens the thighs of that avatar instead (both
+  knees 20 cm higher), as a feral AO's stand moves leg joints: from frame
+  240 its feet float above the plaza. At frame 480 the animation list changes
+  (the pose leaves it), and the body is measured again on the shortened
+  legs, as the Second Life viewer, Firestorm and Alchemy do at each
+  animation start or stop: the avatar drops by half what the legs lost
+  (10 cm; the feet still float by the other half, as in those viewers).
+  The log gives `demo deform: frame 470 body offset …` and `frame 500`,
+  10 cm apart. Screenshots at frames 450 and 540.
 - **`AURORA_DEMO_EMOTE`** (issue #661), with `AURORA_DEMO_CLASSIC=1`: from
   frame 240 the avatar in front of the start position plays a looping
   animation whose header names an expression and a hand pose, as uploaded

@@ -815,6 +815,24 @@ impl PreviewBend {
     }
 }
 
+/// The change of a standing root's height when the joints of `base` move
+/// by `delta` (animated positions, as `Controller::pos_delta` holds them):
+/// the root sits half the body height minus the pelvis-to-foot length
+/// below the agent's centre (LLVOAvatar::updateCharacter,
+/// LLAvatarAppearance::computeBodySize). Zero for an empty `delta`.
+fn animated_body_dz(rig: &Rig, base: &SkeletonBase, delta: &[Vec3]) -> f32 {
+    if delta.len() != base.local_pos.len() || delta.iter().all(|d| *d == Vec3::ZERO) {
+        return 0.0;
+    }
+    let below_centre = |local_pos: &[Vec3]| {
+        let (pelvis_to_foot, height) = super::shape::body_size(rig, local_pos, &base.scale);
+        0.5 * height - pelvis_to_foot
+    };
+    let animated: Vec<Vec3> = base.local_pos.iter().zip(delta).map(|(rest, d)| *rest + *d).collect();
+    let dz = below_centre(&base.local_pos) - below_centre(&animated);
+    if dz.is_finite() { dz } else { 0.0 }
+}
+
 /// Motions and held pose of one avatar (or animesh).
 #[derive(Default)]
 pub struct Controller {
@@ -878,6 +896,16 @@ pub struct Controller {
     /// (that key replaces a mesh pelvis override), zero otherwise. The
     /// body-part camera's still reference follows the same rule.
     pelvis_reference: Vec3,
+    /// The animation list, by id and sequence, as of the last body
+    /// measurement (LLVOAvatar::mPlayingAnimations).
+    size_signals: Vec<(Uuid, i32)>,
+    /// `pos_delta` when that list last changed: the joint positions
+    /// LLAvatarAppearance::computeBodySize reads at each animation start or
+    /// stop (LLVOAvatar::processSingleAnimationStateChange), before the new
+    /// list has posed a frame. Empty: the rest skeleton's.
+    size_pos_delta: Vec<Vec3>,
+    /// `body_size_dz` for the skeleton base it was measured on.
+    size_dz: Option<(Arc<SkeletonBase>, f32)>,
     pub name_tag_height: Option<f32>,
     /// Look-at point (LookAtPoint): from the head to the target, in the
     /// avatar's root frame; None = look forward.
@@ -1404,6 +1432,10 @@ impl Controller {
         self.pelvis_offset = None;
         self.tag_pelvis_offset = 0.0;
         self.constraint_pelvis = Vec3::ZERO;
+        // resetSkeleton measures the body again on the rebuilt rest skeleton
+        // (updateVisualParams, updateAttachmentOverrides -> computeBodySize)
+        self.size_pos_delta.clear();
+        self.size_dz = None;
         self.last_eval = None;
         self.placement = grounding::Placement::default();
         self.sit = ground_sit::SitHeight::default();
@@ -1722,6 +1754,42 @@ impl Controller {
         self.sync(playing, now, |id| get(&default_motions::walk_run_asset(*id, male)))
     }
 
+    /// LLVOAvatar::processSingleAnimationStateChange calls
+    /// LLAvatarAppearance::computeBodySize at each animation start or stop
+    /// (the Second Life viewer, Firestorm and Alchemy alike), on the joint
+    /// positions of the last frame drawn: an animation that moves the leg
+    /// joints changes the height of the standing body from then on. Taken
+    /// when the list changes, not when an animation finishes loading, as
+    /// the Second Life viewer does.
+    fn measure_body_on_change(&mut self, playing: &[PlayingAnimation]) {
+        let same = playing.len() == self.size_signals.len() && playing.iter().all(|p| self.size_signals.contains(&(p.id, p.sequence)));
+        if same {
+            return;
+        }
+        self.size_signals.clear();
+        self.size_signals.extend(playing.iter().map(|p| (p.id, p.sequence)));
+        if self.size_pos_delta != self.pos_delta {
+            self.size_pos_delta.clone_from(&self.pos_delta);
+            self.size_dz = None;
+        }
+    }
+
+    /// How far the body measured at the last animation change moves a
+    /// standing root from where the rest skeleton `base` puts it
+    /// (LLVOAvatar::updateCharacter: the root goes down by half the body
+    /// height minus the pelvis-to-foot length). Zero until an animation
+    /// moves one of the measured joints.
+    pub(super) fn body_size_dz(&mut self, rig: &Rig, base: &Arc<SkeletonBase>) -> f32 {
+        if let Some((measured, dz)) = &self.size_dz
+            && Arc::ptr_eq(measured, base)
+        {
+            return *dz;
+        }
+        let dz = animated_body_dz(rig, base, &self.size_pos_delta);
+        self.size_dz = Some((base.clone(), dz));
+        dz
+    }
+
     /// Follow the server's animation list (LLVOAvatar::processAnimationStateChanges).
     /// `get` gives an animation once it has loaded.
     /// Return timed stops once, like LLMotionController::updateMotionsByType
@@ -1744,6 +1812,7 @@ impl Controller {
             }
         };
         self.aiming = playing.iter().any(|p| default_motions::GUN_AIM_ANIMS.contains(&p.id));
+        self.measure_body_on_change(playing);
         // Most frames replay the same signals. New motions are pushed
         // to the front, so the common order is the reverse of the list.
         // Every active external motion has its receipt in signals. Match
@@ -5293,5 +5362,59 @@ mod tests {
         c.sync(&[signal(Uuid::from_u128(5), 1, t0)], at(3.0), |_| Some(lean.clone()));
         c.evaluate(&rig, at(3.0), None, &mut out);
         assert!(c.rot[chest].angle_between(Quat::from_rotation_x(0.3)) < 1e-4);
+    }
+
+    /// #6044: a feral AO that moves the leg joints. Like
+    /// LLVOAvatar::processSingleAnimationStateChange -> computeBodySize,
+    /// the body is measured when the animation list changes, on the joint
+    /// positions of the last frame drawn, and positions held after a stop
+    /// still count.
+    #[test]
+    fn standing_body_follows_animated_leg_joints_from_the_next_animation_change() {
+        let rig = rig();
+        let knee = rig.names["mKneeLeft"];
+        let base = Arc::new(SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        });
+        let mut legs = bend(&rig, 0.0, 0.0).anim.clone();
+        legs.joints[0].joint_name = "mKneeLeft".into();
+        legs.joints[0].pos_keys.push(aurora_assets::anim::PosKey {
+            time: 0.0,
+            position: rig.local_pos[knee] - Vec3::Z * 0.1,
+        });
+        let legs = Arc::new(BoundAnim::bind(legs, &rig));
+        let (stand, other) = (Uuid::from_u128(60), Uuid::from_u128(61));
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs_f64(s);
+        let get = |id: &Uuid| (*id == stand).then(|| legs.clone());
+        let mut c = synchronized_controller();
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        c.sync(&[signal(stand, 1, t0)], t0, get);
+        c.evaluate(&rig, at(0.1), Some(&base), &mut out);
+        assert!((c.pos_delta[knee] + Vec3::Z * 0.1).length() < 1e-5);
+        // measured when the stand started, on the rest skeleton
+        assert_eq!(c.body_size_dz(&rig, &base), 0.0);
+        c.sync(&[signal(stand, 1, t0)], at(0.2), get);
+        assert_eq!(c.body_size_dz(&rig, &base), 0.0, "no change, no measurement");
+
+        let mut animated = rig.local_pos.clone();
+        animated[knee] -= Vec3::Z * 0.1;
+        let below_centre = |local_pos: &[Vec3]| {
+            let (pelvis_to_foot, height) = super::super::shape::body_size(&rig, local_pos, &rig.scale);
+            0.5 * height - pelvis_to_foot
+        };
+        let expected = below_centre(&rig.local_pos) - below_centre(&animated);
+        // longer legs: the body stands higher, by half the length added
+        assert!((expected - 0.05 * rig.scale[rig.names["mHipLeft"]].z).abs() < 1e-4, "{expected}");
+        c.sync(&[signal(stand, 1, t0), signal(other, 1, at(0.3))], at(0.3), get);
+        assert!((c.body_size_dz(&rig, &base) - expected).abs() < 1e-5);
+        // the knee keeps the stopped stand's position
+        c.sync(&[signal(other, 1, at(0.3))], at(0.4), get);
+        c.evaluate(&rig, at(0.5), Some(&base), &mut out);
+        c.sync(&[], at(0.6), get);
+        assert!((c.body_size_dz(&rig, &base) - expected).abs() < 1e-5);
+        c.reset_pose(false);
+        assert_eq!(c.body_size_dz(&rig, &base), 0.0);
     }
 }
