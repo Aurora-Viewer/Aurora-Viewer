@@ -111,8 +111,8 @@ pub fn set_kept(kept: bool) {
 pub fn frame_thread_turn() {
     #[cfg(windows)]
     {
-        /// What this thread was last given: kept (1), not kept (0), or
-        /// nothing yet.
+        // what this thread was last given: kept (1), not kept (0), or
+        // nothing yet
         thread_local! {
             static GIVEN: std::cell::Cell<u8> = const { std::cell::Cell::new(u8::MAX) };
         }
