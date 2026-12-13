@@ -811,11 +811,8 @@ impl Editor {
                 if square(ui, p, "arrow-forward-up", (aurora_i18n::text("poser-redo"), ""), false, can_redo).clicked() {
                     history = Some(true);
                 }
-                if let Some(redo) = history
-                    && let Some(session) = self.poser.sessions.get_mut(&self.poser.subject)
-                {
-                    session.history(redo);
-                    self.refresh = true;
+                if let Some(redo) = history {
+                    self.step_history(rig, redo);
                 }
                 let whole = ui.input(|i| i.modifiers.shift);
                 let title = if whole {

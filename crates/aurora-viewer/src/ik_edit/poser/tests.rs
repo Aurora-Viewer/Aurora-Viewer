@@ -2679,6 +2679,121 @@ fn poser_with_also_bvh_a_joint_moved_alone_releases_nothing() {
     assert!(near(authored.rotations[left], rig.local_rot[left]));
 }
 #[test]
+fn poser_with_also_bvh_joints_moved_together_start_from_the_exported_pose() {
+    // the wrist and the elbow moved together: their chains share the elbow
+    // and the shoulder, named twice, and the move still begins on the pose
+    // an export writes
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let mut twice = (*editor.poser.sessions[&world.agent_id].pose).clone();
+    assert!(
+        twice.release_joints(&rig, &[left, left]),
+        "a joint named twice still counts as shown"
+    );
+    assert!(twice.exports_in_full(&rig, left));
+    editor.poser.also_bvh = true;
+    let (wrist, shoulder) = (rig.names["mWristLeft"], rig.names["mShoulderLeft"]);
+    editor.select(wrist, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    editor.click_pose_bone(left, &rig, &frame, true);
+    assert_eq!(editor.followers(), vec![left]);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let captured = place(&rig, &session.pose, wrist);
+    let mut rest = (*session.base).clone();
+    rest.rotations[left] = rig.local_rot[left];
+    let (released, toward) = (place(&rig, &rest, wrist), place(&rig, &rest, shoulder));
+    let exported_captured = exported_place(&rig, &[(left, played)], wrist);
+    let offset = (toward - released).normalize() * 0.03;
+    editor.position = captured + offset;
+    assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+    assert!(
+        editor.poser_move_shift().distance(released - captured) < 1e-4,
+        "the move began where the export holds the wrist"
+    );
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.pose.shows_more_than_export(&rig));
+    assert!(session.pose.exports_in_full(&rig, left));
+    let exported = place(&rig, &session.authored(&rig, frame.model).unwrap(), wrist);
+    assert!(
+        exported.distance(exported_captured + offset) > 0.1,
+        "and not where the animation held it"
+    );
+}
+#[test]
+fn poser_a_marker_drag_that_turns_after_moving_keeps_the_move() {
+    // Ctrl held on a marker in the middle of its drag: the move becomes a
+    // turn, which begins on the pose the move left
+    let (world, mut editor, ..) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    editor.poser.move_joint_only = true;
+    let wrist = rig.names["mWristLeft"];
+    editor.select(wrist, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let target = place(&rig, &session.pose, wrist) + Vec3::new(0.0, 0.02, 0.03);
+    let (at, before) = (session.base.positions[wrist], session.pose.rotations[wrist]);
+    editor.position = target;
+    assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+    editor.poser_transform(&rig, &frame, at, before * Quat::from_rotation_z(0.3), true);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(
+        place(&rig, &session.pose, wrist).distance(target) < 1e-4,
+        "the wrist stays where it was moved"
+    );
+    assert!(!near(session.pose.rotations[wrist], before), "and is turned there");
+    assert_eq!(session.undo.len(), 1, "one drag, one undo step");
+    // and back to a move: it goes on from the turned wrist
+    let further = target + Vec3::new(0.0, 0.0, 0.02);
+    let turned = session.pose.rotations[wrist];
+    editor.position = further;
+    assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(place(&rig, &session.pose, wrist).distance(further) < 1e-4);
+    assert!(near(session.pose.rotations[wrist], turned));
+}
+#[test]
+fn poser_with_also_bvh_undo_passes_every_step_that_shows_the_same_pose() {
+    let (world, mut editor, left, _, played) = captured_with(&[("mElbowRight", Quat::from_rotation_z(-0.7))]);
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[played * Quat::from_rotation_z(0.2)]);
+    // two locks the window refuses: the right arm still follows the
+    // animation. Each left a step that shows the pose already on screen
+    editor.select(rig.names["mWristRight"], &rig, &frame);
+    for _ in 0..2 {
+        editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+        assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
+    }
+    assert_eq!(editor.poser.sessions[&world.agent_id].undo.len(), 3);
+    // one undo takes the turn back, one redo brings it again
+    editor.step_history(&rig, false);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played) && near(session.pose.origin[left], played));
+    editor.step_history(&rig, true);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!near(session.pose.rotations[left], played));
+    assert!(session.pose.exports_in_full(&rig, left));
+}
+#[test]
+fn a_press_right_after_a_release_begins_a_drag_of_its_own() {
+    // nothing held: what the last drag kept goes
+    assert!(overlay::drag_state_ends(false, false, false));
+    // held, and the frame of the release, whose last step still reads it
+    assert!(!overlay::drag_state_ends(true, false, false));
+    assert!(!overlay::drag_state_ends(false, false, true));
+    // a press, with no idle frame since the release or in the same frame
+    assert!(overlay::drag_state_ends(true, true, false));
+    assert!(overlay::drag_state_ends(true, true, true));
+}
+#[test]
 fn poser_values_of_a_joint_exported_in_full_count_from_the_rest_pose() {
     let (world, mut editor, left, _, played) = captured_animation();
     let rig = world.avatar_lib.rig.clone();

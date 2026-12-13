@@ -352,7 +352,7 @@ impl Editor {
                 // set, indra/newview/fsjointpose.cpp, originally LGPL 2.1)
                 edited.release_changed(rig);
             }
-            data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, false);
+            data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, None);
             self.refresh = true;
         }
         if let Some(rotation) = set_angles {

@@ -1,14 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
 //   newview/fsjointpose.cpp, newview/fsjointpose.h,
 //   newview/fsposeranimator.cpp, newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsmaniprotatejoint.cpp
+//   [Firestorm] newview/fsmaniprotatejoint.cpp
 //     Copyright (c) 2025 Beq Janus @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
+//   [Firestorm] newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
 //   newview/llviewerobject.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -271,25 +271,25 @@ impl Editor {
             self.refresh = true;
         }
     }
-    /// One undo or redo step on the subject's pose. With Also .bvh on, a
-    /// step that would show the pose already on screen is passed: the one
+    /// One undo or redo step on the subject's pose. With Also .bvh on, the
+    /// steps that would show the pose already on screen are passed: the one
     /// that only turned the option on, which `keep_export_shown` shows
-    /// released again.
+    /// released again, and those of an action that changed nothing (a lock
+    /// the window refused).
     pub(super) fn step_history(&mut self, rig: &Rig, redo: bool) {
         let release = self.poser.export_on_screen();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return;
         };
         let shown = session.pose.clone();
-        session.history(redo);
-        if release {
+        let mut more = session.history(redo);
+        while release && more {
             let mut step = (*session.pose).clone();
-            if step.valid(rig) {
-                step.release_changed(rig);
-                if step == *shown {
-                    session.history(redo);
-                }
+            if !step.valid(rig) {
+                break;
             }
+            step.release_changed(rig);
+            more = step == *shown && session.history(redo);
         }
         self.poser.gesture = None;
         self.poser.move_shift = None;
@@ -388,7 +388,7 @@ impl Editor {
             // setPublicRotation keeps it once the base is zeroed; indra/
             // newview/fsmaniprotatejoint.cpp, fsjointpose.cpp, originally
             // LGPL 2.1); any other turn is the world's
-            let start = data::drag_start(&self.poser.gesture, self.poser.subject, session);
+            let start = data::drag_start(&self.poser.gesture, self.poser.subject, session, true);
             let facing = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].to_scale_rotation_translation().1;
             let mut shown = (*start).clone();
             shown.release_joints(rig, &[bone]);
@@ -437,7 +437,7 @@ impl Editor {
             session.checkpoint();
             self.poser.drag_checkpoint = true;
         }
-        data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, true);
+        data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, Some(rotate));
         if !rotate {
             self.poser.move_shift = Some((moved, shift));
         }

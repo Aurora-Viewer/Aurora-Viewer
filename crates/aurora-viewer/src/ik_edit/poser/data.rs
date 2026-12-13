@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterposer.cpp, newview/fsjointpose.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloaterposer.cpp, newview/fsjointpose.cpp,
 //   newview/fsjointpose.h, newview/fsposeranimator.cpp,
 //   newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsmaniprotatejoint.cpp
+//   [Firestorm] newview/fsmaniprotatejoint.cpp
 //     Copyright (c) 2025 Beq Janus @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -194,11 +194,13 @@ impl Pose {
     /// (indra/newview/fsposeranimator.cpp, originally LGPL 2.1), which
     /// zeroes the base rotation of the moved joint, its parent and its
     /// grandparent before it saves the pose the drag starts from. True when
-    /// a joint changed.
+    /// a joint changed. A joint may be named twice (the chains of two
+    /// joints moved together share their upper joints): it is released at
+    /// its first mention and stays counted.
     pub(super) fn release_joints(&mut self, rig: &Rig, joints: &[usize]) -> bool {
         let mut released = vec![false; rig.len()];
         for &bone in joints {
-            released[bone] = self.release(rig, bone);
+            released[bone] |= self.release(rig, bone);
         }
         self.forget_locks(rig, &released);
         released.contains(&true)
@@ -264,10 +266,15 @@ pub(super) fn bounded_scale(scale: Vec3) -> Vec3 {
 /// rotation, then keeps the turn, which FSManipRotateJoint::drag hands over
 /// in the joint's own frame (indra/newview/fsjointpose.cpp,
 /// fsmaniprotatejoint.cpp, originally LGPL 2.1).
+///
+/// A drag that changes from a move to a turn, or back (Ctrl held or let go
+/// on a marker), begins again on the pose its last step left (`turn`): a
+/// turn counted from the first pose would take the move away.
 pub(super) struct Gesture {
     subject: Uuid,
     shown: Arc<Pose>,
     start: Arc<Pose>,
+    turn: bool,
 }
 /// Whether `gesture` is the drag that left the session's pose.
 fn current(gesture: &Gesture, subject: Uuid, session: &Session) -> bool {
@@ -278,23 +285,27 @@ fn current(gesture: &Gesture, subject: Uuid, session: &Session) -> bool {
 pub(super) fn continues(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> bool {
     gesture.as_ref().is_some_and(|gesture| current(gesture, subject, session))
 }
-/// The pose the drag in progress began on; the session's when none is.
-pub(super) fn drag_start(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> Arc<Pose> {
+/// The pose the drag in progress began on, for its next step (`turn`: a
+/// turn, else a move); the session's when no drag is in progress, or when
+/// the drag changes from one to the other.
+pub(super) fn drag_start(gesture: &Option<Gesture>, subject: Uuid, session: &Session, turn: bool) -> Arc<Pose> {
     match gesture {
-        Some(gesture) if current(gesture, subject, session) => gesture.start.clone(),
+        Some(gesture) if gesture.turn == turn && current(gesture, subject, session) => gesture.start.clone(),
         _ => session.pose.clone(),
     }
 }
 /// Store an edit of the session's pose. `drag` says that it is a step of a
-/// drag, which the next step continues (`Gesture`).
-pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, mut edited: Pose, drag: bool) {
+/// drag, which the next step continues (`Gesture`), and whether that step
+/// is a turn.
+pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, mut edited: Pose, drag: Option<bool>) {
     edited.forget_locks_since(rig, &session.pose);
-    let start = drag_start(gesture, subject, session);
+    let start = drag.map(|turn| drag_start(gesture, subject, session, turn));
     session.pose = Arc::new(edited);
-    *gesture = drag.then(|| Gesture {
+    *gesture = drag.zip(start).map(|(turn, start)| Gesture {
         subject,
         shown: session.pose.clone(),
         start,
+        turn,
     });
 }
 
@@ -358,15 +369,16 @@ impl Session {
         self.undo.push(self.pose.clone());
         self.redo.clear();
     }
-    pub fn history(&mut self, redo: bool) {
+    /// One step back, or forward again. False when there was none.
+    pub fn history(&mut self, redo: bool) -> bool {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        if let Some(pose) = from.pop() {
-            to.push(std::mem::replace(&mut self.pose, pose));
-        }
+        let Some(pose) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut self.pose, pose));
+        true
     }
     pub fn edited(&self, bone: usize) -> bool {
         self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999

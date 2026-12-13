@@ -291,8 +291,12 @@ happened. Save names the `.bvh` it wrote next to the pose file.
 The Rotation and Position values (sliders, fields, the compact window's
 readout) show your change alone, as Firestorm's do
 (`FSPoserAnimator::getJointRotation` and `getJointPosition` read the joint's
-own rotation and offset, never the base the animation gave it): a joint you
-have not touched reads zero, whatever the animation makes of it. A joint
+own rotation and offset, never the base the animation gave it): right after
+a capture every value reads zero, whatever the animation makes of the joint,
+and a Rotation stays at zero until that joint is turned (by you, or by a
+move that bends it). A Position is how
+far the joint stands from where the pose without your changes puts it: the
+joints carried by one you turned or moved read that travel too. A joint
 still on its captured rotation counts from the captured pose: zero is where
 the animation holds it, and the export writes the change. A joint whose
 rotation is exported in full (after T-pose, a hand preset, a loaded file, or
