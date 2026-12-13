@@ -348,16 +348,27 @@ impl Surface {
         )
     }
 
+    fn contact(&self, p: Vec3, front: bool, lock: f32) -> (f32, f32) {
+        if lock <= 0.25 {
+            return (0.0, 0.0);
+        }
+        let (depth, coverage) = self.sample(p, front);
+        let weight = coverage * smoothstep(0.25, 0.9, lock) * smoothstep(0.15, 0.55, depth / (p.y.abs() + 0.001));
+        (depth, weight)
+    }
+
+    // Leave covered front contacts to the live front pass. At the sides,
+    // holes and cut edges keep the missing portion of the cached contact.
+    pub(super) fn front_coverage(&self, frame: ChestSurface, point: Vec3, lock: f32) -> f32 {
+        self.contact(frame.rotation.inverse() * (point - frame.origin), true, lock).1
+    }
+
     // Guide feedback from the most recent completed pose, re-anchored to
     // this substep's chest. Rendering uses the current pose directly.
     pub(super) fn refine(&self, frame: ChestSurface, point: Vec3, front: bool, lock: f32, margin: f32, fallback: Vec3) -> Vec3 {
-        if lock <= 0.25 {
-            return fallback;
-        }
         let p = frame.rotation.inverse() * (point - frame.origin);
-        let (depth, coverage) = self.sample(p, front);
+        let (depth, weight) = self.contact(p, front, lock);
         let sign = if front { 1.0 } else { -1.0 };
-        let weight = coverage * smoothstep(0.25, 0.9, lock) * smoothstep(0.15, 0.55, depth / (p.y.abs() + 0.001));
         if weight <= 0.0 {
             return fallback;
         }
@@ -404,6 +415,29 @@ mod tests {
             let delta = coverage(x as f32 + 1.0) - coverage(x as f32);
             assert!(delta > 0.0 && delta < 0.31);
         }
+    }
+
+    #[test]
+    fn live_front_replaces_an_oversized_fit_only_where_it_has_coverage() {
+        let mut grid = vec![[0.10, 0.15]; WIDTH * HEIGHT];
+        for row in grid.as_chunks_mut::<WIDTH>().0 {
+            row[12][1] = 0.0;
+        }
+        let surface = Surface::from_depths(&grid).unwrap();
+        let frame = ChestSurface {
+            origin: Vec3::new(0.02, 0.01, 1.3),
+            rotation: glam::Quat::from_rotation_y(0.42),
+            center: [Vec3::ZERO; 3],
+            radii: [Vec3::ZERO; 3],
+        };
+        let weight = |u, lock| {
+            let p = frame.origin + frame.rotation * Vec3::new(0.12, (u - ORIGIN.x) * 0.01, 0.0);
+            surface.front_coverage(frame, p, lock)
+        };
+        assert!(weight(23.0, 1.0) > 0.999);
+        assert!(weight(23.0, 0.0) < 0.001);
+        assert!(weight(12.0, 1.0) < 0.001);
+        assert!((0.01..0.99).contains(&weight(14.0, 1.0)));
     }
 
     #[test]

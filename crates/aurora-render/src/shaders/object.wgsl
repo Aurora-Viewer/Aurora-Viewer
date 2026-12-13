@@ -1244,6 +1244,28 @@ fn hair_chest_side(
     return enabled * max(front_gate, stray_front);
 }
 
+// The inner edge of each front lock, measured in head-rest space.
+// Two sides and two heights per word. Zero means no mesh samples.
+fn hair_layer_row(profile: vec3<u32>, row: u32, side: f32) -> vec2<f32> {
+    let pair = profile[row / 2u] >> (12u * (row & 1u));
+    let q = vec2<f32>(f32(pair & 63u), f32((pair >> 6u) & 63u));
+    let w = vec2<f32>(1.0 - side, side) * min(q, vec2<f32>(1.0));
+    return vec2<f32>(dot(q, w), w.x + w.y);
+}
+
+fn hair_layer_depth(radii: mat4x4<f32>, rel: vec3<f32>, hs: f32) -> f32 {
+    let profile = vec3<u32>(vec3<f32>(radii[0].w, radii[1].w, radii[2].w));
+    let v = clamp(-10.0 * rel.z / hs - 1.5, 0.0, 5.0);
+    let i = min(u32(v), 4u);
+    let side = smoothstep(-0.05 * hs, 0.05 * hs, rel.y);
+    let hit = mix(hair_layer_row(profile, i, side), hair_layer_row(profile, i + 1u, side), v - f32(i));
+    // Compress the stack from the inside. The innermost layer still
+    // touches the body. Only the outer sheets need separation.
+    let depth = max(rel.x / hs - 0.004 * hit.x / max(hit.y, 1e-5) - 0.002, 0.0);
+    let ratio = depth / 0.048;
+    return hit.y * hs * 0.56 * depth * inverseSqrt(1.0 + ratio * ratio);
+}
+
 // Local wearer only. Each packed sample holds two 12-bit ray hits
 // from the current skinned torso triangles (hair_live.rs).
 fn hair_live_read(base: u32, index: u32, shift: u32) -> vec2<f32> {
@@ -1506,14 +1528,10 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     let follow = smoothstep(0.025 * hs, 0.135 * hs, s_away);
     let guide_delta = vec3<f32>(card.yz * (0.96 * follow), 0.0);
     let guide_rel = rel + guide_delta;
-    // A changing reach ratio can give successive rows the same radius
-    // when they leave the fringe envelope. Behind the head keep one
-    // ratio along the lock. The root still eases in with cross_ramp.
-    let fringe_w = hair_smootherstep(0.22 * hs, 0.29 * hs, s_away);
+    // Keep face-length fringe loose for hand contact. Use guide length
+    // to tighten longer locks without changing reach partway down a lock.
     let rear_guide = 1.0 - hair_smootherstep(-0.065 * hs, 0.0, guide_rel.x);
-    let reach_w = mix(fringe_w, 1.0, rear_guide);
-    // Ease contact sliding down the back independently of the reach.
-    let long_w = mix(fringe_w, hair_smootherstep(0.065 * hs, 0.28 * hs, -rel.z), rear_guide);
+    var long_w = 0.0;
     var tether = vec4<f32>(0.0);
     var hair_axis = vec3<f32>(0.0);
     var rot_vec = vec3<f32>(0.0);
@@ -1533,6 +1551,7 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         var zone_acc = vec3<f32>(0.0);
         var rot_acc = vec3<f32>(0.0);
         var independent_acc = 0.0;
+        var length_acc = 0.0;
         var twist_acc = 0.0;
         var w_acc = 0.0;
         for (var si = 0u; si < 6u; si++) {
@@ -1546,6 +1565,7 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             let w_s = act * pow(cos_a + 0.08, s_meta[0].w);
             let root_h = s_meta[1].xyz;
             let total_len = max(s_meta[1].w, 0.08);
+            length_acc += w_s * total_len;
             let u = hair_soft_min(length(p_head_rest + guide_delta - root_h), u_away * 1.55, 0.050);
             var curve = s_disp + soft_palette(h_base + 34u + si, use_prev) * response;
             let lane = soft_palette(h_base + 61u + si / 4u, use_prev)[si % 4u];
@@ -1640,6 +1660,8 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             }
             // Include ribbon alignment in the reach constraint. The small
             // allowance leaves ordinary bending and short fringe alone.
+            let reach_w = mix(smoothstep(0.32 * hs, 0.43 * hs, length_acc * inv_w), 1.0, rear_guide);
+            long_w = reach_w * hair_smootherstep(0.065 * hs, 0.28 * hs, -rel.z);
             tether = vec4<f32>(root_posed, r_rest);
             hair_axis = spine_acc * inv_w;
             let v = p_skel - root_posed;
@@ -1714,7 +1736,11 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             // fading this guard out around the shoulders and sides.
             rear_hold = rear_guide * smoothstep(0.0, 0.050, dot(chest_origin - hair_rest, chest_fwd)) * over * vertical;
             back_lock = mix(back_lock, rear_rest, rear_hold);
-            let side = front_lock - back_lock;
+            // A hard inward swing can take the uncorrected position
+            // past the front lock's recovery range. Keep the original
+            // side over the torso, releasing it around the shoulders.
+            let held_front = head_front * smoothstep(0.015, 0.075, dot(hair_rest - chest_origin, chest_fwd));
+            let side = max(front_lock, held_front) - back_lock;
             let block = smoothstep(0.40, 0.90, abs(side)) * over * vertical * col_w * long_w;
             let into = soft_ramp(0.045 - sign(side) * torso_front, 0.045);
             let rest = select(hair_rest, front_rest_raw, side > 0.0);
@@ -1728,8 +1754,15 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         // edge then keeps part of the authored width even when edge-on.
         let layers = u32(card.w);
         let rear_pad = f32(layers & 63u) * (0.00025 * follow * back_lock);
-        let front_pad = f32(layers >> 6u) * (0.00025 * follow);
+        var front_pad = f32(layers >> 6u) * (0.00025 * follow);
+        if (has_front && head_front > 0.0) {
+            front_pad = max(front_pad, hair_layer_depth(front_radii, rel, hs) * long_w * head_front);
+        }
         var live_back = vec2<f32>(0.0);
+        var live_front = 0.0;
+        if (use_body_map && live_slot != 0u && head_front > 0.0 && front_side_pre > 0.25) {
+            live_front = head_front * hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side_pre).y;
+        }
         if (live_slot != 0u && back_lock > 0.25) {
             live_back = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, false, back_lock);
         }
@@ -1747,6 +1780,10 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
                 // The chest is resolved along its forward axis below.
                 // Do not first spread the same strip radially around the
                 // spine. Match its normal clearance along that axis.
+                // Only the live surface below should resolve the front
+                // where covered. A wider cached torso would leave a gap
+                // that a later, one-sided correction can never close.
+                bm *= 1.0 - live_front;
                 let axial = dot(bm, chest_fwd);
                 let amount = axial / max(length(bm), 1e-5);
                 bm = mix(bm, chest_fwd * (axial / max(amount * amount, 0.45)),

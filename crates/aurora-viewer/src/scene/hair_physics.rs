@@ -461,6 +461,81 @@ impl Default for HairStrandGeom {
     }
 }
 
+// Inner depth of the two front locks at six heights in head-rest space.
+// Measure the whole hairstyle once, including separate mesh attachments.
+// Measuring each ribbon alone cannot distinguish stacked, flat sheets.
+struct LayerSamples([[[u32; 64]; 2]; 6]);
+
+impl LayerSamples {
+    fn add(&mut self, rel: Vec3) {
+        if !(0.10..0.70).contains(&-rel.z) || !(0.020..0.254).contains(&rel.x) || rel.y.abs() > 0.21 {
+            return;
+        }
+        let row = ((-rel.z - 0.10) * 10.0) as usize;
+        let bin = (rel.x * 250.0).round() as usize;
+        self.0[row.min(5)][usize::from(rel.y >= 0.0)][bin.min(63)] += 1;
+    }
+
+    fn finish(self) -> FrontLayers {
+        // Ignore isolated vertices behind a lock. Four six-bit depths
+        // (4 mm per bin) fit exactly in each spare float of H[64].
+        let mut packed = [0; 3];
+        for (row, sides) in self.0.iter().enumerate() {
+            for (side, samples) in sides.iter().enumerate() {
+                let count = samples.iter().sum::<u32>();
+                if count < 3 {
+                    continue;
+                }
+                let mut seen = 0;
+                for (bin, &n) in samples.iter().enumerate() {
+                    seen += n;
+                    if seen > count / 10 {
+                        packed[row / 2] |= (bin as u32) << (12 * (row % 2) + 6 * side);
+                        break;
+                    }
+                }
+            }
+        }
+        FrontLayers(packed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FrontLayers([u32; 3]);
+
+impl FrontLayers {
+    // Match hair_layer_row in both shaders. Empty rows contribute
+    // neither depth nor weight, so sparse styles fade to ordinary contact.
+    fn sample(self, rel: Vec3) -> (f32, f32) {
+        let side = smoothstep(-0.05, 0.05, rel.y);
+        let row = |i: usize| {
+            let pair = self.0[i / 2] >> (12 * (i % 2));
+            let a = (pair & 63) as f32;
+            let b = ((pair >> 6) & 63) as f32;
+            glam::Vec2::new(a, a.min(1.0)).lerp(glam::Vec2::new(b, b.min(1.0)), side)
+        };
+        let v = (-10.0 * rel.z - 1.5).clamp(0.0, 5.0);
+        let i = (v as usize).min(4);
+        let hit = row(i).lerp(row(i + 1), v - i as f32);
+        (hit.x * 0.004 / hit.y.max(1e-5), hit.y)
+    }
+
+    // The guide is straight in the reference pose. Where a sculpted
+    // lock already curves out in front of it, test the inside sheet
+    // against the chest so this bend is not added twice.
+    fn guide_offset(self, rel: Vec3, scale: f32) -> f32 {
+        let (inner, weight) = self.sample(rel / scale);
+        (inner * scale - rel.x).clamp(0.0, 0.04 * scale) * weight
+    }
+
+    #[cfg(test)]
+    fn padding(self, rel: Vec3, scale: f32) -> f32 {
+        let (inner, weight) = self.sample(rel / scale);
+        let depth = (rel.x / scale - inner - 0.002).max(0.0);
+        weight * scale * 0.56 * depth / (1.0 + (depth / 0.048).powi(2)).sqrt()
+    }
+}
+
 /// Measured per-avatar hair silhouette (computed once per outfit/appearance rebuild).
 #[derive(Clone, Debug)]
 pub struct HairGeometry {
@@ -476,6 +551,7 @@ pub struct HairGeometry {
     pub ponytail_gathered: bool,
     /// Resting lateral offset (`+Y` = left, `-Y` = right) of back hair near the scalp exit.
     pub back_y_bias: f32,
+    pub(super) front_layers: FrontLayers,
     pub(super) pec_fit: [Option<PecFit>; 2],
     pub(super) wall_fit: Option<WallFit>,
     pub(super) body_map: Option<Arc<BodySurfaceMap>>,
@@ -497,6 +573,7 @@ impl Default for HairGeometry {
             pending_mesh: false,
             ponytail_gathered: false,
             back_y_bias: 0.0,
+            front_layers: FrontLayers::default(),
             pec_fit: [None; 2],
             wall_fit: None,
             body_map: None,
@@ -549,6 +626,7 @@ impl HairGeometry {
             samples: 0,
         });
         let mut pending_mesh = false;
+        let mut layers = LayerSamples([[[0; 64]; 2]; 6]);
         let mut back_exit_n = 0u32;
         let mut back_exit_y_sum = 0.0f32;
         let mut back_exit_y2_sum = 0.0f32;
@@ -562,6 +640,9 @@ impl HairGeometry {
                 return;
             }
             let rel = ph - skull_center_h;
+            if from_mesh {
+                layers.add(rel / head_scale);
+            }
             if rel.x < -0.055 * head_scale && away >= 0.040 && away < 0.200 * head_scale {
                 back_exit_n += 1;
                 back_exit_y_sum += rel.y;
@@ -815,6 +896,7 @@ impl HairGeometry {
             pending_mesh,
             ponytail_gathered,
             back_y_bias,
+            front_layers: layers.finish(),
             pec_fit: [None; 2],
             wall_fit: None,
             body_map: None,
@@ -2058,6 +2140,9 @@ impl HairPhysics {
                 surface_friction: 0.48,
             };
 
+            let head_scale = (geom.skull_radii.x / 0.118).clamp(0.65, 1.65);
+            let front_align = (pose.head_rot * Vec3::X).dot(pose.chest_rot * Vec3::X).max(0.0);
+            let profile_gain = front_align * smoothstep(0.20, 0.36, sg.total_length / head_scale);
             let step =
                 |state: &mut ChainState<HAIR_LINKS>, chain: &ChainGeometry<HAIR_LINKS>, cp: &ChainPose<HAIR_LINKS>, friction: f32| {
                     state.step(
@@ -2098,6 +2183,17 @@ impl HairPhysics {
                                 pose.floor_z_world,
                                 HAIR_CONTACT_MARGIN,
                             );
+                            let sample_offset = |u: f32| {
+                                if s < 3 || profile_gain == 0.0 || front_contact.is_none() {
+                                    return 0.0;
+                                }
+                                let rel = sg.root_h - geom.skull_center_h
+                                    + chain.link_vecs[..link_idx].iter().sum::<Vec3>()
+                                    + chain.link_vecs[link_idx] * u;
+                                geom.front_layers.guide_offset(rel, head_scale) * profile_gain
+                            };
+                            let tip_offset = sample_offset(1.0);
+                            let mid_offset = sample_offset(HAIR_MID_SAMPLE);
                             if let Some((body_map, spine, to_world, to_skel)) = body_contact {
                                 let chest_fwd_s = spine.fwd[2];
                                 let chest_left_s = spine.left[2];
@@ -2105,9 +2201,9 @@ impl HairPhysics {
                                 let support_up_s = to_skel.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
                                 let rest_pose_s = support_up_s.extend(self.recline);
                                 let margin = (link_r * 0.5).max(0.002);
-                                let sample_contact = |u: f32| {
+                                let sample_contact = |u: f32, offset: f32| {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
-                                    let p_s = to_skel.transform_point3(sample_w);
+                                    let p_s = to_skel.transform_point3(sample_w) + chest_fwd_s * offset;
                                     let before_s = to_skel.transform_point3(pivot_w.lerp(target_tip_w, u));
                                     let torso_front = (before_s - spine.pts[2]).dot(chest_fwd_s);
                                     let fl = if s >= 3 {
@@ -2135,11 +2231,13 @@ impl HairPhysics {
                                     );
                                     let push_s = match (&geom.live_surface, contacts.front) {
                                         (Some(live), Some(frame)) if s <= 2 => live.refine(frame, p_s, false, bl, margin, push_s),
+                                        (Some(live), Some(frame)) => push_s * (1.0 - live.front_coverage(frame, p_s, fl)),
                                         _ => push_s,
                                     };
                                     to_world.transform_vector3(push_s)
                                 };
-                                let corr = hair_link_contact(sample_contact(1.0), sample_contact(HAIR_MID_SAMPLE), 0.095);
+                                let corr =
+                                    hair_link_contact(sample_contact(1.0, tip_offset), sample_contact(HAIR_MID_SAMPLE, mid_offset), 0.095);
                                 let body_push = corr.length();
                                 if body_push > 1e-5 {
                                     let dir = (hit.pos + corr - pivot_w).normalize_or(target_dir_w);
@@ -2170,9 +2268,9 @@ impl HairPhysics {
                                 // Tight 2-3 mm clearance so front strands rest snugly on the breasts
                                 // instead of floating high above them!
                                 let margin = (link_r * 0.5).max(0.002);
-                                let sample_contact = |u: f32, rest_s| {
+                                let sample_contact = |u: f32, rest_s, offset: f32| {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
-                                    let p_s = to_skel.transform_point3(sample_w);
+                                    let p_s = to_skel.transform_point3(sample_w) + (front.rotation * Vec3::X) * offset;
                                     let side = front.side_with_rest(p_s, p_s, rest_s, head_front);
                                     let push = front.contact_push(p_s, side, 0.90, BodyContact::guide(margin));
                                     let push = geom
@@ -2181,8 +2279,11 @@ impl HairPhysics {
                                         .map_or(push, |live| live.refine(front, p_s, true, side, margin, push));
                                     to_world.transform_vector3(push)
                                 };
-                                let corr =
-                                    hair_link_contact(sample_contact(1.0, rest_tip_s), sample_contact(HAIR_MID_SAMPLE, rest_mid_s), 0.085);
+                                let corr = hair_link_contact(
+                                    sample_contact(1.0, rest_tip_s, tip_offset),
+                                    sample_contact(HAIR_MID_SAMPLE, rest_mid_s, mid_offset),
+                                    0.085,
+                                );
                                 let chest_push = corr.length();
                                 if chest_push > 1e-5 {
                                     let dir = (hit.pos + corr - pivot_w).normalize_or(target_dir_w);
@@ -2458,6 +2559,9 @@ impl HairPhysics {
             0.0f32
         };
         palette[h_base + 63..h_base + 65].copy_from_slice(&front);
+        for (row, depth) in geom.front_layers.0.into_iter().enumerate() {
+            palette[h_base + 64][row][3] = depth as f32;
+        }
 
         // H[32..34]: Closest 3 temporally-smoothed solid world obstacles + floor plane in skeleton space.
         let world_to_skel = if skel_to_world.is_finite() && skel_to_world.determinant().abs() > 1e-8 {
@@ -2844,10 +2948,8 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
     let hair_rest = p_skel;
     let hs = (skull_r.x / 0.118).clamp(0.65, 1.65);
     let rel = p_head_rest - skull_c;
-    let fringe_w = smootherstep(0.22 * hs, 0.29 * hs, s_away);
     let rear_guide = 1.0 - smootherstep(-0.065 * hs, 0.0, rel.x);
-    let reach_w = fringe_w + (1.0 - fringe_w) * rear_guide;
-    let long_w = fringe_w + (smootherstep(0.065 * hs, 0.28 * hs, -rel.z) - fringe_w) * rear_guide;
+    let mut long_w = 0.0;
     let mut tether = Vec4::ZERO;
     let mut hair_axis = Vec3::ZERO;
 
@@ -2869,6 +2971,7 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         let mut bend_acc = Vec3::ZERO;
         let mut zone_acc = Vec3::ZERO;
         let mut independent_acc = 0.0;
+        let mut length_acc = 0.0;
         let mut twist_acc = 0.0f32;
         let mut w_acc = 0.0f32;
         for si in 0..HAIR_STRANDS {
@@ -2884,6 +2987,7 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let w_s = act * (cos_a + 0.08).powf(s_meta.x_axis.w);
             let root_h = s_meta.y_axis.truncate();
             let total_len = s_meta.y_axis.w.max(0.08);
+            length_acc += w_s * total_len;
             let u = hair_soft_min(p_head_rest.distance(root_h), u_away * 1.55, 0.050);
             let lane = Vec4::from_array(palette[h_base + 61 + si / 4][si % 4]);
             if lane.w > 0.0 {
@@ -2989,6 +3093,10 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
                     p_skel = root_posed + spine_axis * along + r_rot;
                 }
             }
+            // Face-length fringe needs its extra reach to yield to a raised hand.
+            let long_guide = smoothstep(0.32 * hs, 0.43 * hs, length_acc * inv_w);
+            let reach_w = long_guide + (1.0 - long_guide) * rear_guide;
+            long_w = reach_w * smootherstep(0.065 * hs, 0.28 * hs, -rel.z);
             tether = root_posed.extend(r_rest);
             hair_axis = spine_acc * inv_w;
             let v = p_skel - root_posed;
@@ -3191,7 +3299,8 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
             rear_hold = rear_guide * smoothstep(0.0, 0.050, (chest_origin - hair_rest).dot(chest_fwd)) * over * vertical;
             back_lock += (rear_rest - back_lock) * rear_hold;
-            let side = front_lock - back_lock;
+            let held_front = head_front * smoothstep(0.015, 0.075, (hair_rest - chest_origin).dot(chest_fwd));
+            let side = front_lock.max(held_front) - back_lock;
             let block = smoothstep(0.40, 0.90, side.abs()) * over * vertical * col_w * long_w;
             let into = soft_contact_ramp(0.045 - side.signum() * torso_front, 0.045);
             let rest = if side > 0.0 { front_rest_raw } else { hair_rest };
@@ -3312,12 +3421,14 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         if let Some(surface) = front {
             let before_front = p_before_col.lerp(p_skel, rear_hold);
             let front_side = surface.side_with_rest(p_skel, before_front, front_rest, head_front);
-            let correction = surface.push(p_skel, front_side, col_w);
+            let layers = FrontLayers(std::array::from_fn(|i| palette[h_base + 64][i][3] as u32));
+            let pad = chest_fwd * (layers.padding(rel, hs) * long_w * head_front);
+            let correction = surface.push(p_skel - pad, front_side, col_w);
             p_skel += correction;
             if correction.length_squared() > 1e-8 {
                 let slid = hair_slide_ref(p_skel, chest_fwd, tether, hair_axis, long_w * 0.38);
                 if slid.distance_squared(p_skel) > 1e-8 {
-                    let residual = surface.push(slid, front_side, col_w);
+                    let residual = surface.push(slid - pad, front_side, col_w);
                     p_skel = slid + chest_fwd * (residual.dot(chest_fwd) - 0.0015).clamp(0.0, 1.30 * slid.distance(p_skel));
                 }
             }
@@ -4232,6 +4343,78 @@ mod tests {
                     assert!(point(550).distance(root) <= 1.036 * Vec3::new(x, y, -0.55).distance(root));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn front_rows_stay_ordered_when_a_long_lock_swings_forward() {
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        for angle in [9.0, 18.0, 32.0] {
+            let mut pal = back_swing_palette(-angle);
+            pal[h + 14][0] = [0.94, 0.0, -0.341, 2.8];
+            pal[h + 14][1] = [0.095, 0.0, 0.055, 0.66];
+            for x in [0.135, 0.16, 0.19] {
+                for y in [-0.08, 0.0, 0.08] {
+                    let at = |i: i32| hair_point(&pal, None, Vec3::new(x, y, -0.001 * i as f32));
+                    let mut before = at(150);
+                    for row in 151..=400 {
+                        let p = at(row);
+                        assert!(
+                            (0.0009..0.0011).contains(&p.distance(before)) && before.z - p.z > 0.0007,
+                            "swing {angle}, row {row}: {before:?} -> {p:?}"
+                        );
+                        before = p;
+                    }
+                    // Retain a real swing even when the lock is well clear of the body.
+                    assert!(at(400).x > x + 0.045);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn separate_front_sheets_share_contact_but_retain_depth() {
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        let mut samples = LayerSamples([[[0; 64]; 2]; 6]);
+        for row in 0..6 {
+            let z = -0.15 - 0.10 * row as f32;
+            for (x, y) in [(0.10, -0.08), (0.12, 0.08)] {
+                for dx in [0.0, 0.012, 0.020, 0.032] {
+                    samples.add(Vec3::new(x + dx, y, z));
+                }
+                samples.add(Vec3::new(-0.11, y, z));
+            }
+        }
+        let layers = samples.finish();
+        let mut pal = straight_hair_palette(0.11);
+        let chest = ChestSurface {
+            center: [
+                Vec3::new(0.0, 0.0, -0.31),
+                Vec3::new(0.08, 0.08, -0.36),
+                Vec3::new(0.08, -0.08, -0.36),
+            ],
+            radii: [
+                Vec3::new(0.095, 0.15, 0.19),
+                Vec3::new(0.10, 0.074, 0.081),
+                Vec3::new(0.10, 0.074, 0.081),
+            ],
+            origin: Vec3::new(0.0, 0.0, -0.31),
+            rotation: Quat::IDENTITY,
+        };
+        pal[h + 63..h + 65].copy_from_slice(&chest.palette());
+        for (i, word) in layers.0.into_iter().enumerate() {
+            pal[h + 64][i][3] = word as f32;
+        }
+        for (x, y) in [(0.10, -0.08), (0.12, 0.08)] {
+            let guide = Vec3::new(x - 0.025, y, -0.36);
+            assert!((layers.guide_offset(guide, 1.0) - 0.025).abs() < 1e-5);
+            let at = |dx| hair_point(&pal, None, Vec3::new(x + dx, y, -0.36));
+            let inner = at(0.0);
+            assert!((0.180..0.184).contains(&inner.x), "inner layer {inner:?}");
+            assert!(at(0.012).x > inner.x + 0.003 && at(0.020).x > at(0.012).x);
+            assert!((0.012..0.023).contains(&(at(0.032).x - inner.x)));
+            let free = Vec3::new(0.24, y, -0.36);
+            assert!(hair_point(&pal, None, free).distance(free) < 1e-5);
         }
     }
 
