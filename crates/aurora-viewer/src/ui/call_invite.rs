@@ -30,6 +30,59 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy)]
 pub struct PersonDrag(pub Uuid);
 
+/// How long the selection noted by a dragged row stays the drag's: the row
+/// notes it again each frame it is dragged, so an older one is another
+/// drag's.
+const CHOSEN_FRESH: f64 = 0.5;
+
+/// The residents chosen in the list a drag started from.
+#[derive(Clone)]
+struct DragChosen {
+    person: Uuid,
+    chosen: Vec<Uuid>,
+    at: f64,
+}
+
+impl PersonDrag {
+    /// The row being dragged tells its list's selection: a drop on a
+    /// conversation brings every resident chosen with it (#6395), as the
+    /// reference viewers drag one DAD_PERSON per selected resident.
+    pub fn note_chosen(response: &egui::Response, person: Uuid, chosen: &[Uuid]) {
+        if !response.dragged() {
+            return;
+        }
+
+        let ctx = &response.ctx;
+        let noted = DragChosen {
+            person,
+            chosen: chosen.to_vec(),
+            at: ctx.input(|i| i.time),
+        };
+        ctx.data_mut(|d| d.insert_temp(chosen_key(), noted));
+    }
+
+    /// The residents a drop of this drag adds.
+    pub fn residents(self, ctx: &egui::Context) -> Vec<Uuid> {
+        let noted: Option<DragChosen> = ctx.data(|d| d.get_temp(chosen_key()));
+
+        brought(self.0, noted.as_ref(), ctx.input(|i| i.time))
+    }
+}
+
+fn chosen_key() -> egui::Id {
+    egui::Id::unique("person_drag_chosen")
+}
+
+/// The residents chosen with `person` when its row noted them for this
+/// drag, else `person` alone: dragged while not chosen, from a list
+/// without a selection, or a selection noted for an earlier drag.
+fn brought(person: Uuid, noted: Option<&DragChosen>, now: f64) -> Vec<Uuid> {
+    match noted {
+        Some(n) if n.person == person && n.chosen.contains(&person) && now - n.at <= CHOSEN_FRESH => n.chosen.clone(),
+        _ => vec![person],
+    }
+}
+
 #[derive(Default)]
 pub struct CallInviteUi {
     picker: AvatarPicker,
@@ -103,5 +156,33 @@ impl CallInviteUi {
             }
             None => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    /// #6395: the residents chosen with the one dragged come along; one
+    /// dragged while not chosen, or a selection left by an earlier drag,
+    /// brings them alone.
+    #[test]
+    fn a_dragged_resident_brings_the_others_chosen() {
+        let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
+        let noted = |person, chosen: &[Uuid], at| DragChosen {
+            person,
+            chosen: chosen.to_vec(),
+            at,
+        };
+
+        assert_eq!(brought(a, Some(&noted(a, &[a, b, c], 10.0)), 10.1), [a, b, c]);
+        assert_eq!(brought(a, None, 10.0), [a]);
+
+        // dragged while not among the chosen
+        assert_eq!(brought(c, Some(&noted(c, &[a, b], 10.0)), 10.0), [c]);
+
+        // another resident's drag, or an old one of the same resident
+        assert_eq!(brought(b, Some(&noted(a, &[a, b], 10.0)), 10.0), [b]);
+        assert_eq!(brought(a, Some(&noted(a, &[a, b], 10.0)), 10.0 + CHOSEN_FRESH + 0.1), [a]);
     }
 }

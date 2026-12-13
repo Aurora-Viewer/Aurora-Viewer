@@ -471,7 +471,7 @@ pub(super) fn drops(
     if egui::DragAndDrop::has_payload_of_type::<crate::ui::call_invite::PersonDrag>(ui.ctx())
         && let Some(person) = zone.dnd_release_payload::<crate::ui::call_invite::PersonDrag>()
     {
-        actions.push(ConvAction::AddPeople(conversation, vec![person.0]));
+        actions.push(ConvAction::AddPeople(conversation, person.residents(ui.ctx())));
     }
     if kind == Some(sidebar::Kind::Private)
         && let Some((items, released)) = crate::ui::inventory::drag::give_target(ui, pane)

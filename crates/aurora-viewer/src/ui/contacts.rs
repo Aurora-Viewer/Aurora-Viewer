@@ -1161,6 +1161,7 @@ fn friend_table(
                             == Some(r.id),
                     );
                     resp.dnd_set_drag_payload(super::call_invite::PersonDrag(r.id));
+                    super::call_invite::PersonDrag::note_chosen(&resp, r.id, &st.friends_sel);
                     navigation.row(ui, &resp, rect, r.id);
                     if !ui.is_rect_visible(rect) {
                         continue;
