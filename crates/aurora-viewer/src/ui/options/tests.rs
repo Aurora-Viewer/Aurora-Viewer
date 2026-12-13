@@ -2860,6 +2860,42 @@ fn a_replaced_game_control_link_puts_back_the_first_mode() {
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
+/// A binding that starts waiting in the mode a link showed keeps that mode:
+/// a link that replaces the first one is refused and leaves the waiting row
+/// drawn.
+#[test]
+fn a_replaced_game_control_link_keeps_a_capture_started_in_its_mode() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some() && !result.setting_unavailable);
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Flycam,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Flycam)[0],
+    };
+    st.game_control_capture = Some(capture);
+    st.open_setting("game_control.captive.zoom_in".into());
+    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
+    assert_eq!(st.game_control_capture, Some(capture));
+}
+
 /// While a binding waits for input or a device calibrates, every link is
 /// refused: one to another Game Controls tab would end them too.
 #[test]

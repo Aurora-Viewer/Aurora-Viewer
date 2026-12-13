@@ -790,9 +790,7 @@ impl OptionsUi {
         // finds no row. A link not opened yet is replaced: its mode is undone
         // first. While a binding waits for input or a device calibrates, the
         // count pass refuses every link (see `game_control_busy`).
-        if let Some(mode) = self.link_restore.take() {
-            self.game_control_mode = mode;
-        }
+        self.undo_link_mode();
         if let Some(mode) = pages::game_controls::mode_of_link(&path)
             && !self.game_control_busy()
         {
@@ -813,6 +811,19 @@ impl OptionsUi {
     /// resident finishes or cancels them first.
     fn game_control_busy(&self) -> bool {
         self.game_control_capture.is_some() || self.game_control_calibration.is_some()
+    }
+
+    /// A link whose row was never opened (replaced, refused, or overtaken by
+    /// another destination) puts back the game-control mode it showed. Once a
+    /// binding waits for input or a device calibrates in that mode, the mode
+    /// stays: the capture or calibration belongs to it, and its row must stay
+    /// drawn.
+    fn undo_link_mode(&mut self) {
+        if let Some(mode) = self.link_restore.take()
+            && !self.game_control_busy()
+        {
+            self.game_control_mode = mode;
+        }
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -1749,9 +1760,7 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
         r.setting_unavailable = true;
         // (a refused link leaves the game-control editor on its mode; an
         // accepted one keeps the mode to put back until it opens)
-        if let Some(mode) = st.link_restore.take() {
-            st.game_control_mode = mode;
-        }
+        st.undo_link_mode();
     }
 }
 
@@ -2172,7 +2181,13 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
-        st.link_restore = None;
+        // only the link's own row keeps the mode it showed; another "Go to"
+        // that replaced it in the same pass puts that mode back
+        if matches!(row, Some(RowFlash::Link(_))) {
+            st.link_restore = None;
+        } else {
+            st.undo_link_mode();
+        }
         st.open(page, tab);
         st.flash = row.map(|id| (id, now));
         st.flash_scroll = row.is_some();
