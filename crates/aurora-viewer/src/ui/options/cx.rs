@@ -1349,7 +1349,11 @@ impl<'a> Cx<'a> {
             self.ui.painter().galley(label_pos, galley.clone(), ink);
         }
         // A section body has no separate label: its control owns this space.
-        let linked = !section_body && !self.hidden_on_page && self.row_link(t, label, None);
+        // A row hidden on its page (shown by a search) has a link only when
+        // the link can show it: another game-control mode's rows.
+        let linked = !section_body
+            && self.row_link(t, label, None)
+            && (!self.hidden_on_page || super::pages::game_controls::mode_of_link(&self.link_buf).is_some());
         if linked {
             let label_response = self.ui.interact(label_rect, id.with("label"), Sense::click());
             let label_response = if hint.is_empty() {
