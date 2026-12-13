@@ -1,8 +1,10 @@
 //! Offline test script of the build tools (demo mode):
 //! `AURORA_DEMO_BUILD="mode,x,y[,part,dx,dy]"`.
 //!
-//! - mode: move | rotate | stretch | face | align | grab | focus | create |
-//!   land | select | select-join (a simulated multi-parcel selection)
+//! - mode: move | copy | rotate | stretch | face | align | grab | focus |
+//!   create | land | select | select-join (a simulated multi-parcel
+//!   selection); `copy` is `move` with Shift held from the press on (a
+//!   shift-drag copy, logged as `build: shift-drag`)
 //!   rect | rect-shift | rect-ctrl | rect-focus | rect-tool
 //!   (`rect,x,y,-,dx,dy` or `rect,object:<id>,-,dx,dy`, then
 //!   `keep:<id>` once per object): a press through the real click path, a
@@ -875,7 +877,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
         250 => match handle.and_then(|h| handle_px(tool, world, s, h)) {
             Some((hx, hy)) => {
                 log::info!("demo build: grabbing {:?} at {hx:.0},{hy:.0}", handle);
-                vec![Step::Cursor(hx, hy), Step::Press]
+                // `copy`: Shift held from the press on, a shift-drag copy
+                let shift = (parts[0] == "copy").then_some(Step::Shift(true));
+                shift.into_iter().chain([Step::Cursor(hx, hy), Step::Press]).collect()
             }
             None => Vec::new(),
         },

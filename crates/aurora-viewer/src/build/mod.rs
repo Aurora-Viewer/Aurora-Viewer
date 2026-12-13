@@ -2198,6 +2198,23 @@ impl BuildTool {
         self.select_type(world) != SelectType::World
     }
 
+    /// LLSelectMgr::selectDuplicate when !canDuplicate: the
+    /// NoCopyPermsNoObject notice, naming the first selected root as its
+    /// properties gave it (LLSelectNode::mName, empty until they come).
+    fn copy_refused_notice(&self, world: &mut World, key: ObjKey) {
+        let name = world
+            .objects
+            .index_of(&key)
+            .and_then(|idx| world.objects.get(idx))
+            .and_then(|o| self.props.get(&o.full_id))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        world.system_notice(
+            aurora_i18n::tr!("build-copy-no-permission", name = name),
+            crate::world::notice_topics::Topic::Warning,
+        );
+    }
+
     /// The selected roots a copy can be made of (LLSelectMgr::canDuplicate).
     pub fn copyable_roots(&self, world: &World) -> Vec<usize> {
         if self.attachment_selected(world) {
@@ -2940,6 +2957,9 @@ impl BuildTool {
                     );
                     for c in cmds {
                         self.send(c);
+                    }
+                    if let Some(key) = self.manip.take_copy_refused() {
+                        self.copy_refused_notice(world, key);
                     }
                     for idx in self.manip.take_te_dirty() {
                         self.send_te(world, idx);
