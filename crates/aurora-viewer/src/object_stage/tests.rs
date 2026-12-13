@@ -235,3 +235,21 @@ fn picking_follows_the_bones() {
         );
     }
 }
+
+/// Closing or hiding the window keeps no model that was still on its way.
+#[test]
+fn a_model_on_its_way_is_not_kept_once_the_window_goes() {
+    let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+    let scene = crate::scene::Scene::new(Default::default(), lib);
+    let mut stage = super::Stage::default();
+    let job = stage.tx.clone();
+    assert!(job.send((1, None)).is_ok());
+    stage.clear(&scene);
+    assert!(stage.rx.try_recv().is_err(), "the waiting result is not kept");
+    // the channel is freed off the main thread: then a late result finds no one
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while job.send((2, None)).is_ok() {
+        assert!(std::time::Instant::now() < until, "a late result is still taken");
+        std::thread::yield_now();
+    }
+}
