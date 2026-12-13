@@ -4,6 +4,7 @@
 //! slot is recycled or an avatar changes shape.
 
 use crate::arena::RangeAllocator;
+use crate::compute_modules::ComputeModules;
 use crate::gpu_alloc::{Backoff, try_buffer};
 use crate::gpu_cull::GpuTable;
 use crate::pipeline_cache::CachedPipelines;
@@ -239,7 +240,7 @@ pub(crate) struct Prepare {
 
 impl Prepare {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("skin products"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/skin_products.wgsl").into()),
         });
