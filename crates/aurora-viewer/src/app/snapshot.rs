@@ -356,7 +356,8 @@ struct QualityFit {
     changed: Instant,
     /// Rising from where it came on (`quality::choose`), each step once
     /// the one before has settled; over at the first reading that leaves
-    /// no room for the next, or at a step down. The shutter waits for it.
+    /// no room for the next (not a fresh plan's, `quality_fit_reading`),
+    /// or at a step down. The shutter waits for it.
     climbing: bool,
     /// Came on from the user's own settings because the 3D targets were
     /// small (`quality_start`): the first step up is planned afresh, as a
@@ -3927,8 +3928,8 @@ mod tests {
         // a normal climb on the same figures: one step
         assert_eq!(fit_readings(GB, &costs, false, &[true])[0].1.step, 2);
         // a card with room for the next step at its cost, not at the doubled
-        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 1.6 GB of margin
-        // for a step up; the step up costs 1 GB)
+        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 3 GB of room; a
+        // step up needs its cost and 1.6 GB more, the step up costs 1 GB)
         let tight = 32 * GB - 16 * GB / 5 - 3 * GB;
         let memory = snapshot::quality::Memory {
             budget: 32 << 30,
@@ -3949,6 +3950,15 @@ mod tests {
         assert_eq!((r[0].0, r[0].1.step), (None, 3), "afresh: stays");
         assert!(r[0].1.climbing && !r[0].1.climbed, "the climb goes on");
         assert_eq!((r[1].0, r[1].1.step), (Some(3), 2), "then one step up");
+        // 5 GB of room: the fresh plan lands between (step 2: 2 + 1.6 GB, not
+        // step 1: 4 + 1.6 GB), the climb goes on one step (1: 2 + 1.6 GB), and
+        // ends short of the whole boost (0: 6 + 1.6 GB)
+        let r = fit_readings(32 * GB - 16 * GB / 5 - 5 * GB, &costs, true, &[true, true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 2), "afresh: a step between");
+        assert!(r[0].1.climbing && !r[0].1.held_start, "still climbing, from the step reached");
+        assert_eq!((r[1].0, r[1].1.step), (Some(2), 1), "then one step");
+        assert_eq!((r[2].0, r[2].1.step), (Some(1), 1));
+        assert!(r[2].1.climbed && !r[2].1.climbing, "the climb ends there");
         // a normal climb where no step up fits ends there
         let top = quality_fit_reading(2, 2, true, false, false, true);
         assert!(top.climbed && !top.climbing);
