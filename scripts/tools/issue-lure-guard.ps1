@@ -53,8 +53,9 @@ $LureReasonPipe = 'download piped into a shell'
 $LureReasonEncoded = 'encoded PowerShell command'
 $LureReasonMshta = 'mshta command'
 $LureReasonRunBox = 'command to paste in the Run box'
+$LureReasonWindowsFetch = 'Windows tool told to fetch from the web'
 $LureReasonCommandUnreadable = 'command text too tangled to read'
-$LureCommandReasons = @($LureReasonRunScript, $LureReasonPipe, $LureReasonEncoded, $LureReasonMshta, $LureReasonRunBox, $LureReasonCommandUnreadable)
+$LureCommandReasons = @($LureReasonRunScript, $LureReasonPipe, $LureReasonEncoded, $LureReasonMshta, $LureReasonRunBox, $LureReasonWindowsFetch, $LureReasonCommandUnreadable)
 
 # File hosts: a link there is a file to download, whatever its name. A host
 # matches itself and its subdomains.
@@ -384,10 +385,14 @@ $LureDashRegex = New-LureRegex '[\u2013\u2014\u2015]'
 $LureShellEscapeRegex = New-LureRegex '[`^]'
 $LureJoinRegex = New-LureRegex ('[''"]\s{0,5}\+\s{0,5}[''"]')
 $LureEmptyQuotesRegex = New-LureRegex '(?:''''|"")'
+# A shell's old command substitution in quotes ("`curl ...`") reads as
+# "$(curl ...", before the backticks go.
+$LureBacktickRunRegex = New-LureRegex '(?<=["'']\s{0,3})`\s{0,3}(?=(?:curl|wget)(?![\w-]))'
 function ConvertTo-LureCommandText([string]$Body) {
     $text = [Net.WebUtility]::HtmlDecode($Body)
     $text = $LureInvisibleRegex.Replace($text, '')
     $text = $LureDashRegex.Replace($text, '-')
+    $text = $LureBacktickRunRegex.Replace($text, '$(')
     $text = $LureShellEscapeRegex.Replace($text, '')
     $text = $LureJoinRegex.Replace($text, '')
     $LureEmptyQuotesRegex.Replace($text, '')
@@ -396,44 +401,64 @@ function ConvertTo-LureCommandText([string]$Body) {
 # script block made of text, a command whose name is a string: & ("{1}{0}"
 # -f ...)) and a download, in either order, $LureRunReach characters apart
 # at most ("iex (irm ...)", "irm ... | iex",
-# "iex (New-Object Net.WebClient).DownloadString(...)"). The words are found
-# one by one and their places compared, so no pattern backtracks over the
-# text; a text with more than $LureMaxCommandWords of them is made for it.
+# "iex (New-Object Net.WebClient).DownloadString(...)"), or text decoded from
+# base64 ("iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(
+# ...)))"). The words are found one by one and their places compared, so no
+# pattern backtracks over the text; a text with more than
+# $LureMaxRunWords words that run text, or $LureMaxCommandWords words in all,
+# is made for it (a long log may name curl on every line; nothing names iex
+# hundreds of times).
 $LureRunWordRegex = New-LureRegex '(?<![\w-])(?:iex|invoke-expression)(?![\w-])|\[scriptblock\]::create|invokecommand\.(?:invokescript|newscriptblock)|&\s{0,3}\(\s{0,3}["'']'
-$LureFetchWordRegex = New-LureRegex '(?<![\w-])(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget|start-bitstransfer)(?![\w-])|\.download(?:string|data|file)(?![\w-])|net\.webclient'
+$LureFetchWordRegex = New-LureRegex '(?<![\w-])(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget|start-bitstransfer)(?![\w-])|\.download(?:string|data|file)(?![\w-])|net\.webclient|frombase64string'
 $LureRunReach = 420
-$LureMaxCommandWords = 200
+$LureMaxRunWords = 200
+$LureMaxCommandWords = 2000
 # A download handed to a shell: "curl ... | sh", "wget -qO- ... | sudo bash",
-# "irm ... | powershell -", "bash -c "$(curl ...)"", "source <(curl ...)".
-# Something to download (an address, a host, a variable) must stand between
-# the downloader and the pipe, so that "| curl 8.5 | sh 5.2 |" in a table of
-# versions is not one.
-$lureShell = '(?:sudo\s{1,5}(?:-\S{1,20}\s{1,5}){0,4})?(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell|iex|invoke-expression)'
+# "irm ... | powershell -", "curl ... | /bin/bash", "... | cmd.exe",
+# "bash -c "$(curl ...)"", "source <(curl ...)", or base64 decoded into one
+# ("echo ... | base64 -d | bash"). Something to download (an address, a
+# host, a variable) must stand between the downloader and the pipe, so that
+# "| curl 8.5 | sh 5.2 |" in a table of versions is not one, and an
+# interpreter given a module or a script ("| python3 -m json.tool") does not
+# run what it reads.
+$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)'
 $lureDownloader = '(?<![\w-])(?:curl|wget|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])'
 $lureTarget = '(?:[a-z][a-z0-9+.-]{1,10}://|\$|(?<![\w.-])(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}(?![\w-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3})'
-$LureDownloaderWordRegex = New-LureRegex $lureDownloader
-$LurePipeRegex = New-LureRegex ($lureDownloader + '(?=[^\r\n|]{0,500}?' + $lureTarget + ')[^\r\n|]{0,500}\|\s{0,5}' + $lureShell + '(?![\w.-])|(?<![\w.-])(?:' + $lureShell + '|eval|source|\.)(?:\s{1,5}-{1,2}[a-z]{1,10}){0,3}\s{1,5}["'']?(?:\$\(|<\s{0,3}\()\s{0,5}' + $lureDownloader)
+$lureBase64 = '(?<![\w-])base64(?:\.exe)?(?:\s{1,5}-{1,2}[a-z]{1,10})*?\s{1,5}(?:-d|-D|--decode)(?![\w-])'
+$LureDownloaderWordRegex = New-LureRegex ($lureDownloader + '|' + $lureBase64)
+$LurePipeRegex = New-LureRegex ($lureDownloader + '(?=[^\r\n|]{0,500}?' + $lureTarget + ')[^\r\n|]{0,500}\|\s{0,5}' + $lureShell + '|(?<![\w.-])(?:' + $lureShell + '|eval|source|\.)(?:\s{1,5}-{1,2}[a-z]{1,10}){0,3}\s{1,5}["'']?(?:\$\(|<\s{0,3}\()\s{0,5}' + $lureDownloader + '|' + $lureBase64 + '[^\r\n|]{0,100}\|\s{0,5}' + $lureShell)
 # PowerShell given its command in base64: -EncodedCommand or any of its
 # prefixes PowerShell takes (-e, -en, -enc, -ec...), not -ExecutionPolicy.
 $LureEncodedRegex = New-LureRegex '(?<![\w-])(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]{0,300}?\s[-/](?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s{1,5}["'']?[a-z0-9+/]{20,}'
 # mshta given a page, a script or a share to run (not "mshta.exe" named in a log).
 $LureMshtaRegex = New-LureRegex '(?<![\w-])mshta(?:\.exe)?["'']?\s{1,5}["'']?(?:https?:|ftp:|vbscript:|javascript:|about:|\\\\|[^\s"'']{1,200}\.hta(?!\w))'
+# A Windows tool told to fetch and run or install from the web, wherever it
+# is pasted: "regsvr32 /i:https://... scrobj.dll", "msiexec /i https://...",
+# "certutil -urlcache ... https://...", "bitsadmin /transfer ... https://...".
+$LureWindowsFetchRegex = New-LureRegex '(?<![\w-])(?:regsvr32(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]i:\s{0,3}["'']?(?:https?|ftp):|msiexec(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-](?:i|package)\s{1,5}["'']?(?:https?|ftp):|(?:certutil(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]urlcache|bitsadmin(?:\.exe)?(?![\w-])[^\r\n]{0,100}?[/-]transfer)(?![\w-])[^\r\n]{0,300}?(?:https?|ftp):)'
 # The Run box (Win+R, or Win+X for a terminal) and something to paste or
 # type in it that fetches or runs from elsewhere: a downloader, a share, or
-# a Windows tool given an address to fetch. "Win+R, type dxdiag", "Win+R,
+# a Windows tool given an address to fetch, a hidden PowerShell window, or
+# curl and wget saving or handing on what they fetch ("curl -v https://...
+# and paste the output" is help). "Win+R, type dxdiag", "Win+R,
 # paste %LOCALAPPDATA%\Aurora", "rundll32 sysdm.cpl,..." or "certutil
 # -hashfile" are help, not lures; a link elsewhere in the comment is not
 # what is pasted.
 $LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window)(?![a-z]))'
 $LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v)(?![a-z0-9])'
-$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|curl|wget|iex|invoke-expression|wscript|cscript|downloadstring)(?![\w-])|(?<![\w-])(?:certutil|rundll32|regsvr32|msiexec)(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|-urlcache|-verifyctl|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
+$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|iex|invoke-expression|wscript|cscript|downloadstring|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])|(?<![\w-])(?:curl|wget)(?:\.exe)?(?![\w-])[^\r\n]{0,300}?(?:&&|[&;|>]|\s-o(?![\w-])|--output|--remote-name)|(?<![\w-])(?:powershell|pwsh)(?:\.exe)?(?![\w-])[^\r\n]{0,100}?\s[-/]w(?:indowstyle)?\s{1,5}h(?:idden)?(?![\w-])|(?<![\w-])(?:certutil|rundll32|regsvr32|msiexec)(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|-urlcache|-verifyctl|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
 # What a Run box mention reads after it, and how many are read.
 $LureRunBoxWindow = 500
 $LureMaxRunBoxes = 200
 # The installer the project's own guides give to pipe into a shell
 # (docs/MACOS.md: rustup's), whatever the account: the whole line is that
-# command, with no other address, option or command beside it.
-$LureTrustedCommandRegex = New-LureRegex ('^\s{0,8}(?:[-*>]\s{1,3})?(?:\$\s{1,3})?curl(?:\s{1,3}(?:--proto\s{1,3}''?=https''?|--tlsv1\.2|-sSf|-fsSL|-sSfL))*\s{1,3}https://sh\.rustup\.rs/?(?:\s{1,3}-sSf)?\s{0,3}\|\s{0,3}sh(?:\s{1,3}-s\s{1,3}--(?:\s{1,3}-y)?)?\s*$')
+# command, or that command in a sentence ("Run `curl ... | sh` first, then
+# cargo build.") whose words around it hold no other address, host,
+# variable, pipe or command separator.
+$lureTrustedCommand = 'curl(?:\s{1,3}(?:--proto\s{1,3}''?=https''?|--tlsv1\.2|-sSf|-fsSL|-sSfL))*\s{1,3}https://sh\.rustup\.rs/?(?:\s{1,3}-sSf)?\s{0,3}\|\s{0,3}sh(?:\s{1,3}-s\s{1,3}--(?:\s{1,3}-y)?)?'
+$LureTrustedCommandRegex = New-LureRegex ('^\s{0,8}(?:[-*>]\s{1,3})?(?:\$\s{1,3})?' + $lureTrustedCommand + '\s*$')
+$LureTrustedInlineRegex = New-LureRegex ('^' + $lureTrustedCommand + '(?![\w/-])')
+$LureUnsafeProseRegex = New-LureRegex ('[|&;<>$=`]|' + $lureDownloader + '|' + $lureTarget)
 
 # The line of a text that holds a match.
 function Get-LureLineAround([string]$Text, [int]$Index, [int]$Length) {
@@ -454,7 +479,7 @@ function Test-LureRunScript([string]$Text) {
     $runs = New-Object System.Collections.Generic.List[int]
     foreach ($m in $LureRunWordRegex.Matches($Text)) {
         $runs.Add($m.Index)
-        if ($runs.Count -gt $LureMaxCommandWords) { return 'tangled' }
+        if ($runs.Count -gt $LureMaxRunWords) { return 'tangled' }
     }
     if ($runs.Count -eq 0) { return $false }
     $fetches = New-Object System.Collections.Generic.List[int]
@@ -462,10 +487,27 @@ function Test-LureRunScript([string]$Text) {
         $fetches.Add($m.Index)
         if ($runs.Count + $fetches.Count -gt $LureMaxCommandWords) { return 'tangled' }
     }
+    # both lists are in the text's order: one pass compares each word with
+    # the nearest of the other kind
+    $j = 0
     foreach ($r in $runs) {
-        foreach ($f in $fetches) { if ([Math]::Abs($r - $f) -le $LureRunReach) { return $true } }
+        while ($j -lt $fetches.Count -and $fetches[$j] -lt $r - $LureRunReach) { $j++ }
+        if ($j -lt $fetches.Count -and $fetches[$j] -le $r + $LureRunReach) { return $true }
     }
     $false
+}
+
+# Whether the command found at $Index is the guides' installer: its whole
+# line, or the command alone in plain words.
+function Test-LureTrustedCommand([string]$Text, [int]$Index, [int]$Length) {
+    $line = Get-LureLineAround $Text $Index $Length
+    if ($LureTrustedCommandRegex.IsMatch($line)) { return $true }
+    $start = $Text.LastIndexOf([char]10, $Index) + 1
+    $before = $Text.Substring($start, $Index - $start)
+    $command = $LureTrustedInlineRegex.Match($line.Substring($before.Length))
+    if (-not $command.Success) { return $false }
+    $after = $line.Substring($before.Length + $command.Length)
+    -not ($LureUnsafeProseRegex.IsMatch($before) -or $LureUnsafeProseRegex.IsMatch($after))
 }
 
 # Whether the text hands a download to a shell, other than the guides'
@@ -481,7 +523,7 @@ function Test-LurePipe([string]$Text) {
     foreach ($m in $LurePipeRegex.Matches($Text)) {
         $pipes++
         if ($pipes -gt $LureMaxFound) { return $true }
-        if (-not $LureTrustedCommandRegex.IsMatch((Get-LureLineAround $Text $m.Index $m.Length))) { return $true }
+        if (-not (Test-LureTrustedCommand $Text $m.Index $m.Length)) { return $true }
     }
     $false
 }
@@ -516,7 +558,8 @@ function Find-LureCommands([string]$Body) {
         @{ Reason = $LureReasonPipe; Test = { Test-LurePipe $text } },
         @{ Reason = $LureReasonEncoded; Test = { $LureEncodedRegex.IsMatch($text) } },
         @{ Reason = $LureReasonMshta; Test = { $LureMshtaRegex.IsMatch($text) } },
-        @{ Reason = $LureReasonRunBox; Test = { Test-LureRunBox $text } }
+        @{ Reason = $LureReasonRunBox; Test = { Test-LureRunBox $text } },
+        @{ Reason = $LureReasonWindowsFetch; Test = { $LureWindowsFetchRegex.IsMatch($text) } }
     )
     $found = @()
     $unread = $false
