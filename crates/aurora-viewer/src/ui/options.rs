@@ -1794,7 +1794,7 @@ fn reset_rows(
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
     if *open && !st.was_open {
-        st.opened_frame = Some(ctx.cumulative_frame_nr());
+        st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
         if crate::frame_profile::collecting() {
             log::info!("preferences shown: page {}", st.page.key());
@@ -2136,7 +2136,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     }
     let input = interaction(ui);
     // (by the frame: a second pass of that frame opens it too)
-    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr());
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
     match counting(st, now, input, opening) {
         Counting::All => {
             let _count = crate::frame_profile::Scope::new("options_count");
