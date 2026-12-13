@@ -98,11 +98,13 @@ pub fn register_background_thread() {
 /// Keep the frame's cores, or give every thread back to the system's
 /// choice (AURORA_FRAME_CORES=alt).
 pub fn set_kept(kept: bool) {
-    if KEPT_NOW.swap(u8::from(kept), Ordering::Relaxed) == u8::from(kept) {
-        return;
-    }
+    let was = KEPT_NOW.swap(u8::from(kept), Ordering::Relaxed);
     #[cfg(windows)]
-    win::apply_all(kept);
+    if was != u8::from(kept) {
+        win::apply_all(kept);
+    }
+    #[cfg(not(windows))]
+    let _ = was;
 }
 
 /// A turn of the main or the render thread: on the cores kept for the
