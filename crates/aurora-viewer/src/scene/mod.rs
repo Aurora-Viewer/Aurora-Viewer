@@ -2574,12 +2574,16 @@ impl Scene {
         self.geom_zero.push_back((key, self.frame));
     }
 
+    fn geom_gc(&mut self, renderer: &mut Renderer) {
+        self.collect_preview_meshes(renderer);
+        self.collect_unused_geometry(|face| renderer.free_mesh(face));
+    }
+
     /// Free the geometries nobody used for `GEOM_KEEP_FRAMES` frames: only
     /// the entries whose last reference went away that long ago are looked
     /// at, not every geometry, and at most `GEOM_FREED_PER_FRAME` a frame
     /// (those of a region left by teleport all come due in the same frame).
-    fn geom_gc(&mut self, renderer: &mut Renderer) {
-        self.collect_preview_meshes(renderer);
+    fn collect_unused_geometry(&mut self, mut free: impl FnMut(MeshAlloc)) {
         let mut looked = 0;
         while let Some(&(key, since)) = self.geom_zero.front() {
             if self.frame.wrapping_sub(since) <= GEOM_KEEP_FRAMES || looked >= GEOM_FREED_PER_FRAME {
@@ -2594,7 +2598,7 @@ impl Scene {
             match self.geoms.remove(&key).map(|e| e.state) {
                 Some(GeomState::Ready(g)) => {
                     for f in g.faces.iter().flatten() {
-                        renderer.free_mesh(*f);
+                        free(*f);
                     }
                     self.joint_boxes.release(&key);
                     self.geom_trash.push(g);

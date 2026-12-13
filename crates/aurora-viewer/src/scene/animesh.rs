@@ -379,23 +379,23 @@ impl super::Scene {
     }
 
     // Called at demo startup, before any draw can reference the shirt.
-    // Keep complete levels across camera moves. Free a partial upload
-    // before allocating the next level so it can still fit.
+    // Free a partial upload before allocating the next level so it can still fit.
     fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
         let Some(entry) = self.geoms.get_mut(&key) else { return };
         let super::GeomState::Ready(geom) = &entry.state else { return };
         if entry.refs != 0 {
             return;
         }
-        if geom.faces.len() == 3 && geom.faces.iter().all(Option::is_some) {
-            self.geom_ref(key);
-        } else {
+        if geom.faces.len() != 3 || geom.faces.iter().any(Option::is_none) {
             for &face in geom.faces.iter().flatten() {
                 free(face);
             }
             entry.state = super::GeomState::Failed;
             log::warn!("demo shirt {key:?}: incomplete upload, discarding this level");
         }
+        // Pin failures too. Once collected, a failed level would be requested
+        // again from a nonexistent asset and the fallback would stop counting.
+        self.geom_ref(key);
     }
 
     /// The same skin with, for `dense`, that many triangles in spheres around
@@ -969,8 +969,8 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn demo_shirt_keeps_complete_levels_and_returns_partial_allocations() {
-        use crate::scene::{GeomKey, GeomState, GpuGeom, Scene};
+    fn demo_shirt_frees_partial_uploads_and_keeps_its_fallback_across_geometry_collection() {
+        use crate::scene::{GEOM_KEEP_FRAMES, GeomKey, GeomState, GpuGeom, ObjGpu, Scene};
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
         let key = |lod| GeomKey::Mesh {
             id: crate::demo::CROWD_DENSE_MESH,
@@ -1004,6 +1004,28 @@ mod tests {
         assert!(scene.geom_failed(&key(2)));
         assert_eq!(scene.stand_in(key(2), None), Some(key(1)));
         assert_eq!(scene.stand_in(key(1), None), None);
+
+        // An ordinary failed mesh expires. A shirt has no asset to fetch again.
+        let ordinary = GeomKey::Mesh {
+            id: Uuid::from_u128(9),
+            lod: 2,
+            alt: 0,
+        };
+        scene.geom_insert(ordinary, GeomState::Failed);
+        scene.frame += GEOM_KEEP_FRAMES + 1;
+        scene.collect_unused_geometry(|_| panic!("freed a pinned shirt face"));
+        assert!(!scene.geoms.contains_key(&ordinary));
+        let shirt = ObjGpu {
+            wanted_geom: Some(key(2)),
+            geom: Some(key(1)),
+            stand_in: scene.stand_in(key(2), Some(key(1))),
+            ..Default::default()
+        };
+        assert!(shirt.geometry_built());
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
+        // A complete upload of the requested level takes priority.
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(5)), Some(face(6)), Some(face(7))]);
+        assert_eq!(scene.stand_in(key(2), shirt.geom), None);
     }
 
     fn fixture() -> World {
