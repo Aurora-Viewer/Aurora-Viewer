@@ -24,7 +24,10 @@ mod platform {
     };
     #[cfg(target_arch = "x86_64")]
     use windows_sys::Win32::System::{
-        Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER},
+        Diagnostics::Debug::{
+            CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, IMAGE_RUNTIME_FUNCTION_ENTRY, RtlLookupFunctionEntry, RtlVirtualUnwind,
+            UNW_FLAG_NHANDLER,
+        },
         Memory::{
             MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
             PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
@@ -299,8 +302,10 @@ mod platform {
             let rsp = self.context.Rsp;
             // SAFETY: the contract of `new`: the stack is mapped and
             // unchanged. Its top is read only where `next` checked it lies
-            // inside the stack region when it gave the frame, and the
-            // unwind calls read the loaded images' unwind tables.
+            // inside the stack region when it gave the frame, a frame
+            // register is unwound from only once `frame_bases_inside` checked
+            // it lies there too, and the unwind calls read the loaded images'
+            // unwind tables.
             unsafe {
                 let mut base = 0u64;
                 let entry = if self.from_fault && self.count == 1 {
@@ -313,6 +318,9 @@ mod platform {
                     self.context.Rip = std::ptr::read_unaligned(self.context.Rsp as *const u64);
                     self.context.Rsp += 8;
                 } else {
+                    if !self.frame_bases_inside(base, entry) {
+                        return false;
+                    }
                     let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
                     RtlVirtualUnwind(
                         UNW_FLAG_NHANDLER,
@@ -327,6 +335,46 @@ mod platform {
                 }
             }
             self.context.Rsp > rsp
+        }
+
+        /// Whether every frame base the unwind of `entry` can start from
+        /// lies inside the stack region. A function that sets a frame
+        /// register (`UWOP_SET_FPREG`) is unwound from that register, not
+        /// from `Rsp`, which is all `next` checked: `RtlVirtualUnwind`
+        /// reads there. Each `UNWIND_INFO` of the entry's chain is looked
+        /// at, since the register can be set in the prolog of the function
+        /// a chained entry continues. One whose prolog has not set the
+        /// register yet is checked too: the walk then ends a frame early,
+        /// and never reads outside the stack.
+        ///
+        /// # Safety
+        /// `entry` is what `RtlLookupFunctionEntry` returned for the image
+        /// at `base`: its unwind data lies in that image.
+        unsafe fn frame_bases_inside(&self, base: u64, entry: *const IMAGE_RUNTIME_FUNCTION_ENTRY) -> bool {
+            const UNW_FLAG_CHAININFO: u8 = 0x4;
+            // SAFETY: the contract above.
+            let mut info = base + u64::from(unsafe { (*entry).Anonymous.UnwindData });
+            // A chain longer than this is no compiler's: stop reading it.
+            for _ in 0..32 {
+                // SAFETY: an `UNWIND_INFO` of the image, as `RtlVirtualUnwind`
+                // reads it: version and flags, prolog size, code count, frame
+                // register and offset, then the codes.
+                let [flags, _, codes, frame] = unsafe { std::ptr::read_unaligned(info as *const [u8; 4]) };
+                if let Some(at) = frame_base(frame, &*self.context)
+                    && !(at >= self.bottom && at.checked_add(8).is_some_and(|end| end <= self.top))
+                {
+                    return false;
+                }
+                if (flags >> 3) & UNW_FLAG_CHAININFO == 0 {
+                    return true;
+                }
+                // The chained entry follows the codes, padded to an even count.
+                let chained = info + 4 + 2 * u64::from(codes.next_multiple_of(2));
+                // SAFETY: a chained `UNWIND_INFO` ends with the entry it
+                // continues, in the same image.
+                info = base + u64::from(unsafe { (*(chained as *const IMAGE_RUNTIME_FUNCTION_ENTRY)).Anonymous.UnwindData });
+            }
+            false
         }
     }
 
@@ -355,6 +403,32 @@ mod platform {
             self.count += 1;
             Some(address)
         }
+    }
+
+    /// The frame base an `UNWIND_INFO` whose fourth byte is `frame` unwinds
+    /// from: its frame register (the low four bits, 0 for none), less 16
+    /// times its frame offset (the high four).
+    #[cfg(target_arch = "x86_64")]
+    fn frame_base(frame: u8, context: &CONTEXT) -> Option<u64> {
+        let register = match frame & 0x0f {
+            0 => return None,
+            1 => context.Rcx,
+            2 => context.Rdx,
+            3 => context.Rbx,
+            4 => context.Rsp,
+            5 => context.Rbp,
+            6 => context.Rsi,
+            7 => context.Rdi,
+            8 => context.R8,
+            9 => context.R9,
+            10 => context.R10,
+            11 => context.R11,
+            12 => context.R12,
+            13 => context.R13,
+            14 => context.R14,
+            _ => context.R15,
+        };
+        Some(register.wrapping_sub(16 * u64::from(frame >> 4)))
     }
 
     /// Whether `address` can be where a call returns: readable code of a
@@ -888,6 +962,19 @@ mod platform {
             text.split_once("Modules:\n")
                 .map(|(_, list)| list.lines().collect())
                 .unwrap_or_default()
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn the_frame_base_is_the_frame_register_less_its_offset() {
+            // SAFETY: CONTEXT is plain data; all zeros is a valid value.
+            let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+            context.Rbp = 0x1000;
+            context.R13 = 0x2000;
+            assert_eq!(frame_base(0x00, &context), None);
+            assert_eq!(frame_base(0x05, &context), Some(0x1000));
+            assert_eq!(frame_base(0x25, &context), Some(0x1000 - 0x20));
+            assert_eq!(frame_base(0xFD, &context), Some(0x2000 - 0xF0));
         }
 
         #[test]
