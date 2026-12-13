@@ -33,6 +33,7 @@ pub(super) struct Pattern {
     length: f32,
     sizes: Sizes,
     neutral: Body,
+    sections: [Vec3; 2 * SECTIONS],
 }
 
 #[derive(Clone, Copy)]
@@ -162,6 +163,57 @@ impl Body {
     }
 }
 
+// A sparse leg mesh may only supply one side of a ray. Measure width,
+// front and rear separately along the bones, so the fallback can follow
+// a rounded calf without widening the ankle or the space between legs.
+// Left/right share the neutral measurements, never the animated pose.
+const SECTIONS: usize = 8;
+
+#[derive(Default)]
+struct LegFit([Vec<Vec3>; 2 * SECTIONS]);
+
+impl LegFit {
+    fn add(&mut self, body: &Body, p: Vec3) {
+        let side = usize::from(p.y < 0.0);
+        let part = usize::from(p.z < body.0[side].b.z);
+        let cap = body.0[side + 2 * part];
+        let t = (cap.a.z - p.z) / (cap.a.z - cap.b.z).max(0.04);
+        if !(0.0..=1.0).contains(&t) {
+            return;
+        }
+        let offset = p - cap.a.lerp(cap.b, t);
+        let bin = part * SECTIONS + (t * (SECTIONS - 1) as f32).round() as usize;
+        if self.0[bin].len() < 1024 && offset.length_squared() < (cap.r0 * 2.1).powi(2) {
+            self.0[bin].push(Vec3::new(offset.y.abs(), offset.x, -offset.x));
+        }
+    }
+
+    fn finish(&self, body: &Body) -> [Vec3; SECTIONS * 2] {
+        std::array::from_fn(|index| {
+            let part = index / SECTIONS;
+            let cap = body.0[part * 2];
+            let t = (index % SECTIONS) as f32 / (SECTIONS - 1) as f32;
+            let taper = if part == 0 { t } else { ramp(0.36, 1.0, t) };
+            let r = cap.r0 + (cap.r1 - cap.r0) * taper;
+            let peak = ramp(0.0, 0.30, t) * (1.0 - ramp(0.42, 0.94, t));
+            let mut radii = Vec3::new(r, r, r * (1.0 + 0.22 * peak));
+            let points = &self.0[index];
+            if points.len() >= 16 {
+                for axis in 0..3 {
+                    let mut samples: Vec<_> = points.iter().map(|p| p[axis]).filter(|&x| x > 0.0).collect();
+                    if samples.len() >= 6 {
+                        let extent = percentile(&mut samples, 0.98, r);
+                        // The rear thigh can remain full well past the
+                        // midpoint of the taper towards the knee.
+                        radii[axis] = extent.clamp(r * 0.62, (r * 2.2).min(cap.r0 * 2.0));
+                    }
+                }
+            }
+            radii
+        })
+    }
+}
+
 // A pair of 12-bit half-millimeter depths per ray. Both sides can be
 // on the same side of the pelvis during a step, so retain signed depths.
 // Zero denotes a missing sample. Keep the layout in sync with cloth.wgsl.
@@ -181,6 +233,7 @@ fn ramp(lo: f32, hi: f32, x: f32) -> f32 {
 struct Depths {
     // x and -x support. Only the local user allocates these arrays.
     rays: Vec<[f32; 2]>,
+    scratch: Vec<[f32; 2]>,
     blocks: Vec<SkinBind>,
 }
 
@@ -188,6 +241,7 @@ impl Depths {
     fn new() -> Self {
         Self {
             rays: vec![[MISS; 2]; WIDTH * HEIGHT],
+            scratch: vec![[MISS; 2]; WIDTH * HEIGHT],
             blocks: vec![EMPTY; DEPTH_BLOCKS],
         }
     }
@@ -197,6 +251,76 @@ impl Depths {
             let cell = &mut self.rays[i];
             cell[0] = cell[0].max(x);
             cell[1] = cell[1].max(-x);
+        }
+    }
+
+    // Complete missing or open sections with the wearer's leg profile.
+    // Each ray uses only limbs it actually intersects. A pair of measured
+    // intersections takes priority over the fitted shape.
+    fn complete_legs(&mut self, body: &Body, sections: &[Vec3; 2 * SECTIONS]) {
+        self.scratch.fill([MISS; 2]);
+        for (leg, cap) in body.0[..4].iter().enumerate() {
+            let axis = cap.b - cap.a;
+            let yz = axis.with_x(0.0);
+            let inv = yz.length_squared().max(1e-6).recip();
+            let slope = (axis.length_squared() * inv).sqrt().clamp(1.0, 1.32);
+            let base = leg / 2 * SECTIONS;
+            let reach = 1.85 * cap.r0.max(cap.r1);
+            let lo = cap.a.min(cap.b) - Vec3::splat(reach);
+            let hi = cap.a.max(cap.b) + Vec3::splat(reach);
+            let x0 = (lo.y * DENSITY + Y0) as usize;
+            let x1 = ((hi.y * DENSITY + Y0).ceil() as usize).min(WIDTH - 1);
+            let y0 = (lo.z * DENSITY + Z0) as usize;
+            let y1 = ((hi.z.min(-0.135) * DENSITY + Z0).floor() as usize).min(HEIGHT - 1);
+            for v in y0..=y1 {
+                let z = (v as f32 - Z0) / DENSITY;
+                for u in x0..=x1 {
+                    let y = (u as f32 - Y0) / DENSITY;
+                    let p = Vec3::new(0.0, y, z);
+                    let t = ((p - cap.a).dot(yz) * inv).clamp(0.0, 1.0);
+                    let center = cap.a + t * axis;
+                    let s = t * (SECTIONS - 1) as f32;
+                    let j = (s as usize).min(SECTIONS - 2);
+                    let radii = sections[base + j].lerp(sections[base + j + 1], s - j as f32);
+                    let r = radii.x + 0.005;
+                    let d2 = (center - p).with_x(0.0).length_squared();
+                    if d2 >= r * r {
+                        continue;
+                    }
+                    let extent = (1.0 - d2 / (r * r)).sqrt() * slope;
+                    let cell = &mut self.scratch[v * WIDTH + u];
+                    cell[0] = cell[0].max(center.x + extent * radii.y);
+                    cell[1] = cell[1].max(-center.x + extent * radii.z);
+                }
+            }
+        }
+        for (cell, fit) in self.rays.iter_mut().zip(&self.scratch) {
+            if cell[0] + cell[1] <= 0.014 && fit[0] + fit[1] > 0.014 {
+                for k in 0..2 {
+                    cell[k] = cell[k].max(fit[k]);
+                }
+            }
+        }
+        // A coarse dress triangle spans several samples. Guard the lip
+        // of a convex contact so its edges do not cut through a calf.
+        // Use one immutable neighbourhood, never propagate into open air.
+        self.scratch.copy_from_slice(&self.rays);
+        for v in 1..(Z0 - 0.17 * DENSITY) as usize {
+            for u in 1..WIDTH - 1 {
+                let i = v * WIDTH + u;
+                let cell = &mut self.rays[i];
+                if cell[0] + cell[1] <= 0.014 {
+                    continue;
+                }
+                for j in [i - 1, i + 1, i - WIDTH, i + WIDTH] {
+                    let other = self.scratch[j];
+                    if other[0] + other[1] > 0.014 {
+                        for k in 0..2 {
+                            cell[k] = cell[k].max(other[k] - 0.012);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -240,7 +364,7 @@ impl Depths {
                 weight += w;
             }
         }
-        (weight > 0.10).then(|| (sum / weight, ramp(0.10, 0.72, weight)))
+        (weight > 0.04).then(|| (sum / weight, ramp(0.04, 0.44, weight)))
     }
 
     /// Interpolate the surface in pelvis space. Fade to the limb shapes
@@ -255,7 +379,8 @@ impl Depths {
         };
         let side = facing.signum();
         let mut draped = free;
-        draped.x += side * (surface + 0.007 - side * free.x).clamp(0.0, 0.28);
+        let reach = 0.28 + 0.14 * ramp(0.14, 0.32, -free.z);
+        draped.x += side * (surface + 0.007 - side * free.x).clamp(0.0, reach);
         fallback.lerp(draped, coverage * blend)
     }
 }
@@ -279,6 +404,10 @@ fn percentile(samples: &mut [f32], fraction: f32, default: f32) -> f32 {
 }
 
 impl Pattern {
+    fn split(&self) -> bool {
+        self.columns.iter().enumerate().any(|(k, &col)| k != col)
+    }
+
     fn fit(mut points: Vec<Vec3>, rest: Vec<SkinBind>, neutral: Body, sizes: Sizes) -> Option<Box<Self>> {
         if points.len() < 12 {
             return None;
@@ -382,6 +511,7 @@ impl Pattern {
             length,
             sizes,
             neutral,
+            sections: LegFit::default().finish(&neutral),
         }))
     }
 }
@@ -449,6 +579,7 @@ impl Scene {
             };
             let mut thighs = 0;
             let mut shins = 0;
+            let mut long_segment = false;
             for b in &geom.joint_bounds {
                 let Some(j) = skin.joint_names.get(b.joint as usize).and_then(|name| rig.names.get(name)) else {
                     continue;
@@ -458,10 +589,13 @@ impl Scene {
                     "mHipRight" | "R_UPPER_LEG" => thighs |= 2,
                     "mKneeLeft" | "L_LOWER_LEG" => shins |= 1,
                     "mKneeRight" | "R_LOWER_LEG" => shins |= 2,
-                    _ => {}
+                    _ => continue,
                 }
+                // A separately linked thigh or shin need not have
+                // weights for the opposite leg or even the next joint.
+                long_segment |= b.max.z - b.min.z > 0.18;
             }
-            if thighs != 3 && shins != 3 && thighs & shins == 0 {
+            if !long_segment && thighs != 3 && shins != 3 && thighs & shins == 0 {
                 continue;
             }
             let Some(view) = self.meshes.view(&id) else { continue };
@@ -493,6 +627,7 @@ impl Scene {
             candidates
                 .iter()
                 .map(|(skin, decoded, hidden)| (skin.as_ref(), decoded.as_ref(), *hidden)),
+            true,
             |name| rig.names.get(name).is_some_and(|&j| cloth_joint(&rig.canonical_names[j])),
         );
         (mesh, waiting.then_some(self.chest_decode_cache.generation))
@@ -532,6 +667,7 @@ impl Scene {
         };
         let reference = Body::from_joints(rig, local, sizes)?;
         let mut points = Vec::new();
+        let mut legs = LegFit::default();
         let mut widths: [Vec<f32>; 6] = Default::default();
         for &i in members {
             let (Some(g), Some(o)) = (self.gpu.get(i), world.objects.get(i)) else {
@@ -548,7 +684,7 @@ impl Scene {
                 _ => None,
             };
             let transform = if let Some(skin) = skin.filter(|s| !s.joint_names.is_empty()) {
-                let mut sides = 0u8;
+                let mut leg_mesh = false;
                 let mut chosen = None;
                 for bound in &geom.joint_bounds {
                     let j = bound.joint as usize;
@@ -560,11 +696,19 @@ impl Scene {
                     if !cloth_joint(name) {
                         continue;
                     }
-                    sides |= match name {
-                        "mHipLeft" | "L_UPPER_LEG" => 1,
-                        "mHipRight" | "R_UPPER_LEG" => 2,
-                        _ => 0,
-                    };
+                    if matches!(
+                        name,
+                        "mHipLeft"
+                            | "L_UPPER_LEG"
+                            | "mHipRight"
+                            | "R_UPPER_LEG"
+                            | "mKneeLeft"
+                            | "mKneeRight"
+                            | "L_LOWER_LEG"
+                            | "R_LOWER_LEG"
+                    ) {
+                        leg_mesh |= bound.max.z - bound.min.z > 0.12;
+                    }
                     let priority = match name {
                         "mPelvis" => 4,
                         "PELVIS" | "mTorso" => 3,
@@ -577,7 +721,11 @@ impl Scene {
                 }
                 // Reject shoes, tails, single accessories and upper bodies
                 // when collecting lower-body measurements.
-                if !skirt && (sides != 3 || Self::attachment_root(world, i).is_none_or(|r| r.pelvic || r.hair == Some(true))) {
+                if !skirt
+                    && (!leg_mesh
+                        || Self::attachment_root(world, i)
+                            .is_none_or(|r| r.pelvic || r.hair == Some(true) || r.jewelry != super::JewelryKind::None))
+                {
                     continue;
                 }
                 let Some((_, m)) = chosen else { continue };
@@ -618,6 +766,7 @@ impl Scene {
                             points.push(p);
                         }
                     } else if radius < 0.36 * scale {
+                        legs.add(&reference, p);
                         let depth = -p.z / scale;
                         let side = usize::from(p.y < 0.0);
                         let band = if (0.14..0.31).contains(&depth) {
@@ -671,7 +820,9 @@ impl Scene {
             }
         }
         let neutral = Body::from_joints(rig, local, sizes)?;
-        Pattern::fit(points, rest, neutral, sizes)
+        let mut pattern = Pattern::fit(points, rest, neutral, sizes)?;
+        pattern.sections = legs.finish(&neutral);
+        Some(pattern)
     }
 
     pub(super) fn pose_cloth(&mut self, world: &World, owner: Uuid, slot: usize, eye: Vec3, now: Instant) {
@@ -711,7 +862,9 @@ impl Scene {
         let skeleton = &self.skeletons[&owner];
         let Some(pattern) = skeleton.cloth.as_deref() else { return };
         let motion = self.cloth_motion.entry(owner).or_default();
-        let key = (skeleton.signature, skeleton.appearance_gen);
+        // Wake a resting skirt when the async decoder replaces the
+        // temporary limb fit, even if the wearer has not taken a step.
+        let key = (skeleton.signature, skeleton.appearance_gen, skeleton.chest_wait_gen);
         if motion.fit != Some(key) {
             motion.base = self.skin_binds.cloth_rest(owner, &self.avatar_lib.rig, &pattern.rest);
             motion.fit = Some(key);
@@ -739,26 +892,28 @@ impl Scene {
                 .at
                 .is_some_and(|last| now.saturating_duration_since(last).as_secs_f32() <= 0.16)
             && motion.near_rest(origin, rotation, body);
-        let ready = owner == world.agent_id
-            && skeleton.cloth_collider.as_ref().is_some_and(|mesh| {
-                if sleeping {
-                    return true;
-                }
-                let surface = motion.surface.get_or_insert_with(Depths::new);
-                surface.rays.fill([MISS; 2]);
-                // Staying local avoids subtracting the region altitude from every
-                // vertex, which can shake a fitted seam at high elevations.
+        let ready = if owner != world.agent_id {
+            false
+        } else if sleeping {
+            true
+        } else {
+            let surface = motion.surface.get_or_insert_with(Depths::new);
+            surface.rays.fill([MISS; 2]);
+            if let Some(mesh) = &skeleton.cloth_collider {
+                // Work entirely in pelvis space, including at high altitude.
+                // Keep completed hits if the triangle budget runs out.
                 let to_pelvis = Mat4::from_rotation_translation(q, p).inverse();
-                mesh.rasterize(
+                let _ = mesh.rasterize(
                     &self.palettes[first..first + anim::PALETTE_JOINTS],
                     to_pelvis,
                     glam::Vec2::new(Y0, Z0),
                     DENSITY,
                     |i, x| surface.hit(i, x),
-                )
-                .is_some()
-                    && surface.finish()
-            });
+                );
+            }
+            surface.complete_legs(&body, &pattern.sections);
+            surface.finish()
+        };
         if !ready {
             motion.surface = None;
         }
@@ -787,12 +942,13 @@ struct Particle {
     goal: Vec3,
     outward: Vec3,
     support: f32,
+    facing: f32,
     fold: Vec3,
 }
 
 #[derive(Default)]
 pub(super) struct Motion {
-    fit: Option<(u64, u64)>,
+    fit: Option<(u64, u64, Option<u64>)>,
     base: u32,
     flip: bool,
     at: Option<Instant>,
@@ -867,8 +1023,13 @@ impl Motion {
         let advance = advance.clamp_length_max(1.0);
         let upright = body.upright();
         let long = ramp(0.12, 0.42, pattern.length);
-        let split = pattern.columns.iter().enumerate().any(|(k, &col)| k != col);
+        let split = pattern.split();
         let tilt = ramp(0.004, 0.10, down.with_z(0.0).length());
+        let drape = if split {
+            long * upright * (1.0 - ramp(0.12, 0.46, down.with_z(0.0).length()))
+        } else {
+            0.0
+        };
         // Transport the crosswise direction too, or a sideways fold
         // aligns the panel width with its length and pinches the hem.
         let roll = if split {
@@ -904,6 +1065,9 @@ impl Motion {
                 // when the wearer is horizontal. Inward gravity still has
                 // to go around the body and over a raised thigh.
                 let facing = direction(k);
+                // A split edge still belongs to the front or back flap,
+                // even where it curves around the side of the leg.
+                node.facing = facing.x * if split { 1.0 + 2.0 * ramp(0.14, 0.24, d) } else { 1.0 };
                 // An open panel can also fall sideways. Use the panel's
                 // overall facing so its two edges take the same turn.
                 let free_side = if split {
@@ -919,7 +1083,22 @@ impl Motion {
                 let fall = panel + roll * (panel.y * ramp(0.0, 0.21, loose)) - Vec3::Z * d.min(held) + arc * bend + down * (loose - bend);
                 let hang = hanging * ramp(0.0, 0.065, loose);
                 node.goal = node.goal.lerp(fall, hang);
-                node.fold = advance * (front * support * (1.0 - hang));
+                // A front flap is suspended at the waist. The rigid profile
+                // of the uploaded skirt can arch out well past both knees.
+                // Relax that profile below the hip and let contact, not the
+                // forward-most leg across the entire skirt, stop each strip.
+                let open = if split { long * upright * ramp(0.075, 0.33, d) } else { 0.0 };
+                if split && facing.x > 0.0 {
+                    let lean = ramp(0.12, 0.46, down.x);
+                    let anchor = pattern.grid[k].x;
+                    let plumb = anchor + (fall.x - panel.x);
+                    // Below the upper contact a free strip can tuck inward.
+                    // Release it to full world gravity as the wearer leans.
+                    let tucked = 0.32 * pattern.sizes.pelvis + 0.45 * (fall.x - panel.x).max(-0.05);
+                    let target = tucked + (plumb - tucked) * lean;
+                    node.goal.x += (target - node.goal.x).min(0.0) * open;
+                }
+                node.fold = advance * (front * support * (1.0 - hang) * (1.0 - open));
                 // A swept pair of legs must stay inside one skirt, even if a
                 // quick step takes the leading knee past an entire panel.
                 let leg = if d <= -pattern.neutral.0[0].b.z { 0 } else { 2 };
@@ -934,10 +1113,15 @@ impl Motion {
                     node.support = node.support.max(limit);
                 }
                 node.support -= hang * loose;
+                if open > 0.0 {
+                    // A strip can pass through real space between the legs.
+                    // The two independent contacts below still apply.
+                    node.support -= open * (node.support - node.goal.dot(node.outward) + 0.12).max(0.0);
+                }
                 let tailored = node.goal;
                 node.goal += node.outward * (node.support - node.goal.dot(node.outward)).max(0.0);
                 if let Some(surface) = &self.surface {
-                    node.goal = surface.contact(tailored, node.goal, facing.x, upright);
+                    node.goal = surface.contact(tailored, node.goal, node.facing, upright);
                 }
 
                 if reset {
@@ -1000,13 +1184,21 @@ impl Motion {
                     // moves through it in one frame. Contact always wins.
                     node.p = node.goal + (node.p - node.goal).clamp_length_max(0.046 + 0.55 * d);
                     node.p += ((node.goal - node.p).dot(node.fold) - 0.026).max(0.0) * node.fold;
+                    // A departing knee can launch a light flap much farther
+                    // than the stride. Take up excess slack gently, before
+                    // contact, leaving the first few centimetres free.
+                    if drape > 0.0 {
+                        let offset = (node.p - node.goal).with_z(0.0);
+                        let slack = 0.035 + 0.062 * d;
+                        node.p -= (offset - offset.clamp_length_max(slack)) * (0.12 * drape);
+                    }
                     let free = node.p;
                     node.p += node.outward * (node.support - node.p.dot(node.outward)).max(0.0);
                     for (j, cap) in body.0.iter().enumerate() {
                         cap.project(&mut node.p, if j < 6 { 0.010 } else { 0.004 }, node.outward);
                     }
                     if let Some(surface) = &self.surface {
-                        node.p = surface.contact(free, node.p, direction(i).x, upright);
+                        node.p = surface.contact(free, node.p, node.facing, upright);
                     }
                 }
             }
@@ -1031,6 +1223,7 @@ impl Motion {
     fn pack(&self, pattern: &Pattern, body: Body) -> [SkinBind; FRAME] {
         let mut out = [EMPTY; FRAME];
         out[0].inverse_bind[0] = [pattern.length, (pattern.length * 0.48).min(0.13), 0.0, body.upright()];
+        out[0].inverse_bind[1][0] = if pattern.split() { 1.0 } else { 0.0 };
         for i in 0..N {
             let j = i / COLS * COLS + pattern.columns[i % COLS];
             out[1 + i / 4].inverse_bind[i % 4] = (self.nodes[j].p - pattern.grid[j]).extend(0.0).to_array();
@@ -1120,6 +1313,103 @@ mod tests {
         let mut points = skirt_points(0.88);
         points.retain(|p| p.y.abs() < 0.091);
         Pattern::fit(points, vec![], body(0.0, 0.0, 0.0), sizes()).unwrap()
+    }
+
+    #[test]
+    fn a_loose_front_panel_drops_into_a_free_gap_even_with_pelvis_tilt() {
+        let mut points = skirt_points(0.88);
+        points.retain(|p| p.y.abs() < 0.091);
+        for p in &mut points {
+            if p.x > 0.0 {
+                p.x += 0.045 * (-p.z * std::f32::consts::PI / 0.88).sin();
+            }
+        }
+        let pat = Pattern::fit(points, vec![], body(0.0, 0.0, 0.0), sizes()).unwrap();
+        let legs = body(0.0, 0.41, 0.0);
+        let mut surface = Depths::new();
+        surface.complete_legs(&legs, &pat.sections);
+        assert!(surface.finish());
+        assert!(surface.sample(Vec3::new(0.0, 0.0, -0.60), true).is_none());
+        let mut motion = Motion {
+            surface: Some(surface),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        for frame in 0..90 {
+            motion.step(
+                &pat,
+                Quat::from_rotation_y(0.105),
+                Vec3::ZERO,
+                legs,
+                now + Duration::from_secs_f32(frame as f32 / 60.0),
+                true,
+            );
+        }
+        let hem = motion.nodes[N - COLS].p;
+        let middle = motion.nodes[COLS * 5].p;
+        assert!(hem.x > -0.015 && hem.x < 0.115 && hem.z < -0.78, "{hem:?}");
+        assert!(middle.x < 0.125 && middle.x > -0.015, "{middle:?}");
+        assert_eq!(motion.nodes[0].p, pat.grid[0]);
+        assert_eq!(motion.pack(&pat, legs)[0].inverse_bind[1][0], 1.0);
+    }
+
+    #[test]
+    fn a_stride_releases_the_panel_as_the_knee_moves_back() {
+        let pat = panels();
+        let now = Instant::now();
+        for rate in [30, 60, 120] {
+            let mut motion = Motion::default();
+            let mut peak = 0.0_f32;
+            let mut nearest = f32::INFINITY;
+            for frame in 0..=2 * rate {
+                let t = frame as f32 / rate as f32;
+                let stride = 0.43 * (std::f32::consts::TAU * t).sin();
+                let legs = body(stride, 0.0, 0.0);
+                let surface = motion.surface.get_or_insert_with(Depths::new);
+                surface.rays.fill([MISS; 2]);
+                surface.complete_legs(&legs, &pat.sections);
+                assert!(surface.finish());
+                motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, now + Duration::from_secs_f32(t), true);
+                if frame >= rate {
+                    let tip = motion.nodes[N - COLS].p;
+                    peak = peak.max(tip.x);
+                    nearest = nearest.min(tip.x);
+                    assert!(tip.z < -0.70, "rate={rate}, tip={tip:?}");
+                }
+            }
+            assert!(peak > 0.14 && peak < 0.49 && nearest < 0.20, "rate={rate}, range={nearest}..{peak}");
+        }
+    }
+
+    #[test]
+    fn fitted_leg_sections_support_one_sided_thigh_and_missing_calf_without_filling_the_gap() {
+        let rest = body(0.0, 0.0, 0.0);
+        let mut fit = LegFit::default();
+        for (cap, front, rear) in [(rest.0[0], 0.135, 0.189), (rest.0[2], 0.087, 0.122)] {
+            for j in 1..=6 {
+                let center = cap.a.lerp(cap.b, j as f32 / 7.0);
+                for k in 0..48 {
+                    let (s, c) = (std::f32::consts::TAU * k as f32 / 48.0).sin_cos();
+                    fit.add(&rest, center + Vec3::new(c * if c < 0.0 { rear } else { front }, 0.087 * s, 0.0));
+                }
+            }
+        }
+        let mut surface = Depths::new();
+        for v in 43..51 {
+            for u in 26..30 {
+                surface.hit(v * WIDTH + u, 0.142);
+            }
+        }
+        surface.complete_legs(&rest, &fit.finish(&rest));
+        assert!(surface.finish());
+        let thigh = Vec3::new(0.0, 0.105, -0.25);
+        let calf = thigh.with_z(-0.67);
+        assert!(surface.sample(thigh, true).unwrap().0 >= 0.141);
+        assert!(surface.sample(thigh, false).unwrap().0 > 0.181);
+        assert!(surface.sample(calf, false).unwrap().0 > 0.115);
+        assert!(surface.sample(calf, true).unwrap().0 < 0.095);
+        assert!(surface.sample(calf.with_y(0.0), false).is_none());
+        assert!(surface.sample(thigh.with_z(-0.11), false).is_none());
     }
 
     #[test]
@@ -1226,7 +1516,7 @@ mod tests {
             normalized_scale: None,
         };
         let sampled = SampledChestMesh::decoded(&[plane(-0.13), plane(0.18), plane(0.39)], true);
-        let mesh = LiveMesh::collect_for(rig, [(&skin, &sampled, 4)].into_iter(), cloth_joint).unwrap();
+        let mesh = LiveMesh::collect_for(rig, [(&skin, &sampled, 4)].into_iter(), true, cloth_joint).unwrap();
         let mut binds = SkinBinds::default();
         binds.system(rig);
         let mut palette = vec![Mat4::IDENTITY.to_cols_array_2d(); rig.len()];
@@ -1254,6 +1544,26 @@ mod tests {
         }
         assert_eq!(starts[0], starts[2]);
         assert_eq!(starts[1] - starts[0], DEPTH_BLOCKS as u32);
+
+        // No triangle connectivity survived the reduction. The local
+        // garment still gets the posed samples, excluding the hidden face.
+        let mut sparse = sampled;
+        sparse.detail.clear();
+        for face in &mut sparse.faces {
+            face.triangles.clear();
+        }
+        let source = || [(&skin, &sparse, 4)].into_iter();
+        assert!(LiveMesh::collect_for(rig, source(), false, cloth_joint).is_none());
+        let probes = LiveMesh::collect_for(rig, source(), true, cloth_joint).unwrap();
+        let mut surface = Depths::new();
+        probes
+            .rasterize(&palette, Mat4::IDENTITY, glam::Vec2::new(Y0, Z0), DENSITY, |i, x| surface.hit(i, x))
+            .unwrap();
+        assert!(surface.finish());
+        let p = Vec3::new(0.0, 0.16, -0.48);
+        assert!((surface.sample(p, true).unwrap().0 - 0.21).abs() < 0.0001);
+        assert!((surface.sample(p, false).unwrap().0 - 0.10).abs() < 0.0001);
+        assert!(surface.sample(p.with_y(0.0), true).is_none());
     }
 
     #[test]

@@ -32,13 +32,16 @@ pub(super) struct LiveMesh {
     binds: Vec<(usize, Mat4)>,
     vertices: Vec<Vertex>,
     triangles: Vec<[usize; 3]>,
+    // Cloth only. Dense or segmented leg faces can have skin samples
+    // even when they could not be reduced to the triangle budget.
+    probes: Vec<Vertex>,
 }
 
 impl LiveMesh {
     // Resolve attachment joint aliases and the bind shape once. Meshes are
     // immutable until the hair/outfit signature changes.
     pub(super) fn collect<'a>(rig: &Rig, meshes: impl Iterator<Item = (&'a SkinInfo, &'a SampledChestMesh, u64)>) -> Option<Arc<Self>> {
-        Self::collect_for(rig, meshes, |name| {
+        Self::collect_for(rig, meshes, false, |name| {
             is_body_map_trunk_joint(name) || matches!(name, "LEFT_PEC" | "RIGHT_PEC")
         })
     }
@@ -46,6 +49,7 @@ impl LiveMesh {
     pub(super) fn collect_for<'a>(
         rig: &Rig,
         meshes: impl Iterator<Item = (&'a SkinInfo, &'a SampledChestMesh, u64)>,
+        keep_probes: bool,
         accepts: impl Fn(&str) -> bool,
     ) -> Option<Arc<Self>> {
         let mut mesh = Self::default();
@@ -65,7 +69,7 @@ impl LiveMesh {
                     continue;
                 }
                 let face = sampled.detail.get(fi).filter(|f| !f.triangles.is_empty()).unwrap_or(face);
-                if face.triangles.is_empty() {
+                if face.triangles.is_empty() && !keep_probes {
                     continue;
                 }
                 let start = mesh.vertices.len();
@@ -107,12 +111,20 @@ impl LiveMesh {
                 // Keep or reject a complete face. A truncated strip would
                 // leave a visible moving edge through the middle of a body.
                 if mesh.triangles.len() == tri_start || mesh.triangles.len() > MAX_TRIANGLES || mesh.vertices.len() > MAX_VERTICES {
-                    mesh.vertices.truncate(start);
+                    if keep_probes {
+                        // Sample across the whole face and leave room for
+                        // other links. Never keep a partial set of triangles.
+                        let available = (8192usize - mesh.probes.len()).min(1536);
+                        let stride = (mesh.vertices.len() - start).div_ceil(available.max(1)).max(1);
+                        mesh.probes.extend(mesh.vertices.drain(start..).step_by(stride).take(available));
+                    } else {
+                        mesh.vertices.truncate(start);
+                    }
                     mesh.triangles.truncate(tri_start);
                 }
             }
         }
-        (!mesh.triangles.is_empty()).then(|| Arc::new(mesh))
+        (!mesh.triangles.is_empty() || !mesh.probes.is_empty()).then(|| Arc::new(mesh))
     }
 
     pub(super) fn pose(&self, palette: &[[[f32; 4]; 4]], chest: ChestSurface) -> Option<Arc<Surface>> {
@@ -144,19 +156,26 @@ impl LiveMesh {
         for &(j, bind) in &self.binds {
             poses.push(to_local * Mat4::from_cols_array_2d(palette.get(j)?) * bind);
         }
-        let points: Vec<_> = self
-            .vertices
-            .iter()
-            .map(|v| {
-                let mut point = Vec3::ZERO;
-                for (&j, &w) in v.joints.iter().zip(&v.weights) {
-                    if w > 0.0 {
-                        point += poses[j].transform_point3(v.pos) * w;
-                    }
+        let project = |v: &Vertex| {
+            let mut point = Vec3::ZERO;
+            for (&j, &w) in v.joints.iter().zip(&v.weights) {
+                if w > 0.0 {
+                    point += poses[j].transform_point3(v.pos) * w;
                 }
-                (Vec2::new(point.y, point.z) * density + origin).extend(point.x)
-            })
-            .collect();
+            }
+            (Vec2::new(point.y, point.z) * density + origin).extend(point.x)
+        };
+        // Only fill the cell touched by a sample. No connections across
+        // different faces or the space between the wearer's legs.
+        for point in self.probes.iter().map(project) {
+            if point.is_finite() && (0.0..(WIDTH - 1) as f32).contains(&point.x) && (0.0..(HEIGHT - 1) as f32).contains(&point.y) {
+                let i = point.y as usize * WIDTH + point.x as usize;
+                for cell in [i, i + 1, i + WIDTH, i + WIDTH + 1] {
+                    hit(cell, point.z);
+                }
+            }
+        }
+        let points: Vec<_> = self.vertices.iter().map(project).collect();
         let mut remaining = MAX_RAY_TESTS;
         for &indices in &self.triangles {
             let [a, b, c] = indices.map(|i| points[i]);

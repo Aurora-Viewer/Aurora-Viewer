@@ -77,8 +77,9 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     }
     let side = sign(facing);
     let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
-    let draped = free + vec3<f32>(side * clamp(gap, 0.0, 0.28), 0.0, 0.0);
-    return mix(fallback, draped, smoothstep(0.10, 0.72, weight) * blend);
+    let reach = 0.28 + 0.14 * smoothstep(0.14, 0.32, -free.z);
+    let draped = free + vec3<f32>(side * clamp(gap, 0.0, reach), 0.0, 0.0);
+    return mix(fallback, draped, smoothstep(0.04, 0.44, weight) * blend);
 }
 
 fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x4<f32>,
@@ -117,7 +118,8 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     let drop = -neutral.z;
     let radius = length(neutral.xy);
     let info = skin_binds[grid].inverse_bind[0];
-    if (amount <= 0.0 || drop <= 0.0 || drop > info.x + 0.12 || radius < 0.025 || radius > 0.95 || info.x < 0.08) {
+    let split = skin_binds[grid].inverse_bind[1].x;
+    if (amount <= 0.0 || drop <= 0.0 || drop > info.x + 0.12 || radius < mix(0.025, 0.005, split) || radius > 0.95 || info.x < 0.08) {
         return result;
     }
     let basis = mat3x3<f32>(pose[0].xyz, pose[1].xyz, pose[2].xyz);
@@ -178,7 +180,10 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let travel = start - outside;
         if (dot(travel, travel) < 1e-8) { break; }
     }
-    outside = cloth_surface(free, outside, radial.x, info);
+    // Keep the outer edges of an open flap on the same side of the
+    // leg as its centre. A closed skirt still wraps around the side.
+    let facing = radial.x * (1.0 + 2.0 * split * smoothstep(0.14, 0.24, drop));
+    outside = cloth_surface(free, outside, facing, info);
     let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
     return result;
