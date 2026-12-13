@@ -80,6 +80,9 @@ const PASS_BLEND: u32 = 5u;
 const PASS_WATER_EXCLUSION: u32 = 6u;
 const FACE_FIRST: u32 = 8u;
 
+// CullObject.avatar when this is neither an avatar nor worn.
+const NO_OBJECT: u32 = 0xffffffffu;
+
 // CullObject.flags
 const OBJ_ACTIVE: u32 = 1u;
 const OBJ_AVATAR: u32 = 2u;
@@ -439,7 +442,9 @@ fn face_mask(i: u32) -> u32 {
     }
     // avatar limit (impostors are pictured by the CPU), too complex
     // (silhouette without attachments), still loading (cloud)
-    if (o.avatar < n) {
+    if (o.avatar != NO_OBJECT) {
+        // Its wearer may be beyond the current object buffer.
+        if (o.avatar >= n) { return 0u; }
         let st = objects[o.avatar].state;
         if ((st & AV_FULL) == 0u || ((st & AV_TOO_COMPLEX) != 0u && !is_avatar) || (st & AV_LOADING) != 0u) {
             return 0u;

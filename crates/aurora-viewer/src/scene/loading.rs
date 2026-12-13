@@ -92,7 +92,7 @@ struct Bar {
     /// Its worn objects, HUDs left out.
     worn: usize,
     /// The textures on what it wears.
-    textures: std::collections::HashSet<Uuid>,
+    textures: crate::fast_hash::FastSet<Uuid>,
 }
 
 impl Bar {
@@ -474,17 +474,17 @@ impl Scene {
                 // with the setting off, and an avatar held as a cloud for
                 // it would show later than without the setting
                 let pending = (g.wanted_geom.is_some_and(|k| Some(k) != g.geom) && !g.stands_in()) || g.sculpt_wait.is_some();
-                let wait = if pending {
-                    let unavailable = match g.wanted_geom {
-                        Some(GeomKey::Mesh { id, .. }) => self.meshes.failed(&id),
-                        Some(GeomKey::Sculpt { .. }) => g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
-                        _ => false,
-                    };
-                    let build_failed = g.wanted_geom.is_some_and(|k| self.geom_failed(&k));
-                    geom_wait(pending, unavailable, build_failed)
-                } else {
-                    GeomWait::Built
-                };
+                // A failed build or mesh counts as finished in both places.
+                // A missing sculpt map alone only releases the cloud, not the
+                // bar: the sculpt can still show its sphere placeholder.
+                let built = bar.is_some() && g.geometry_built();
+                let given_up = (pending || (bar.is_some() && !built))
+                    && g.wanted_geom
+                        .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
+                let unavailable = pending
+                    && matches!(g.wanted_geom, Some(GeomKey::Sculpt { .. }))
+                    && g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t));
+                let wait = geom_wait(pending, unavailable, given_up);
                 if wait == GeomWait::Pending {
                     missing.push(Missing::Geometry(p));
                 } else {
@@ -493,19 +493,22 @@ impl Scene {
                 // the bar counts geometry built or given up for good
                 if let Some(b) = bar.as_deref_mut() {
                     b.total += BAR_GEOMETRY;
-                    let given_up = g
-                        .wanted_geom
-                        .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
-                    if g.geometry_built() || given_up {
+                    if built || given_up {
                         b.done += BAR_GEOMETRY;
                     }
-                    b.textures.extend(g.faces.iter().map(|f| f.tex_id).filter(|t| !t.is_nil()));
                 }
-                // their textures first (the avatar is not drawn meanwhile)
-                if let Some(h) = hurry.as_deref_mut() {
+                // One lookup per texture when tracking the bar. Repeating
+                // the same priority has no effect on TextureStreamer::note_usage.
+                if bar.is_some() || hurry.is_some() {
                     for f in &g.faces {
-                        if !f.tex_id.is_nil() && !self.textures.is_loaded(&f.tex_id) {
-                            h.push(f.tex_id);
+                        let t = f.tex_id;
+                        if t.is_nil() || bar.as_deref_mut().is_some_and(|b| !b.textures.insert(t)) {
+                            continue;
+                        }
+                        if let Some(h) = hurry.as_deref_mut()
+                            && !self.textures.is_loaded(&t)
+                        {
+                            h.push(t);
                         }
                     }
                 }
@@ -665,10 +668,12 @@ impl Scene {
             let mut bar = Bar::default();
             let (done, total, missing) = scene.avatar_walk(world, idx, Some(&mut wanted), Some(&mut bar));
             let px = scene.wait_px(idx);
+            // The walk records every bake before any missing geometry.
+            let bake_end = missing.iter().take_while(|m| !matches!(m, Missing::Geometry(_))).count();
             let hurry = wanted
                 .into_iter()
                 .map(|t| {
-                    let bake = missing.iter().any(|m| matches!(m, Missing::Bake(_, b) if *b == t));
+                    let bake = missing[..bake_end].iter().any(|m| matches!(m, Missing::Bake(_, b) if *b == t));
                     (t, if bake { px } else { (px * 0.5).max(HURRY_PX) })
                 })
                 .collect();
@@ -1315,6 +1320,51 @@ mod tests {
         let (done, total, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
         assert!(missing.is_empty(), "{missing:?}");
         assert_eq!(done, total);
+    }
+
+    #[test]
+    fn repeated_maps_share_the_progress_bar_and_keep_their_priorities() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let pending = Uuid::from_u128(0x4433);
+        let shown = Uuid::from_u128(0x5522);
+        let gone = Uuid::from_u128(0x6611);
+        scene.textures.test_used(pending, 2, None);
+        scene.textures.test_used(shown, 2, Some(0));
+        scene.textures.test_missing(gone);
+        let face = crate::scene::tests::test_face(crate::scene::Pass::Opaque, false);
+        for tex_id in [pending, shown, Uuid::nil(), gone, pending, shown] {
+            scene.gpu[mesh].faces.push(crate::scene::FaceDraw { tex_id, ..face });
+        }
+        let mut hurry = Vec::new();
+        let mut bar = Bar::default();
+        let parts = scene.avatar_walk(&world, own, Some(&mut hurry), Some(&mut bar));
+        let mut expected = Vec::new();
+        assert_eq!(parts, scene.avatar_load_parts(&world, own, Some(&mut expected)));
+        assert_eq!(expected, [pending, gone, pending]);
+        assert_eq!(hurry, [pending, gone]);
+        let (_, settled, total) = bar.progress(&scene, 0);
+        assert_eq!((settled, total), (2, 3));
+    }
+
+    #[test]
+    fn a_missing_sculpt_map_releases_the_avatar_before_its_placeholder_is_built() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let map = Uuid::from_u128(0x4466);
+        scene.textures.test_missing(map);
+        scene.gpu[mesh].wanted_geom = Some(GeomKey::Sculpt { hash: 123, lod: 2 });
+        scene.gpu[mesh].sculpt_wait = Some(map);
+        let progress = |scene: &Scene| {
+            let mut bar = Bar::default();
+            let (done, total, missing) = scene.avatar_walk(&world, own, None, Some(&mut bar));
+            assert!(missing.is_empty());
+            assert_eq!(done, total);
+            bar.progress(scene, 0).0
+        };
+        assert!(progress(&scene) < 1.0);
+        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder { hash: 123, lod: 2 });
+        assert_eq!(progress(&scene), 1.0);
     }
 
     #[test]
