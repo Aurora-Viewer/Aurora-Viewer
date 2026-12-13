@@ -208,7 +208,7 @@ if ($Comment -or $Since) {
         elseif ($candidate.Candidate) { $alone++ }
         if ($Comment -or $candidate.Candidate) { Write-Verdict ([long]$row.id) $number $row.user.login $row.author_association $verdict }
     }
-    if ($Since) { Write-Host "$lures comment(s) the guard hides; $alone with a download link from outside the team that it leaves alone (own report, or an older account)." }
+    if ($Since) { Write-Host "$lures comment(s) the guard hides; $alone with a download link or a command from outside the team that it leaves alone (own report, or a download link from an older account)." }
     Write-Host 'Nothing was written.'
     exit 0
 }

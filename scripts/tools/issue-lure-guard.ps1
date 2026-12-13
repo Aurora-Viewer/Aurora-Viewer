@@ -53,7 +53,8 @@ $LureReasonPipe = 'download piped into a shell'
 $LureReasonEncoded = 'encoded PowerShell command'
 $LureReasonMshta = 'mshta command'
 $LureReasonRunBox = 'command to paste in the Run box'
-$LureCommandReasons = @($LureReasonRunScript, $LureReasonPipe, $LureReasonEncoded, $LureReasonMshta, $LureReasonRunBox)
+$LureReasonCommandUnreadable = 'command text too tangled to read'
+$LureCommandReasons = @($LureReasonRunScript, $LureReasonPipe, $LureReasonEncoded, $LureReasonMshta, $LureReasonRunBox, $LureReasonCommandUnreadable)
 
 # File hosts: a link there is a file to download, whatever its name. A host
 # matches itself and its subdomains.
@@ -374,59 +375,65 @@ function Find-LureLinks([string]$Body, [string]$Repo) {
 # --- Commands to paste. The text is read as PowerShell, cmd and a shell
 # read it: HTML entities decoded, invisible characters dropped, the escapes
 # of PowerShell (`) and cmd (^) dropped, the dashes PowerShell takes for "-"
-# folded, and quoted pieces joined ('exa'+'mple' is "example"). A host put
-# together another way ("{0}" and "-f", a variable) is not read at all: the
-# shape of the command is enough, and no host needs to show.
+# folded, and quoted pieces joined ('exa'+'mple' and i''ex are "example"
+# and "iex"). A host put together another way ("{0}" and "-f", a variable)
+# is not read at all: the shape of the command is enough, and no host needs
+# to show.
 $LureInvisibleRegex = New-LureRegex '[\u00AD\u200B-\u200F\u2060\uFEFF]'
 $LureDashRegex = New-LureRegex '[\u2013\u2014\u2015]'
 $LureShellEscapeRegex = New-LureRegex '[`^]'
 $LureJoinRegex = New-LureRegex ('[''"]\s{0,5}\+\s{0,5}[''"]')
+$LureEmptyQuotesRegex = New-LureRegex '(?:''''|"")'
 function ConvertTo-LureCommandText([string]$Body) {
     $text = [Net.WebUtility]::HtmlDecode($Body)
     $text = $LureInvisibleRegex.Replace($text, '')
     $text = $LureDashRegex.Replace($text, '-')
     $text = $LureShellEscapeRegex.Replace($text, '')
-    $LureJoinRegex.Replace($text, '')
+    $text = $LureJoinRegex.Replace($text, '')
+    $LureEmptyQuotesRegex.Replace($text, '')
 }
-# PowerShell that runs what it downloads: iex (or a script block made of
-# text) and a download, in either order, a few lines apart at most
-# ("iex (irm ...)", "irm ... | iex", "iex (New-Object Net.WebClient).DownloadString(...)").
-$lureRun = '(?<![\w-])(?:iex|invoke-expression)(?![\w-])|\[scriptblock\]::create'
-$lureFetch = '(?<![\w-])(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget|start-bitstransfer)(?![\w-])|\.download(?:string|data|file)(?![\w-])|net\.webclient'
-$LureRunScriptRegex = New-LureRegex ("(?:$lureRun)[\s\S]{0,400}?(?:$lureFetch)|(?:$lureFetch)[\s\S]{0,400}?(?:$lureRun)")
+# PowerShell that runs what it downloads: a word that runs text (iex, a
+# script block made of text, a command whose name is a string: & ("{1}{0}"
+# -f ...)) and a download, in either order, $LureRunReach characters apart
+# at most ("iex (irm ...)", "irm ... | iex",
+# "iex (New-Object Net.WebClient).DownloadString(...)"). The words are found
+# one by one and their places compared, so no pattern backtracks over the
+# text; a text with more than $LureMaxCommandWords of them is made for it.
+$LureRunWordRegex = New-LureRegex '(?<![\w-])(?:iex|invoke-expression)(?![\w-])|\[scriptblock\]::create|invokecommand\.(?:invokescript|newscriptblock)|&\s{0,3}\(\s{0,3}["'']'
+$LureFetchWordRegex = New-LureRegex '(?<![\w-])(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget|start-bitstransfer)(?![\w-])|\.download(?:string|data|file)(?![\w-])|net\.webclient'
+$LureRunReach = 420
+$LureMaxCommandWords = 200
 # A download handed to a shell: "curl ... | sh", "wget -qO- ... | sudo bash",
-# "bash -c "$(curl ...)"", "bash <(curl ...)".
-$lureShell = '(?:sudo\s{1,5}(?:-\S{1,20}\s{1,5}){0,4})?(?:(?:ba|z|k|da|fi|c|tc|a)?sh|python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell|iex|invoke-expression)'
-$lureDownloader = '(?<![\w-])(?:curl|wget)(?![\w-])'
-$LurePipeRegex = New-LureRegex ($lureDownloader + '[^\r\n|]{0,500}\|\s{0,5}' + $lureShell + '(?![\w.-])|(?<![\w-])' + $lureShell + '(?:\s{1,5}-{1,2}[a-z]{1,10}){0,3}\s{1,5}["'']?(?:\$\(|<\s{0,3}\()\s{0,5}' + $lureDownloader)
+# "irm ... | powershell -", "bash -c "$(curl ...)"", "source <(curl ...)".
+# Something to download (an address, a host, a variable) must stand between
+# the downloader and the pipe, so that "| curl 8.5 | sh 5.2 |" in a table of
+# versions is not one.
+$lureShell = '(?:sudo\s{1,5}(?:-\S{1,20}\s{1,5}){0,4})?(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell|iex|invoke-expression)'
+$lureDownloader = '(?<![\w-])(?:curl|wget|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])'
+$lureTarget = '(?:[a-z][a-z0-9+.-]{1,10}://|\$|(?<![\w.-])(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}(?![\w-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3})'
+$LureDownloaderWordRegex = New-LureRegex $lureDownloader
+$LurePipeRegex = New-LureRegex ($lureDownloader + '(?=[^\r\n|]{0,500}?' + $lureTarget + ')[^\r\n|]{0,500}\|\s{0,5}' + $lureShell + '(?![\w.-])|(?<![\w.-])(?:' + $lureShell + '|eval|source|\.)(?:\s{1,5}-{1,2}[a-z]{1,10}){0,3}\s{1,5}["'']?(?:\$\(|<\s{0,3}\()\s{0,5}' + $lureDownloader)
 # PowerShell given its command in base64: -EncodedCommand or any of its
 # prefixes PowerShell takes (-e, -en, -enc, -ec...), not -ExecutionPolicy.
 $LureEncodedRegex = New-LureRegex '(?<![\w-])(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]{0,300}?\s[-/](?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s{1,5}["'']?[a-z0-9+/]{20,}'
 # mshta given a page, a script or a share to run (not "mshta.exe" named in a log).
 $LureMshtaRegex = New-LureRegex '(?<![\w-])mshta(?:\.exe)?["'']?\s{1,5}["'']?(?:https?:|ftp:|vbscript:|javascript:|about:|\\\\|[^\s"'']{1,200}\.hta(?!\w))'
 # The Run box (Win+R, or Win+X for a terminal) and something to paste or
-# type in it that fetches or runs from elsewhere: a link that is not one of
-# the project's pages, a share, a downloader. "Win+R, type dxdiag" and
-# "Win+R, paste %LOCALAPPDATA%\Aurora" are help, not lures.
-$LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window))'
-$LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v(?![a-z0-9]))'
-$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|certutil|curl|wget|iex|invoke-expression|rundll32|regsvr32|msiexec|wscript|cscript|downloadstring)(?![\w-])|\\\\[a-z0-9]'
+# type in it that fetches or runs from elsewhere: a downloader, a share, or
+# a Windows tool given an address to fetch. "Win+R, type dxdiag", "Win+R,
+# paste %LOCALAPPDATA%\Aurora", "rundll32 sysdm.cpl,..." or "certutil
+# -hashfile" are help, not lures; a link elsewhere in the comment is not
+# what is pasted.
+$LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window)(?![a-z]))'
+$LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v)(?![a-z0-9])'
+$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|curl|wget|iex|invoke-expression|wscript|cscript|downloadstring)(?![\w-])|(?<![\w-])(?:certutil|rundll32|regsvr32|msiexec)(?![\w-])[^\r\n]{0,200}?(?:https?:|ftp:|javascript:|vbscript:|-urlcache|-verifyctl|\\\\)|(?<![\w:\\])\\\\[a-z0-9][\w.-]{0,62}\\[\w$.-]'
 # What a Run box mention reads after it, and how many are read.
 $LureRunBoxWindow = 500
 $LureMaxRunBoxes = 200
-# Installers the project's own guides give to pipe into a shell
-# (docs/MACOS.md: rustup's), whatever the account.
-$LureTrustedCommandHosts = @('sh.rustup.rs')
-$LurePlaceholderRegex = New-LureRegex '\{\d{1,3}\}'
-
-# The links that start in a text: the text from each scheme to the next blank.
-function Get-LureCommandUrls([string]$Text) {
-    foreach ($m in $LureSchemeRegex.Matches($Text)) {
-        $end = $Text.IndexOfAny($LureLinkEnd, $m.Index)
-        if ($end -lt 0) { $end = $Text.Length }
-        $Text.Substring($m.Index, $end - $m.Index).TrimEnd($LureTrailing)
-    }
-}
+# The installer the project's own guides give to pipe into a shell
+# (docs/MACOS.md: rustup's), whatever the account: the whole line is that
+# command, with no other address, option or command beside it.
+$LureTrustedCommandRegex = New-LureRegex ('^\s{0,8}(?:[-*>]\s{1,3})?(?:\$\s{1,3})?curl(?:\s{1,3}(?:--proto\s{1,3}''?=https''?|--tlsv1\.2|-sSf|-fsSL|-sSfL))*\s{1,3}https://sh\.rustup\.rs/?(?:\s{1,3}-sSf)?\s{0,3}\|\s{0,3}sh(?:\s{1,3}-s\s{1,3}--(?:\s{1,3}-y)?)?\s*$')
 
 # The line of a text that holds a match.
 function Get-LureLineAround([string]$Text, [int]$Index, [int]$Length) {
@@ -436,65 +443,91 @@ function Get-LureLineAround([string]$Text, [int]$Index, [int]$Length) {
     $Text.Substring($start, $end - $start)
 }
 
-# Whether a download piped into a shell is one of the installers the guides
-# give: the line has links, every one goes to such a host over https with a
-# plain path, and nothing in it is put together ("{0}").
-function Test-LureTrustedCommand([string]$Line) {
-    if ($LurePlaceholderRegex.IsMatch($Line)) { return $false }
-    $any = $false
-    foreach ($url in @(Get-LureCommandUrls $Line)) {
-        if ($url -notmatch '^https://' -or $LureUnsafePathRegex.IsMatch($url.Substring(8))) { return $false }
-        $address = Split-LureAddress $url
-        if (-not $address -or $LureTrustedCommandHosts -notcontains $address.Host) { return $false }
-        $any = $true
+# Whether an error is a pattern's time limit (it comes wrapped from a method call).
+function Test-LureTimeout($ErrorRecord) {
+    $ErrorRecord.Exception -is [Text.RegularExpressions.RegexMatchTimeoutException] -or $ErrorRecord.Exception.InnerException -is [Text.RegularExpressions.RegexMatchTimeoutException]
+}
+
+# Whether the text runs what it downloads, in PowerShell: $true, $false, or
+# 'tangled' (too many such words to compare).
+function Test-LureRunScript([string]$Text) {
+    $runs = New-Object System.Collections.Generic.List[int]
+    foreach ($m in $LureRunWordRegex.Matches($Text)) {
+        $runs.Add($m.Index)
+        if ($runs.Count -gt $LureMaxCommandWords) { return 'tangled' }
     }
-    $any
+    if ($runs.Count -eq 0) { return $false }
+    $fetches = New-Object System.Collections.Generic.List[int]
+    foreach ($m in $LureFetchWordRegex.Matches($Text)) {
+        $fetches.Add($m.Index)
+        if ($runs.Count + $fetches.Count -gt $LureMaxCommandWords) { return 'tangled' }
+    }
+    foreach ($r in $runs) {
+        foreach ($f in $fetches) { if ([Math]::Abs($r - $f) -le $LureRunReach) { return $true } }
+    }
+    $false
+}
+
+# Whether the text hands a download to a shell, other than the guides'
+# installer: $true, $false, or 'tangled'.
+function Test-LurePipe([string]$Text) {
+    $words = 0
+    foreach ($m in $LureDownloaderWordRegex.Matches($Text)) {
+        $words++
+        if ($words -gt $LureMaxCommandWords) { return 'tangled' }
+    }
+    if ($words -eq 0) { return $false }
+    $pipes = 0
+    foreach ($m in $LurePipeRegex.Matches($Text)) {
+        $pipes++
+        if ($pipes -gt $LureMaxFound) { return $true }
+        if (-not $LureTrustedCommandRegex.IsMatch((Get-LureLineAround $Text $m.Index $m.Length))) { return $true }
+    }
+    $false
 }
 
 # Whether the text tells the reader to paste or type in the Run box
 # something that fetches or runs from elsewhere.
-function Test-LureRunBox([string]$Text, [string]$Repo) {
+function Test-LureRunBox([string]$Text) {
     $count = 0
     foreach ($m in $LureRunBoxRegex.Matches($Text)) {
         # a text made of Run box mentions is made for it
         $count++
         if ($count -gt $LureMaxRunBoxes) { return $true }
         $window = $Text.Substring($m.Index, [Math]::Min($LureRunBoxWindow, $Text.Length - $m.Index))
-        if (-not $LurePasteRegex.IsMatch($window)) { continue }
-        if ($LureRemoteRunnerRegex.IsMatch($window)) { return $true }
-        foreach ($url in @(Get-LureCommandUrls $window)) {
-            if (-not (Test-LureOwnPage $url $Repo)) { return $true }
-        }
+        if ($LurePasteRegex.IsMatch($window) -and $LureRemoteRunnerRegex.IsMatch($window)) { return $true }
     }
     $false
 }
 
 # The commands to paste of a text that download and run something: one
-# @{ Reason; Host = '' } per kind. A text that takes too long counts as
-# unreadable ($LureReasonUnreadable, which the account's age decides).
-function Find-LureCommands([string]$Body, [string]$Repo) {
+# @{ Reason; Host = '' } per kind. Each kind is read on its own: one that
+# runs out of time, or meets a text made of its words, does not stop the
+# others, and if none is found it counts as a command too tangled to read,
+# which is hidden like the others (a lure padded until it cannot be read in
+# time must not pass for an older account).
+function Find-LureCommands([string]$Body) {
     if (-not $Body) { return , @() }
+    $tangled = [pscustomobject]@{ Reason = $LureReasonCommandUnreadable; Host = '' }
+    try { $text = ConvertTo-LureCommandText $Body }
+    catch { if (-not (Test-LureTimeout $_)) { throw }; return , @($tangled) }
+    $rules = @(
+        @{ Reason = $LureReasonRunScript; Test = { Test-LureRunScript $text } },
+        @{ Reason = $LureReasonPipe; Test = { Test-LurePipe $text } },
+        @{ Reason = $LureReasonEncoded; Test = { $LureEncodedRegex.IsMatch($text) } },
+        @{ Reason = $LureReasonMshta; Test = { $LureMshtaRegex.IsMatch($text) } },
+        @{ Reason = $LureReasonRunBox; Test = { Test-LureRunBox $text } }
+    )
     $found = @()
-    $add = { param($reason) [pscustomobject]@{ Reason = $reason; Host = '' } }
-    try {
-        $text = ConvertTo-LureCommandText $Body
-        if ($LureRunScriptRegex.IsMatch($text)) { $found += & $add $LureReasonRunScript }
-        $pipes = 0
-        foreach ($m in $LurePipeRegex.Matches($text)) {
-            $pipes++
-            if ($pipes -gt $LureMaxFound -or -not (Test-LureTrustedCommand (Get-LureLineAround $text $m.Index $m.Length))) {
-                $found += & $add $LureReasonPipe
-                break
-            }
-        }
-        if ($LureEncodedRegex.IsMatch($text)) { $found += & $add $LureReasonEncoded }
-        if ($LureMshtaRegex.IsMatch($text)) { $found += & $add $LureReasonMshta }
-        if (Test-LureRunBox $text $Repo) { $found += & $add $LureReasonRunBox }
-    } catch {
-        $timeout = $_.Exception -is [Text.RegularExpressions.RegexMatchTimeoutException] -or $_.Exception.InnerException -is [Text.RegularExpressions.RegexMatchTimeoutException]
-        if (-not $timeout) { throw }
-        $found += & $add $LureReasonUnreadable
+    $unread = $false
+    foreach ($rule in $rules) {
+        $hit = $false
+        try { $hit = & $rule.Test }
+        catch { if (-not (Test-LureTimeout $_)) { throw }; $hit = 'tangled' }
+        if ($hit -is [string]) { $unread = $true }
+        elseif ($hit) { $found += [pscustomobject]@{ Reason = $rule.Reason; Host = '' } }
     }
+    if ($unread -and $found.Count -eq 0) { $found += $tangled }
     , $found
 }
 
@@ -520,7 +553,7 @@ function Get-LureCandidate($Comment, [string]$Repo) {
     if ($Comment.AuthorType -eq 'Bot') { return (& $no 'an app') }
     if ($LureGuardOutside -notcontains [string]$Comment.Association) { return (& $no 'team or contributor') }
     if ($Comment.Author -and $Comment.Author -eq $Comment.IssueAuthor) { return (& $no 'own report') }
-    $commands = Find-LureCommands ([string]$Comment.Body) $Repo
+    $commands = Find-LureCommands ([string]$Comment.Body)
     $links = Find-LureLinks ([string]$Comment.Body) $Repo
     $all = @($commands) + @($links)
     if (-not $all.Count) { return (& $no 'no download link') }
@@ -596,6 +629,7 @@ function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$Comme
         'If you downloaded the file, delete it. If you opened or ran anything from it, run a full scan with your antivirus and change the passwords saved on that PC.'
     )
     if ($Command) {
+        if (-not $Hidden) { $done = 'Do not run it; a maintainer will hide it.' }
         $body = @(
             '## Do not run the command offered in the comments',
             '',

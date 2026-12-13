@@ -267,11 +267,16 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   account two months old gave an `iex (irm …)` whose host was put
   together so that no link showed): PowerShell's `iex` or
   `Invoke-Expression` with a download (`irm`, `iwr`, `DownloadString`…),
-  a download piped into a shell (`curl … | sh`, except the rustup
-  installer of docs/MACOS.md), `mshta`, `powershell -enc`, and the Run box
-  (Win+R) with something to paste that fetches from elsewhere. A setting
-  for one launch (`$env:AURORA_CPU_CULL = "1"` then the viewer) runs
-  nothing from elsewhere and does not count. It then hides the comment as
+  a download piped into a shell or run by one (`curl … | sh`,
+  `irm … | powershell -`, `eval "$(curl …)"`; only the rustup command of
+  docs/MACOS.md, as written there, is left alone), `mshta`, `powershell
+  -enc`, and the Run box (Win+R) with something to paste that fetches from
+  elsewhere. Other installers piped into a shell (Homebrew, Scoop…), and a
+  comment quoting such a command to ask whether it is safe, are hidden too:
+  Unhide them. A setting for one launch (`$env:AURORA_CPU_CULL = "1"` then
+  the viewer) runs nothing from elsewhere and does not count, nor does a
+  command that downloads to a file and runs it in a second step (the
+  project's own setup command has that shape). It then hides the comment as
   spam, posts a warning for the reporter on the issue (the team never
   hands out a fix as a download, nor asks to download and run anything;
   what to do if they ran it), and sends a message to the team's Discord
@@ -292,9 +297,11 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     workflow with a comment's number (the end of its link), or
     `./scripts/issue-lure-guard.ps1 -Comment <number>`;
     `./scripts/issue-lure-guard.ps1 -Since 2026-11-20` lists every comment
-    since that day that has a download link from outside the team.
+    since that day that has a download link or a command from outside the
+    team.
   - **What it does not see**: the comments of pull requests, the text of a
-    new issue, and a download link from an older account. Keep an eye on new crash
+    new issue, a download link from an older account, and a command that
+    downloads to a file and runs it in a second step. Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
 - **The project board** (GitHub project Aurora Team Planning): the project
