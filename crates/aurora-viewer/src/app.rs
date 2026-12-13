@@ -25554,7 +25554,9 @@ impl ApplicationHandler for App {
                     self.world.group_data.set_read(group, read);
                     self.group_profile_ui.show_notices(compose);
                 }
-                if crate::demo::group::admin_tab() {
+                if crate::demo::group::bans_section() {
+                    self.group_profile_ui.show_bans();
+                } else if crate::demo::group::admin_tab() {
                     self.group_profile_ui.show_admin(crate::demo::group::identity_section());
                 }
                 if crate::demo::group::experiences_tab() {
