@@ -6580,7 +6580,8 @@ impl Scene {
             glow: Vec<DrawCmd>,
             glow_alpha: Vec<DrawCmd>,
             /// Draws of the avatars pictured for their impostor: (capture slot, draw, blended).
-            impostor: Vec<(usize, DrawCmd, bool)>,
+            impostor: Vec<(usize, DrawCmd)>,
+            impostor_blend: Vec<(usize, blend_order::BlendEntry)>,
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
@@ -6615,6 +6616,7 @@ impl Scene {
             glow: Vec::new(),
             glow_alpha: Vec::new(),
             impostor: Vec::new(),
+            impostor_blend: Vec::new(),
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
@@ -6674,11 +6676,29 @@ impl Scene {
                     return l;
                 }
                 if let Some(&slot) = plan.capture.get(&a) {
+                    // its blended faces as the scene files them (below), the
+                    // picture's eye for the camera and the centres of the
+                    // objects for their depths (`impostors::add_blend`)
+                    let rig = g.rig_order.filter(|_| g.rigged);
+                    let center = rig.and_then(|r| self.gpu.get(r.skeleton as usize)).map_or(g.center, |s| s.center);
+                    let distance = plan.captures.get(slot).map_or(0.0, |c| (center - c.eye).length());
                     for f in &g.faces {
                         match f.pass {
                             Pass::Hidden => {}
-                            Pass::Blend => l.impostor.push((slot, f.cmd, true)),
-                            _ => l.impostor.push((slot, f.cmd, false)),
+                            Pass::Blend => l.impostor_blend.push((
+                                slot,
+                                blend_order::BlendEntry {
+                                    distance,
+                                    cmd: f.cmd,
+                                    glow: f.glow,
+                                    double_sided: f.two_sided,
+                                    rigged: g.rigged,
+                                    object: idx as u32,
+                                    face: f.te_index,
+                                    rig,
+                                },
+                            )),
+                            _ => l.impostor.push((slot, f.cmd)),
                         }
                     }
                 }
@@ -6990,6 +7010,7 @@ impl Scene {
             a.glow.append(&mut b.glow);
             a.glow_alpha.append(&mut b.glow_alpha);
             a.impostor.append(&mut b.impostor);
+            a.impostor_blend.append(&mut b.impostor_blend);
             a.debug_red.append(&mut b.debug_red);
             a.debug_blue.append(&mut b.debug_blue);
             a.debug_green.append(&mut b.debug_green);
@@ -7090,11 +7111,12 @@ impl Scene {
         self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
-        for (slot, cmd, blend) in result.impostor {
+        for (slot, cmd) in result.impostor {
             if let Some(c) = plan.captures.get_mut(slot) {
-                impostors::add_draw(c, cmd, blend);
+                c.opaque.push(cmd);
             }
         }
+        impostors::add_blend(&mut plan.captures, result.impostor_blend);
         self.lists.impostor_captures = std::mem::take(&mut plan.captures);
         self.lists.impostor_sprites = std::mem::take(&mut plan.sprites);
         self.lists.debug_red = result.debug_red;
