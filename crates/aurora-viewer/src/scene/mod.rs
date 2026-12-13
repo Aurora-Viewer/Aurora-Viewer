@@ -6579,8 +6579,10 @@ impl Scene {
             blend_under: Vec<blend_order::BlendEntry>,
             glow: Vec<DrawCmd>,
             glow_alpha: Vec<DrawCmd>,
-            /// Draws of the avatars pictured for their impostor: (capture slot, draw, blended).
-            impostor: Vec<(usize, DrawCmd, bool)>,
+            /// Draws of the avatars pictured for their impostor: (capture slot, draw).
+            impostor: Vec<(usize, DrawCmd)>,
+            /// Their blended faces, with what orders them in the picture.
+            impostor_blend: Vec<(usize, blend_order::BlendEntry)>,
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
@@ -6615,6 +6617,7 @@ impl Scene {
             glow: Vec::new(),
             glow_alpha: Vec::new(),
             impostor: Vec::new(),
+            impostor_blend: Vec::new(),
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
@@ -6665,6 +6668,20 @@ impl Scene {
             if own_first_person == Some(false) {
                 return l;
             }
+            // The exact placement written to the GPU, including this frame's
+            // moving/worn anchor, without visiting the world's parent chain,
+            // with the geometry whose faces it places.
+            let placed = || {
+                let record = renderer.records.get(g.faces.first()?.record)?;
+                let mut model = Mat4::from_cols_array_2d(&record.model);
+                if let Some(anchor) = record.anchor() {
+                    model = Mat4::from_cols_array_2d(self.palettes.get(anchor as usize)?) * model;
+                }
+                let GeomState::Ready(geom) = &self.geoms.get(&g.geom?)?.state else {
+                    return None;
+                };
+                Some((model, geom))
+            };
             // avatar limit: far avatars and everything they wear are drawn
             // as impostors; pictured ones give their draws to the picture
             let avatar = g.avatar(idx);
@@ -6674,11 +6691,48 @@ impl Scene {
                     return l;
                 }
                 if let Some(&slot) = plan.capture.get(&a) {
+                    // its blended faces as the scene files them (below), the
+                    // picture's eye and direction for the camera's
+                    // (`impostors::add_blend`)
+                    let rig = g.rig_order.filter(|_| g.rigged);
+                    let center = rig.and_then(|r| self.gpu.get(r.skeleton as usize)).map_or(g.center, |s| s.center);
+                    let (eye, forward) = plan
+                        .captures
+                        .get(slot)
+                        .map_or((center, Vec3::ZERO), |c| (c.eye, impostors::forward(c)));
+                    let shared = !face_sort || g.rigged;
+                    let face_depth = (!shared && !g.is_avatar && g.faces.iter().any(|f| f.pass == Pass::Blend))
+                        .then(placed)
+                        .flatten()
+                        .map(|(model, geom)| (blend_order::FaceDepth::new(model, eye, forward), geom));
                     for f in &g.faces {
                         match f.pass {
                             Pass::Hidden => {}
-                            Pass::Blend => l.impostor.push((slot, f.cmd, true)),
-                            _ => l.impostor.push((slot, f.cmd, false)),
+                            Pass::Blend => l.impostor_blend.push((
+                                slot,
+                                blend_order::BlendEntry {
+                                    distance: blend_order::filed_at(
+                                        eye,
+                                        forward,
+                                        shared,
+                                        (center - eye).length(),
+                                        || {
+                                            face_depth.as_ref().and_then(|(depth, geom)| {
+                                                geom.pick_faces.get(f.te_index as usize)?.as_ref().map(|face| depth.of(face.bounds))
+                                            })
+                                        },
+                                        g.center,
+                                    ),
+                                    cmd: f.cmd,
+                                    glow: f.glow,
+                                    double_sided: f.two_sided,
+                                    rigged: g.rigged,
+                                    object: idx as u32,
+                                    face: f.te_index,
+                                    rig,
+                                },
+                            )),
+                            _ => l.impostor.push((slot, f.cmd)),
                         }
                     }
                 }
@@ -6726,24 +6780,13 @@ impl Scene {
             let blend_center = rig.and_then(|r| self.gpu.get(r.skeleton as usize)).map_or(g.center, |s| s.center);
             let blend_d = (blend_center - view.eye).length();
             // Rigged meshes retain their attachment order. For ordinary faces,
-            // use the exact placement written to the GPU, including this frame's
-            // moving/worn anchor, without visiting the world's parent chain.
+            // use the exact placement written to the GPU (`placed`).
             let face_place = ((face_sort || under_water_plane.is_some())
                 && in_view
                 && !g.rigged
                 && !g.is_avatar
                 && g.faces.iter().any(|f| f.pass == Pass::Blend))
-            .then(|| {
-                let record = renderer.records.get(g.faces.first()?.record)?;
-                let mut model = Mat4::from_cols_array_2d(&record.model);
-                if let Some(anchor) = record.anchor() {
-                    model = Mat4::from_cols_array_2d(self.palettes.get(anchor as usize)?) * model;
-                }
-                let GeomState::Ready(geom) = &self.geoms.get(&g.geom?)?.state else {
-                    return None;
-                };
-                Some((model, geom))
-            })
+            .then(placed)
             .flatten();
             let face_depth = face_place
                 .filter(|_| face_sort)
@@ -6928,16 +6971,18 @@ impl Scene {
                 match pass {
                     Pass::Blend => {
                         let entry = blend_order::BlendEntry {
-                            distance: if face_sort && !g.rigged {
-                                face_depth
-                                    .as_ref()
-                                    .and_then(|(depth, geom)| {
+                            distance: blend_order::filed_at(
+                                view.eye,
+                                alpha_forward,
+                                !face_sort || g.rigged,
+                                blend_d,
+                                || {
+                                    face_depth.as_ref().and_then(|(depth, geom)| {
                                         geom.pick_faces.get(f.te_index as usize)?.as_ref().map(|face| depth.of(face.bounds))
                                     })
-                                    .unwrap_or_else(|| (g.center - view.eye).dot(alpha_forward))
-                            } else {
-                                blend_d
-                            },
+                                },
+                                g.center,
+                            ),
                             cmd,
                             glow: f.glow,
                             double_sided: f.two_sided,
@@ -6990,6 +7035,7 @@ impl Scene {
             a.glow.append(&mut b.glow);
             a.glow_alpha.append(&mut b.glow_alpha);
             a.impostor.append(&mut b.impostor);
+            a.impostor_blend.append(&mut b.impostor_blend);
             a.debug_red.append(&mut b.debug_red);
             a.debug_blue.append(&mut b.debug_blue);
             a.debug_green.append(&mut b.debug_green);
@@ -7090,11 +7136,12 @@ impl Scene {
         self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
-        for (slot, cmd, blend) in result.impostor {
+        for (slot, cmd) in result.impostor {
             if let Some(c) = plan.captures.get_mut(slot) {
-                impostors::add_draw(c, cmd, blend);
+                c.opaque.push(cmd);
             }
         }
+        impostors::add_blend(&mut plan.captures, result.impostor_blend);
         self.lists.impostor_captures = std::mem::take(&mut plan.captures);
         self.lists.impostor_sprites = std::mem::take(&mut plan.sprites);
         self.lists.debug_red = result.debug_red;

@@ -5411,6 +5411,8 @@ struct Impostors {
     sprites: wgpu::Buffer,
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
+    /// The blended faces' fainter texels, blended over the picture.
+    capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
@@ -5419,9 +5421,81 @@ struct Impostors {
     sprite_still: Option<wgpu::RenderPipeline>,
 }
 
-/// The impostors' capture (opaque, blended) and card (colour, depth alone,
-/// still) pipelines.
+/// `AURORA_IMPOSTOR_AB`'s value read (docs/TESTING.md): the seconds of each
+/// half of its alternation, 5 when they are no positive number; infinite for
+/// `on` (the first state for the whole launch), negative infinite for `off`
+/// (the second).
+fn impostor_ab_seconds(asked: &str) -> f32 {
+    match asked.trim() {
+        "on" => f32::INFINITY,
+        "off" => f32::NEG_INFINITY,
+        given => given.parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(5.0),
+    }
+}
+
+/// Whether `elapsed` seconds into an alternation of `seconds` each half are
+/// in its second half, where an impostor's picture leaves the faint texels
+/// of its blended faces out.
+fn impostor_ab_faint_off(seconds: f32, elapsed: f32) -> bool {
+    seconds == f32::NEG_INFINITY || (elapsed / seconds) as u64 % 2 == 1
+}
+
+/// `AURORA_IMPOSTOR_AB=<seconds>|on|off` (docs/TESTING.md), a diagnosis: the
+/// launch alternates the impostors' pictures between keeping the faint
+/// texels of their blended faces and leaving them out, so that real hair is
+/// seen with and without them in one session. Whether they are out now;
+/// false without the variable, which is read once and writes no setting.
+fn impostor_ab_off() -> bool {
+    static AB: std::sync::OnceLock<Option<(f32, Instant)>> = std::sync::OnceLock::new();
+    static OFF: AtomicBool = AtomicBool::new(false);
+    let Some((seconds, since)) = *AB.get_or_init(|| {
+        let seconds = impostor_ab_seconds(&std::env::var("AURORA_IMPOSTOR_AB").ok()?);
+        log::info!("impostor ab: the pictures' faint texels, {seconds} s each half");
+        Some((seconds, Instant::now()))
+    }) else {
+        return false;
+    };
+    let off = impostor_ab_faint_off(seconds, since.elapsed().as_secs_f32());
+    if OFF.swap(off, Ordering::Relaxed) != off {
+        log::info!("impostor ab: faint texels {}", if off { "left out" } else { "kept" });
+    }
+    off
+}
+
+#[cfg(test)]
+mod impostor_ab_tests {
+    use super::{impostor_ab_faint_off, impostor_ab_seconds};
+
+    #[test]
+    fn the_value_gives_the_seconds_of_each_half() {
+        assert_eq!(impostor_ab_seconds("12"), 12.0);
+        assert_eq!(impostor_ab_seconds(" 2.5 "), 2.5);
+        // no positive number: five seconds
+        for asked in ["", "1", "yes", "0", "-3", "nan", "inf"] {
+            let want = if asked == "1" { 1.0 } else { 5.0 };
+            assert_eq!(impostor_ab_seconds(asked), want, "{asked:?}");
+        }
+        assert_eq!(impostor_ab_seconds("on"), f32::INFINITY);
+        assert_eq!(impostor_ab_seconds("off"), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_faint_texels_are_out_in_every_second_half() {
+        for (elapsed, off) in [(0.0, false), (4.9, false), (5.1, true), (9.9, true), (10.1, false), (15.1, true)] {
+            assert_eq!(impostor_ab_faint_off(5.0, elapsed), off, "{elapsed} s");
+        }
+        // `on` never leaves them out, `off` always does
+        for elapsed in [0.0, 7.0, 1.0e6] {
+            assert!(!impostor_ab_faint_off(f32::INFINITY, elapsed));
+            assert!(impostor_ab_faint_off(f32::NEG_INFINITY, elapsed));
+        }
+    }
+}
+
+/// The impostors' capture (opaque, blended, the blended faces' fainter
+/// texels) and card (colour, depth alone, still) pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -5431,6 +5505,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -5581,7 +5656,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5594,6 +5669,7 @@ impl Impostors {
             sprites,
             capture_opaque,
             capture_blend,
+            capture_faint,
             sprite,
             sprite_depth,
             sprite_still,
@@ -5684,6 +5760,7 @@ impl Impostors {
         (
             self.capture_opaque,
             self.capture_blend,
+            self.capture_faint,
             self.sprite,
             self.sprite_depth,
             self.sprite_still,
@@ -5769,6 +5846,17 @@ impl Impostors {
             &parts.capture_layout,
             desc("impostor capture blend", "vs_main", "fs_impostor_capture_blend", Vb::Mesh, 1, None),
         );
+        // their fainter texels over the picture: tested against the depth
+        // of the solid ones, without one of their own
+        let capture_faint = batch.add(
+            &parts.module,
+            &parts.capture_layout,
+            PipeDesc {
+                blend: Some(premultiplied()),
+                depth_write: false,
+                ..desc("impostor capture faint", "vs_main", "fs_impostor_capture_faint", Vb::Mesh, 1, None)
+            },
+        );
         // cards in scene pass A (its sample count and SSR G-buffer); the scene
         // alpha holds the glow: color only
         let sprite = batch.add(
@@ -5813,7 +5901,7 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still)
+        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
     }
 }
 
@@ -9330,10 +9418,11 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
+            capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
             sprite_depth.resolve(&mut done),
             sprite_still.resolve(&mut done),
@@ -17853,6 +17942,7 @@ impl Backend {
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
         // ---- impostor pictures, copied into their atlas tile
+        let faint = !impostor_ab_off();
         for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17881,6 +17971,9 @@ impl Backend {
                 bind_mesh(&mut pass, &self.groups.refl[3 + i]);
                 draw(&mut pass, &self.impostors.capture_opaque, *opaque);
                 draw(&mut pass, &self.impostors.capture_blend, *blend);
+                if faint {
+                    draw(&mut pass, &self.impostors.capture_faint, *blend);
+                }
             }
             let tile = c.tile % IMPOSTOR_TILES;
             encoder.copy_texture_to_texture(
