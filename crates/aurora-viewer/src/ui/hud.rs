@@ -259,7 +259,7 @@ pub fn hover_text_title(world: &World, id: uuid::Uuid) -> Option<String> {
 /// llSetText on our HUD attachments, without world-distance fading. Painted
 /// after the world's labels and before the bars: over the HUD attachments,
 /// under the interface.
-pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
+pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene, emoji: &mut super::emoji::Emoji) {
     let Some(view) = scene.lists.hud_view else { return };
     let own = world.objects.index_of_uuid(&world.agent_id);
     let ppp = ctx.pixels_per_point();
@@ -292,7 +292,7 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
         let c = o.text_color;
         let color = Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
         let text = hover_text(world, o.full_id, true, &o.text);
-        super::floating_text::paint(&painter, text, point, 12.0 * scale, color, view.zoom, None);
+        super::floating_text::paint(&painter, text, point, 12.0 * scale, color, view.zoom, None, Some(&mut *emoji));
     }
 }
 
@@ -718,6 +718,7 @@ pub fn draw(
     plates: Option<PlateFrame<'_>>,
     bubbles: Option<super::chat_bubbles::Frame<'_>>,
     hovered: Option<usize>,
+    emoji: &mut super::emoji::Emoji,
 ) -> Vec<NameTag> {
     let painter = world_painter(ctx);
     // FSHudTextUseHoverHighlight: the linkset under the pointer
@@ -1042,6 +1043,7 @@ pub fn draw(
             t.color,
             1.0,
             t.background,
+            Some(&mut *emoji),
         );
     }
     // the classic tag is a small card of the theme
@@ -1160,6 +1162,7 @@ pub fn draw(
             t.color,
             1.0,
             t.background,
+            Some(&mut *emoji),
         );
     }
     voice_tags.prune(now_s);
@@ -1422,6 +1425,7 @@ mod tests {
                             }),
                             None,
                             None,
+                            &mut crate::ui::emoji::Emoji::load(),
                         );
                     },
                 );
@@ -1509,6 +1513,7 @@ mod tests {
                     None,
                     None,
                     None,
+                    &mut crate::ui::emoji::Emoji::load(),
                 );
             });
             output.textures_delta.clear();
@@ -1628,6 +1633,7 @@ mod tests {
                                 now,
                             }),
                             None,
+                            &mut crate::ui::emoji::Emoji::load(),
                         );
                     },
                 );

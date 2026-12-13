@@ -55,6 +55,9 @@ pub(super) fn height(ctx: &egui::Context, text: String, size: f32) -> f32 {
 /// get_hud_matrices scales the model, then hud_render_text paints in 2D.
 /// `background`: a card of that color behind the lines
 /// (FSHudTextShowBackground, `hud::floating_text_background`).
+/// `emoji`: the colour emoji pictures, drawn over the glyphs egui has none
+/// for, as the chat does (Firestorm shows them in hover text too).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
     painter: &egui::Painter,
     text: String,
@@ -63,6 +66,7 @@ pub(super) fn paint(
     color: Color32,
     projection_scale: f32,
     background: Option<Color32>,
+    emoji: Option<&mut super::emoji::Emoji>,
 ) {
     let text = normalize(text);
     if text.is_empty() || color.a() < 3 {
@@ -118,13 +122,14 @@ pub(super) fn paint(
     let [r, g, b, a] = color.to_srgba_unmultiplied();
     let luminance = (r.max(g).max(b) as f32 + r.min(g).min(b) as f32) / 510.0;
     let shadow = ((luminance - 0.35) / 0.25).clamp(0.0, 1.0);
-    if shadow > 0.0 {
-        let pixel = 1.0 / ppp;
-        painter.galley_with_override_text_color(
-            origin + egui::vec2(pixel, pixel),
-            galley.clone(),
-            Color32::from_black_alpha((a as f32 * shadow) as u8),
-        );
+    let pixel = 1.0 / ppp;
+    let shadow = (shadow > 0.0).then(|| (egui::vec2(pixel, pixel), Color32::from_black_alpha((a as f32 * shadow) as u8)));
+    if let Some(emoji) = emoji {
+        emoji.paint_galley_shadowed(painter, origin, galley, size, color, 1.0, shadow);
+        return;
+    }
+    if let Some((offset, shade)) = shadow {
+        painter.galley_with_override_text_color(origin + offset, galley.clone(), shade);
     }
     painter.galley(origin, galley, color);
 }

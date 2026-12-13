@@ -20887,6 +20887,7 @@ impl App {
                             now: Instant::now(),
                         }),
                         self.look_hover.and_then(|(idx, _)| idx),
+                        &mut self.emoji,
                     )
                 };
                 ui::contact_markers::draw(
@@ -20968,7 +20969,7 @@ impl App {
                     &self.settings.debug,
                 );
                 aurora_render::end_world_labels(&ctx);
-                ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
+                ui::hud::draw_attachments(&ctx, &self.world, &self.scene, &mut self.emoji);
                 if self.demo && crate::demo::floating_text::scenario() {
                     crate::demo::floating_text::guides(&ctx, &self.world, &self.scene);
                 }

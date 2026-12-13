@@ -184,6 +184,25 @@ pub fn text_rows_in<R>(ui: &mut egui::Ui, size: f32, rtl: bool, add: impl FnOnce
     out
 }
 
+/// A laid out text without the glyphs made transparent under a picture
+/// (`Emoji::paint_galley_shadowed`): their vertices are folded into one
+/// point, so a text colour override (a shadow) draws nothing there. egui's
+/// override would otherwise bring their squares back.
+fn without_cleared(galley: &std::sync::Arc<egui::Galley>) -> std::sync::Arc<egui::Galley> {
+    let mut galley = galley.clone();
+    let layout = std::sync::Arc::make_mut(&mut galley);
+    for placed in &mut layout.rows {
+        let row = std::sync::Arc::make_mut(&mut placed.row);
+        let range = row.visuals.glyph_vertex_range.clone();
+        for v in row.visuals.mesh.vertices.get_mut(range).unwrap_or_default() {
+            if v.color == egui::Color32::TRANSPARENT {
+                v.pos = egui::Pos2::ZERO;
+            }
+        }
+    }
+    galley
+}
+
 /// Side of an emoji picture in a text of `size`: a little larger than the
 /// letters, as the color emoji fonts draw them.
 pub fn emoji_side(size: f32) -> f32 {
@@ -637,9 +656,36 @@ impl Emoji {
         color: egui::Color32,
         alpha: f32,
     ) {
+        self.paint_galley_shadowed(painter, origin, galley, size, color, alpha, None);
+    }
+
+    /// [`Emoji::paint_galley`] with a drop shadow under the text: the same
+    /// galley offset by `shadow.0` in the colour `shadow.1`, drawn first
+    /// and without the "no glyph" squares of the pictures (the floating
+    /// text of objects, `floating_text::paint`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_galley_shadowed(
+        &mut self,
+        painter: &egui::Painter,
+        origin: egui::Pos2,
+        galley: std::sync::Arc<egui::Galley>,
+        size: f32,
+        color: egui::Color32,
+        alpha: f32,
+        shadow: Option<(egui::Vec2, egui::Color32)>,
+    ) {
+        // `cleared`: squares made transparent under the pictures, which the
+        // shadow's colour must not bring back
+        let paint = |galley: std::sync::Arc<egui::Galley>, cleared: bool| {
+            if let Some((offset, shade)) = shadow {
+                let under = if cleared { without_cleared(&galley) } else { galley.clone() };
+                painter.galley_with_override_text_color(origin + offset, under, shade);
+            }
+            painter.galley(origin, galley, color);
+        };
         let alpha = alpha.clamp(0.0, 1.0);
         if !self.available() || alpha <= 0.0 {
-            painter.galley(origin, galley, color);
+            paint(galley, false);
             return;
         }
         let s = emoji_side(size) * super::fonts::scale(painter.ctx());
@@ -680,7 +726,7 @@ impl Emoji {
             }
         }
         if pictures.is_empty() {
-            painter.galley(origin, galley, color);
+            paint(galley, false);
             return;
         }
         // the square egui drew under each picture, made invisible (its
@@ -705,7 +751,7 @@ impl Emoji {
                 }
             }
         }
-        painter.galley(origin, galley, color);
+        paint(galley, true);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         for (c, at, advance) in pictures {
             if let Some(t) = self.texture_sized(painter.ctx(), c, full) {
@@ -1135,5 +1181,75 @@ mod tests {
             shown.contains("مرحبا") && shown.contains('😀'),
             "the laid-out characters stay the text's: {shown:?}"
         );
+    }
+    /// The floating text's shadow (#4832) does not bring back the square
+    /// under a picture: its glyph there is folded away, while the letters
+    /// keep their shadow; the picture is drawn once.
+    #[test]
+    fn a_shadowed_text_draws_its_emoji_without_their_squares() {
+        let mut frames = Frames::new();
+        let mut emoji = Emoji::load();
+        let draw = |frames: &mut Frames, emoji: &mut Emoji| {
+            frames.shapes(Vec::new(), |ui| {
+                let galley = crate::ui::bidi::no_wrap(ui.ctx(), "A 🟥".to_owned(), egui::FontId::proportional(12.0), egui::Color32::WHITE);
+                let shadow = Some((egui::vec2(1.0, 1.0), egui::Color32::BLACK));
+                emoji.paint_galley_shadowed(ui.painter(), egui::Pos2::ZERO, galley, 12.0, egui::Color32::WHITE, 1.0, shadow);
+            })
+        };
+        draw(&mut frames, &mut emoji);
+        let shapes = draw(&mut frames, &mut emoji);
+        let texts: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 2, "the shadow, then the text");
+        let glyphs = |t: &egui::epaint::TextShape| -> Vec<Vec<egui::epaint::Vertex>> {
+            t.galley
+                .rows
+                .iter()
+                .flat_map(|placed| {
+                    let row = &placed.row;
+                    let v = &row.visuals.mesh.vertices;
+                    let end = row.visuals.glyph_vertex_range.end as u32;
+                    row.glyphs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| {
+                            let to = row.glyphs.get(i + 1).map_or(end, |next| next.first_vertex);
+                            v[g.first_vertex as usize..to as usize].to_vec()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let (shadow, text) = (glyphs(texts[0]), glyphs(texts[1]));
+        assert!(texts[0].override_text_color.is_some() && texts[1].override_text_color.is_none());
+        // "A", the space, the square
+        let square = text.iter().rposition(|g| !g.is_empty()).expect("the square's glyph");
+        assert!(
+            text[square].iter().all(|v| v.color == egui::Color32::TRANSPARENT),
+            "the square is hidden"
+        );
+        assert!(
+            shadow[square].iter().all(|v| v.pos == egui::Pos2::ZERO),
+            "the square's shadow is folded away"
+        );
+        let area = |g: &[egui::epaint::Vertex]| {
+            let r = egui::Rect::from_points(&g.iter().map(|v| v.pos).collect::<Vec<_>>());
+            r.width() * r.height()
+        };
+        assert!(area(&shadow[0]) > 0.0, "the letter keeps its shadow");
+        let pictures = shapes
+            .iter()
+            .filter(|shape| match shape {
+                egui::Shape::Mesh(m) => m.texture_id != egui::TextureId::default(),
+                egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id != egui::TextureId::default()),
+                _ => false,
+            })
+            .count();
+        assert_eq!(pictures, 1, "the square drawn as a picture");
     }
 }
