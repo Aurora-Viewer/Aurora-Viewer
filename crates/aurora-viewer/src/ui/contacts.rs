@@ -327,13 +327,13 @@ impl ContactsUi {
         self.group_filter = text.to_owned();
     }
 
-    /// "Add..." of the friend list: the resident picker.
+    /// "Add…" of the friend list: the resident picker.
     pub fn pick_new_friend(&mut self) {
         self.pick_for = Some(PickFor::Friend);
         self.picker.open(PICKER_ID, false);
     }
 
-    /// "Become friends" of any menu (AddFriendWithMessage).
+    /// "Add friend" of any menu (AddFriendWithMessage).
     pub fn ask_friendship(&mut self, to: Uuid) {
         self.dialog = Some(Dialog::Friendship {
             to,
@@ -341,7 +341,7 @@ impl ContactsUi {
         });
     }
 
-    /// "Remove this friend" of any menu (RemoveFromFriends).
+    /// "Remove friend" of any menu (RemoveFromFriends).
     pub fn ask_remove_friend(&mut self, id: Uuid) {
         self.dialog = Some(Dialog::RemoveFriends(vec![id]));
     }
@@ -394,7 +394,7 @@ impl ContactsUi {
         self.dialog = Some(Dialog::ModifyRights { friend, rights, grant });
     }
 
-    /// "Add..." of a contact set: the resident picker, several at once.
+    /// "Add…" of a contact set: the resident picker, several at once.
     pub fn pick_for_set(&mut self, set: &str) {
         self.pick_for = Some(PickFor::Set(set.to_owned()));
         self.picker.open(PICKER_ID, true);
@@ -874,10 +874,10 @@ pub fn window(
 
 /// The resident picker of the contacts window: what it was opened for.
 enum PickFor {
-    /// "Add..." of the friend list (LLFloaterAvatarPicker with
+    /// "Add…" of the friend list (LLFloaterAvatarPicker with
     /// isItemsFreeOfFriends).
     Friend,
-    /// "Add..." of a contact set.
+    /// "Add…" of a contact set.
     Set(String),
 }
 
@@ -1344,7 +1344,7 @@ fn friend_menu(
     }
 }
 
-/// "Options..." of the friend list menu: columns, sort, name format,
+/// "Options…" of the friend list menu: columns, sort, name format,
 /// and Legacy list presentation (onColumnDisplayModeChanged keeps one name
 /// column). These options never affect Aurora's rich rows.
 fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {

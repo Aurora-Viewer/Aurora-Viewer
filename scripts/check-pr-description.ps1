@@ -85,7 +85,7 @@ function Update-Pr([int]$Number, [bool]$MayClose) {
     if ($data.state -ne 'open') { Write-Host "#${Number}: $($data.state), nothing to do."; return }
     if ($data.user.type -eq 'Bot') { Write-Host "#${Number}: opened by $($data.user.login), not checked."; return }
     if ($data.draft) { Write-Host "#${Number}: draft, checked once it is ready for review."; return }
-    $problems = @(Get-PrDescriptionProblems ([string]$data.body))
+    $problems = @(Get-PrDescriptionProblems ([string]$data.body) (Test-PrTestStepsDue $data.created_at))
     $comment = Get-CheckComment $Number
     if (-not $problems.Count) {
         if ($comment) { Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($comment.id)" | Out-Null }

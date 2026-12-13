@@ -160,6 +160,18 @@ pub enum JobResult {
     GeometryFailed {
         key: GeomKey,
     },
+    /// The generated variant of a mesh level was tried and the level kept
+    /// as uploaded (`meshes::build_mesh_lod`): the other geometry of the
+    /// level holds these faces already, nothing is uploaded a second time.
+    GeometrySame {
+        key: GeomKey,
+    },
+    /// A lighter version of a mesh's high level was tried from the disk
+    /// cache alone while the scene loads, and none is kept there
+    /// (`meshes::MeshEntry::tries_kept`): nothing was made.
+    GeometryNotKept {
+        key: GeomKey,
+    },
     Texture {
         id: Uuid,
         discard: u8,

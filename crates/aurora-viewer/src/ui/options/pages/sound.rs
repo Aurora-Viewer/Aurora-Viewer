@@ -342,7 +342,7 @@ fn volumes(cx: &mut Cx) {
 
 /// A sound's play switch. The shutter's is the photos' own setting, as the
 /// Legacy Viewer's UISndSnapshot row is PlayModeUISndSnapshot inverted
-/// (fspanelpreferenceuisounds.cpp): one switch for "Quiet snapshots". A
+/// (fspanelpreferenceuisounds.cpp): one switch for "Quiet photos". A
 /// conversation sound's is its mode (Never or not).
 fn ui_sound_plays(s: &crate::settings::Settings, sound: crate::ui_sound::UiSound) -> bool {
     match sound {

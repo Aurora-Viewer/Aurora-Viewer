@@ -48,6 +48,13 @@ struct Params {
     // `cs_gloss`: last frame's projection and eye; w: 0 when no hit takes
     // the scene copy's colour (AURORA_RT_REFLECT_OWN: `seen`), 1 otherwise.
     prev_clip_from_world: mat4x4<f32>,
+    // This frame's clip space to last frame's, each with its jitter
+    // (rt_shadows.rs `prev_clip_from_clip`): where the glossy history is
+    // read (rt_history.wgsl `prev_pixel_through`).
+    prev_clip_from_clip: mat4x4<f32>,
+    // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
+    // the diagnosis `AURORA_RT_AB`)
+    ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
     // the glossy history averages at most.
@@ -104,6 +111,8 @@ struct Params {
 @group(0) @binding(22) var probe_tex: texture_cube_array<f32>;
 @group(0) @binding(23) var probe_sampler: sampler;
 @group(0) @binding(24) var probe_irr_tex: texture_cube_array<f32>;
+// the weather's memory, for the snow lying where a ray lands (rt_snow.wgsl)
+@group(0) @binding(25) var snow_memory: texture_2d<f32>;
 
 fn oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     let e = e_in * 2.0 - vec2<f32>(1.0);
@@ -258,23 +267,32 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f
 }
 
 // `t`: how far the ray went from where it left to the hit.
-fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset: f32) -> Sent {
+// The snow lying on the hit (rt_snow.wgsl) is drawn over it as the view
+// draws it over its pixels: its colour, no mirror, no metal, no glow, and
+// lit where the surface is fullbright.
+// `snow`: how much of it the snow covers (rt_snow.wgsl `snow_on_hit`).
+fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset: f32, snow: f32) -> Sent {
     let flags = record_vec(s.record, RECORD_FLAGS).x;
-    let base = base_color(s.record, s.uv, lod).rgb;
-    let glow = emissive_color(s.record);
+    let bare = base_color(s.record, s.uv, lod).rgb;
+    let base = mix(bare, snow_hit_albedo(params.lit), snow);
+    let glow = emissive_color(s.record) * (1.0 - snow);
+    let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
-        return Sent(base + glow, vec3<f32>(0.0));
+        var shown = (bare + glow) * (1.0 - snow);
+        if (snow > 0.0) {
+            shown += snow * hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps);
+        }
+        return Sent(shown, vec3<f32>(0.0));
     }
     // (softenLightF's final scale, on a classic sky: common.wgsl
     // `ll_final_scale`)
     let glow_lit = glow * select(1.0, 1.1, params.lit.sunlit.w > 0.5 && params.lit.sunlit.w < 1.5);
-    let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     let grazing = 1.0 - max(dot(s.normal, -dir), 0.0);
     if ((flags & FLAG_PBR) != 0u) {
         let orm = pbr_orm(s.record, s.uv, lod);
         let occlusion = orm.x;
-        let roughness = orm.y;
-        let metallic = orm.z;
+        let roughness = mix(orm.y, SNOW_HIT_ROUGHNESS, snow);
+        let metallic = orm.z * (1.0 - snow);
         // (a metal has no diffuse: no light to find for it)
         var diffuse = vec3<f32>(0.0);
         if (metallic < 0.999) {
@@ -289,10 +307,10 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     }
     var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps);
     var mirror = vec3<f32>(0.0);
-    if ((flags & FLAG_LEGACY_MAT) != 0u) {
+    if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, lit);
-        mirror = m.xyz;
-        lit *= m.w;
+        mirror = m.xyz * (1.0 - snow);
+        lit *= mix(m.w, 1.0, snow);
     }
     return Sent(lit + glow_lit, mirror);
 }
@@ -435,7 +453,15 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
         }
         let hit = origin + dir * t;
         let s = surface_at(near.record, near.primitive, near.bary, dir);
-        let on_screen = seen(hit, s.normal);
+        var on_screen = seen(hit, s.normal);
+        // the snow lying there (rt_snow.wgsl): lit here, on the screen or
+        // not. The screen's colour lacks the flat snow (drawn after the
+        // copy) and holds deep snow; brightening it by the snow's share
+        // over the hit's texture went up to 12 times on a dark texture.
+        let snow = snow_on_hit(params.lit, hit, s.normal);
+        if (snow > 0.0) {
+            on_screen = vec4<f32>(0.0);
+        }
         color += worth * on_screen.rgb * on_screen.a;
         if (on_screen.a >= 0.999) {
             break;
@@ -443,7 +469,7 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
         along += t;
         // a coarser mip further along the ray, where a texel covers more
         let offset = 0.01 + 0.002 * (dist + along);
-        let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset);
+        let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset, snow);
         worth *= 1.0 - on_screen.a;
         // behind the haze between the eye and the hit, as the scene copy's
         // colour is: what the hit sends and what it mirrors (an opaque
@@ -648,7 +674,11 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         let l = luma(light);
         moment += l * l;
     }
-    let back = back_of(pixel, world, dist);
+    var back = back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, depth), world, dist);
+    // (`AURORA_RT_AB`'s `height` taken out)
+    if (params.ab.x > 0.5) {
+        back = back_of(pixel, world, dist);
+    }
     let k = gloss_kept(back, face);
     // The frames the history averages: as many as it may for a wide spread,
     // fewer for a narrow one, and no more than the eye's move lets the
