@@ -41,7 +41,7 @@ pub fn page(cx: &mut Cx) {
             &field!(bandwidth_kbps),
             |ui, s| {
                 ui.add(
-                    egui::Slider::new(&mut s.bandwidth_kbps, 50..=aurora_net::throttle::DEFAULT_KBPS as u32)
+                    egui::Slider::new(&mut s.bandwidth_kbps, 50..=aurora_net::throttle::MAX_SETTING_KBPS as u32)
                         .custom_parser(aurora_i18n::parse_number)
                         .step_by(50.0)
                         .suffix(tr!("bandwidth-kbps-suffix"))

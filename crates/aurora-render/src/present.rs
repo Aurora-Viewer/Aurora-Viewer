@@ -32,10 +32,16 @@ use wgpu::PresentMode;
 /// - vsync on: `FifoRelaxed` (a late frame is shown at once instead of
 ///   waiting one more refresh), else `Fifo`, which every surface has;
 /// - vsync off: `Mailbox` (never waits for the screen, no tearing), else
-///   `Immediate` (never waits, tears), else `Fifo`.
+///   `Immediate` (never waits, tears), else `Fifo`; `Immediate` first while
+///   NVIDIA's Streamline hooks the swapchains ([`unpaced_order`]).
 ///
 /// `forced` (AURORA_PRESENT_MODE) wins when the surface supports it.
 pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>) -> PresentMode {
+    choose_with(supported, vsync, forced, crate::dlss::hooks_swapchains())
+}
+
+/// [`choose`], with Streamline's hooks on the swapchains or not (`hooked`).
+fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>, hooked: bool) -> PresentMode {
     let has = |m: PresentMode| supported.contains(&m);
     if let Some(mode) = forced.filter(|m| has(*m)) {
         return mode;
@@ -43,9 +49,30 @@ pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<Pres
     let wanted: &[PresentMode] = if vsync {
         &[PresentMode::FifoRelaxed]
     } else {
-        &[PresentMode::Mailbox, PresentMode::Immediate]
+        unpaced_order(hooked)
     };
     wanted.iter().copied().find(|m| has(*m)).unwrap_or(PresentMode::Fifo)
+}
+
+/// The modes that never wait for the screen, in the order vsync off takes
+/// them: `Mailbox` first, unless Streamline hooks the swapchains (`hooked`,
+/// Windows builds with the `dlss` feature and NVIDIA's files).
+///
+/// Streamline's frame generation plugin (`sl.dlss_g`, 2.14.16) makes every
+/// swapchain itself once it is loaded at its start, and paces a `Mailbox`
+/// one as vsync on ("VSync interval 1" in its log), frame generation on or
+/// off: the present waited for the screen, 60 FPS at most on a 60 Hz screen
+/// under SMAA with the frame rate limit off, against about 770 under
+/// `Immediate` (RTX 4080 SUPER, demo). Without that plugin, its interposer
+/// still held each `Mailbox` acquire (120 FPS, against 600 under
+/// `Immediate`). `Immediate` is the mode it takes as vsync off, as
+/// Firestorm's vsync off (`wglSwapIntervalEXT(0)`) is: it may tear.
+fn unpaced_order(hooked: bool) -> &'static [PresentMode] {
+    if hooked {
+        &[PresentMode::Immediate, PresentMode::Mailbox]
+    } else {
+        &[PresentMode::Mailbox, PresentMode::Immediate]
+    }
 }
 
 /// AURORA_PRESENT_MODE value (diagnostics): `immediate`, `mailbox`, `fifo`
@@ -154,18 +181,54 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// sl-ngx's presenter, if one runs, is paused through it (dlss.rs
 /// `pause_presenter`): wgpu waits for the whole device when it makes a
 /// swapchain again, which no queue may be used beside.
-pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+pub(crate) fn configure(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-    configure_locked(surface, device, config);
+    configure_locked(surface, device, lost, config);
 }
 
 /// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
 /// paused, the surface configured (also [`configure_main`]'s).
-fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+fn configure_locked(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
-    surface.configure(device, config);
+    settled(device, lost, || surface.configure(device, config));
+}
+
+/// `configure` between two reads of the GPU's progress into the loss
+/// record. wgpu waits for the whole device inside a configuration, and its
+/// news never reaches the record: a refused swapchain drops the work-done
+/// callbacks that wait made due, and a device lost while the swapchain is
+/// made is written up before `configure` returns (wgpu-core 30
+/// `Device::configure_surface`). Work the GPU had finished would read as
+/// unfinished, and the loss as a GPU that had finished nothing
+/// (`device_lost.rs`, `hang_or_fault`). So the record waits for the device
+/// first ([`DeviceLost::wait`](crate::device_lost::DeviceLost::wait)):
+/// the same wait wgpu makes for a configuration it goes on with, which then
+/// finds nothing left, so it costs no GPU time. A poll after it, without waiting, finishes in the record what
+/// another thread submitted in between when wgpu's wait emptied the queue
+/// (a refusal for that work, `GpuWaitTimeout`, leaves it unfinished until
+/// later news). Neither reads a device already lost, and a device lost
+/// before or during the wait (which marks it) is not configured: the
+/// device-lost flag stops every draw, and the surface is left to the
+/// recovery, as [`try_configure`] leaves it.
+pub(crate) fn settled(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, configure: impl FnOnce()) {
+    let _ = lost.wait(device);
+    if lost.get() {
+        return;
+    }
+    configure();
+    lost.poll(device);
 }
 
 /// [`configure`], and whether wgpu took the configuration. A surface whose
@@ -205,7 +268,7 @@ pub(crate) fn try_configure(
         Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(surface, device, config);
+    configure(surface, device, lost, config);
     match pollster::block_on(refused.pop()) {
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
@@ -216,12 +279,17 @@ pub(crate) fn try_configure(
 /// interface windows shown outside it nor the VR mirror): its size and
 /// recreations are what frame generation's pacing thread checks before
 /// presenting on that swapchain (frame_gen_present.rs).
-pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+pub(crate) fn configure_main(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
     MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
     MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
     MAIN_OUTDATED.store(false, Ordering::Relaxed);
-    configure_locked(surface, device, config);
+    configure_locked(surface, device, lost, config);
 }
 
 /// Held while a surface is configured, and by frame generation's pacing
@@ -294,6 +362,19 @@ mod tests {
         // nothing but synchronized modes: the one every surface has
         assert_eq!(choose(&[Fifo, FifoRelaxed], false, None), Fifo);
         assert_eq!(choose(&[], false, None), Fifo);
+    }
+
+    #[test]
+    fn streamline_hooks_take_immediate_for_vsync_off() {
+        assert_eq!(choose_with(&ALL, false, None, true), Immediate);
+        // a surface without it: the other mode that never waits
+        assert_eq!(choose_with(&[Fifo, Mailbox], false, None, true), Mailbox);
+        assert_eq!(choose_with(&[Fifo], false, None, true), Fifo);
+        // vsync on and AURORA_PRESENT_MODE are left as they are
+        assert_eq!(choose_with(&ALL, true, None, true), FifoRelaxed);
+        assert_eq!(choose_with(&ALL, false, Some(Mailbox), true), Mailbox);
+        // without the hooks, Mailbox as before
+        assert_eq!(choose_with(&ALL, false, None, false), Mailbox);
     }
 
     #[test]

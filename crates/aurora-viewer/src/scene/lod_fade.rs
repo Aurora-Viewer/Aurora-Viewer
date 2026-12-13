@@ -68,13 +68,16 @@ pub fn duration() -> Duration {
 
 /// Whether going from geometry `old` to `new` is a change of level of the
 /// same shape, which may fade: the same mesh, sculpt, prim or Linden tree
-/// species at another level. Anything else (a new shape, a sculpt's
-/// placeholder, a flexible prim, grass) is swapped at once.
+/// species at another level, or a mesh level going to or from the version
+/// Aurora makes of it or from one of its versions to another (`alt`: a
+/// repaired level, the lighter versions of the high level,
+/// scene/meshes.rs). Anything else (a new shape, a sculpt's placeholder, a
+/// flexible prim, grass) is swapped at once.
 pub fn level_change(old: GeomKey, new: GeomKey) -> bool {
     match (old, new) {
         (GeomKey::Prim { hash: a, lod: la }, GeomKey::Prim { hash: b, lod: lb })
         | (GeomKey::Sculpt { hash: a, lod: la }, GeomKey::Sculpt { hash: b, lod: lb }) => a == b && la != lb,
-        (GeomKey::Mesh { id: a, lod: la }, GeomKey::Mesh { id: b, lod: lb }) => a == b && la != lb,
+        (GeomKey::Mesh { id: a, lod: la, alt: xa }, GeomKey::Mesh { id: b, lod: lb, alt: xb }) => a == b && (la != lb || xa != xb),
         (GeomKey::Tree { species: a, lod: la }, GeomKey::Tree { species: b, lod: lb }) => a == b && la != lb,
         _ => false,
     }
@@ -187,6 +190,7 @@ mod tests {
         GeomKey::Mesh {
             id: Uuid::from_u128(7),
             lod,
+            alt: 0,
         }
     }
 
@@ -199,9 +203,25 @@ mod tests {
             mesh(2),
             GeomKey::Mesh {
                 id: Uuid::from_u128(8),
-                lod: 1
+                lod: 1,
+                alt: 0,
             }
         ));
+        // the high level as uploaded and its lighter version: the same shape
+        let lighter = GeomKey::Mesh {
+            id: Uuid::from_u128(7),
+            lod: 3,
+            alt: 1,
+        };
+        assert!(level_change(mesh(3), lighter) && level_change(lighter, mesh(3)));
+        assert!(!level_change(lighter, lighter));
+        // and a lighter one still, for an object drawn smaller
+        let smaller = GeomKey::Mesh {
+            id: Uuid::from_u128(7),
+            lod: 3,
+            alt: 2,
+        };
+        assert!(level_change(lighter, smaller) && level_change(smaller, lighter) && level_change(smaller, mesh(3)));
         let prim = |hash, lod| GeomKey::Prim { hash, lod };
         assert!(level_change(prim(1, 3), prim(1, 1)));
         assert!(!level_change(prim(1, 3), prim(2, 1)));

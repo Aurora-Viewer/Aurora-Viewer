@@ -48,7 +48,7 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.44";
+const VERSION: &str = "1.45";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
@@ -1047,7 +1047,7 @@ impl Bridge {
             && self.accept_candidate(world, now)
         {
             if self.ready() {
-                self.send_mode(prefs, now);
+                self.send_mode(prefs, world.agent.is_sitting(), now);
             }
             return;
         }
@@ -1068,7 +1068,7 @@ impl Bridge {
                     self.discover(world, now);
                 }
                 if !self.watch_silence(world, now) {
-                    self.send_mode(prefs, now);
+                    self.send_mode(prefs, world.agent.is_sitting(), now);
                 }
             }
             return;
@@ -1383,16 +1383,20 @@ impl Bridge {
         });
         aurora_i18n::tr!("bridge-timeout-stage", stage = stage.to_owned())
     }
-    fn send_mode(&mut self, prefs: &Preferences, now: Instant) {
+    /// The send key includes the seat state: the script keeps no timer to
+    /// notice a sit or stand, so the viewer's command carries the transition
+    /// and the script re-reads the simulator's AGENT_SITTING for it (v1.45).
+    fn send_mode(&mut self, prefs: &Preferences, seated: bool, now: Instant) {
         if self.error.is_some() && self.last_send.is_some_and(|last| now.duration_since(last) < Duration::from_secs(5)) {
             return;
         }
         let motion = if self.motion.valid() { self.motion } else { Motion::default() };
         let enabled = prefs.enabled && prefs.mode == LockMode::Bridge;
-        let mode = (enabled, true, motion);
-        // Release / lock / one-shot action transitions must not sit behind a slow HTTP reply.
-        // A higher sequence supersedes the older command on the simulator;
-        // its late acknowledgement is ignored by the receive path.
+        let mode = (enabled, seated, motion);
+        // Release / lock / seat / one-shot action transitions must not sit
+        // behind a slow HTTP reply. A higher sequence supersedes the older
+        // command on the simulator; its late acknowledgement is ignored by
+        // the receive path.
         let supersedes = self.pending.is_some_and(|(_, _, pending)| {
             pending.0 != mode.0 || pending.1 != mode.1 || pending.2.mode != motion.mode || pending.2.action != motion.action
         });

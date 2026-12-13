@@ -8,6 +8,7 @@
 //! most of what is hidden is already covered (far_terrain.wgsl). It takes
 //! no part in the prepass, the shadows, the probes nor the picking passes.
 
+use crate::compute_modules::ComputeModules;
 use crate::far_objects::{Camera, FarModelDraw, FarObjects};
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
@@ -353,7 +354,7 @@ pub(crate) struct Key {
     pub samples: u32,
     pub gbuf: Option<wgpu::TextureFormat>,
     pub albedo: bool,
-    pub paths: crate::renderer::ShaderPaths,
+    pub paths: crate::shader_paths::ShaderPaths,
 }
 
 pub(crate) struct Formats {
@@ -434,11 +435,11 @@ pub(crate) struct FarTerrain {
 }
 
 /// The scene's shaders with the far terrain's behind them.
-pub(crate) fn shader_source(features: wgpu::Features, paths: crate::renderer::ShaderPaths) -> String {
+pub(crate) fn shader_source(features: wgpu::Features, paths: crate::shader_paths::ShaderPaths) -> String {
     format!(
         "{}\n{}\n{}\n{}",
         crate::renderer::common_shader_for(paths),
-        crate::object_shader_source(features),
+        paths.apply(&crate::object_shader_source(features)),
         crate::env_shader_source(features),
         include_str!("shaders/far_terrain.wgsl"),
     )
@@ -513,7 +514,7 @@ impl FarTerrain {
                 entry(4, S::COMPUTE, storage(false)),
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("far terrain cull"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/far_terrain_cull.wgsl").into()),
         });
@@ -1252,7 +1253,7 @@ mod tests {
                 .validate(&module)
                 .map_err(|e| e.emit_to_string(src))
         };
-        for paths in [crate::renderer::ShaderPaths::ALL, crate::renderer::ShaderPaths::NONE] {
+        for paths in [crate::shader_paths::ShaderPaths::ALL, crate::shader_paths::ShaderPaths::NONE] {
             if let Err(e) = valid(&shader_source(wgpu::Features::empty(), paths)) {
                 panic!("{e}");
             }

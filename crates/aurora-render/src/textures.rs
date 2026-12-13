@@ -217,6 +217,22 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 type DeadPage = (wgpu::Texture, wgpu::TextureView);
 
+/// Video memory of a page handed over to be destroyed (AURORA_PROFILE):
+/// its levels in its format, times its layers.
+fn dead_page_bytes((texture, _): &DeadPage) -> u64 {
+    let format = texture.format();
+    let (bw, bh) = format.block_dimensions();
+    let block = u64::from(format.block_copy_size(None).unwrap_or(4));
+    let layer: u64 = (0..texture.mip_level_count())
+        .map(|l| {
+            let w = u64::from(level_dim(texture.width(), l).div_ceil(bw));
+            let h = u64::from(level_dim(texture.height(), l).div_ceil(bh));
+            w * h * block
+        })
+        .sum();
+    layer * u64::from(texture.depth_or_array_layers())
+}
+
 /// A page created by the page thread, not in the table yet.
 struct MadePage {
     key: PageKey,
@@ -711,6 +727,9 @@ struct PageStore {
     refused_for_memory: bool,
     /// Pages created so far, by whom and in how long (AURORA_PROFILE).
     made: PagesMade,
+    /// Video memory work since the frame's last [`TextureTable::take_work`]
+    /// (AURORA_PROFILE): the texture fields of it.
+    work: crate::types::MemoryWork,
     /// Pages the page thread made, waiting for the first texture of their
     /// size (with when they arrived).
     spares: Vec<(MadePage, Instant)>,
@@ -773,6 +792,7 @@ impl PageStore {
             page_backoff: Default::default(),
             refused_for_memory: false,
             made: PagesMade::default(),
+            work: Default::default(),
             spares: Vec::new(),
             retired: Vec::new(),
             integrated,
@@ -968,6 +988,8 @@ impl PageStore {
             (None, None) => return None,
         };
         self.page_bytes += layers as u64 * key.layer_bytes();
+        self.work.pages_new += 1;
+        self.work.pages_new_bytes += layers as u64 * key.layer_bytes();
         self.pages[index as usize] = Some(Page {
             key,
             texture,
@@ -1436,6 +1458,7 @@ impl PageStore {
             origin,
         });
         self.bytes = self.bytes.saturating_sub(key.layer_bytes()) + small.layer_bytes();
+        self.work.moved_bytes += small.layer_bytes();
         self.set_loc(slot, pack(dst, dst_layer));
         // (the last layer of a page drops it; the encoder keeps it alive)
         self.release(page, layer);
@@ -1505,6 +1528,7 @@ impl PageStore {
                 s.page = dst;
                 s.layer = dst_layer;
             }
+            self.work.moved_bytes += key.layer_bytes();
             self.set_loc(slot, pack(dst, dst_layer));
             // the last one drops the page; the encoder keeps it alive
             self.release(src, src_layer);
@@ -1754,6 +1778,13 @@ impl TextureTable {
     /// Pages created since the start, by the caller and by the page thread.
     pub fn pages_made(&self) -> PagesMade {
         self.store.made
+    }
+
+    /// The video memory work of the textures since the last call (pages
+    /// in and out, layers moved, bind group made again), once a frame
+    /// (AURORA_PROFILE).
+    pub fn take_work(&mut self) -> crate::types::MemoryWork {
+        std::mem::take(&mut self.store.work)
     }
 
     /// Before a streamed upload (`replace` / `replace_staged` of a chain of
@@ -2066,6 +2097,8 @@ impl TextureTable {
     pub fn maintain(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, uploads: &mut UploadQueue, force: bool) {
         self.receive_pages();
         for page in self.store.expired_spares(Instant::now()) {
+            self.store.work.pages_freed += 1;
+            self.store.work.pages_freed_bytes += dead_page_bytes(&page);
             self.worker.destroy(page);
         }
         // reductions: those that find a layer in a page of their new size
@@ -2114,6 +2147,7 @@ impl TextureTable {
             self.dirty = false;
             self.rebuild_now = false;
             self.last_rebuild = Instant::now();
+            self.store.work.rebuilt = true;
             // the pages emptied before this rebuild are in no bind group now
             self.doomed.extend(self.store.retired.drain(..));
         }
@@ -2121,6 +2155,8 @@ impl TextureTable {
             let n = pages_to_destroy(self.doomed.len(), self.last_destroy.elapsed());
             self.last_destroy = Instant::now();
             for page in self.doomed.drain(..n) {
+                self.store.work.pages_freed += 1;
+                self.store.work.pages_freed_bytes += dead_page_bytes(&page);
                 self.worker.destroy(page);
             }
         }
@@ -2984,7 +3020,7 @@ mod tests {
     /// `texture_page_index` as common.wgsl defines it, with LF line endings
     /// (a Windows checkout has CRLF).
     fn page_helper() -> String {
-        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let common = crate::common_wgsl().replace("\r\n", "\n");
         let start = common.find("fn texture_page_index(").expect("page helper in common.wgsl");
         let end = start + common[start..].find("\n}\n").expect("end of the page helper") + 2;
         common[start..end].to_owned()
@@ -3005,7 +3041,7 @@ mod tests {
 
     #[test]
     fn every_scene_page_lookup_uses_the_bound_page_helper() {
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert_eq!(common.matches("fn texture_page_index(").count(), 1);
         assert!(common.contains("let last_bound_page = max(tex_loc.page_count, 1u) - 1u;"));
         assert!(common.contains("return select(page, 0u, page > last_bound_page);"));

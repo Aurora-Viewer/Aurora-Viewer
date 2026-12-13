@@ -1437,6 +1437,7 @@ mod tests {
         let key = |lod| GeomKey::Mesh {
             id: Uuid::from_u128(7),
             lod,
+            alt: 0,
         };
         let bounds = |n: u8| -> Vec<JointBounds> {
             (0..n)

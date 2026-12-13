@@ -39,6 +39,7 @@ pub(crate) mod motion;
 pub mod photo_quality_notice;
 pub mod safe_graphics_notice;
 pub(crate) mod software_notice;
+pub mod vr_start_notice;
 
 const REMEMBERED_PASSWORD_MASK: &str = "••••••••••••••••";
 
@@ -139,6 +140,9 @@ pub struct LoginForm {
     /// "Photo quality" was switched off after the last session crashed with
     /// it on (`app/snapshot.rs`, `photo_quality_at_start`).
     pub photo_quality_off: bool,
+    /// This start opened without VR: the last one ended while the VR
+    /// runtime opened the graphics card (`app/vr_start.rs`).
+    pub vr_start_off: bool,
     /// The camera's limits went back on with the settings' version 33
     /// (`Settings::camera_limits_restored`).
     pub camera_limits_restored: bool,
@@ -170,6 +174,9 @@ pub enum LoginAction {
     SafeGraphics(safe_graphics_notice::Choice),
     /// A button of the photo quality card: turned back on (true) or read.
     PhotoQualityOff(bool),
+    /// A button of the VR start card: VR set up at startup again (true) or
+    /// read.
+    VrStartOff(bool),
     /// A button of the camera limits card: the camera preferences (true) or
     /// read.
     CameraLimits(bool),

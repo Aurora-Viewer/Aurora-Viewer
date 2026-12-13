@@ -108,6 +108,7 @@ impl Place {
 pub struct Catalog {
     /// The landmarks, one per asset, in the inventory's order.
     pub landmarks: Vec<Place>,
+    by_asset: HashMap<Uuid, usize>,
     /// The history entries no landmark keeps, newest first, one per title.
     pub visits: Vec<(usize, Place)>,
     /// History entry → the landmark it was a visit of (its asset).
@@ -120,7 +121,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn landmark(&self, asset: Uuid) -> Option<&Place> {
-        self.landmarks.iter().find(|p| p.asset == Some(asset))
+        self.by_asset.get(&asset).map(|&index| &self.landmarks[index])
     }
 
     /// The place of a line.
@@ -189,11 +190,47 @@ fn items_under(inv: &Inventory, kind: i32) -> Vec<Uuid> {
     out
 }
 
+/// Match history arrivals only against landmarks in nearby horizontal cells.
+/// Compare original indices on ties to keep the catalog's inventory order.
+fn landmark_cell(global: DVec3) -> (i64, i64) {
+    ((global.x / VISIT_RADIUS).floor() as i64, (global.y / VISIT_RADIUS).floor() as i64)
+}
+
+fn landmark_cells(landmarks: &[Place]) -> HashMap<(i64, i64), Vec<usize>> {
+    let mut cells: HashMap<_, Vec<_>> = HashMap::new();
+    for (index, place) in landmarks.iter().enumerate() {
+        if let Some(global) = place.global {
+            cells.entry(landmark_cell(global)).or_default().push(index);
+        }
+    }
+    cells
+}
+
+fn nearest_landmark(cells: &HashMap<(i64, i64), Vec<usize>>, landmarks: &[Place], arrival: DVec3) -> Option<usize> {
+    let (x, y) = landmark_cell(arrival);
+    let mut nearest: Option<(usize, f64)> = None;
+    for x in x.saturating_sub(1)..=x.saturating_add(1) {
+        for y in y.saturating_sub(1)..=y.saturating_add(1) {
+            for &index in cells.get(&(x, y)).into_iter().flatten() {
+                let Some(global) = landmarks[index].global else { continue };
+                let distance = (global.truncate() - arrival.truncate()).length();
+                if distance <= VISIT_RADIUS
+                    && (global.z - arrival.z).abs() <= VISIT_HEIGHT
+                    && nearest
+                        .is_none_or(|(best_index, best_distance)| distance.total_cmp(&best_distance).then(index.cmp(&best_index)).is_lt())
+                {
+                    nearest = Some((index, distance));
+                }
+            }
+        }
+    }
+    nearest.map(|(index, _)| index)
+}
+
 /// Build the catalog. `want_assets`: ask for the landmark assets not read
 /// yet (the window is on screen).
 pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: &[HistoryItem], want_assets: bool) -> Catalog {
     let mut cat = Catalog::default();
-    let mut by_asset: HashMap<Uuid, usize> = HashMap::new();
     let mut cells = HashSet::new();
     // the Landmarks folder first: its item is the one a place shows
     let favorite_items = items_under(inv, FOLDER_FAVORITES);
@@ -205,7 +242,7 @@ pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: 
         let in_favorites = favorites.contains(&id);
         // a landmark with a nil asset is its own place
         let key = if it.asset_id.is_nil() { id } else { it.asset_id };
-        if let Some(&n) = by_asset.get(&key) {
+        if let Some(&n) = cat.by_asset.get(&key) {
             let place = &mut cat.landmarks[n];
             if in_favorites && place.favorite.is_none() {
                 place.favorite = Some(id);
@@ -228,7 +265,7 @@ pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: 
         {
             cells.insert(((g.x / 256.0).floor() as i64, (g.y / 256.0).floor() as i64));
         }
-        by_asset.insert(key, cat.landmarks.len());
+        cat.by_asset.insert(key, cat.landmarks.len());
         cat.landmarks.push(Place {
             name: it.name.clone(),
             item: Some(id),
@@ -246,19 +283,10 @@ pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: 
     }
     // the visits: each history entry goes to the nearest landmark of its
     // region within VISIT_RADIUS and VISIT_HEIGHT
+    let landmark_grid = landmark_cells(&cat.landmarks);
     for (i, entry) in history.iter().enumerate() {
-        let nearest = cat
-            .landmarks
-            .iter()
-            .enumerate()
-            .filter_map(|(n, p)| {
-                let g = p.global?;
-                let d = (g.truncate() - entry.global.truncate()).length();
-                (d <= VISIT_RADIUS && (g.z - entry.global.z).abs() <= VISIT_HEIGHT).then_some((n, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        match nearest {
-            Some((n, _)) => {
+        match nearest_landmark(&landmark_grid, &cat.landmarks, entry.global) {
+            Some(n) => {
                 let place = &mut cat.landmarks[n];
                 if place.last_visit.is_none_or(|d| entry.date > d) {
                     place.last_visit = Some(entry.date);
@@ -315,15 +343,25 @@ pub fn sort(places: &mut [Place], by: PlacesSort) {
 /// The favourites, in the order of the favourites bar (`world/favorites.rs`):
 /// `order` holds the items of the Favorites folder.
 pub fn favorites(cat: &Catalog, order: &[Uuid]) -> Vec<Place> {
-    let mut out: Vec<Place> = order
-        .iter()
-        .filter_map(|item| cat.landmarks.iter().find(|p| p.favorite == Some(*item)))
-        .cloned()
-        .collect();
+    let mut by_item = HashMap::new();
+    for place in &cat.landmarks {
+        if let Some(item) = place.favorite {
+            by_item.entry(item).or_insert(place);
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(by_item.len());
+    for item in order {
+        if let Some(&place) = by_item.get(item) {
+            seen.insert(place.asset);
+            out.push(place.clone());
+        }
+    }
     // a favourite the order does not know yet (just arrived) comes last
-    for p in &cat.landmarks {
-        if p.favorite.is_some() && !out.iter().any(|o| o.asset == p.asset) {
-            out.push(p.clone());
+    for place in &cat.landmarks {
+        if place.favorite.is_some() && seen.insert(place.asset) {
+            out.push(place.clone());
         }
     }
     out
@@ -587,6 +625,29 @@ mod tests {
         assert_eq!(line.global, Some(history[0].global));
         let line = cat.place(Key::Visit(3), &history).expect("line");
         assert!(!line.is_landmark());
+    }
+
+    #[test]
+    fn indexed_history_matches_keep_distance_height_and_first_landmark_on_ties() {
+        let landmarks = [
+            Place {
+                global: Some(DVec3::new(64.0, 0.0, 5.0)),
+                ..Default::default()
+            },
+            Place {
+                global: Some(DVec3::new(-64.0, 0.0, 5.0)),
+                ..Default::default()
+            },
+            Place {
+                global: Some(DVec3::new(0.0, 0.0, 5.01)),
+                ..Default::default()
+            },
+            Place::default(),
+        ];
+        let cells = landmark_cells(&landmarks);
+        assert_eq!(nearest_landmark(&cells, &landmarks, DVec3::ZERO), Some(0));
+        assert_eq!(nearest_landmark(&cells, &landmarks, DVec3::new(-128.0, 0.0, 0.0)), Some(1));
+        assert_eq!(nearest_landmark(&cells, &landmarks, DVec3::new(-128.01, 0.0, 0.0)), None);
     }
 
     #[test]

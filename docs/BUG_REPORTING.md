@@ -111,7 +111,27 @@ What each part tells the one who fixes it:
   is not reported either. Nor is a new version that an update's helper
   ended before its first frame and rolled back, the previous version
   coming back with its "did not complete" notice; a rollback that could
-  not restore the previous version is still reported.
+  not restore the previous version is still reported. On Linux, where no
+  watcher outlives the viewer, a kernel line `Killed process <pid>` of the
+  out-of-memory killer, for the session's own process and dated from its
+  start on, or from its last sign of life when a clock set back during the
+  session dates the start later (its pid may have been another's before),
+  among the kernel records read for "OS GPU reset records" (`journalctl`,
+  or `dmesg` when the journal gives no kernel line and the system has not
+  restarted since),
+  makes it read "seen in the kernel log: the out-of-memory killer ended the
+  viewer", "at its memory limit (control group)" when the kernel names one.
+  After a restart only the journal is read, up to the next boot's start,
+  and with systemd 251 or later only the session's own boot, picked from
+  the list of boots (every boot up to the next one's start when it has no
+  line in the window and its journal ended before the window, or the list
+  gives no end). Where that list cannot be read in half a second (systemd
+  before 251), or no boot in it started before the session's end, the
+  query reads every boot up to the current one's start. The kernel line
+  stays local. No such line says nothing: the journal may be unreadable
+  to the user with `dmesg` restricted, the line pushed out by 1,000 later
+  kernel lines or outside the window, the viewer in a container with its
+  own process numbers, and systemd-oomd's kills are not kernel lines.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
@@ -132,10 +152,13 @@ What each part tells the one who fixes it:
 - **GPU work at the loss**: the frame last submitted to the card and the
   last one it finished, each with its age at the loss, and what that says:
   a hang (the last frame not finished 0.5 s or more after its submission:
-  the driver reset the card; a real hang on an RTX 5070 Ti was declared
-  1.1 s after), a fault the driver found in a frame's work (the loss within
-  0.1 s of the submission, or after the frame ended), or undecided between
-  the two. Frame numbers and ages only. It describes the loss that began
+  the driver reset the card while it ran, and a real hang on an RTX 5070 Ti
+  was declared 1.1 s after; or the card finishing nothing for 0.5 s or
+  more while an earlier frame waited, however fresh the last submission,
+  in words of its own that name no frame), a fault the driver found in a
+  frame's work (the loss within 0.1 s of the submission and the card not
+  having gone 0.1 s without finishing anything while a frame waited, or
+  after the frame ended), or undecided between the two. Frame numbers and ages only. It describes the loss that began
   the end of the session: the first of the last losses less than five
   minutes apart, not a recovery's new device lost after it.
 - **GPU work at the later losses**: when the viewer recovered (or tried
@@ -175,9 +198,12 @@ What each part tells the one who fixes it:
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
   something): what the operating system noted of a GPU reset from two
-  minutes before to five minutes after the session's end. Linux: the kernel
-  lines of a GPU driver (`journalctl`, else `dmesg`), published as fixed
-  labels (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
+  minutes before to five minutes after the session's end (on Linux, up to
+  the next boot's start when the system restarted, the current boot's when
+  the list of boots cannot be read). Linux: the kernel lines of a GPU
+  driver (`journalctl`, or `dmesg` when the journal gives no kernel line
+  and the system has not restarted since), published as fixed labels
+  (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
   LiveKernelEvent 141 / 117 / 1a8, with their times. The row also says
   whether the query worked: collected, partial (one event channel
   unavailable), incomplete (a cap reached) or not collected and why. The
@@ -221,7 +247,9 @@ What each part tells the one who fixes it:
   reason wgpu gave, the class of its message, the first place that saw it),
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
-  and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+  and the card's memory in use by all programs and by the others (Windows), and the web page plugins running (how many,
+  and the seconds since the newest and the oldest started; 0 with none): each runs a Chromium of its own, whose GPU work
+  a loss can follow. Fixed words and numbers only.
 - **State at the GPU loss**: when the session ended on a GPU loss, the
   rows of the Last state that had another value at the loss that began the
   last run of losses (none in the 5 minutes before it, as the recovery counts
@@ -286,11 +314,15 @@ family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
 (`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, viewer and
-watcher stopped together, ended from outside, or the exit code) and the
-window (never shown, not answering, answering). The version, the driver
-and the model inside the family stay out, so the reports of one group
-land on one issue, renamed for example
+unexpected shutdown adds how it ended (system restarted, out-of-memory
+kill, viewer and watcher stopped together, ended from outside, or the exit
+code) and the window (never shown, not answering, answering). A `Freeze`
+or a `GPU not responding` whose "End of session" row names the
+out-of-memory killer (Linux) is grouped the same way, as an unexpected
+shutdown by an out-of-memory kill: its stack is where the viewer waited
+while the system ran out of memory. The version, the driver and the model
+inside the family stay out, so the reports of one group land on one issue,
+renamed for example
 `Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
 each duplicate on it also gives its risk factors (the settings that were
 on), so what tells the reports of a group apart stays visible.

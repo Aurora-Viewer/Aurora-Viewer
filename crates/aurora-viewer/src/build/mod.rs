@@ -1293,6 +1293,10 @@ pub struct BuildTool {
     pub out: Vec<NetCommand>,
     /// Materials saved from the PBR panel, waiting for their upload's answer.
     pub material_uploads: std::collections::HashSet<uuid::Uuid>,
+    /// The worn attachment renamed or described from the General tab, whose
+    /// inventory item takes the same text (drained by the app with `out`):
+    /// (item, description, text). See [`BuildTool::set_name`].
+    pub worn_item_edits: Vec<(Uuid, bool, String)>,
     /// Client-only picker bindings, drained into the local preview registry.
     pub local_appearance_changes: Vec<(Uuid, Option<u8>, Option<LocalAppearance>)>,
     /// Latest color updates kept local until the pointer is released.
@@ -1398,6 +1402,7 @@ impl Default for BuildTool {
             cam: Cam::default(),
             out: Vec::new(),
             material_uploads: Default::default(),
+            worn_item_edits: Vec::new(),
             local_appearance_changes: Vec::new(),
             color_preview: Vec::new(),
             manip: manip::Manip::default(),

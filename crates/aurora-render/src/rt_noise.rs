@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 
 /// The copies of the sums (rt_noise.wgsl `SLOTS`), the words of each
@@ -150,7 +151,7 @@ impl NoiseMeter {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt noise"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_noise.wgsl").into()),
         });

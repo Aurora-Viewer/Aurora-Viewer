@@ -1094,9 +1094,34 @@ trait SlotTable {
     fn free(&mut self, slot: u32);
     /// The slot, while it shows the placeholder, shows the missing grey.
     fn show_missing(&mut self, slot: u32) -> bool;
+    /// A slot holding these texels, None when refused.
+    fn create(&mut self, mips: &[MipLevel]) -> Option<u32>;
+    /// The slot's texels replaced by these, false when refused.
+    fn replace(&mut self, slot: u32, mips: &[MipLevel]) -> bool;
+    /// After a refused `create` or `replace`: video memory had no page for
+    /// it, so it may take it later (not refused for its size, nor a full
+    /// table).
+    fn refused_for_memory(&self) -> bool;
 }
 
 impl SlotTable for Renderer {
+    fn create(&mut self, mips: &[MipLevel]) -> Option<u32> {
+        self.create_texture(mips)
+    }
+
+    fn replace(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
+        self.replace_texture(slot, mips)
+    }
+
+    fn refused_for_memory(&self) -> bool {
+        // The store's flag of its last page refusal. `replace` clears it
+        // first; `create` only sets it, so one refused for its size or a
+        // full table may find it still set by an earlier refusal: that
+        // texture then gets a slot showing the placeholder, and its first
+        // `replace`, refused for good, ends its turns (`send_again_local`).
+        self.textures.retry_after_refusal().is_some()
+    }
+
     fn normal_placeholder(&mut self) -> Option<u32> {
         self.textures.create_normal_placeholder()
     }
@@ -1191,6 +1216,26 @@ pub struct TextureStreamer {
     cache_dir: PathBuf,
     /// Procedural demo textures: id -> slot.
     local_slots: HashMap<Uuid, u32>,
+    /// Those of `local_slots` video memory refused a page for at first,
+    /// not yet handed on (`take_refused_local`).
+    local_refused: Vec<u32>,
+    /// The slots of `local_slots` still showing the placeholder (their
+    /// page refused, or their write's staging buffer: `note_lost_local`):
+    /// not drawn yet, so not `is_local` nor settled, and wanted.
+    local_waiting: HashSet<u32>,
+    /// The slots of `local_slots` holding a procedural demo texture (not a
+    /// local file or a media texture): the ones `note_lost_local` and
+    /// `send_again` make again.
+    local_procedural: HashSet<u32>,
+    /// The slots of `local_slots` refused for good when made again while
+    /// they waited (they leave `local_waiting`): they show the missing grey,
+    /// opaque, not coming, as an unavailable streamed texture
+    /// (`is_unavailable`), so nothing waits for them.
+    local_missing: HashSet<u32>,
+    /// The mip chains of those of `local_waiting` video memory refused, kept
+    /// from their first try: `send_again` sends them as they are, instead
+    /// of making the picture again on the frame thread at every turn.
+    local_pending: HashMap<u32, LocalMade>,
     /// Worker-prepared local pixels, shared with avatar baking and UI previews.
     local_images: HashMap<Uuid, Arc<aurora_render::preview::Image>>,
     /// Derived maps use ordinary streamed entries, slots and memory accounting.
@@ -1203,6 +1248,11 @@ pub struct TextureStreamer {
     /// the texture memory, a "Your avatar complexity is N" notice each
     /// time (#3381). 12 bytes a texture.
     evicted_sizes: HashMap<Uuid, (u32, u32)>,
+    /// Textures the asset server does not have (403, 404), evicted before
+    /// their ten minutes were up: when to ask again. A fresh entry made
+    /// for one comes back missing until then, instead of fetching at once
+    /// each time the texture leaves the view and comes back (#1859).
+    evicted_gone: HashMap<Uuid, Instant>,
     /// Bumped whenever a slot's alpha class or alpha channel, or a sculpt
     /// map, changes.
     pub generation: u64,
@@ -1666,6 +1716,11 @@ impl TextureStreamer {
             alpha_channel_by_slot: Vec::new(),
             cache_dir,
             local_slots: HashMap::new(),
+            local_refused: Vec::new(),
+            local_waiting: HashSet::new(),
+            local_procedural: HashSet::new(),
+            local_missing: HashSet::new(),
+            local_pending: HashMap::new(),
             local_images: HashMap::new(),
             legacy_bumps: HashMap::new(),
             legacy_bump_entries: HashMap::new(),
@@ -1714,6 +1769,7 @@ impl TextureStreamer {
             forgotten: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
+            evicted_gone: HashMap::new(),
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
@@ -1954,6 +2010,10 @@ impl TextureStreamer {
     }
 
     pub fn acquire(&mut self, renderer: &mut Renderer, id: Uuid, source: TexSource) -> u32 {
+        self.acquire_in(renderer, id, source)
+    }
+
+    fn acquire_in(&mut self, table: &mut impl SlotTable, id: Uuid, source: TexSource) -> u32 {
         if let Some(slot) = reserved_slot(&id) {
             return slot;
         }
@@ -1961,30 +2021,46 @@ impl TextureStreamer {
             return slot;
         }
         // Procedural textures belong only to the offline demo.
-        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
-            let alpha = super::jobs::classify_alpha(&px);
-            let pick_mask = (alpha != AlphaKind::Opaque).then(|| PickMask::from_rgba(w, h, &px)).flatten();
-            let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(&id) { 16 } else { 1 }, alpha);
-            let mips: Vec<MipLevel> = levels
-                .iter()
-                .map(|(width, height, data)| MipLevel {
-                    width: *width,
-                    height: *height,
-                    data,
-                })
-                .collect();
-            if let Some(slot) = renderer.create_texture(&mips) {
-                set_slot_alpha(&mut self.alpha_by_slot, &mut self.generation, &mut self.alpha_changes, slot, alpha);
-                if let Some(mask) = pick_mask {
+        if let Some(mut made) = LocalMade::make(&id) {
+            // Video memory short (no page for it): it stays the demo's
+            // texture, in a slot of its own showing the placeholder, and is
+            // made again into it after a wait (`take_refused_local`,
+            // app/lost_textures.rs). As a streamed entry it waited for a
+            // download the demo never serves, blank for good.
+            let mut slot = table.create(&made.mips());
+            let short = slot.is_none() && table.refused_for_memory();
+            if short {
+                slot = self.free_slot(table, false);
+            }
+            if let Some(slot) = slot {
+                set_slot_alpha(
+                    &mut self.alpha_by_slot,
+                    &mut self.generation,
+                    &mut self.alpha_changes,
+                    slot,
+                    made.alpha,
+                );
+                if short {
+                    // (its pick mask waits with it: clicks hit the solid
+                    // placeholder, not holes it does not show; one left from
+                    // before a device loss goes too)
+                    if let Some(old) = self.pick_masks.remove(&id) {
+                        self.trash.push(old.bits);
+                    }
+                    self.local_refused.push(slot);
+                    self.local_waiting.insert(slot);
+                    self.local_pending.insert(slot, made);
+                } else if let Some(mask) = made.pick_mask.take() {
                     self.pick_masks.insert(id, mask);
                 }
                 self.local_slots.insert(id, slot);
+                self.local_procedural.insert(slot);
                 return slot;
             }
         }
         // the shared grey placeholder until the first texels arrive: no
         // GPU work for a texture met for the first time
-        let slot = self.new_slot(renderer);
+        let slot = self.new_slot(table);
         set_slot_alpha(
             &mut self.alpha_by_slot,
             &mut self.generation,
@@ -1992,10 +2068,14 @@ impl TextureStreamer {
             slot,
             AlphaKind::Opaque,
         );
+        let gone_until = self.evicted_gone.remove(&id);
         let e = self
             .entries
             .entry(id)
             .or_insert_with(|| Entry::new(slot, source, self.max_resolution));
+        if let Some(at) = gone_until {
+            restore_gone(&mut self.unavailable, id, e, at, Instant::now());
+        }
         e.urgent = own_bake(&self.own_bakes, &e.source);
         Self::settle(&mut self.todo, &mut self.counts, id, e);
         if slot == NO_SLOT {
@@ -2071,6 +2151,11 @@ impl TextureStreamer {
         self.first_texels.clear();
         self.reductions.clear();
         self.local_slots.clear();
+        self.local_refused.clear();
+        self.local_waiting.clear();
+        self.local_procedural.clear();
+        self.local_missing.clear();
+        self.local_pending.clear();
         self.reset_legacy_bumps();
         self.slotless = 0;
         self.slotless_unreported = 0;
@@ -2132,8 +2217,9 @@ impl TextureStreamer {
     /// The demo's procedural textures are made again. Returns the slots no
     /// texture of the streamer holds, for the other producers.
     /// The demo's procedural textures sent again that video memory refused
-    /// a layer for go to `refused`, to be sent again later.
-    pub fn send_again(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
+    /// a layer for go to `refused`, to be sent again later; `made` counts
+    /// those made.
+    pub fn send_again(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>, made: &mut usize) -> Vec<u32> {
         let mut left = self.send_again_entries(slots);
         let lost: HashSet<u32> = slots.iter().copied().collect();
         // AURORA_DEMO_TEXTURES: the stress textures have no data to load
@@ -2158,30 +2244,130 @@ impl TextureStreamer {
         {
             self.feed_demo_animesh();
         }
+        *made += self.send_again_local(&mut left, renderer, refused);
+        left
+    }
+
+    /// The demo's procedural textures part of `send_again`: those holding
+    /// one of `left` are made again into their slot and leave it. Video
+    /// memory refusing their layer puts them in `refused`; refused for good
+    /// (size, a full page table), one still showing the placeholder shows
+    /// the missing grey and is not coming (`local_missing`), as a streamed
+    /// texture no download brings: nothing waits for it. Returns how many
+    /// were made.
+    fn send_again_local(&mut self, left: &mut Vec<u32>, table: &mut impl SlotTable, refused: &mut Vec<u32>) -> usize {
+        let mut made_now = 0;
         left.retain(|&slot| {
+            // (a local file or a media texture is its owner's to send again)
+            if !self.local_procedural.contains(&slot) {
+                return true;
+            }
             let Some((&id, _)) = self.local_slots.iter().find(|(_, s)| **s == slot) else {
                 return true;
             };
-            // (a local file or a media texture is its owner's to send again)
-            let Some((px, w, h)) = crate::demo::local_texture(&id) else {
+            // (made once while it waits; made again after a lost write)
+            let Some(made) = self.local_pending.remove(&slot).or_else(|| LocalMade::make(&id)) else {
                 return true;
             };
-            let alpha = super::jobs::classify_alpha(&px);
-            let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(&id) { 16 } else { 1 }, alpha);
-            let mips: Vec<MipLevel> = levels
-                .iter()
-                .map(|(width, height, data)| MipLevel {
-                    width: *width,
-                    height: *height,
-                    data,
-                })
-                .collect();
-            if !renderer.replace_texture(slot, &mips) {
+            if table.replace(slot, &made.mips()) {
+                made_now += 1;
+                set_slot_alpha(
+                    &mut self.alpha_by_slot,
+                    &mut self.generation,
+                    &mut self.alpha_changes,
+                    slot,
+                    made.alpha,
+                );
+                if let Some(mask) = made.pick_mask
+                    && let Some(old) = self.pick_masks.insert(id, mask)
+                {
+                    self.trash.push(old.bits);
+                }
+                // (drawn from now on: the rez effect fades it in, as a
+                // streamed texture's first texels, after the missing grey too)
+                let was_missing = self.local_missing.remove(&slot);
+                if self.local_waiting.remove(&slot) || was_missing {
+                    self.first_texels.push(slot);
+                }
+            } else if table.refused_for_memory() {
+                self.local_pending.insert(slot, made);
                 refused.push(slot);
+            } else if self.local_waiting.remove(&slot) {
+                if table.show_missing(slot) {
+                    // (the grey is opaque, and clicks find it all)
+                    log::warn!("texture {id}: the demo's own, refused for good when made again, shows the missing grey");
+                    self.local_missing.insert(slot);
+                    set_slot_alpha(
+                        &mut self.alpha_by_slot,
+                        &mut self.generation,
+                        &mut self.alpha_changes,
+                        slot,
+                        AlphaKind::Opaque,
+                    );
+                    if let Some(mask) = self.pick_masks.remove(&id) {
+                        self.trash.push(mask.bits);
+                    }
+                } else {
+                    // (texels of its own still there: a lost-write list
+                    // named its slot after it was made; drawn, so its pick
+                    // mask is back)
+                    log::warn!("texture {id}: the demo's own, refused for good when made again, keeps the texels it has");
+                    if let Some(mask) = made.pick_mask
+                        && let Some(old) = self.pick_masks.insert(id, mask)
+                    {
+                        self.trash.push(old.bits);
+                    }
+                }
             }
             false
         });
-        left
+        made_now
+    }
+
+    /// The demo's procedural textures whose first page video memory refused
+    /// (`acquire`): their slots show the placeholder until `send_again`
+    /// makes them, after a wait of their own (app/lost_textures.rs).
+    pub fn take_refused_local(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.local_refused)
+    }
+
+    /// The renderer's lost writes (`take_lost_textures`): a procedural demo
+    /// texture among them shows the placeholder again until `send_again`
+    /// makes it again, so it waits, as after a refused page. (The list may
+    /// name a slot given to this texture since the lost write, made at
+    /// once: it then waits for the next turn, 2 to 30 s, for nothing.)
+    /// Its pick mask goes until it is made again: clicks hit the placeholder.
+    pub fn note_lost_local(&mut self, slots: &[u32]) {
+        if slots.is_empty() {
+            return;
+        }
+        // (a local file or a media texture is its owner's to send again; one
+        // refused for good stays missing)
+        let lost: Vec<Uuid> = self
+            .local_slots
+            .iter()
+            .filter(|(_, s)| slots.contains(s) && self.local_procedural.contains(s) && !self.local_missing.contains(s))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lost {
+            if let Some(&slot) = self.local_slots.get(&id) {
+                self.local_waiting.insert(slot);
+            }
+            if let Some(mask) = self.pick_masks.remove(&id) {
+                self.trash.push(mask.bits);
+            }
+        }
+    }
+
+    /// How many of `slots` hold a procedural demo texture refused for good
+    /// when made again (`send_again`), for the log.
+    pub fn count_missing_local(&self, slots: &[u32]) -> usize {
+        slots.iter().filter(|s| self.local_missing.contains(s)).count()
+    }
+
+    /// A procedural demo texture still showing the placeholder.
+    fn is_waiting_local(&self, id: &Uuid) -> bool {
+        self.local_slots.get(id).is_some_and(|slot| self.local_waiting.contains(slot))
     }
 
     /// The entries part of `send_again`: those holding one of `slots` are
@@ -2343,6 +2529,11 @@ impl TextureStreamer {
             if let Some(size) = full_size(&e) {
                 self.evicted_sizes.insert(id, size);
             }
+            if e.gone
+                && let Some(at) = e.retry_at
+            {
+                remember_gone(&mut self.evicted_gone, id, at, Instant::now());
+            }
             self.forget_legacy_bump(id);
             self.counts.change(e.counted, 0);
             if let Some(mask) = self.pick_masks.remove(&id) {
@@ -2474,7 +2665,11 @@ impl TextureStreamer {
     }
 
     pub fn unregister_local(&mut self, id: &Uuid) {
-        if self.local_slots.remove(id).is_some() {
+        if let Some(slot) = self.local_slots.remove(id) {
+            self.local_waiting.remove(&slot);
+            self.local_procedural.remove(&slot);
+            self.local_missing.remove(&slot);
+            self.local_pending.remove(&slot);
             self.reslotted.push(*id);
         }
         self.local_images.remove(id);
@@ -2729,14 +2924,17 @@ impl TextureStreamer {
 
     /// Something uses this texture (it is streamed). An entry nothing
     /// references any more only waits for its eviction: it is not fetched.
+    /// A procedural demo texture still showing the placeholder is wanted too
+    /// (an avatar's bake counts as loading until it is made).
     pub fn is_wanted(&self, id: &Uuid) -> bool {
-        self.entries.get(id).is_some_and(|e| e.refs > 0)
+        self.entries.get(id).is_some_and(|e| e.refs > 0) || self.is_waiting_local(id)
     }
 
     /// Never loaded and not coming for now: missing on the asset server
     /// (asked again in ten minutes), or failing again and again.
     pub fn is_unavailable(&self, id: &Uuid) -> bool {
         self.entries.get(id).is_some_and(Entry::unavailable)
+            || self.local_slots.get(id).is_some_and(|slot| self.local_missing.contains(slot))
     }
 
     /// A face with this texture shows what it will show for now: loaded,
@@ -2745,7 +2943,7 @@ impl TextureStreamer {
     /// textures, local ones), which never have an entry and so never count
     /// as loaded.
     pub fn is_settled(&self, id: &Uuid) -> bool {
-        reserved_slot(id).is_some() || self.local_slots.contains_key(id) || self.is_loaded(id) || self.is_unavailable(id)
+        reserved_slot(id).is_some() || self.is_local(id) || self.is_loaded(id) || self.is_unavailable(id)
     }
 
     /// Discard level on the GPU (None until the first upload).
@@ -2763,9 +2961,13 @@ impl TextureStreamer {
         self.entries.get(id).is_some_and(|e| e.decoded.is_some())
     }
 
-    /// A procedural texture of the offline demo, resident as soon as acquired.
+    /// A procedural texture of the offline demo, resident as soon as acquired
+    /// (once made, when video memory refused its first page; never, when
+    /// refused for good then: `is_unavailable`).
     pub fn is_local(&self, id: &Uuid) -> bool {
-        self.local_slots.contains_key(id)
+        self.local_slots
+            .get(id)
+            .is_some_and(|slot| !self.local_waiting.contains(slot) && !self.local_missing.contains(slot))
     }
 
     /// Record that a texture covers about `px` pixels on screen (capped to
@@ -3471,10 +3673,10 @@ impl TextureStreamer {
                 e.failures += 1;
                 let backoff = 2u64.pow(e.failures.min(6));
                 e.retry_at = Some(Instant::now() + Duration::from_secs(backoff));
-                // the asset CDN answers 403 for a missing asset (S3), as for
-                // meshes; LLTextureFetchWorker gives up on it as on any
-                // failed GET (WAIT_HTTP_REQ, "Fail harder")
-                e.gone = matches!(r.status, 403 | 404);
+                // the asset CDN answers 403 for a missing asset (S3);
+                // LLTextureFetchWorker gives up on it as on any failed GET
+                // (WAIT_HTTP_REQ, "Fail harder")
+                e.gone = aurora_net::fetch::asset_missing(r.status);
                 if e.gone {
                     e.retry_at = Some(Instant::now() + Duration::from_secs(600));
                 }
@@ -4336,6 +4538,42 @@ enum Evictable {
     No,
 }
 
+/// Most missing textures remembered across their eviction: past it, the
+/// ones whose wait is over are dropped first.
+const EVICTED_GONE_MAX: usize = 4096;
+
+/// A missing texture (403, 404) evicted before `retry_at`: kept until then,
+/// so that the entry made when it is used again does not fetch it at once.
+fn remember_gone(evicted_gone: &mut HashMap<Uuid, Instant>, id: Uuid, retry_at: Instant, now: Instant) {
+    if retry_at <= now {
+        return;
+    }
+    if evicted_gone.len() >= EVICTED_GONE_MAX {
+        evicted_gone.retain(|_, at| *at > now);
+    }
+    if evicted_gone.len() < EVICTED_GONE_MAX {
+        evicted_gone.insert(id, retry_at);
+    }
+}
+
+/// The fresh entry of a texture evicted while missing: missing again until
+/// its wait is over (LLTextureFetchWorker gives up on a missing asset), and
+/// shown with the missing grey meanwhile.
+fn restore_gone(unavailable: &mut Vec<Uuid>, id: Uuid, e: &mut Entry, retry_at: Instant, now: Instant) {
+    if retry_at <= now || e.gone {
+        return;
+    }
+    e.gone = true;
+    e.retry_at = Some(retry_at);
+    log::debug!(
+        "texture {id} used again after its eviction, still missing: asked again in {} s",
+        retry_at.saturating_duration_since(now).as_secs()
+    );
+    if e.unavailable() {
+        unavailable.push(id);
+    }
+}
+
 /// What became of the texture `id`, queued as unused when it was released
 /// at `since`.
 fn evictable(entries: &HashMap<Uuid, Entry>, id: &Uuid, since: Instant) -> Evictable {
@@ -4428,6 +4666,35 @@ pub(crate) fn alpha_coverage_on() -> bool {
 fn mips_alpha_weighted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_MIP_FILTER").is_ok_and(|v| v.trim() == "weighted"))
+}
+
+/// A procedural demo texture made, ready to send (`acquire`, `send_again`).
+struct LocalMade {
+    levels: Vec<(u32, u32, Vec<u8>)>,
+    alpha: AlphaKind,
+    pick_mask: Option<PickMask>,
+}
+
+impl LocalMade {
+    /// None for an id the demo does not make.
+    fn make(id: &Uuid) -> Option<Self> {
+        let (px, w, h) = crate::demo::local_texture(id)?;
+        let alpha = super::jobs::classify_alpha(&px);
+        let pick_mask = (alpha != AlphaKind::Opaque).then(|| PickMask::from_rgba(w, h, &px)).flatten();
+        let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(id) { 16 } else { 1 }, alpha);
+        Some(Self { levels, alpha, pick_mask })
+    }
+
+    fn mips(&self) -> Vec<MipLevel<'_>> {
+        self.levels
+            .iter()
+            .map(|(width, height, data)| MipLevel {
+                width: *width,
+                height: *height,
+                data,
+            })
+            .collect()
+    }
 }
 
 /// The mip chain of a decoded texture, with its alpha coverage kept when
@@ -6200,6 +6467,18 @@ mod tests {
         left: Vec<u32>,
         freed: Vec<u32>,
         missing: Vec<u32>,
+        /// `create` refuses every texture; this says whether video memory
+        /// was short (else refused for good: size, table full).
+        memory_short: bool,
+        /// `replace` takes the texels (else refused, as `create`).
+        replace_takes: bool,
+        replaced: Vec<u32>,
+        /// Slots holding texels of their own: `show_missing` refuses them.
+        own_texels: Vec<u32>,
+        /// `create` takes the texels, into a slot of `left`.
+        create_takes: bool,
+        /// The widths of the top level `replace` was given, by slot.
+        sent_widths: Vec<(u32, u32)>,
     }
 
     impl SlotTable for Slots {
@@ -6213,9 +6492,257 @@ mod tests {
         }
 
         fn show_missing(&mut self, slot: u32) -> bool {
+            if self.own_texels.contains(&slot) {
+                return false;
+            }
             self.missing.push(slot);
             true
         }
+
+        fn create(&mut self, _mips: &[MipLevel]) -> Option<u32> {
+            if self.create_takes { self.left.pop() } else { None }
+        }
+
+        fn replace(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
+            if let Some(top) = mips.first() {
+                self.sent_widths.push((slot, top.width));
+            }
+            if self.replace_takes {
+                self.replaced.push(slot);
+            }
+            self.replace_takes
+        }
+
+        fn refused_for_memory(&self) -> bool {
+            self.memory_short
+        }
+    }
+
+    #[test]
+    fn a_demo_texture_video_memory_refused_is_made_again_not_waited_for() {
+        // the demo panels' gradient (see-through along x), 64×64: its page
+        // refused while AURORA_GPU_OOM ran, the panel stayed blank for good
+        let id = crate::demo::TEX_GRADIENT;
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![31, 30],
+            memory_short: true,
+            ..Default::default()
+        };
+        let slot = s.acquire_in(&mut table, id, TexSource::Asset);
+        assert_eq!(slot, 30);
+        // still the demo's texture, never an entry waiting for a download
+        // the demo does not serve
+        assert!(!s.entries.contains_key(&id), "a made texture is not streamed");
+        assert_eq!(s.local_slots.get(&id), Some(&30));
+        // classed from its pixels already: its faces are built right
+        assert_ne!(s.alpha_by_slot[30], AlphaKind::Opaque);
+        // the placeholder is not the texture: not ready to be drawn or
+        // counted as loaded (the sky's halo, the loading bar, the rez effect)
+        assert!(!s.is_local(&id));
+        assert!(!s.is_settled(&id));
+        // still to come: an avatar's bake counts as loading (scene/loading.rs)
+        assert!(s.is_wanted(&id));
+        // listed once, to be made again into its slot (app/lost_textures.rs);
+        // its mip chain kept, not made again at every turn
+        assert_eq!(s.take_refused_local(), [30]);
+        assert!(s.local_pending.contains_key(&30));
+        assert!(s.take_refused_local().is_empty());
+        // another face asks for it: the same slot, nothing listed again
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+        assert!(s.take_refused_local().is_empty());
+        assert!(!s.entries.contains_key(&id));
+        // made again while memory is still short: refused again, still
+        // waiting
+        let mut refused = Vec::new();
+        let mut left = vec![30, 99];
+        assert_eq!(s.send_again_local(&mut left, &mut table, &mut refused), 0);
+        assert_eq!(left, [99], "a slot the demo's textures do not hold is left to others");
+        assert_eq!(refused, [30]);
+        assert!(!s.is_local(&id));
+        // its pick mask still waits with its mips
+        assert!(!s.pick_masks.contains_key(&id));
+        assert!(s.local_pending.get(&30).is_some_and(|m| m.pick_mask.is_some()));
+        assert!(s.local_pending.contains_key(&30));
+        // once memory frees: made into its slot, drawn and settled; the mip
+        // chain sent is the one kept (made smaller here to tell them apart)
+        if let Some(kept) = s.local_pending.get_mut(&30) {
+            kept.levels = vec![(1, 1, vec![255; 4])];
+        }
+        table.replace_takes = true;
+        refused.clear();
+        assert_eq!(s.send_again_local(&mut vec![30], &mut table, &mut refused), 1);
+        assert_eq!(table.sent_widths.last(), Some(&(30, 1)));
+        assert!(refused.is_empty());
+        assert!(s.local_pending.is_empty());
+        assert_eq!(table.replaced, [30]);
+        assert!(s.is_local(&id));
+        assert!(s.is_settled(&id));
+        assert!(!s.is_wanted(&id));
+        // the pick mask kept with the mips comes with the picture
+        assert!(s.pick_masks.contains_key(&id));
+        // its first texels: the rez effect fades its faces in
+        let mut first = Vec::new();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
+        // its write's staging buffer refused (the renderer's lost writes):
+        // the placeholder again, waiting until made again
+        s.note_lost_local(&[30, 99]);
+        assert!(!s.is_local(&id));
+        assert!(s.is_wanted(&id));
+        s.send_again_local(&mut vec![30], &mut table, &mut refused);
+        assert!(s.is_local(&id));
+        first.clear();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
+        // a lost write of a texture already made again, not waiting: no
+        // second fade
+        s.send_again_local(&mut vec![30], &mut table, &mut refused);
+        first.clear();
+        s.take_first_texels(&mut first);
+        assert!(first.is_empty());
+        // refused for good when made again (a stale memory flag gave it its
+        // slot): it waits no more turns, shows the missing grey and is not
+        // coming, so nothing waits for it (an avatar's bake, the rez effect)
+        let other = crate::demo::TEX_HOLES;
+        assert_eq!(s.acquire_in(&mut table, other, TexSource::Asset), 31);
+        assert_eq!(s.take_refused_local(), [31]);
+        let mut for_good = Slots::default();
+        let see_through = s.alpha_by_slot[31];
+        assert_ne!(see_through, AlphaKind::Opaque);
+        // waiting, its pick mask waits too: clicks hit the solid placeholder
+        assert!(!s.pick_masks.contains_key(&other));
+        assert!(s.local_pending.get(&31).is_some_and(|m| m.pick_mask.is_some()));
+        // (a mask left in place all the same, as from before a device loss,
+        // goes with the missing grey)
+        let mut rgba = vec![0; 4 * 4 * 4];
+        rgba[3] = 255;
+        s.pick_masks.insert(other, PickMask::from_rgba(4, 4, &rgba).expect("a 4×4 mask"));
+        assert_eq!(s.send_again_local(&mut vec![31], &mut for_good, &mut refused), 0);
+        assert!(refused.is_empty());
+        assert_eq!(for_good.missing, [31]);
+        assert!(!s.is_local(&other));
+        assert!(s.is_unavailable(&other));
+        assert!(s.is_settled(&other));
+        assert!(!s.is_wanted(&other));
+        assert_eq!(s.count_missing_local(&[30, 31]), 1);
+        // the grey is opaque and clicks find it all, as a streamed texture's
+        assert_eq!(s.alpha_by_slot[31], AlphaKind::Opaque);
+        assert!(!s.pick_masks.contains_key(&other));
+        // a lost write naming it does not set it waiting again
+        s.note_lost_local(&[31]);
+        assert!(!s.is_wanted(&other));
+        // made after all (sent again for another lost write): drawn, faded
+        // in from the grey, see-through again
+        first.clear();
+        s.take_first_texels(&mut first);
+        assert_eq!(s.send_again_local(&mut vec![31], &mut table, &mut refused), 1);
+        assert!(s.is_local(&other));
+        assert!(!s.is_unavailable(&other));
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [31]);
+        assert_eq!(s.alpha_by_slot[31], see_through);
+        assert!(s.pick_masks.contains_key(&other));
+        // a lost write: the placeholder again, its pick mask gone until it
+        // is made again
+        s.note_lost_local(&[31]);
+        assert!(!s.pick_masks.contains_key(&other));
+        s.send_again_local(&mut vec![31], &mut table, &mut refused);
+        assert!(s.pick_masks.contains_key(&other));
+        // a lost-write list naming a slot made since sets it waiting; refused
+        // for good then, with its texels still there: drawn, not missing,
+        // see-through and its pick mask back
+        s.note_lost_local(&[31]);
+        let mut kept = Slots {
+            own_texels: vec![31],
+            ..Default::default()
+        };
+        s.send_again_local(&mut vec![31], &mut kept, &mut refused);
+        assert!(kept.missing.is_empty());
+        assert!(s.is_local(&other));
+        assert!(!s.is_unavailable(&other));
+        assert!(!s.is_wanted(&other));
+        assert_eq!(s.alpha_by_slot[31], see_through);
+        assert!(s.pick_masks.contains_key(&other));
+        // a device loss forgets them with the old renderer's slots: one
+        // waiting with its mips kept, one missing
+        let third = crate::demo::TEX_BUMPS;
+        table.left.push(32);
+        assert_eq!(s.acquire_in(&mut table, third, TexSource::Asset), 32);
+        s.note_lost_local(&[31]);
+        s.send_again_local(&mut vec![31], &mut Slots::default(), &mut refused);
+        assert!(!s.local_pending.is_empty() && !s.local_missing.is_empty());
+        assert!(s.pick_masks.contains_key(&id));
+        s.gpu_reset_into(&mut Slots::default());
+        assert!(s.take_refused_local().is_empty());
+        assert!(s.local_waiting.is_empty());
+        assert!(s.local_pending.is_empty());
+        assert!(s.local_missing.is_empty());
+        assert!(s.local_procedural.is_empty());
+        assert!(s.local_slots.is_empty());
+        // asked for again on the new renderer, its page refused (memory is
+        // often still short after such a loss): the placeholder, and no pick
+        // mask left from the old renderer's picture
+        let mut after = Slots {
+            left: vec![40],
+            memory_short: true,
+            ..Default::default()
+        };
+        assert_eq!(s.acquire_in(&mut after, id, TexSource::Asset), 40);
+        assert!(!s.is_local(&id));
+        assert!(!s.pick_masks.contains_key(&id));
+        assert!(s.local_pending.get(&40).is_some_and(|m| m.pick_mask.is_some()));
+    }
+
+    #[test]
+    fn a_demo_texture_made_at_once_waits_again_after_a_lost_write() {
+        // the panel with holes, its page given at once: drawn, settled, its
+        // pick mask in place
+        let id = crate::demo::TEX_HOLES;
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![30],
+            create_takes: true,
+            replace_takes: true,
+            ..Default::default()
+        };
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+        assert!(s.take_refused_local().is_empty());
+        assert!(s.local_pending.is_empty());
+        assert!(s.is_local(&id));
+        assert!(s.is_settled(&id));
+        assert!(s.pick_masks.contains_key(&id));
+        // its write's staging buffer refused: the placeholder, waiting and
+        // wanted, clicks on it all
+        s.note_lost_local(&[30]);
+        assert!(!s.is_local(&id));
+        assert!(s.is_wanted(&id));
+        assert!(!s.pick_masks.contains_key(&id));
+        // sent again (app/lost_textures.rs): made again, faded in, its mask back
+        let mut refused = Vec::new();
+        assert_eq!(s.send_again_local(&mut vec![30], &mut table, &mut refused), 1);
+        assert!(s.is_local(&id));
+        assert!(s.pick_masks.contains_key(&id));
+        let mut first = Vec::new();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
+    }
+
+    #[test]
+    fn a_demo_texture_refused_for_good_is_streamed_as_before() {
+        // refused for its size or a full table, not for memory: no slot of
+        // its own, the shared placeholder of a streamed entry as before
+        let id = crate::demo::TEX_BUMPS;
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![40],
+            ..Default::default()
+        };
+        let slot = s.acquire_in(&mut table, id, TexSource::Asset);
+        assert_eq!(slot, 40);
+        assert!(s.entries.contains_key(&id));
+        assert!(!s.local_slots.contains_key(&id));
+        assert!(s.take_refused_local().is_empty());
     }
 
     #[test]
@@ -6420,6 +6947,57 @@ mod tests {
         assert_eq!(s.known_size(&id(5)), Some((1024, 1024)));
         // a size never known stays unknown
         assert_eq!(s.known_size(&id(6)), None);
+    }
+
+    #[test]
+    fn a_missing_texture_evicted_is_not_asked_again_before_its_wait() {
+        // #1859: a 404 waits ten minutes; leaving the view (eviction) and
+        // coming back made a fresh entry that fetched it at once
+        let mut s = pressed(0, Vec::new());
+        let mut table = Slots::default();
+        fail(&mut s, 1, 404);
+        let at = s.entries[&id(1)].retry_at.expect("waits");
+        s.evict(&mut table, vec![id(1)]);
+        assert!(!s.entries.contains_key(&id(1)));
+        assert_eq!(s.evicted_gone.get(&id(1)), Some(&at));
+        // used again: the entry acquire makes comes back missing, its wait kept
+        let mut e = entry(None, 100.0);
+        let now = Instant::now();
+        let gone_until = s.evicted_gone.remove(&id(1)).expect("remembered");
+        s.unavailable.clear();
+        restore_gone(&mut s.unavailable, id(1), &mut e, gone_until, now);
+        assert!(e.gone && e.retry_at == Some(at) && e.unavailable());
+        assert_eq!(s.unavailable, [id(1)]);
+        // once the wait is over, a fresh entry is asked for as usual
+        let mut later = entry(None, 100.0);
+        restore_gone(&mut s.unavailable, id(1), &mut later, at, at + Duration::from_secs(1));
+        assert!(!later.gone && later.retry_at.is_none());
+        // a server error (not missing) is not remembered
+        fail(&mut s, 2, 503);
+        s.evict(&mut table, vec![id(2)]);
+        assert!(!s.evicted_gone.contains_key(&id(2)));
+    }
+
+    #[test]
+    fn remembered_missing_textures_stay_bounded() {
+        let now = Instant::now();
+        let mut kept = HashMap::new();
+        for n in 0..EVICTED_GONE_MAX as u128 {
+            // half of them already past their wait when the map is full
+            let at = if n % 2 == 0 {
+                now + Duration::from_secs(600)
+            } else {
+                now + Duration::from_millis(1)
+            };
+            kept.insert(id(n), at);
+        }
+        let later = now + Duration::from_secs(1);
+        remember_gone(&mut kept, id(99_999), later + Duration::from_secs(600), later);
+        assert!(kept.contains_key(&id(99_999)));
+        assert!(kept.len() <= EVICTED_GONE_MAX);
+        // one already due is not kept at all
+        remember_gone(&mut kept, id(100_000), now, later);
+        assert!(!kept.contains_key(&id(100_000)));
     }
 
     #[test]

@@ -34,6 +34,7 @@
 //! the compute culling and its bins ([`GpuCull`]) are the render thread's,
 //! which gets the tables' buffers and sizes with each frame packet.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,6 +142,9 @@ pub const COUNT_PRE2: usize = COUNT_PRE1 + MAIN_BINS;
 const COUNT_SHADOW: usize = COUNT_PRE2 + MAIN_BINS;
 /// After the shadow statistics (`COUNT_SHADOW` .. `+ SHADOW_STATS`).
 const COUNT_CLAMPED: usize = 51;
+/// Profile (`frame_flags::SHADOW_STATS`): triangles drawn into the probe
+/// capture.
+const COUNT_PROBE_TRIS: usize = 52;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
 const COUNTS: usize = 53;
@@ -193,6 +197,11 @@ pub mod frame_flags {
     pub const SHADOW_ALPHA_ALL: u32 = 128;
     /// The shadow map of the probe being captured is drawn this frame.
     pub const PROBE_SHADOW: u32 = 256;
+    /// One-sided faces cast from their side turned to the light only
+    /// (`shadow_cull::path::SIDES`): the depth-only casters are drawn with
+    /// their back faces culled, so a double-sided opaque face goes with the
+    /// alpha-tested ones, whose `fs_shadow` keeps both its sides.
+    pub const SHADOW_SIDES: u32 = 512;
     /// Projector shadow map 0 is drawn (map 1: the next bit).
     pub const SPOT: u32 = 1 << 16;
     /// Exterior refraction shares the water bin, with a union of frustums.
@@ -711,7 +720,8 @@ pub fn face_bins_from(
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
     let caster = casts && (p != pass::BLEND || rigged || fl & frame_flags::BLEND_CASTS != 0);
     if caster {
-        let depth_only = (p == pass::OPAQUE || p == pass::OPAQUE_2S) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
+        let depth_only =
+            (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
@@ -1101,6 +1111,14 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
+    /// capture.
+    pub probe_triangles: u32,
+    /// The `frame_flags` of the frame counted.
+    pub flags: u32,
+    /// Raised at each readback: a frame that reads the same number reads
+    /// the same counts again.
+    pub seq: u64,
 }
 
 impl CullCounts {
@@ -1203,6 +1221,10 @@ pub struct GpuCull {
     faces: u32,
     groups: u32,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
+    /// The `frame_flags` of this frame (`prepare`), and of the frame each
+    /// readback slot holds.
+    frame_flags: u32,
+    slot_flags: [std::cell::Cell<u32>; 3],
     /// Readback slot of this frame's copy (set while the frame's draw
     /// closures borrow the bins).
     copied: std::cell::Cell<Option<usize>>,
@@ -1240,7 +1262,7 @@ impl GpuCull {
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull"),
             source: wgpu::ShaderSource::Wgsl(
                 format!("{}\n{}", include_str!("shaders/hiz_test.wgsl"), include_str!("shaders/cull.wgsl")).into(),
@@ -1346,6 +1368,8 @@ impl GpuCull {
             faces: 0,
             groups: 0,
             readback: Vec::new(),
+            frame_flags: 0,
+            slot_flags: Default::default(),
             copied: std::cell::Cell::new(None),
             last: CullCounts::default(),
             clamped_logged: 0,
@@ -1502,6 +1526,7 @@ impl GpuCull {
         frame.sizes[2] = self.cap;
         frame.groups[0] = self.groups;
         frame.groups[2] = index_count;
+        self.frame_flags = frame.sizes[3];
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
     }
 
@@ -1602,6 +1627,9 @@ impl GpuCull {
     pub fn copy_counts(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(slot) = self.readback.iter().position(|r| !r.2) {
             encoder.copy_buffer_to_buffer(&self.counts, 0, &self.readback[slot].0, 0, (COUNTS * 4) as u64);
+            if let Some(flags) = self.slot_flags.get(slot) {
+                flags.set(self.frame_flags);
+            }
             self.copied.set(Some(slot));
         }
     }
@@ -1622,7 +1650,7 @@ impl GpuCull {
 
     /// Collect the finished count readbacks (never waits).
     pub fn harvest(&mut self) {
-        for (buf, ready, pending) in self.readback.iter_mut() {
+        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let n = crate::readback::u32_array::<COUNTS>(&view[..COUNTS * 4]);
@@ -1636,6 +1664,9 @@ impl GpuCull {
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.probe_triangles = n[COUNT_PROBE_TRIS];
+                    c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
+                    c.seq = self.last.seq + 1;
                     if new_clamped_max(&mut self.clamped_logged, c.clamped_faces) {
                         log::warn!(
                             "GPU culling: {} faces had an index range past the index buffer and were skipped (most this session)",
@@ -1806,6 +1837,7 @@ mod tests {
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
         assert!(src.contains(&format!("const COUNT_CLAMPED: u32 = {COUNT_CLAMPED}u;")));
+        const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
     }
@@ -1900,8 +1932,9 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 52] = [
+        let pairs: [(&str, u32); 54] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
+            ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
             ("F_SHOW_SELF", frame_flags::SHOW_SELF),
             ("OBJ_FIRST_PERSON_HIDDEN", object_flags::FIRST_PERSON_HIDDEN),
@@ -1953,6 +1986,7 @@ mod tests {
             ("AV_TOO_COMPLEX", avatar_state::TOO_COMPLEX),
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
+            ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2333,7 +2367,7 @@ mod tests {
     /// The shader's copies of what this file and it share.
     #[test]
     fn the_edge_s_mark_is_the_shaders() {
-        for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
+        for shader in [include_str!("shaders/cull.wgsl"), crate::object_wgsl()] {
             assert!(shader.contains(&format!("const EDGE_BLEND: u32 = {EDGE_BLEND:#x}u;")));
             assert!(shader.contains(&format!("const EDGE_GONE: u32 = {EDGE_GONE:#x}u;")));
         }
@@ -2452,6 +2486,20 @@ mod tests {
             face_bins(&legacy, &faces, &objects, &spheres, 0).0,
             1 | 0b111 << BIN_SHADOW_ALPHA | 1 << BIN_REFL_WATER
         );
+        // a double-sided opaque face is drawn depth only like the others
+        // while every face casts from both its sides; once the depth-only
+        // casters cull their back faces, it goes with the alpha-tested
+        // ones, whose shader keeps both its sides
+        let casters = shadows | 0b111 << BIN_SHADOW_ALPHA;
+        let two_sided = [face(0, pass::OPAQUE_2S)];
+        assert_eq!(face_bins(&frame, &two_sided, &objects, &spheres, 0).0 & casters, shadows);
+        let mut sides = frame;
+        sides.sizes[3] |= frame_flags::SHADOW_SIDES;
+        assert_eq!(
+            face_bins(&sides, &two_sided, &objects, &spheres, 0).0 & casters,
+            0b111 << BIN_SHADOW_ALPHA
+        );
+        assert_eq!(face_bins(&sides, &faces, &objects, &spheres, 0).0 & casters, shadows);
         // a cascade whose receivers the caster cannot shadow leaves it out
         let mut tight = frame;
         tight.shadow_planes[1][0] = [-1.0, 0.0, 0.0, 5.0];
@@ -3032,6 +3080,12 @@ mod tests {
         }
         assert_eq!(counts[COUNT_VISIBLE], visible);
         assert_eq!(counts[COUNT_TRIANGLES], tris);
+        let probe_tris: u32 = expect[BIN_PROBE]
+            .iter()
+            .filter(|&&i| fits(i as usize))
+            .map(|&i| faces[i as usize].index_count / 3)
+            .sum();
+        assert_eq!(counts[COUNT_PROBE_TRIS], probe_tris, "probe capture triangles");
         assert!(clamped_faces > 0, "the invalid face should be drawn somewhere");
         assert_eq!(counts[COUNT_CLAMPED], clamped_faces, "each clamped face counted once");
         let cap = cull.cap() as usize;
