@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
-//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h,
+//   newview/fsposingmotion.cpp
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -26,6 +27,8 @@ pub(crate) struct Pose {
     /// undo restores it with the rotations. Port of FSJointState::mBaseRotation
     /// (indra/newview/fsjointpose.h, originally LGPL 2.1).
     pub origin: Vec<Quat>,
+    /// True for posed joints; false leaves rotation and position to live animation.
+    pub enabled: Vec<bool>,
     /// The user chose a complete T-pose. Its rotations are authored even
     /// where numerically equal to rest; a joint reset can release one again.
     pub hold_rotation: Vec<bool>,
@@ -40,6 +43,7 @@ impl Pose {
             positions: pose.positions,
             scales,
             locks: HashMap::new(),
+            enabled: vec![true; rig.len()],
         })
     }
     pub fn valid(&self, rig: &Rig) -> bool {
@@ -47,6 +51,7 @@ impl Pose {
             && self.positions.len() == rig.len()
             && self.scales.len() == rig.len()
             && self.origin.len() == rig.len()
+            && self.enabled.len() == rig.len()
             && self.hold_rotation.len() == rig.len()
             && self
                 .rotations
@@ -68,6 +73,7 @@ impl Pose {
             scales: self.scales.clone(),
             locks: HashMap::new(),
             origin: self.origin.clone(),
+            enabled: self.enabled.clone(),
             hold_rotation: self.hold_rotation.clone(),
         };
         for bone in self.locks.keys() {
@@ -84,6 +90,30 @@ impl Pose {
         }
         let pose = self.resolved(rig, model);
         rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
+    }
+    /// Compose switched-off joints from the live animation before applying
+    /// this pose, following FSPosingMotion::removeJointFromState
+    /// (indra/newview/fsposingmotion.cpp, originally LGPL 2.1).
+    pub fn matrices_with_animation(
+        &self,
+        rig: &Rig,
+        model: Mat4,
+        rotations: &[Quat],
+        positions: &[Vec3],
+        pelvis_offset: Vec3,
+    ) -> Vec<Mat4> {
+        // Live channels take priority over pins. A pinned child can drift below
+        // an animated ancestor: solving again could pose that off ancestor or
+        // detach the shaped parent offsets. See docs/POSER.md.
+        let mut pose = self.resolved(rig, model);
+        for bone in 0..rig.len() {
+            if !self.enabled[bone] && bone < rotations.len() && bone < positions.len() {
+                pose.rotations[bone] = rotations[bone];
+                pose.positions[bone] = positions[bone];
+            }
+        }
+        let pelvis_offset = if self.enabled[rig.pelvis] { Vec3::ZERO } else { pelvis_offset };
+        rig.world_with(&pose.rotations, pelvis_offset, &pose.positions, &self.scales)
     }
 }
 
@@ -160,6 +190,21 @@ impl Session {
         self.undo.push(self.pose.clone());
         self.redo.clear();
     }
+    /// Switch these joints on or off in one undo step; their pins go. The
+    /// values they keep come back when they are switched on again
+    /// (FSPosingMotion::removeJointFromState keeps the joint's state).
+    pub fn set_joints_enabled(&mut self, joints: impl IntoIterator<Item = usize>, on: bool) {
+        let joints: Vec<usize> = joints.into_iter().filter(|b| *b < self.pose.enabled.len()).collect();
+        if joints.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let pose = Arc::make_mut(&mut self.pose);
+        for bone in joints {
+            pose.enabled[bone] = on;
+            pose.locks.remove(&bone);
+        }
+    }
     pub fn history(&mut self, redo: bool) {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
@@ -171,7 +216,8 @@ impl Session {
         }
     }
     pub fn edited(&self, bone: usize) -> bool {
-        self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
+        self.pose.enabled[bone] != self.base.enabled[bone]
+            || self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
             || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
     }
@@ -190,6 +236,7 @@ impl Session {
             scales: rig.scale.clone(),
             locks: HashMap::new(),
             origin: rig.local_rot.clone(),
+            enabled: self.pose.enabled.clone(),
             hold_rotation: resolved.hold_rotation,
         };
         pose.valid(rig).then_some(pose)
