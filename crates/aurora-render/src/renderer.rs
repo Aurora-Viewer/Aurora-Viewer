@@ -6289,9 +6289,13 @@ impl Backend {
         // (present.rs `try_configure`, #5341). The start stops with the
         // reason instead: the message of a renderer that could not start, or
         // after a device-lost recovery, the close it already makes for one.
-        // (A device lost meanwhile is not reported here: it is left to the
-        // code after it, as before.)
+        // A device lost meanwhile stays a loss, which the recovery tries
+        // again: a loss alone passes the check (wgpu reports it to the
+        // device-lost callback, not to the error scope) and is met later in
+        // the start, as before; a refusal that came with one returns the
+        // loss here (`lost_at_start`).
         if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+            lost_at_start(&lost, &surface)?;
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
         }
