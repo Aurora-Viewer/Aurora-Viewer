@@ -214,8 +214,13 @@ impl Step {
                 if kept.is_empty() {
                     return Err(Refusal::Gone);
                 }
-                // done again only into a folder that still takes entries
-                if !undo && !rules::destination(inv, *parent) {
+                // done again only into a folder that still takes entries:
+                // a link goes where a paste as link goes, outfits included
+                let takes = match made {
+                    Made::Link => rules::link_destination(inv, *parent),
+                    Made::Folder | Made::Copy => rules::destination(inv, *parent),
+                };
+                if !undo && !takes {
                     return Err(Refusal::Gone);
                 }
                 // a new folder holds only what was put there since, maybe
@@ -229,8 +234,12 @@ impl Step {
                 {
                     return Err(Refusal::Refused(aurora_i18n::tr!("inventory-undo-folder-not-empty").into()));
                 }
-                let to = if undo { trash } else { *parent };
-                let change = rules::move_selection(inv, &kept, to, rules_of.protected, rules_of.worn).map_err(Refusal::Refused)?;
+                let change = match (undo, made) {
+                    (true, _) => rules::move_selection(inv, &kept, trash, rules_of.protected, rules_of.worn),
+                    (false, Made::Link) => rules::return_links(inv, &kept, *parent, rules_of.protected),
+                    (false, Made::Folder | Made::Copy) => rules::move_selection(inv, &kept, *parent, rules_of.protected, rules_of.worn),
+                }
+                .map_err(Refusal::Refused)?;
                 Ok((
                     change,
                     Step::Created {

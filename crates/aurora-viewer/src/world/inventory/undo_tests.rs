@@ -209,6 +209,49 @@ fn links_pasted_into_several_folders_are_one_step() {
     assert_eq!(history.undo.len(), 1);
 }
 
+/// A link pasted into an outfit is done again there: the redo takes the
+/// folders the paste took (`link_destination`), My Outfits' included.
+#[test]
+fn links_pasted_into_an_outfit_are_done_again() {
+    use aurora_net::inventory::InvFolder;
+
+    let (mut inv, ids) = fixture();
+    let mut history = History::default();
+    let (outfits, outfit) = (Uuid::from_u128(40), Uuid::from_u128(41));
+    inv.created_folders(vec![
+        InvFolder {
+            id: outfits,
+            parent: inv.root,
+            name: "My Outfits".into(),
+            type_default: 48,
+            ..Default::default()
+        },
+        InvFolder {
+            id: outfit,
+            parent: outfits,
+            name: "Outfit".into(),
+            type_default: 47,
+            ..Default::default()
+        },
+    ]);
+    let links_in = |inv: &Inventory, folder: Uuid| {
+        inv.items
+            .values()
+            .filter(|it| it.parent == folder && it.asset_type == 24 && it.asset_id == ids.shirt)
+            .count()
+    };
+
+    let links = paste(&inv, &[ids.shirt], outfit, false, true, &none(), &none()).expect("link");
+    user(&mut history, &mut inv, &ids, links);
+    assert_eq!(links_in(&inv, outfit), 1);
+
+    step(&mut history, &mut inv, &ids, true, &none()).expect("undo");
+    assert_eq!(links_in(&inv, outfit), 0);
+
+    step(&mut history, &mut inv, &ids, false, &none()).expect("redo");
+    assert_eq!(links_in(&inv, outfit), 1);
+}
+
 #[test]
 fn the_history_keeps_fifty_steps() {
     let (mut inv, ids) = fixture();
