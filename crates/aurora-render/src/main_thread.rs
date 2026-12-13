@@ -2140,6 +2140,11 @@ impl Renderer {
         if to_window {
             self.window_frame = Some(index);
         }
+        // (Windows' Reflex: the frames the render thread begins as the
+        // window's, `Dlss::fg_begin`, its captures read back from the window
+        // included; not a photo or film frame drawn offscreen, renderer.rs)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        let window_begun = output.is_none() && capture.and_then(crate::packet::Capture::offscreen).is_none();
         self.handed_input = self.frame_began;
         let packet = FramePacket {
             output,
@@ -2198,7 +2203,7 @@ impl Renderer {
         // (dlss.rs `win_simulation_end`); before the hand-over's wait for
         // the render thread, which is not the simulation's work
         #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
-        if to_window && !self.failed && !self.stalled && !self.lost.get() {
+        if window_begun && !self.failed && !self.stalled && !self.lost.get() {
             crate::dlss::win_simulation_end(index as u32);
         }
 

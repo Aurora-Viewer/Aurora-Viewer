@@ -8036,6 +8036,9 @@ struct SimMarks {
     /// render thread begins them (a few, should a frame be begun late)
     marked: [Option<u32>; 4],
     next: usize,
+    /// the last frame the main thread slept for: a frame before it is a new
+    /// renderer's, counting from 0 again (a recovery from a GPU loss)
+    last: Option<u32>,
 }
 
 #[cfg_attr(
@@ -8048,13 +8051,21 @@ impl SimMarks {
             started: None,
             marked: [None; 4],
             next: 0,
+            last: None,
         }
     }
 
     /// The frame's simulation starts, after its sleep: true when its start
     /// is to be marked, once a frame (a frame that sleeps twice keeps the
-    /// first).
+    /// first). A frame before the last one is a new renderer's: the old
+    /// one's marks, which its render thread will never begin, are
+    /// forgotten, so that they are not taken for the new frames of the
+    /// same numbers.
     fn start(&mut self, frame: u32) -> bool {
+        if self.last.is_some_and(|last| frame < last) {
+            *self = Self::new();
+        }
+        self.last = Some(frame);
         if self.started == Some(frame) || self.marked.contains(&Some(frame)) {
             return false;
         }
@@ -8192,6 +8203,34 @@ mod tests {
         }
         assert!(!sim.take(30));
         assert!((31..35).all(|frame| sim.take(frame)));
+    }
+
+    /// A new renderer (after a GPU loss) counts its frames from 0 again:
+    /// the marks its predecessor left, never begun, are not its frames'.
+    #[test]
+    fn simulation_marks_of_a_previous_renderer_are_forgotten() {
+        let mut sim = SimMarks::new();
+        for frame in 0..3 {
+            assert!(sim.start(frame));
+            assert!(sim.end(frame));
+        }
+        // frame 2 is never begun, and frame 3 is left started: the device
+        // is lost
+        assert!(sim.take(0));
+        assert!(sim.take(1));
+        assert!(sim.start(3));
+        // the new renderer's frame 0, then its frames 2 and 3
+        assert!(sim.start(0));
+        assert!(!sim.end(3));
+        assert!(sim.end(0));
+        assert!(sim.take(0));
+        assert!(!sim.take(2));
+        assert!(sim.start(2));
+        assert!(sim.end(2));
+        assert!(sim.take(2));
+        assert!(sim.start(3));
+        assert!(sim.end(3));
+        assert!(sim.take(3));
     }
 
     /// Windows' Streamline loads Reflex and PCL for the Reflex setting
