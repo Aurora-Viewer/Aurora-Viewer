@@ -10,16 +10,17 @@
 // See NOTICE.md.
 
 //! "People" of the Aurora About Land (`aurora.rs`): the banned and allowed
-//! residents of LLPanelLandAccess side by side, each list with a name field
-//! that suggests who is around and the name search's results (a ban takes
-//! one of LLFloaterBanDuration's durations as a quick pick), dense rows with
-//! a round picture, how long the entry lasts and ×. The lists go out at once
+//! residents of LLPanelLandAccess side by side (one at a time in a compact
+//! window), each list with a name field that suggests who is around and the
+//! name search's results (a ban takes one of LLFloaterBanDuration's
+//! durations as a quick pick, and offers who is nearby as chips), rows with
+//! a round picture, the name and user name, how long the entry lasts and ×. The lists go out at once
 //! as the panels send them (`Land::send_lists`), with an Undo of a few
 //! seconds; the CSV export / import of FS:PP and LLFloaterBanDuration are
 //! the classic window's. The object owners of LLPanelLandObjects
 //! (`owners_card`) are drawn in Manage › Objects.
 
-use super::aurora::{Pictures, Size, caps_galley, semibold};
+use super::aurora::{Pictures, Size, semibold};
 use super::dialogs::Confirm;
 use super::manage::{card_begin, card_end, missing_power};
 use super::overview::{FOOT_H, GAP, card, foot_face, inside};
@@ -70,8 +71,8 @@ pub(super) fn when(secs: i64, now: i64) -> String {
 const DURATIONS: [i64; 4] = [0, 3600, 86_400, 7 * 86_400];
 /// How long a list change can be undone, in seconds.
 const UNDO_SECS: f64 = 10.0;
-/// Height of a resident's row: the dense rows of the mockup.
-const ROW: f32 = 34.0;
+/// Height of a resident's row: a picture, a name and a user name.
+const ROW: f32 = 42.0;
 /// The most suggestions under a name field.
 const MAX_SUGGESTIONS: usize = 6;
 /// The name search starts once the typing has paused this long (seconds).
@@ -126,10 +127,10 @@ pub(super) fn ban_time(pick: usize, now: i64) -> i32 {
     }
 }
 
-/// The page: Banned and Always allowed side by side (stacked in a compact
-/// window), each with its name field, and the bottom bar that says the
-/// changes go out at once and offers Undo. `preview`: "View as" is on,
-/// nothing can be changed.
+/// The page: Banned and Always allowed side by side, or in a compact window
+/// one of them with a tile that turns to the other; each with its name
+/// field, and the bottom bar that says the changes go out at once and
+/// offers Undo. `preview`: "View as" is on, nothing can be changed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -154,32 +155,29 @@ pub(super) fn show(
     let foot = Rect::from_min_max(pos2(window.left(), window.bottom() - FOOT_H), window.max);
     let body = Rect::from_min_max(avail.min, pos2(avail.right(), (foot.top() - GAP).max(avail.top())));
     ui.allocate_rect(avail, Sense::hover());
-    let (ban_rect, allow_rect) = if size == Size::Compact {
-        let h = (body.height() - GAP) / 2.0;
-        (
-            Rect::from_min_size(body.min, vec2(body.width(), h)),
-            Rect::from_min_max(pos2(body.left(), body.top() + h + GAP), body.max),
-        )
+    if size == Size::Compact {
+        let shown = if s.people_list == AL_ACCESS { AL_ACCESS } else { AL_BAN };
+        let other = if shown == AL_BAN { AL_ACCESS } else { AL_BAN };
+        if list_card(ui, p, s, v, world, pics, shown, preview, body, now_t, Some(other)) {
+            s.people_list = other;
+        }
     } else {
         let w = (body.width() - GAP) / 2.0;
-        (
-            Rect::from_min_size(body.min, vec2(w, body.height())),
-            Rect::from_min_max(pos2(body.left() + w + GAP, body.top()), body.max),
-        )
-    };
-    list_card(ui, p, s, v, world, pics, AL_BAN, preview, ban_rect, now_t);
-    list_card(ui, p, s, v, world, pics, AL_ACCESS, preview, allow_rect, now_t);
-    footer(ui, p, s, world, foot, avail, now_t);
+        let ban_rect = Rect::from_min_size(body.min, vec2(w, body.height()));
+        let allow_rect = Rect::from_min_max(pos2(body.left() + w + GAP, body.top()), body.max);
+        list_card(ui, p, s, v, world, pics, AL_BAN, preview, ban_rect, now_t, None);
+        list_card(ui, p, s, v, world, pics, AL_ACCESS, preview, allow_rect, now_t, None);
+    }
+    footer(ui, p, s, world, foot, now_t);
     super::access::poll_files(s, world);
 }
 
 /// The bottom bar: what the page's changes do, or the last change and Undo.
-fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foot: Rect, avail: Rect, now_t: f64) {
+fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foot: Rect, now_t: f64) {
     foot_face(ui, p, foot);
-    let inner = Rect::from_min_max(pos2(avail.left(), foot.top()), pos2(avail.right(), foot.bottom()));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(inner)
+            .max_rect(foot.shrink2(vec2(14.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     child.set_clip_rect(foot);
@@ -187,8 +185,8 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
     ui.spacing_mut().item_spacing.x = 8.0;
     match s.list_undo.clone() {
         Some(undo) => {
-            widgets::glyph(ui, "circle-check-filled", p.teal, 15.0);
-            ui.label(semibold(ui, &undo.words, 13.0, p.ink));
+            widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
+            ui.label(RichText::new(&undo.words).size(12.5).color(p.ink));
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64((undo.until - now_t).max(0.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -198,7 +196,7 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
                     "arrow-back-up",
                     aurora_i18n::tr!("ui-land-m-undo"),
                     widgets::ActionKind::Flat,
-                    vec2(0.0, 32.0),
+                    vec2(0.0, 28.0),
                 )
                 .clicked()
                     && let Some(sel) = world.land.sel.as_mut()
@@ -212,7 +210,6 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
             });
         }
         None => {
-            widgets::glyph(ui, "info-circle-filled", p.muted, 15.0);
             ui.label(RichText::new(aurora_i18n::tr!("ui-land-p-sent")).size(12.5).color(p.muted));
         }
     }
@@ -235,7 +232,10 @@ fn remember(s: &mut LandUi, world: &World, words: String, now_t: f64) {
     });
 }
 
-/// A list's card: its head, its name field, its rows, its hint.
+/// A list's card: its head (what the list does, how many it holds of the
+/// most it may, import and export), its name field, for the bans their
+/// duration and who is nearby, then its rows. `other`, in a compact window:
+/// the list the head's tile turns to; true when it is clicked.
 #[allow(clippy::too_many_arguments)]
 fn list_card(
     ui: &mut egui::Ui,
@@ -248,19 +248,19 @@ fn list_card(
     preview: bool,
     rect: Rect,
     now_t: f64,
-) {
+    other: Option<u32>,
+) -> bool {
     let ban = kind == AL_BAN;
+    let tint = if ban { p.danger } else { p.teal };
     card(ui, p, rect, false);
-    if ban {
-        // the banned list's red edge (the mockup's danger card)
-        let radius = ui.visuals().window_corner_radius;
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(1.0, p.danger.gamma_multiply(0.45)),
-            egui::StrokeKind::Inside,
-        );
-    }
+    // the lists' coloured edges: red for the banned, teal for the allowed
+    let radius = ui.visuals().window_corner_radius;
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, tint.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
     let mut child = inside(ui, rect.shrink(14.0));
     let ui = &mut child;
     let parcel = v.parcel.clone();
@@ -272,50 +272,82 @@ fn list_card(
         powers::LAND_MANAGE_ALLOWED
     };
     let can = !preview && v.can(power) && (ban || override_ok);
-    let list: Vec<AccessEntry> = world
-        .land
-        .sel
-        .as_ref()
-        .map(|sel| if ban { sel.bans.clone() } else { sel.access.clone() })
-        .unwrap_or_default();
+    let lists = world.land.sel.as_ref().map(|sel| (sel.bans.clone(), sel.access.clone()));
+    let (bans, allowed) = lists.unwrap_or_default();
+    let list = if ban { bans.clone() } else { allowed.clone() };
     let full = list.len() >= PARCEL_MAX_ACCESS_LIST;
+    let compact = other.is_some();
 
-    // head: icon, title, count; import and export
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
-        ui.spacing_mut().item_spacing.x = 8.0;
-        if ban {
-            widgets::glyph(ui, "ban", p.danger, 17.0);
-        } else {
-            widgets::glyph(ui, "user-check", p.teal, 17.0);
-        }
-        let title = if ban {
-            aurora_i18n::tr!("ui-land-people-banned")
-        } else {
-            aurora_i18n::tr!("ui-land-people-allowed")
-        };
-        ui.label(semibold(ui, title, 17.0, p.ink));
-        let count = format!("{} / {PARCEL_MAX_ACCESS_LIST}", list.len());
-        ui.label(RichText::new(count).size(12.5).color(if full { p.amber } else { p.muted }));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if widgets::icon_button(ui, p, "file-export", aurora_i18n::tr!("ui-land-access-export"), !list.is_empty()) {
-                let file = if ban { "land_banned_list.csv" } else { "land_access_list.csv" };
-                let csv = super::access::export_csv(&list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
-                s.file_job = Some(super::files::save(file, csv));
-            }
-            if widgets::icon_button(
-                ui,
-                p,
-                "file-import",
-                aurora_i18n::tr!("ui-land-access-import-a-csv-file-containing-only-valid-uuids-one"),
-                can && !full,
-            ) {
-                s.file_job = Some(super::files::open(kind));
-            }
-        });
-    });
-    ui.add_space(8.0);
+    // head: tile, title and what the list does; the count; import, export
+    // (beside the field when compact) or the other list's tile
+    let width = ui.available_width();
+    let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+    let mut right = head.right();
+    let mut turned = false;
+    if let Some(o) = other {
+        let other_list = if o == AL_BAN { &bans } else { &allowed };
+        let tile = Rect::from_min_max(pos2(right - 150.0, head.top()), head.max);
+        turned = other_tile(ui, p, world, pics, s, o, other_list, tile);
+        right = tile.left() - 12.0;
+    } else {
+        let mut icons = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(head)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        icons.spacing_mut().item_spacing.x = 4.0;
+        file_buttons(&mut icons, p, s, world, kind, &list, can && !full);
+        right = icons.min_rect().left() - 10.0;
+    }
+    let num = ui.painter().layout_job(semibold(
+        ui,
+        &aurora_i18n::integer(list.len() as i64),
+        18.0,
+        if full { p.amber } else { p.ink },
+    ));
+    let of = ui.painter().layout_no_wrap(
+        aurora_i18n::tr!("ui-land-p-of-max", max = PARCEL_MAX_ACCESS_LIST as i64),
+        egui::FontId::proportional(10.5),
+        p.muted,
+    );
+    let block_w = num.size().x.max(of.size().x);
+    let mid = right - block_w / 2.0;
+    let total = num.size().y + of.size().y;
+    let top = head.center().y - total / 2.0;
+    let num_h = num.size().y;
+    let of_w = of.size().x;
+    ui.painter().galley(pos2(mid - num.size().x / 2.0, top), num, p.ink);
+    ui.painter().galley(pos2(mid - of_w / 2.0, top + num_h), of, p.muted);
+    let right = right - block_w - 12.0;
+    let tile = Rect::from_min_size(pos2(head.left(), head.center().y - 15.0), Vec2::splat(30.0));
+    ui.painter().rect_filled(tile, radius, tint.gamma_multiply(0.16));
+    crate::ui::sheet::icon_at(ui, if ban { "ban" } else { "user-check" }, tile.center(), 16.0, tint);
+    let x = tile.right() + 10.0;
+    let title = if ban {
+        aurora_i18n::tr!("ui-land-people-banned")
+    } else {
+        aurora_i18n::tr!("ui-land-people-allowed")
+    };
+    let mut job = semibold(ui, title, 15.0, p.ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(20.0));
+    let t = ui.painter().layout_job(job);
+    let t_h = t.size().y;
+    let says = if ban {
+        aurora_i18n::tr!("ui-land-people-banned-hint")
+    } else {
+        aurora_i18n::tr!("ui-land-people-allowed-hint")
+    };
+    let top = head.center().y - (t_h + 15.0) / 2.0;
+    ui.painter().galley(pos2(x, top), t, p.ink);
+    widgets::paint_elided(
+        ui,
+        says,
+        pos2(x, top + t_h + 7.5),
+        (right - x).max(20.0),
+        egui::FontId::proportional(11.5),
+        p.muted,
+    );
+    ui.add_space(10.0);
     if !can
         && !preview
         && let Some(m) = missing_power(v, power)
@@ -324,9 +356,72 @@ fn list_card(
         ui.add_space(6.0);
     }
 
-    // the name field, its suggestions and (bans) the duration
+    // the name field, its suggestions; (bans) the duration and who is near
     let on_list: Vec<Uuid> = list.iter().map(|e| e.id).collect();
-    if let Some(id) = name_field(ui, p, s, world, pics, kind, can && !full, &on_list, now_t) {
+    let mut taken = if compact {
+        // import and export beside the field
+        let top = ui.cursor().min;
+        let w = ui.available_width();
+        let mut icons = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(pos2(top.x + w - 60.0, top.y), vec2(60.0, 32.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        icons.spacing_mut().item_spacing.x = 4.0;
+        file_buttons(&mut icons, p, s, world, kind, &list, can && !full);
+        let mut field = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(top, vec2(w - 66.0, 10_000.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let taken = name_field(&mut field, p, s, world, pics, kind, can && !full, &on_list, now_t);
+        let bottom = field.min_rect().bottom().max(top.y + 32.0);
+        ui.allocate_rect(Rect::from_min_max(top, pos2(top.x + w, bottom)), Sense::hover());
+        taken
+    } else {
+        name_field(ui, p, s, world, pics, kind, can && !full, &on_list, now_t)
+    };
+    if ban {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(RichText::new(aurora_i18n::tr!("ui-land-p-for")).size(12.0).color(p.muted));
+            let picks = [
+                (aurora_i18n::tr!("ui-land-p-permanent"), None),
+                (aurora_i18n::tr!("ui-land-p-dur-hour"), None),
+                (aurora_i18n::tr!("ui-land-p-dur-day"), None),
+                (aurora_i18n::tr!("ui-land-p-dur-week"), None),
+            ];
+            let w = ui.available_width();
+            if let Some(i) = super::manage::choice(ui, p, w, &picks, s.ban_pick, can, false) {
+                s.ban_pick = i;
+            }
+        });
+        // who is around and not banned yet: a click bans them (not while
+        // RLVa @shownames hides them, as the field's suggestions)
+        let near: Vec<(Uuid, String, String)> = if world.rlva.has("shownames") {
+            Vec::new()
+        } else {
+            crate::ui::avatar_picker::near_rows(world)
+                .into_iter()
+                .filter(|n| !on_list.contains(&n.0))
+                .take(if compact { 2 } else { 3 })
+                .collect()
+        };
+        if !near.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new(aurora_i18n::tr!("ui-land-p-nearby")).size(12.0).color(p.muted));
+                for (id, name, far) in &near {
+                    if near_chip(ui, p, s, pics, *id, name, if compact { "" } else { far }, can && !full) {
+                        taken = Some(*id);
+                    }
+                }
+            });
+        }
+    }
+    if let Some(id) = taken {
         let (name, _) = names(world, &id);
         if ban {
             remember(s, world, aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
@@ -337,32 +432,22 @@ fn list_card(
             super::access::add_allowed(world, &[id]);
         }
     }
-    if ban {
-        ui.add_space(6.0);
-        let picks = [
-            (aurora_i18n::tr!("common-always"), can),
-            (aurora_i18n::tr!("ui-land-p-dur-hour"), can),
-            (aurora_i18n::tr!("ui-land-p-dur-day"), can),
-            (aurora_i18n::tr!("ui-land-p-dur-week"), can),
-        ];
-        let w = ui.available_width();
-        ui.allocate_ui_with_layout(vec2(w, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.set_width(w);
-            widgets::segmented(ui, p, &mut s.ban_pick, &picks);
-        });
-    }
     ui.add_space(10.0);
 
     // the rows
-    let mut rows: Vec<(AccessEntry, String)> = list.iter().map(|e| (*e, names(world, &e.id).0)).collect();
+    let mut rows: Vec<(AccessEntry, String, Option<String>)> = list
+        .iter()
+        .map(|e| {
+            let (name, user) = names(world, &e.id);
+            (*e, name, user)
+        })
+        .collect();
     rows.sort_by_key(|r| crate::natural_order::key(&r.1));
     let selected = if ban { &mut s.ban_sel } else { &mut s.access_sel };
     selected.retain(|id| list.iter().any(|e| e.id == *id));
     let picked: Vec<Uuid> = selected.iter().copied().collect();
-    let width = ui.available_width();
-    head(ui, p, width);
-    let hint_h = 26.0;
-    let list_h = (ui.available_height() - hint_h - 6.0).max(ROW);
+    let bar_h = if picked.is_empty() { 0.0 } else { 32.0 };
+    let list_h = (ui.available_height() - bar_h).max(ROW);
     let mut remove: Vec<Uuid> = Vec::new();
     let mut duration: Option<Vec<Uuid>> = None;
     let mut toggle: Option<Uuid> = None;
@@ -378,25 +463,19 @@ fn list_card(
                 ui.label(RichText::new(aurora_i18n::tr!("status-empty")).size(12.0).color(p.muted_dim));
             }
             let w = ui.available_width();
-            for (i, (e, name)) in rows.iter().enumerate() {
+            for (i, (e, name, user)) in rows.iter().enumerate() {
                 let left = time_left(e.time, v.now);
                 if !pics.avatars.contains_key(&e.id) {
                     s.wanted_pics.insert(e.id);
                 }
-                match row(
-                    ui,
-                    p,
-                    world,
-                    pics,
-                    e,
+                let shown = RowShown {
                     name,
-                    left.as_deref(),
-                    picked.contains(&e.id),
-                    can,
-                    ban,
-                    i > 0,
-                    w,
-                ) {
+                    user: user.as_deref(),
+                    left: left.as_deref(),
+                    selected: picked.contains(&e.id),
+                    divider: i > 0,
+                };
+                match row(ui, p, world, pics, e, &shown, can, ban, w) {
                     Some(RowAction::Toggle) => toggle = Some(e.id),
                     Some(RowAction::Remove) => remove = vec![e.id],
                     Some(RowAction::Duration) => duration = Some(vec![e.id]),
@@ -411,54 +490,47 @@ fn list_card(
         }
     }
 
-    // the hint, or what is selected and what can be done with it
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.set_min_height(hint_h);
-        if picked.is_empty() {
-            let hint = if ban {
-                aurora_i18n::tr!("ui-land-people-banned-hint")
-            } else {
-                aurora_i18n::tr!("ui-land-people-allowed-hint")
-            };
-            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(p.muted)).truncate());
-            return;
-        }
-        ui.label(
-            RichText::new(aurora_i18n::tr!("ui-land-people-selected", count = picked.len() as i64))
-                .size(12.0)
-                .color(p.muted),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::action_button_if(
-                ui,
-                p,
-                "",
-                aurora_i18n::tr!("ui-land-people-remove"),
-                widgets::ActionKind::Flat,
-                vec2(0.0, 26.0),
-                can,
-            )
-            .clicked()
-            {
-                remove = picked.clone();
-            }
-            if ban
-                && widgets::action_button_if(
+    // what is selected and what can be done with it
+    if !picked.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(26.0);
+            ui.label(
+                RichText::new(aurora_i18n::tr!("ui-land-people-selected", count = picked.len() as i64))
+                    .size(12.0)
+                    .color(p.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::action_button_if(
                     ui,
                     p,
                     "",
-                    aurora_i18n::tr!("ui-land-p-change-duration"),
+                    aurora_i18n::tr!("ui-land-people-remove"),
                     widgets::ActionKind::Flat,
                     vec2(0.0, 26.0),
                     can,
                 )
                 .clicked()
-            {
-                duration = Some(picked.clone());
-            }
+                {
+                    remove = picked.clone();
+                }
+                if ban
+                    && widgets::action_button_if(
+                        ui,
+                        p,
+                        "",
+                        aurora_i18n::tr!("ui-land-p-change-duration"),
+                        widgets::ActionKind::Flat,
+                        vec2(0.0, 26.0),
+                        can,
+                    )
+                    .clicked()
+                {
+                    duration = Some(picked.clone());
+                }
+            });
         });
-    });
+    }
 
     if !remove.is_empty() {
         remember(
@@ -491,6 +563,126 @@ fn list_card(
             replace: true,
         });
     }
+    turned
+}
+
+/// Import and export of a list (FS:PP's CSV), as two icon buttons.
+fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, kind: u32, list: &[AccessEntry], can_add: bool) {
+    let ban = kind == AL_BAN;
+    if widgets::icon_button(ui, p, "file-export", aurora_i18n::tr!("ui-land-access-export"), !list.is_empty()) {
+        let file = if ban { "land_banned_list.csv" } else { "land_access_list.csv" };
+        let csv = super::access::export_csv(list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
+        s.file_job = Some(super::files::save(file, csv));
+    }
+    if widgets::icon_button(
+        ui,
+        p,
+        "file-import",
+        aurora_i18n::tr!("ui-land-access-import-a-csv-file-containing-only-valid-uuids-one"),
+        can_add,
+    ) {
+        s.file_job = Some(super::files::open(kind));
+    }
+}
+
+/// The compact window's tile for the list not shown: an arrow, its name,
+/// the first pictures and how many. True when clicked.
+#[allow(clippy::too_many_arguments)]
+fn other_tile(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &mut World,
+    pics: &Pictures,
+    s: &mut LandUi,
+    kind: u32,
+    list: &[AccessEntry],
+    rect: Rect,
+) -> bool {
+    let tint = if kind == AL_BAN { p.danger } else { p.teal };
+    let r = ui.interact(rect, ui.scope_id().with(("land_people_other", kind)), Sense::click());
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let face = if r.hovered() {
+        tint.gamma_multiply(0.16)
+    } else {
+        tint.gamma_multiply(0.09)
+    };
+    ui.painter().rect_filled(rect, radius, face);
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, tint.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    crate::ui::sheet::icon_at(ui, "chevron-left", pos2(rect.left() + 12.0, rect.center().y), 12.0, p.muted);
+    let x = rect.left() + 24.0;
+    let title = if kind == AL_BAN {
+        aurora_i18n::tr!("ui-land-people-banned")
+    } else {
+        aurora_i18n::tr!("ui-land-people-allowed")
+    };
+    let mut job = semibold(ui, title, 12.0, tint);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.right() - 8.0 - x);
+    let t = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(x, rect.top() + 4.0), t, tint);
+    let y = rect.bottom() - 12.0;
+    let mut dx = x + 8.0;
+    for e in list.iter().take(3) {
+        let disc = Rect::from_center_size(pos2(dx, y), Vec2::splat(16.0));
+        let (name, _) = names(world, &e.id);
+        let pic = pics.avatars.get(&e.id);
+        if pic.is_none() {
+            s.wanted_pics.insert(e.id);
+        }
+        widgets::avatar_disc(ui, p, disc, pic, &name, false);
+        dx += 11.0;
+    }
+    let n = ui
+        .painter()
+        .layout_no_wrap(aurora_i18n::integer(list.len() as i64), egui::FontId::proportional(11.5), p.ink);
+    let n_h = n.size().y;
+    ui.painter().galley(pos2(dx + 4.0, y - n_h / 2.0), n, p.ink);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Someone nearby, as a chip: picture, name and (wide) how far. True when
+/// clicked.
+#[allow(clippy::too_many_arguments)]
+fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id: Uuid, name: &str, far: &str, can: bool) -> bool {
+    let font = egui::FontId::proportional(12.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, p.ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(120.0);
+    let n = ui.painter().layout_job(job);
+    let f = ui
+        .painter()
+        .layout_no_wrap(far.to_owned(), egui::FontId::proportional(11.0), p.muted);
+    let far_w = if far.is_empty() { 0.0 } else { f.size().x + 6.0 };
+    let size = vec2(6.0 + 18.0 + 6.0 + n.size().x + far_w + 8.0, 26.0);
+    let (rect, r) = ui.allocate_exact_size(size, if can { Sense::click() } else { Sense::hover() });
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let face = if can && r.hovered() {
+        p.raised
+    } else {
+        p.raised.gamma_multiply(0.7)
+    };
+    ui.painter().rect_filled(rect, radius, face);
+    let disc = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(18.0));
+    let pic = pics.avatars.get(&id);
+    if pic.is_none() {
+        s.wanted_pics.insert(id);
+    }
+    widgets::avatar_disc(ui, p, disc, pic, name, false);
+    let nx = disc.right() + 6.0;
+    let n_w = n.size().x;
+    let at = crate::ui::widgets::row_text_origin(ui.painter(), &n, nx, rect.center().y);
+    ui.painter().galley(at, n, p.ink);
+    if !far.is_empty() {
+        let at = crate::ui::widgets::row_text_origin(ui.painter(), &f, nx + n_w + 6.0, rect.center().y);
+        ui.painter().galley(at, f, p.muted);
+    }
+    can && r
+        .on_hover_text(aurora_i18n::tr!("ui-land-p-nearby-tip"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// The name field of a list: suggestions as the name is typed (who is
@@ -521,20 +713,13 @@ fn name_field(
     let r = ui
         .add_enabled_ui(can, |ui| {
             crate::ui::widgets::search_text_edit(ui, p, query, |edit| {
-                edit.hint_text(hint).desired_width(width).min_size(vec2(width, 32.0))
+                edit.hint_text(hint)
+                    .desired_width(width)
+                    .min_size(vec2(width, 30.0))
+                    .align(egui::Align2::LEFT_CENTER)
             })
         })
         .inner;
-    if ban {
-        // the banned list's field takes the card's red edge
-        let radius = ui.visuals().widgets.inactive.corner_radius;
-        ui.painter().rect_stroke(
-            r.rect,
-            radius,
-            egui::Stroke::new(1.0, p.danger.gamma_multiply(if r.has_focus() { 0.8 } else { 0.45 })),
-            egui::StrokeKind::Inside,
-        );
-    }
     let q = query.trim().to_owned();
     if q != before.trim() {
         s.people_typed = (kind, now_t);
@@ -640,20 +825,6 @@ fn name_field(
     taken
 }
 
-/// The titles over a list's rows.
-fn head(ui: &mut egui::Ui, p: &Palette, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
-    for (text, x, right) in [
-        (aurora_i18n::tr!("ui-land-p-resident"), rect.left() + 8.0 + 24.0 + 10.0, false),
-        (aurora_i18n::tr!("ui-land-p-expires"), rect.right() - 8.0 - 28.0 - 8.0, true),
-    ] {
-        let g = caps_galley(ui, text, 10.0, p.muted_dim);
-        let x = if right { x - g.size().x } else { x };
-        ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, p.muted_dim);
-    }
-    ui.add_space(2.0);
-}
-
 /// What a click on a row asks for.
 enum RowAction {
     Toggle,
@@ -661,7 +832,19 @@ enum RowAction {
     Duration,
 }
 
-/// A resident's dense row: picture, name, how long the entry lasts (a ban's
+/// What a row shows of its resident.
+struct RowShown<'a> {
+    name: &'a str,
+    /// The user name under the name, when the names differ.
+    user: Option<&'a str>,
+    /// How long the entry has left; None for always.
+    left: Option<&'a str>,
+    selected: bool,
+    divider: bool,
+}
+
+/// A resident's row: picture, name and user name, how long the entry
+/// lasts (a ban's always shows, red; a timed entry amber; a ban's chip
 /// opens its duration), × to take them off. A click selects the row, a
 /// double click opens the profile.
 #[allow(clippy::too_many_arguments)]
@@ -671,39 +854,36 @@ fn row(
     world: &World,
     pics: &Pictures,
     e: &AccessEntry,
-    name: &str,
-    left: Option<&str>,
-    selected: bool,
+    shown: &RowShown,
     can: bool,
     ban: bool,
-    divider: bool,
     width: f32,
 ) -> Option<RowAction> {
     let (rect, r) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    if divider && !selected {
+    if shown.divider && !shown.selected {
         ui.painter().rect_filled(
-            Rect::from_min_size(pos2(rect.left() + 8.0, rect.top()), vec2(rect.width() - 16.0, 1.0)),
+            Rect::from_min_size(pos2(rect.left() + 4.0, rect.top()), vec2(rect.width() - 8.0, 1.0)),
             egui::CornerRadius::ZERO,
             p.ink.gamma_multiply(0.05),
         );
     }
-    if selected {
+    if shown.selected {
         ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.18));
     } else if r.hovered() {
         ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.35));
     }
     let mut out = None;
     // the picture with its status
-    let disc = Rect::from_center_size(pos2(rect.left() + 8.0 + 12.0, rect.center().y), Vec2::splat(24.0));
+    let disc = Rect::from_center_size(pos2(rect.left() + 4.0 + 13.0, rect.center().y), Vec2::splat(26.0));
     let pic = pics.avatars.get(&e.id);
-    widgets::avatar_disc(ui, p, disc, pic, name, false);
+    widgets::avatar_disc(ui, p, disc, pic, shown.name, false);
     let status = crate::ui::presence::of(world, &e.id);
     if status != crate::ui::presence::Status::Unknown {
         crate::ui::presence::paint_dot(ui.painter(), p, disc, status, p.field);
     }
     // ×, at the right end
-    let x_rect = Rect::from_center_size(pos2(rect.right() - 8.0 - 14.0, rect.center().y), Vec2::splat(26.0));
+    let x_rect = Rect::from_center_size(pos2(rect.right() - 4.0 - 13.0, rect.center().y), Vec2::splat(26.0));
     let mut x_ui = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(x_rect)
@@ -712,52 +892,66 @@ fn row(
     if widgets::icon_button(&mut x_ui, p, "x", aurora_i18n::tr!("ui-land-p-remove-tip"), can) {
         out = Some(RowAction::Remove);
     }
-    // how long it lasts: a pill, amber when it ends
-    let words = match left {
-        Some(l) => aurora_i18n::tr!("ui-land-people-left", left = l.to_owned()),
-        None => aurora_i18n::tr!("common-always").to_owned(),
+    // how long it lasts: a chip, red for a ban for good, amber when it ends
+    let mut text_right = x_rect.left() - 8.0;
+    let chip = match shown.left {
+        Some(l) => Some((
+            "clock-filled",
+            aurora_i18n::tr!("ui-land-people-left", left = l.to_owned()),
+            p.amber,
+        )),
+        None if ban => Some(("ban", aurora_i18n::tr!("ui-land-p-permanent").to_owned(), p.danger)),
+        None => None,
     };
-    let timed = left.is_some();
-    let ink = if timed { p.amber } else { p.muted };
-    let g = ui.painter().layout_job(semibold(ui, &words, 11.0, ink));
-    let pill = Rect::from_min_size(
-        pos2(x_rect.left() - 8.0 - g.size().x - 16.0, rect.center().y - 10.0),
-        vec2(g.size().x + 16.0, 20.0),
-    );
-    let pill_r = ui.interact(
-        pill,
-        ui.scope_id().with(("land_ban_pill", e.id)),
-        if ban && can { Sense::click() } else { Sense::hover() },
-    );
-    let fill = if timed {
-        p.amber.gamma_multiply(0.16)
-    } else {
-        p.raised.gamma_multiply(0.7)
-    };
-    let fill = if pill_r.hovered() && ban && can {
-        fill.gamma_multiply(1.6)
-    } else {
-        fill
-    };
-    ui.painter().rect_filled(pill, radius, fill);
-    ui.painter()
-        .galley(pos2(pill.left() + 8.0, pill.center().y - g.size().y / 2.0), g, ink);
-    if ban
-        && can
-        && pill_r
-            .on_hover_text(aurora_i18n::tr!("ui-land-p-duration-tip"))
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-    {
-        out = Some(RowAction::Duration);
+    if let Some((icon, words, ink)) = chip {
+        let g = ui.painter().layout_no_wrap(words, egui::FontId::proportional(11.5), ink);
+        let pill = Rect::from_min_size(
+            pos2(text_right - g.size().x - 30.0, rect.center().y - 10.0),
+            vec2(g.size().x + 30.0, 20.0),
+        );
+        let opens = ban && can;
+        let pill_r = ui.interact(
+            pill,
+            ui.scope_id().with(("land_ban_pill", e.id)),
+            if opens { Sense::click() } else { Sense::hover() },
+        );
+        let fill = ink.gamma_multiply(if opens && pill_r.hovered() { 0.26 } else { 0.14 });
+        ui.painter().rect_filled(pill, radius, fill);
+        crate::ui::sheet::icon_at(ui, icon, pos2(pill.left() + 13.0, pill.center().y), 11.0, ink);
+        let at = crate::ui::widgets::row_text_origin(ui.painter(), &g, pill.left() + 22.0, pill.center().y);
+        ui.painter().galley(at, g, ink);
+        if opens
+            && pill_r
+                .on_hover_text(aurora_i18n::tr!("ui-land-p-duration-tip"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            out = Some(RowAction::Duration);
+        }
+        text_right = pill.left() - 10.0;
     }
-    // the name in the room left
+    // the name, and the user name under it, in the room left
     let text_left = disc.right() + 10.0;
-    let mut job = semibold(ui, name, 12.5, p.ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((pill.left() - 10.0 - text_left).max(20.0));
+    let room = (text_right - text_left).max(20.0);
+    let mut job = egui::text::LayoutJob::simple_singleline(shown.name.to_owned(), egui::FontId::proportional(12.5), p.ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let ng = ui.painter().layout_job(job);
-    let at = crate::ui::widgets::row_text_origin(ui.painter(), &ng, text_left, rect.center().y);
-    ui.painter().galley(at, ng, p.ink);
+    let user = shown.user.filter(|u| !u.eq_ignore_ascii_case(shown.name));
+    match user {
+        Some(u) => {
+            let mut job = egui::text::LayoutJob::simple_singleline(u.to_owned(), egui::FontId::proportional(11.0), p.muted);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            let ug = ui.painter().layout_job(job);
+            let n_h = ng.size().y;
+            let top = rect.center().y - (n_h + ug.size().y) / 2.0;
+            ui.painter().galley(pos2(text_left, top), ng, p.ink);
+            ui.painter().galley(pos2(text_left, top + n_h), ug, p.muted);
+        }
+        None => {
+            let at = crate::ui::widgets::row_text_origin(ui.painter(), &ng, text_left, rect.center().y);
+            ui.painter().galley(at, ng, p.ink);
+        }
+    }
     if r.double_clicked() {
         crate::ui::profile::request_open(ui.ctx(), e.id);
     } else if r.clicked() && can && out.is_none() {

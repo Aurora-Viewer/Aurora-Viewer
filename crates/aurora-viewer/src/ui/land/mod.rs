@@ -348,10 +348,10 @@ pub struct LandUi {
     pub band: Option<(Uuid, egui::TextureHandle)>,
     /// The picture the window draws its band from this frame.
     band_source: Option<Uuid>,
-    /// "People and objects": the search fields of the two lists and the
-    /// object owners ticked.
-    access_filter: String,
-    ban_filter: String,
+    /// People in a compact window: the list shown (`AL_BAN` or
+    /// `AL_ACCESS`; 0 is the banned one). Manage › Objects: the object
+    /// owners ticked.
+    people_list: u32,
     owners_sel: HashSet<Uuid>,
     /// Demo captures of "People and objects": ask for the object owners
     /// once, as the Refresh button does.
@@ -643,6 +643,12 @@ impl LandUi {
         if key == "visibility" {
             self.page = Page::Manage;
             self.manage_sec = manage::Section::General;
+            return;
+        }
+        // People's allowed list, shown first in a compact window
+        if key == "people-allowed" {
+            self.page = Page::People;
+            self.people_list = aurora_net::land::AL_ACCESS;
             return;
         }
         if key == "owners" {
