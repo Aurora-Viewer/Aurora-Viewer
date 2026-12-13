@@ -437,11 +437,10 @@ fn band(ui: &egui::Ui, p: &Palette, s: &mut LandUi, parcel: &ParcelInfo, head_bo
     painter.set(slot, Shape::Vec(vec![Shape::mesh(picture), Shape::mesh(shade)]));
 }
 
-/// One choice of a switch: its icon, its label and its tooltip.
+/// One choice of a switch: its icon and its label.
 struct Choice<'a> {
     icon: Option<&'a str>,
     label: &'a str,
-    tip: &'a str,
 }
 
 /// The switch of the pages and of "View as": a glass groove, a lit face
@@ -508,7 +507,6 @@ fn switch(
             ui.painter().galley(pos, g, ink);
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, c.label));
-        let resp = if c.tip.is_empty() { resp } else { resp.on_hover_text(c.tip) };
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             clicked = Some(i);
         }
@@ -622,12 +620,19 @@ const LINE_H: f32 = 16.0;
 /// The page switch and the "…" button.
 const TABS_H: f32 = 30.0;
 
-/// The header's height: the name's row, and in the compact layout the page
-/// switch across the window under it.
-fn head_height(size: Size) -> f32 {
+/// The "View as" switch under the pages.
+const AS_H: f32 = 26.0;
+/// Space between the pages and "View as".
+const AS_GAP: f32 = 6.0;
+
+/// The header's height: the name's row beside the pages (and "View as"
+/// under them, `view_as`); in the compact layout the pages across the
+/// window under the name.
+fn head_height(size: Size, view_as: bool) -> f32 {
+    let as_h = if view_as { AS_GAP + AS_H } else { 0.0 };
     match size {
-        Size::Wide => HEAD_ROW,
-        Size::Compact => HEAD_ROW + 8.0 + TABS_H,
+        Size::Wide => HEAD_ROW.max(TABS_H + as_h),
+        Size::Compact => HEAD_ROW + 8.0 + TABS_H + as_h,
     }
 }
 
@@ -642,8 +647,9 @@ struct HeadChoice {
 
 /// The header under the title bar: the parcel's name and under it the
 /// region line (region, place, rating), or while previewing who the parcel
-/// is seen as; at the right the pages and "…" ("View as" and the rarer
-/// actions). The compact layout puts the pages across under the name.
+/// is seen as; at the right the pages, "…" for the rarer actions, and
+/// "View as" under the pages for who may change something. The compact
+/// layout puts the pages across under the name.
 #[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut egui::Ui,
@@ -663,27 +669,31 @@ fn header(
     // Visibility section's name field, never while previewing
     let editable = preview.is_none() && v.can(crate::world::land::powers::LAND_CHANGE_IDENTITY);
     let full = ui.available_rect_before_wrap();
-    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size)));
+    let head = Rect::from_min_size(full.min, vec2(full.width(), head_height(size, !choices.is_empty())));
     ui.allocate_rect(head, Sense::hover());
     let mut out = HeadChoice::default();
 
+    // the name's row, at the top; the pages beside it in the wide layout
     let row = Rect::from_min_size(head.min, vec2(head.width(), HEAD_ROW));
-    let dots = Rect::from_min_size(pos2(row.right() - TABS_H, row.center().y - TABS_H / 2.0), Vec2::splat(TABS_H));
-    more_button(ui, p, v, parcel, role, choices, preview, dots, &mut out);
+    let top = match size {
+        Size::Wide => head.top() + (HEAD_ROW - TABS_H).max(0.0) / 2.0,
+        Size::Compact => row.center().y - TABS_H / 2.0,
+    };
+    let dots = Rect::from_min_size(pos2(row.right() - TABS_H, top), Vec2::splat(TABS_H));
+    more_button(ui, p, v, parcel, dots, &mut out);
 
     let page_choices: Vec<Choice> = pages
         .iter()
         .map(|pg| Choice {
             icon: None,
             label: pg.label(),
-            tip: "",
         })
         .collect();
     let lit_page = pages.iter().position(|pg| *pg == s.page).unwrap_or(0);
     let (tabs, name_right) = match size {
         Size::Wide => {
             let w = switch_width(ui, &page_choices, true, 14.0).max(248.0);
-            let r = Rect::from_min_size(pos2(dots.left() - 10.0 - w, row.center().y - TABS_H / 2.0), vec2(w, TABS_H));
+            let r = Rect::from_min_size(pos2(dots.left() - 10.0 - w, top), vec2(w, TABS_H));
             (r, r.left() - 20.0)
         }
         Size::Compact => (
@@ -693,6 +703,50 @@ fn header(
     };
     if let Some(i) = switch(ui, p, tabs, ui.scope_id().with("land-pages"), &page_choices, lit_page, false, true) {
         out.page = Some(pages[i]);
+    }
+
+    // "View as" under the pages, at their right, its caption before it
+    if !choices.is_empty() {
+        let as_choices: Vec<Choice> = choices
+            .iter()
+            .map(|c| match c {
+                None if role == Role::Owner => Choice {
+                    icon: Some("crown-filled"),
+                    label: aurora_i18n::tr!("common-owner"),
+                },
+                None => Choice {
+                    icon: Some("users-group"),
+                    label: aurora_i18n::tr!("ui-land-overview-officer"),
+                },
+                Some(Preview::Officer) => Choice {
+                    icon: Some("users-group"),
+                    label: aurora_i18n::tr!("ui-land-overview-officer"),
+                },
+                Some(Preview::Visitor) => Choice {
+                    icon: Some("world-filled"),
+                    label: aurora_i18n::tr!("ui-land-overview-visitor"),
+                },
+            })
+            .collect();
+        let lit_as = choices.iter().position(|c| *c == preview).unwrap_or(0);
+        let w = switch_width(ui, &as_choices, true, 9.0);
+        let r = Rect::from_min_size(pos2(tabs.right() - w, tabs.bottom() + AS_GAP), vec2(w, AS_H));
+        if let Some(i) = switch(
+            ui,
+            p,
+            r,
+            ui.scope_id().with("land-view-as"),
+            &as_choices,
+            lit_as,
+            preview.is_some(),
+            true,
+        ) {
+            out.view_as = Some(choices[i]);
+        }
+        let soft = p.ink.lerp_to_gamma(p.muted, 0.3);
+        let caps = caps_galley(ui, aurora_i18n::tr!("ui-land-overview-view-as"), 10.5, soft);
+        let pos = widgets::row_text_origin(ui.painter(), &caps, r.left() - 10.0 - caps.size().x, r.center().y);
+        shadowed(ui, p, caps, pos, soft);
     }
 
     let name_h = NAME_SIZE * 1.25;
@@ -706,45 +760,15 @@ fn header(
     out
 }
 
-/// The "…" button of the header: "View as" for who may change something,
-/// then the rarer actions of Firestorm's floater.
-#[allow(clippy::too_many_arguments)]
-fn more_button(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    v: &View,
-    parcel: &ParcelInfo,
-    role: Role,
-    choices: &[Option<Preview>],
-    preview: Option<Preview>,
-    rect: Rect,
-    out: &mut HeadChoice,
-) {
+/// The "…" button of the header: the rarer actions of Firestorm's floater.
+fn more_button(ui: &mut egui::Ui, p: &Palette, v: &View, parcel: &ParcelInfo, rect: Rect, out: &mut HeadChoice) {
     let Some(t) = crate::ui::icons::global("dots-filled") else {
         return;
     };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    // amber while previewing: the way back is in there
-    let ink = if preview.is_some() { p.amber } else { p.ink };
-    let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(ink);
+    let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(14.0))).tint(p.ink);
     let button = egui::Button::image(img).min_size(rect.size());
     crate::ui::menu::button(&mut child, p, button, |ui| {
-        if !choices.is_empty() {
-            crate::ui::menu::submenu(ui, p, "eye-filled", aurora_i18n::tr!("ui-land-overview-view-as"), true, |ui| {
-                for c in choices {
-                    let (icon, label) = match c {
-                        None if role == Role::Owner => ("crown-filled", aurora_i18n::tr!("common-owner")),
-                        None => ("users-group", aurora_i18n::tr!("ui-land-overview-officer")),
-                        Some(Preview::Officer) => ("users-group", aurora_i18n::tr!("ui-land-overview-officer")),
-                        Some(Preview::Visitor) => ("world-filled", aurora_i18n::tr!("ui-land-overview-visitor")),
-                    };
-                    if crate::ui::menu::check(ui, p, icon, label, *c == preview, true) {
-                        out.view_as = Some(*c);
-                    }
-                }
-            });
-            crate::ui::menu::separator(ui, p);
-        }
         overview::more_items(ui, p, v, parcel, &mut out.more);
     })
     .on_hover_text(aurora_i18n::tr!("ui-land-overview-more"));

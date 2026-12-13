@@ -1420,7 +1420,8 @@ pub(super) fn foot_face(ui: &egui::Ui, p: &Palette, foot: Rect) {
 }
 
 /// The bottom bar across the window: the map, the SLurl, a landmark and
-/// home; the passes and the purchase where they apply. The compact layout
+/// home; at its right end the passes and the purchase where they apply.
+/// The compact layout
 /// shows their icons alone, their names in the tooltips.
 #[allow(clippy::too_many_arguments)]
 fn footer(
@@ -1500,35 +1501,40 @@ fn footer(
     {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::SetHomeHere);
     }
-    // the passes and the purchase, where they apply
-    if can_buy_pass(parcel, v.agent, collision_banned(world)) {
-        let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
-        if widgets::action_button(ui, p, "ticket-filled", text, widgets::ActionKind::Flat, btn(text))
-            .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
-            .clicked()
-        {
-            s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
-        }
-    }
-    if parcel_for_group(parcel, v, world) {
-        let text = label(aurora_i18n::tr!("ui-land-general-buy-for-group"));
-        if widgets::action_button(ui, p, "users-group", text, widgets::ActionKind::Flat, btn(text))
-            .on_hover_text(aurora_i18n::tr!("ui-land-general-buy-for-group"))
-            .clicked()
-        {
-            world.land.request_buy(true);
-        }
-    }
+    // the passes and the purchase, where they apply, at the right end
+    let pass = can_buy_pass(parcel, v.agent, collision_banned(world));
+    let for_group = parcel_for_group(parcel, v, world);
     // onClickBuyLand: startBuyLand on the selection (LLFloaterBuyLand)
-    if can_agent_buy(parcel, &v.rights(), None, true) {
-        let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
-        if widgets::action_button(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text))
-            .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
-            .clicked()
-        {
-            world.land.request_buy(false);
+    let land = can_agent_buy(parcel, &v.rights(), None, true);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if land {
+            let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
+            if widgets::action_button(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text))
+                .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
+                .clicked()
+            {
+                world.land.request_buy(false);
+            }
         }
-    }
+        if for_group {
+            let text = label(aurora_i18n::tr!("ui-land-general-buy-for-group"));
+            if widgets::action_button(ui, p, "users-group", text, widgets::ActionKind::Flat, btn(text))
+                .on_hover_text(aurora_i18n::tr!("ui-land-general-buy-for-group"))
+                .clicked()
+            {
+                world.land.request_buy(true);
+            }
+        }
+        if pass {
+            let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
+            if widgets::action_button(ui, p, "ticket-filled", text, widgets::ActionKind::Flat, btn(text))
+                .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
+                .clicked()
+            {
+                s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
+            }
+        }
+    });
 }
 
 /// What the header's "…" menu asked for.
