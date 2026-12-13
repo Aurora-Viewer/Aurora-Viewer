@@ -4086,7 +4086,11 @@ texture uploaded by `scene/snow_detail.rs` (assets/snow, CC0) and footprints pre
 `scene/snow_trail.rs` (the feet of the avatars near, set down) into a trail map
 (`fs_snow_trail_update`), deep snow by a mesh of nested squares round my
 avatar (`DeepSnowMesh`, `vs_snow_mesh` / `fs_snow_mesh`) on a base map of its
-own (`fs_snow_base`, redrawn with the shelter map), its grid points, their
+own (`fs_snow_base`, redrawn with the shelter map) and the edge field drawn
+from it at 16 cm (`fs_snow_edge`: how far in from where the layer ends, the
+end mask and Gaussian share, its twin and tests in
+`deep_snow_edge.rs`; the layer's shoulder and per-pixel end follow it, so
+they are the world's and not the grid cells'), its grid points, their
 shape and its triangles worked out once a frame in small passes
 (`fs_snow_points`, `fs_snow_point_shape`, `fs_snow_cells`; its textures,
 `water_effects::SnowBaseTextures`, made only while it is drawn), the thunder and lightning by

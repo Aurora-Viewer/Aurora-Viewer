@@ -507,6 +507,23 @@ pub mod window_size;
 #[path = "demo_worn.rs"]
 pub mod worn;
 
+/// AURORA_DEMO_VIEW="eye x,y,z,target x,y,z" (region m): the camera put
+/// there at frame 600, after any demo's own view, for close captures that
+/// must show the same spot from one build to the next (a view picked on
+/// screen, `AURORA_DEMO_CAMERA=close`, follows what the pixel hits).
+pub fn fixed_view(frame: u64) -> Option<(Vec3, Vec3)> {
+    if frame != 600 {
+        return None;
+    }
+    let v = std::env::var("AURORA_DEMO_VIEW").ok()?;
+    let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let [ex, ey, ez, ax, ay, az] = p[..] else {
+        log::warn!("AURORA_DEMO_VIEW wants six numbers, eye x,y,z then target x,y,z: {v:?}");
+        return None;
+    };
+    Some((Vec3::new(ex, ey, ez), Vec3::new(ax, ay, az)))
+}
+
 /// Walkable floor of the demo (plaza top, else the terrain), for the
 /// offline movement stand-in.
 pub fn floor_at(x: f32, y: f32) -> f32 {

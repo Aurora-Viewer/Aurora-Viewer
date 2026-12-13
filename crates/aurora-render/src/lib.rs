@@ -51,6 +51,10 @@ mod cutout;
 mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
+#[cfg(test)]
+mod deep_snow_edge;
+#[cfg(test)]
+mod deep_snow_side_tests;
 mod device_lost;
 mod dlss;
 mod dlss_fg;

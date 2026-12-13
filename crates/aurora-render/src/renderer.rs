@@ -1420,6 +1420,8 @@ struct Pipelines {
     snow_trail_clear: wgpu::RenderPipeline,
     /// What deep snow lies on (`fs_snow_base`).
     snow_base: wgpu::RenderPipeline,
+    /// How far in from where it ends (`fs_snow_edge`).
+    snow_edge: wgpu::RenderPipeline,
     /// What each of deep snow's grid points lies on (`fs_snow_points`).
     snow_points: wgpu::RenderPipeline,
     /// Deep snow's grid triangles judged (`fs_snow_cells`).
@@ -4085,6 +4087,18 @@ fn snow_base_drawn_rect(centre: [f32; 2], corner: [f32; 2], reach: f32) -> [u32;
     [lo[0] as u32, lo[1] as u32, (hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32]
 }
 
+/// The edge field's texels over the base map's `drawn` texels
+/// (`snow_base_drawn_rect`): one for every other of them.
+fn snow_edge_drawn_rect(drawn: [u32; 4]) -> [u32; 4] {
+    let size = crate::water_effects::SNOW_BASE_SIZE / 2;
+    let lo = [drawn[0] / 2, drawn[1] / 2];
+    let hi = [
+        (drawn[0] + drawn[2]).div_ceil(2).min(size),
+        (drawn[1] + drawn[3]).div_ceil(2).min(size),
+    ];
+    [lo[0], lo[1], hi[0] - lo[0].min(hi[0]), hi[1] - lo[1].min(hi[1])]
+}
+
 /// The finest square's side (m, env.wgsl `SNOW_MESH_FIRST`).
 const SNOW_MESH_FIRST: f32 = 7.68;
 /// Where deep snow has thinned to nothing toward its reach (a share of it,
@@ -6398,6 +6412,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // its edge field (env.wgsl `snow_edge`)
+            wgpu::BindGroupLayoutEntry {
+                binding: 47,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // rain prototype: the wetness memory
             wgpu::BindGroupLayoutEntry {
                 binding: 27,
@@ -8421,6 +8446,18 @@ impl Backend {
             depth_format: None,
             ..base("snow base", "vs_rain_wet", "fs_snow_base")
         });
+        let snow_edge = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rg32Float),
+            depth_format: None,
+            ..base("snow edge", "vs_rain_wet", "fs_snow_edge")
+        });
         let snow_points = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -9357,6 +9394,7 @@ impl Backend {
             snow_trail_carry: snow_trail_carry.resolve(&mut done),
             snow_trail_clear: snow_trail_clear.resolve(&mut done),
             snow_base: snow_base.resolve(&mut done),
+            snow_edge: snow_edge.resolve(&mut done),
             snow_points: snow_points.resolve(&mut done),
             snow_cells: snow_cells.resolve(&mut done),
             snow_point_shape: snow_point_shape.resolve(&mut done),
@@ -9884,6 +9922,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 44,
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_bank_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 47,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_edge_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -16886,6 +16928,46 @@ impl Backend {
                 self.water_effects.snow_base.as_image_copy(),
                 size,
             );
+            // and its edge field, from it (`fs_snow_edge`), over the same
+            // texels (two to one of its own)
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow edge"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_edge_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            // (the rest: no end known, `SNOW_EDGE_REACH`)
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.6,
+                                g: 0.0,
+                                b: 0.0,
+                                a: 0.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_edge);
+                let half = snow_edge_drawn_rect(drawn);
+                pass.set_scissor_rect(half[0], half[1], half[2].max(1), half[3].max(1));
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_edge_target.as_image_copy(),
+                self.water_effects.snow_edge.as_image_copy(),
+                wgpu::Extent3d {
+                    width: crate::water_effects::SNOW_BASE_SIZE / 2,
+                    height: crate::water_effects::SNOW_BASE_SIZE / 2,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
         // deep snow's grid points, for its draw below (`fs_snow_points`)
         let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
@@ -17193,6 +17275,26 @@ impl Backend {
             pass.set_pipeline(&self.pipelines.snow_depth[usize::from(normals.is_some())]);
             // twice: an edge's lower side and its upper one
             pass.draw(0..mesh.vertices(), 0..2);
+        } else if let (true, Some((_, mask))) = (snow_drawn, &self.targets.snow_mask) {
+            // deep snow drawn without its prepass this frame
+            // (AURORA_SNOW_DEPTH): no mark, or the wet pass would take an
+            // earlier frame's for it (env.wgsl `rain_deep_beside`)
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("deep snow mark cleared"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: mask,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
         }
 
         prof.mark("prepass");
