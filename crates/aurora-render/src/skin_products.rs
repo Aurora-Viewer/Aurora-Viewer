@@ -17,6 +17,7 @@ use std::collections::HashMap;
 // zero is the foliage marker, bits 1..19 hold the one-based offset and
 // the high bits the joint count. Never index a neighbouring mesh.
 const CAPACITY: u32 = 1 << 17;
+const JOBS_PER_GROUP: usize = 64 / 4;
 const PAIR_BYTES: u64 = 2 * 64;
 const COUNT_SHIFT: u32 = 20;
 // Group 1 already uses six vertex storage buffers, with a seventh in
@@ -99,10 +100,60 @@ impl Ranges {
     }
 }
 
+/// Keep every product at its stable mesh offset. Each empty group in
+/// the dispatched prefix borrows one live group beyond it. Only the
+/// first job of a hole carries the redirect, in its unused bind word.
+#[derive(Default)]
+struct Dispatch {
+    live: Vec<u8>,
+    changed: bool,
+    groups: u32,
+}
+
+impl Dispatch {
+    fn update(&mut self, range: &std::ops::Range<usize>, added: bool) {
+        let end = range.end.div_ceil(JOBS_PER_GROUP);
+        if self.live.len() < end {
+            self.live.resize(end, 0);
+        }
+        for i in range.start / JOBS_PER_GROUP..end {
+            let start = i * JOBS_PER_GROUP;
+            let count = (range.end.min(start + JOBS_PER_GROUP) - range.start.max(start)) as u8;
+            let old = self.live[i];
+            self.live[i] = if added { old + count } else { old - count };
+            self.changed |= (old == 0) != (self.live[i] == 0);
+        }
+    }
+
+    fn schedule(&mut self, mut redirect: impl FnMut(usize, u32)) {
+        if !self.changed {
+            return;
+        }
+        let groups = self.live.iter().filter(|&&n| n != 0).count();
+        let mut tail = (groups..self.live.len()).filter(|&i| self.live[i] != 0);
+        for (i, &n) in self.live.iter().enumerate() {
+            // Also clear old redirects in partially reused groups and
+            // past the new end before trimming the job table.
+            let target = if i < groups && n == 0 {
+                tail.next().expect("one live group per hole") * JOBS_PER_GROUP
+            } else {
+                0
+            };
+            redirect(i * JOBS_PER_GROUP, target as u32);
+        }
+        while self.live.last() == Some(&0) {
+            self.live.pop();
+        }
+        self.groups = groups as u32;
+        self.changed = false;
+    }
+}
+
 pub(crate) struct Products {
     pub(crate) direct: bool,
     ranges: Ranges,
     jobs: GpuTable<[u32; 2]>,
+    dispatch: Dispatch,
     pub(crate) buffer: wgpu::Buffer,
     backoff: Backoff,
     limit: u64,
@@ -134,6 +185,7 @@ impl Products {
             direct: false,
             ranges: Ranges::new(capacity),
             jobs: GpuTable::new(device, "skin jobs", 1024, [0; 2]),
+            dispatch: Dispatch::default(),
             buffer: device.create_buffer(&Self::desc(1024)),
             backoff: Backoff::default(),
             limit: (bytes.saturating_sub(WET_BYTES) / PAIR_BYTES).min(u64::from(CAPACITY)),
@@ -142,9 +194,10 @@ impl Products {
 
     pub(crate) fn attach(&mut self, rec: &mut DrawRecord, count: u32) {
         if rec.flags[0] & flags::SKINNED != 0
-            && let Some(base) = self
-                .ranges
-                .acquire(Key::new(rec, count), |r, key| key.fill(self.jobs.rewrite_unwatched(r)))
+            && let Some(base) = self.ranges.acquire(Key::new(rec, count), |r, key| {
+                self.dispatch.update(&r, true);
+                key.fill(self.jobs.rewrite_unwatched(r));
+            })
         {
             rec.identity[2] |= ((base + 1) << 1) | (count << COUNT_SHIFT);
         }
@@ -153,8 +206,10 @@ impl Products {
     pub(crate) fn detach(&mut self, rec: &mut DrawRecord) {
         let count = rec.identity[2] >> COUNT_SHIFT;
         if count != 0 {
-            self.ranges
-                .release(Key::new(rec, count), |r| self.jobs.rewrite_unwatched(r).fill([0; 2]));
+            self.ranges.release(Key::new(rec, count), |r| {
+                self.dispatch.update(&r, false);
+                self.jobs.rewrite_unwatched(r).fill([0; 2]);
+            });
             rec.identity[2] &= DrawRecord::FOLIAGE;
         }
     }
@@ -162,6 +217,11 @@ impl Products {
     /// Bytes of new buffers this frame. A change to either replaces the
     /// bindings cached on the render thread.
     pub(crate) fn flush(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, can_grow: bool) -> u64 {
+        self.dispatch.schedule(|i, target| {
+            if self.jobs.get(i).is_some_and(|job| job[0] == 0) {
+                self.jobs.set(i, [0, target]);
+            }
+        });
         self.jobs.trim_fill();
         if self.jobs.is_empty() {
             return 0;
@@ -202,11 +262,14 @@ impl Products {
     }
 
     pub(crate) fn frame(&self) -> Frame {
-        let count = if self.direct { 0 } else { self.jobs.len() as u32 };
+        // Jobs already in the prefix stay in place. If growth was
+        // refused, every group that still fits keeps its dispatch.
+        let pairs = ((self.buffer.size() - WET_BYTES) / PAIR_BYTES) as u32;
+        let groups = self.dispatch.groups.min(pairs.div_ceil(JOBS_PER_GROUP as u32));
         Frame {
             jobs: self.jobs.buffer().clone(),
             buffer: self.buffer.clone(),
-            groups: count.min(((self.buffer.size() - WET_BYTES) / PAIR_BYTES) as u32).div_ceil(64 / 4),
+            groups: if self.direct { 0 } else { groups },
             direct: self.direct,
         }
     }
@@ -317,6 +380,50 @@ impl Prepare {
 mod tests {
     use super::*;
 
+    // Run in a separate process. Only fallible allocations of at least
+    // 1 MiB are refused. No real memory exhaustion is needed.
+    #[test]
+    #[ignore = "requires a GPU and AURORA_GPU_OOM=1"]
+    fn gpu_skin_products_retry_exact_size_and_keep_the_last_working_buffer() {
+        assert_eq!(std::env::var("AURORA_GPU_OOM").as_deref(), Ok("1"));
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let mut products = Products::new(&device);
+        let mut writes = GpuWrites::default();
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let add = |pool: &mut Products, i: u32| {
+            let mut record = DrawRecord {
+                flags: [flags::SKINNED, i * 256, 0, 0],
+                ..Default::default()
+            };
+            pool.attach(&mut record, 256);
+        };
+        // 8,192 pairs exceed the limit. The 5,120 in use still fit.
+        for i in 0..20 {
+            add(&mut products, i);
+        }
+        products.flush(&device, &mut writes, true);
+        assert_eq!(products.buffer.size(), WET_BYTES + 5120 * PAIR_BYTES);
+        assert_eq!(products.frame().groups, 320);
+        assert!(!products.backoff.waiting());
+        // Even a recovered refusal is pressure for the whole renderer.
+        assert!(crate::gpu_alloc::full_since().is_some());
+        let retained = products.buffer.clone();
+        for i in 20..29 {
+            add(&mut products, i);
+        }
+        // Now even the exact size fails. Excess ranges use direct skinning.
+        products.flush(&device, &mut writes, true);
+        assert_eq!(products.buffer, retained);
+        assert_eq!(products.frame().groups, 320);
+        assert!(products.backoff.waiting());
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        queue.submit([]);
+        assert!(pollster::block_on(validation.pop()).is_none());
+    }
+
     #[test]
     fn faces_share_a_product_only_with_the_same_mesh_and_wearer() {
         let mut ranges = Ranges::new(CAPACITY);
@@ -340,6 +447,74 @@ mod tests {
         assert_eq!(jobs[4], [278, 3]);
         assert_eq!(ranges.acquire(Key { binds: 11, ..other }, |r, key| key.fill(&mut jobs[r])), Some(0));
         assert_eq!(jobs[3], [278, 14]);
+    }
+
+    #[test]
+    fn a_crowd_leaves_only_the_last_wearers_groups_to_dispatch() {
+        let mut dispatch = Dispatch::default();
+        let mut targets = [0; 1024];
+        let wearer = |i: usize| i * 128..(i + 1) * 128;
+        for i in 0..128 {
+            dispatch.update(&wearer(i), true);
+        }
+        dispatch.schedule(|i, dest| targets[i / JOBS_PER_GROUP] = dest);
+        assert_eq!(dispatch.groups, 1024);
+        assert_eq!(targets, [0; 1024]);
+        for i in 0..127 {
+            dispatch.update(&wearer(i), false);
+        }
+        dispatch.schedule(|i, dest| targets[i / JOBS_PER_GROUP] = dest);
+        assert_eq!(dispatch.groups, 8);
+        for (i, &dest) in targets[..8].iter().enumerate() {
+            assert_eq!(dest as usize, wearer(127).start + i * JOBS_PER_GROUP);
+        }
+        dispatch.schedule(|_, _| panic!("unchanged frame"));
+
+        // A new mesh spans two groups without occupying the first
+        // group's leading job. It must still cancel that redirect.
+        dispatch.update(&(3..17), true);
+        dispatch.schedule(|i, dest| targets[i / JOBS_PER_GROUP] = dest);
+        assert_eq!(dispatch.groups, 10);
+        assert_eq!(targets[..2], [0, 0]);
+        assert_eq!(targets[2] as usize, wearer(127).start);
+        dispatch.update(&wearer(127), false);
+        dispatch.schedule(|i, dest| targets[i / JOBS_PER_GROUP] = dest);
+        assert_eq!(dispatch.groups, 2);
+        assert_eq!(targets, [0; 1024]);
+        dispatch.update(&(3..17), false);
+        dispatch.schedule(|_, _| {});
+        assert_eq!(dispatch.groups, 0);
+    }
+
+    #[test]
+    fn holes_dispatch_every_live_group_that_fits_exactly_once() {
+        let mut dispatch = Dispatch::default();
+        let mut targets = [0; 8];
+        let mut previous = 0u32;
+        for mask in 0u32..256 {
+            for i in 0..8 {
+                if (mask ^ previous) & (1 << i) != 0 {
+                    let start = i * JOBS_PER_GROUP;
+                    dispatch.update(&(start..start + JOBS_PER_GROUP), mask & (1 << i) != 0);
+                }
+            }
+            dispatch.schedule(|i, dest| targets[i / JOBS_PER_GROUP] = dest as usize / JOBS_PER_GROUP);
+            assert_eq!(dispatch.groups, mask.count_ones());
+            // Growth may fail at any prefix. A redirect to a later group
+            // is then discarded by the bounds check in the shader.
+            for fits in 0usize..=8 {
+                let mut seen = 0u32;
+                for (i, &target) in targets.iter().take(fits.min(dispatch.groups as usize)).enumerate() {
+                    let group = if target == 0 { i } else { target };
+                    if group < fits {
+                        assert_eq!(seen & (1 << group), 0);
+                        seen |= 1 << group;
+                    }
+                }
+                assert_eq!(seen, mask & ((1 << fits) - 1));
+            }
+            previous = mask;
+        }
     }
 
     #[test]
@@ -438,17 +613,19 @@ mod tests {
                 mapped_at_creation: false,
             })
         };
-        let binds = storage(4 * 80);
+        let binds = storage(8 * 80);
         let identity = Mat4::IDENTITY.to_cols_array();
         let bind = crate::SkinBind {
             inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
             joint: [0; 4],
         };
         queue.write_buffer(&binds, 3 * 80, bytemuck::bytes_of(&bind));
+        queue.write_buffer(&binds, 7 * 80, bytemuck::bytes_of(&bind));
         let mut palettes = storage(8 * 64);
         let previous = storage(8 * 64);
         let mut prepare = Prepare::new(&device);
-        let frame = records.skin_products.frame();
+        let mut frame = records.skin_products.frame();
+        let mut product_offset = 0;
         let mut saved = identity;
         for (generation, x, motion) in [
             (0, 0.25, true),
@@ -458,6 +635,16 @@ mod tests {
             (3, -0.375, true),
         ] {
             if generation == 1 {
+                // Only the last range remains. The same compact dispatch
+                // must reach its original destination in both poses.
+                for slot in slots.drain(..4) {
+                    records.free(slot);
+                }
+                records.flush(&device, &mut writes);
+                writes.replay(&mut crate::writes::QueueSink(&queue));
+                frame = records.skin_products.frame();
+                assert_eq!(frame.groups, 16);
+                product_offset = 4 * 256 * 64;
                 palettes = storage(9 * 64);
             }
             let mut pose = identity;
@@ -486,8 +673,8 @@ mod tests {
                 (&palettes, history, &binds),
                 None,
             );
-            encoder.copy_buffer_to_buffer(&frame.buffer, WET_BYTES, &dst, 0, 64);
-            let offset = WET_BYTES + (frame.buffer.size() - WET_BYTES) / 2;
+            encoder.copy_buffer_to_buffer(&frame.buffer, WET_BYTES + product_offset, &dst, 0, 64);
+            let offset = WET_BYTES + product_offset + (frame.buffer.size() - WET_BYTES) / 2;
             encoder.copy_buffer_to_buffer(&frame.buffer, offset, &dst, 64, 64);
             queue.submit([encoder.finish()]);
             dst.map_async(wgpu::MapMode::Read, .., |_| {});

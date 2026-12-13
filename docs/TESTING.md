@@ -6327,6 +6327,12 @@ both open states and the selection count. Capture at frame 620.
   to exhaust the joint product pool from the first draw. The log shows
   `demo skinning: direct joint products`. Check the silhouette, sleeve
   seams and surface on a held pose. Use the looping clip for timing.
+  To exercise product allocation failures, run
+  `cargo test --workspace gpu_skin_products_retry_exact_size -- --ignored`
+  in a separate process with `AURORA_GPU_OOM=1`. The first growth fits
+  at the exact size. The next one must keep that buffer and limit the
+  dispatch to its capacity. The renderer records the memory pressure
+  even when retrying at the exact size succeeds.
   Add `,sheer` to the crowd setting for shirts with a 35 % opaque tint.
   Use `,panels` instead to cycle through 97 %, 35 % and 68 % on the
   torso and sleeves, rotating them from dancer to dancer.

@@ -30,15 +30,24 @@ fn column(p: mat4x4<f32>, v: vec4<f32>, zero: u32) -> vec4<f32> {
 @compute @workgroup_size(64)
 fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
     let half_len = arrayLength(&products) / 2u;
-    let index = id.x >> 2u;
-    if (index >= arrayLength(&jobs) || id.x >= half_len) { return; }
-    let job = jobs[index];
+    var x = id.x;
+    if ((x >> 2u) >= arrayLength(&jobs) || x >= half_len) { return; }
+    var job = jobs[x >> 2u];
+    if (job.x == 0u) {
+        // A whole empty group can stand for a live group in the tail.
+        // A single unused lane in a live group never follows a redirect.
+        let first = jobs[(x >> 2u) & ~15u];
+        if (first.x != 0u || first.y == 0u) { return; }
+        x = first.y * 4u + (x & 63u);
+        if ((x >> 2u) >= arrayLength(&jobs) || x >= half_len) { return; }
+        job = jobs[x >> 2u];
+    }
     // The CPU stores a one-based palette index below 2^31. Exclude its
     // reserved bit from bounds checks so they cannot fold away rounded().
     let source = job.x & 0x7fffffffu;
     let zero = job.x >> 31u;
     if (source == 0u) { return; }
-    let dst = id.x + id.y * half_len;
+    let dst = x + id.y * half_len;
     if (job.y >= arrayLength(&binds)) {
         products[dst] = vec4<f32>();
         return;
@@ -49,7 +58,7 @@ fn prepare(@builtin(global_invocation_id) id: vec3<u32>) {
         products[dst] = vec4<f32>();
         return;
     }
-    let v = b.inverse_bind[id.x & 3u];
+    let v = b.inverse_bind[x & 3u];
     if (id.y == 0u) {
         products[dst] = column(palettes[joint], v, zero);
     } else {
