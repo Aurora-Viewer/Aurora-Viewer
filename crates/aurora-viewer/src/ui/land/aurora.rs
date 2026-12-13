@@ -330,47 +330,70 @@ fn box_pass(px: &[[f32; 3]], w: usize, h: usize, radius: i64, across: bool) -> V
     out
 }
 
-/// The band's two meshes over `rect`: the blurred picture (`tex`, cut to
-/// cover the band) and the shade over its left, both fading downwards. The
-/// top corners are cut by the window's `radius`.
+/// The band's two meshes over `rect` (the window's rect): the blurred
+/// picture (`tex`, cut to cover the band) and the shade over its left, both
+/// fading downwards. They stay inside the window's 1 px border, so its
+/// smooth edge still shows, follow the round of its top corners (`radius`)
+/// row by row, and end in a 1 px fringe that fades to nothing: meshes have
+/// no anti-aliasing of their own, the fringe is theirs.
 fn band_meshes(p: &Palette, rect: Rect, tex: egui::TextureId, tex_size: [usize; 2], radius: f32) -> [Mesh; 2] {
-    let uv = cover_uv(tex_size[0], tex_size[1], rect.size());
+    let full = rect;
+    let rect = Rect::from_min_max(rect.min + vec2(BORDER, BORDER), pos2(rect.right() - BORDER, rect.bottom()));
+    let r = (radius - BORDER).max(0.0);
+    let uv = cover_uv(tex_size[0], tex_size[1], full.size());
     let uv_at = |pos: Pos2| {
-        let f = (pos - rect.min) / rect.size();
+        let f = (pos - full.min) / full.size();
         pos2(uv.min.x + f.x * uv.width(), uv.min.y + f.y * uv.height())
     };
-    let cols = [0.0_f32, 0.4, 0.75, 1.0];
+    // the rows: the fringe above, the round of the corners, then the fade
+    let mut rows: Vec<(f32, bool)> = vec![(rect.top() - 1.0, true)];
+    if r > 0.0 {
+        rows.extend((0..CORNER_ROWS).map(|k| (rect.top() + r * k as f32 / CORNER_ROWS as f32, false)));
+    }
+    rows.extend(
+        (0..=BAND_ROWS)
+            .map(|i| rect.top() + i as f32 / BAND_ROWS as f32 * rect.height())
+            .filter(|y| *y >= rect.top() + r)
+            .map(|y| (y, false)),
+    );
+    // how far in the corner's round is at `y`
+    let inset = |y: f32| {
+        let dy = rect.top() + r - y;
+        if dy <= 0.0 { 0.0 } else { r - (r * r - dy * dy).max(0.0).sqrt() }
+    };
     let mut picture = Mesh::with_texture(tex);
     let mut shade = Mesh::default();
-    for i in 0..=BAND_ROWS {
-        let t = i as f32 / BAND_ROWS as f32;
-        let y = rect.top() + t * rect.height();
-        let a = band_alpha(t);
-        // the top row is cut at the corners, inside the window's
-        let inset = if i == 0 { radius } else { 0.0 };
-        for (j, x) in cols.iter().enumerate() {
-            let px = if j == 0 {
-                rect.left() + inset
-            } else if j == cols.len() - 1 {
-                rect.right() - inset
-            } else {
-                rect.left() + x * rect.width()
-            };
-            let pos = pos2(px, y);
+    for (y, fringe_row) in &rows {
+        let t = ((y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let a = if *fringe_row { 0.0 } else { band_alpha(t) };
+        let (l, rr) = (rect.left() + inset(*y), rect.right() - inset(*y));
+        let mid = |f: f32| (rect.left() + f * rect.width()).clamp(l, rr);
+        let cols = [
+            (l - 1.0, true),
+            (l, false),
+            (mid(0.4), false),
+            (mid(0.75), false),
+            (rr, false),
+            (rr + 1.0, true),
+        ];
+        for (x, fringe_col) in cols {
+            let alpha = if fringe_col { 0.0 } else { a };
+            let pos = pos2(x, *y);
+            let f = ((x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             picture.vertices.push(Vertex {
                 pos,
                 uv: uv_at(pos),
-                color: widgets::PICTURE_TINT.gamma_multiply(a),
+                color: widgets::PICTURE_TINT.gamma_multiply(alpha),
             });
             shade.vertices.push(Vertex {
                 pos,
                 uv: WHITE_UV,
-                color: p.navy.gamma_multiply(a / 0.6 * shade_alpha(*x)),
+                color: p.navy.gamma_multiply(alpha / 0.6 * shade_alpha(f)),
             });
         }
     }
-    let n = cols.len() as u32;
-    for i in 0..BAND_ROWS as u32 {
+    let n = 6u32;
+    for i in 0..rows.len() as u32 - 1 {
         for j in 0..n - 1 {
             let (a, b) = (i * n + j, i * n + j + 1);
             let (c, d) = (a + n, b + n);
@@ -382,6 +405,11 @@ fn band_meshes(p: &Palette, rect: Rect, tex: egui::TextureId, tex_size: [usize; 
     }
     [picture, shade]
 }
+
+/// The window's border the band leaves showing.
+const BORDER: f32 = 1.0;
+/// The rows that draw the round of a top corner.
+const CORNER_ROWS: usize = 6;
 
 /// The parcel's picture blurred over the top quarter of the window, title
 /// bar included (`Floater::backdrop`), once `App::land_band` has made it.
@@ -1161,17 +1189,30 @@ mod tests {
     }
 
     #[test]
-    fn the_band_covers_its_rect_and_cuts_the_corners() {
+    fn the_band_covers_its_rect_and_rounds_the_corners() {
         let p = crate::theme::Theme::default().palette();
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(400.0, 200.0));
-        let [picture, shade] = band_meshes(&p, rect, egui::TextureId::default(), [64, 64], 3.0);
-        assert_eq!(picture.vertices.len(), (BAND_ROWS + 1) * 4);
+        let [picture, shade] = band_meshes(&p, rect, egui::TextureId::default(), [64, 64], 7.0);
         assert_eq!(picture.indices.len(), shade.indices.len());
-        assert_eq!(picture.vertices[0].pos, pos2(13.0, 20.0), "the top left corner is cut");
-        assert_eq!(picture.vertices[4].pos, pos2(10.0, 32.5));
-        let last = picture.vertices.last().map(|v| v.pos);
-        assert_eq!(last, Some(pos2(410.0, 220.0)));
-        assert_eq!(picture.vertices.last().map(|v| v.color.a()), Some(0), "nothing at the bottom");
+        assert_eq!(picture.vertices.len() % 6, 0);
+        assert!(picture.indices.iter().all(|&i| (i as usize) < picture.vertices.len()));
+        // the fringe row above is clear; the first drawn row sits inside the border
+        assert!(picture.vertices[..6].iter().all(|v| v.color.a() == 0));
+        let first = &picture.vertices[6..12];
+        assert_eq!(first[1].pos.y, 21.0, "inside the 1 px border");
+        assert!((first[1].pos.x - 17.0).abs() < 0.01, "the top row starts where the round does");
+        // the side fringe is clear, every row
+        assert!(picture.vertices.chunks(6).all(|row| row[0].color.a() == 0 && row[5].color.a() == 0));
+        // the round eases in: the corner rows step in less and less
+        let lefts: Vec<f32> = picture.vertices[6..].chunks(6).take(7).map(|row| row[1].pos.x).collect();
+        assert!(lefts.windows(2).all(|w| w[1] <= w[0]), "{lefts:?}");
+        assert!((lefts[6] - 11.0).abs() < 0.01, "past the round, at the border");
+        let last = picture.vertices[picture.vertices.len() - 2].pos;
+        assert_eq!(last, pos2(409.0, 220.0));
+        assert!(
+            picture.vertices.iter().rev().take(6).all(|v| v.color.a() == 0),
+            "nothing at the bottom"
+        );
     }
 
     #[test]

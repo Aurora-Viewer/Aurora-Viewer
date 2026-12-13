@@ -1290,6 +1290,23 @@ fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[S
 }
 
 /// The bottom bar: nothing waiting, the changes waiting with Discard and
+/// The size of a 32 px text button that shows all of `label`: a sized
+/// button cuts its text to the width it is given, and a width of 0 left
+/// only "…". Measured in the wider of the fonts the buttons may use (the
+/// controls' font, which a larger interface text replaces, and the
+/// semibold), plus the theme's padding on both sides.
+fn fit(ui: &egui::Ui, label: &str) -> Vec2 {
+    let width = |font: egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let text = width(widgets::control_font(ui, 12.0)).max(width(egui::FontId::new(12.0, crate::ui::fonts::semibold(ui.ctx()))));
+    let pad = ui.spacing().button_padding.x;
+    vec2((text + 2.0 * pad + 4.0).ceil().max(64.0), 32.0)
+}
+
 /// "Review and save", or the undo of the last save.
 #[allow(clippy::too_many_arguments)]
 fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, pane: Rect, preview: Option<Preview>, time: f64) {
@@ -1336,13 +1353,20 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, pane: Rect, pr
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = aurora_i18n::tr!("ui-land-m-review-and-save");
-            if widgets::primary_button_sized(ui, p, label, vec2(0.0, 32.0))
+            if widgets::primary_button_sized(ui, p, label, fit(ui, label))
                 .on_hover_text(aurora_i18n::tr!("ui-land-m-review-tip"))
                 .clicked()
             {
                 s.review = true;
             }
-            if widgets::flat_button_sized(ui, p, aurora_i18n::tr!("ui-land-m-discard"), vec2(0.0, 32.0)).clicked() {
+            if widgets::flat_button_sized(
+                ui,
+                p,
+                aurora_i18n::tr!("ui-land-m-discard"),
+                fit(ui, aurora_i18n::tr!("ui-land-m-discard")),
+            )
+            .clicked()
+            {
                 s.discard_now = true;
             }
         });
@@ -1472,7 +1496,7 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save = aurora_i18n::tr!("ui-land-m-save-n", n = list.len() as i64);
-                if widgets::primary_button_sized(ui, p, &save, vec2(0.0, 32.0)).clicked() {
+                if widgets::primary_button_sized(ui, p, &save, fit(ui, &save)).clicked() {
                     s.save_now = true;
                     s.review = false;
                     if s.closing {
@@ -1480,7 +1504,14 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &
                         s.close_now = true;
                     }
                 }
-                if widgets::flat_button_sized(ui, p, aurora_i18n::tr!("ui-land-m-keep-editing"), vec2(0.0, 32.0)).clicked() {
+                if widgets::flat_button_sized(
+                    ui,
+                    p,
+                    aurora_i18n::tr!("ui-land-m-keep-editing"),
+                    fit(ui, aurora_i18n::tr!("ui-land-m-keep-editing")),
+                )
+                .clicked()
+                {
                     keep_editing = true;
                 }
             });
@@ -1498,6 +1529,28 @@ mod tests {
     use aurora_net::GroupMembership;
     use aurora_net::land::OS_LEASE_PENDING;
     use uuid::Uuid;
+
+    #[test]
+    fn footer_buttons_show_their_whole_label() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        for label in ["Review and save", "Vérifier et enregistrer", "確認して保存", "Discard"] {
+            let mut cut = true;
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let size = fit(ui, label);
+                let r = widgets::primary_button_sized(ui, &p, label, size);
+                // the button keeps its size, and its text fits inside the padding
+                let room = r.rect.width() - 2.0 * ui.spacing().button_padding.x;
+                let text = ui
+                    .painter()
+                    .layout_no_wrap(label.to_owned(), widgets::control_font(ui, 12.0), p.ink)
+                    .size()
+                    .x;
+                cut = r.rect.width() < size.x - 0.5 || text > room;
+            }));
+            assert!(!cut, "{label} is cut");
+        }
+    }
 
     fn view(parcel: ParcelInfo, agent: Uuid, groups: Vec<GroupMembership>) -> View {
         View {
