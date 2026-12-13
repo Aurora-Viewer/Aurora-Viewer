@@ -6491,7 +6491,11 @@ both open states and the selection count. Capture at frame 620.
   with `AURORA_RT_AB=beside,off` dark bands follow the edges of the
   wall's facets near its edge of shade (the contact shadows; none with
   `AURORA_CONTACT_SHADOWS=0`). A radius of a few hundred metres takes the
-  dome out of the shadow maps' range on the sun's side.
+  dome out of the shadow maps' range on the sun's side. With
+  `AURORA_DEMO_DOME=500`, `AURORA_DEMO_TURN=90,1,2` and
+  `AURORA_RT_SHADOWS=1`, frame 700 looks at the wall where it turns from
+  the sun: the light fades out smoothly there, and with
+  `AURORA_RT_AB=facet,off` whole facets are dark, with a stepped edge.
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel
@@ -15708,6 +15712,13 @@ What the inventory must show with these scenarios:
     `on_rounding`), then that shadow as before: dark bands along the
     edges of the facets of a sky dome's wall seen from inside (the demo
     under `AURORA_DEMO_DOME`).
+  - `facet`: the sun's ray from a face turned from it goes through the
+    one-sided faces it meets from their front, which the other rays'
+    culling leaves out, unless a rounding lies behind one (rt_common.wgsl
+    `shadows_at`), then is stopped by each as before: the facets of a sky
+    dome's wall turned from the sun dark whole, with a stepped edge, where
+    the light fades out over several of them (the demo under
+    `AURORA_DEMO_DOME=500`).
   - `own`: a ray from a face turned from the light goes through the faces
     of its own mesh that it meets from behind only within 2 of their
     longest sides (rt_common.wgsl `own_rounding`), then within 4 m as

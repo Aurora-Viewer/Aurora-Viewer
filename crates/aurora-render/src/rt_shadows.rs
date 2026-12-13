@@ -3126,6 +3126,9 @@ struct Ab {
     own: bool,
     /// `beside`: the contact shadow of the faces of a pixel's own rounding.
     beside: bool,
+    /// `facet`: what a turned face's ray makes of the faces the culling
+    /// leaves out.
+    facet: bool,
     /// `strands`: the lamps' shadows on blended layers.
     strands: bool,
     /// `hair`: the shadows the worn blended faces cast.
@@ -3150,6 +3153,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         turned: false,
         own: false,
         beside: false,
+        facet: false,
         strands: false,
         hair: false,
         parts: 0,
@@ -3164,6 +3168,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turned" => ab.turned = true,
             "own" => ab.own = true,
             "beside" => ab.beside = true,
+            "facet" => ab.facet = true,
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
             "still" => ab.parts |= PART_STILL,
@@ -3255,6 +3260,14 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `facet` is taken out this frame: a ray from a face turned from
+/// the light is then stopped by every face it meets but its own rounding's,
+/// whichever side it meets it from, as it was (rt_common.wgsl
+/// `shadows_at`).
+fn ab_facet_off() -> bool {
+    ab_out().is_some_and(|ab| ab.facet)
 }
 
 /// Whether `strands` is taken out this frame: the lamps' shadows on
@@ -5729,9 +5742,12 @@ impl RtShadows {
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        // `AURORA_RT_AB`'s `own` taken out, in the low bit of the last word
-        // (a distance in metres, which its last bit does not move)
-        let words = [late[0].to_bits(), (late[1].to_bits() & !1) | u32::from(ab_own_off())];
+        // `AURORA_RT_AB`'s `own` and `facet` taken out, in the two low bits
+        // of the last word (a distance in metres, which they do not move)
+        let words = [
+            late[0].to_bits(),
+            (late[1].to_bits() & !3) | u32::from(ab_own_off()) | (u32::from(ab_facet_off()) << 1),
+        ];
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
@@ -9764,6 +9780,43 @@ mod tests {
         assert_eq!(parts("both+turned+own+lift"), Ok(0));
     }
 
+    // A ray from a face turned from the light meets the faces from both
+    // sides (rt_common.wgsl `shadows_at`). A one-sided face met from the side
+    // the other rays' culling leaves out casts nothing by itself, as for
+    // them (#3895): the wall of a sky dome seen from inside, whose turned
+    // facets came out dark whole. It is the way into something, though, and
+    // makes a caster of the rounding met behind it (the arm beside a
+    // crease). The sun's and the lamps' rays both start that count, and
+    // `AURORA_RT_AB`'s `facet` takes the rule out.
+    #[test]
+    fn a_turned_faces_ray_passes_what_the_culling_leaves_out() {
+        let common = include_str!("shaders/rt_common.wgsl");
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        let lamps = include_str!("shaders/rt_lights.wgsl");
+        // (a rounding the culling leaves out goes by, another is a way out;
+        // a one-sided face it leaves out goes by where its smooth normal
+        // looks at the light, and is a way in where it does not)
+        assert!(common.contains("kind = select(3u, 1u, left_out || !facet_rule());"));
+        assert!(common.contains("} else if (left_out && facet_rule() && !two_sided(h.record)) {"));
+        assert!(common.contains("kind = select(2u, 1u, s.back);"));
+        assert!(common.contains("way.x = min(way.x, c.t);"));
+        assert!(common.contains("way.y = max(way.y, c.t);"));
+        assert!(common.contains("return way.x < way.y;"));
+        // (the mask is read in one place: what the rule adds is paid by
+        // the rays that do not take it)
+        assert_eq!(common.matches("if (kind == 1u || masked_out(h.record, s.uv)) {").count(), 1);
+        // (a ray ends at the pixel's own turned surface, as it did, and
+        // only there: a face further on says nothing of the pixel)
+        assert!(common.contains("} else if (c.t <= way.z) {"));
+        assert!(include_str!("shaders/rt_view.wgsl").contains("return OWN_NEAR * ray_lift(dist);"));
+        // (the sun's rays alone, and each hands the rule back as it ends)
+        assert_eq!(sun.matches("turned_ray_starts(own_surface_within(dist));").count(), 1);
+        assert_eq!(sun.matches("turned_ray_ends();").count(), 1);
+        assert!(common.contains("return way.z > 0.0 && (tex_clock.w & 2u) == 0u;"));
+        assert!(!lamps.contains("turned_ray_starts"));
+        assert_eq!(ab_of("facet").map(|ab| (ab.facet, ab.own)), Ok((true, false)));
+    }
+
     // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
     // name that is none of them, which stops the whole alternation.
     #[test]
@@ -9775,6 +9828,7 @@ mod tests {
             turned: false,
             own: false,
             beside: false,
+            facet: false,
             strands: false,
             hair: false,
             parts: 0,
@@ -9794,6 +9848,7 @@ mod tests {
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
+        assert_eq!(ab_of("facet"), Ok(Ab { facet: true, ..none }));
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(
@@ -9805,6 +9860,7 @@ mod tests {
                 turned: true,
                 own: true,
                 beside: true,
+                facet: false,
                 strands: false,
                 hair: false,
                 parts: PARTS_DEFAULT,

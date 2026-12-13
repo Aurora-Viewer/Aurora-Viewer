@@ -207,13 +207,32 @@ const LATE_EDGE: f32 = 1.0;
 // meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
+    let lift = ray_lift(dist);
+    return world + off * lift;
+}
+
+// How far off its surface the ray of a pixel `dist` from the eye starts.
+fn ray_lift(dist: f32) -> f32 {
     var lift = LIFT_LEAST + LIFT_FAR * dist;
     // (a float's bits: no level is late, as on most frames)
     if (tex_clock.z != 0u) {
         let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));
         lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);
     }
-    return world + off * lift;
+    return lift;
+}
+
+// How far along its ray a pixel turned from the light still meets its own
+// surface (m): the ray starts a lift off it and goes down through it, and
+// a face met within `OWN_NEAR` lifts is so near the pixel that its smooth
+// normal is the pixel's. Further, a face says nothing of the pixel: a ray
+// that grazes a large facet goes down through it tens of metres on, where
+// the mesh has turned further from the light than at the pixel.
+// rt_common.wgsl `shadows_at` ends the ray at the first by it.
+const OWN_NEAR: f32 = 4.0;
+
+fn own_surface_within(dist: f32) -> f32 {
+    return OWN_NEAR * ray_lift(dist);
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach

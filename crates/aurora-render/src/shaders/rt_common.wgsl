@@ -815,15 +815,90 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
 // found (`h`, `hit_of`): finding it costs a merged cell's candidate several
 // reads, and the sun's and the lamps' rays need it first to tell a pane of
 // glass.
+//
+// A curved pixel's ray is traced without the other rays' culling
+// (`SHADOW_CULL`), so it also meets the one-sided faces they pass: those
+// turned from the light, which cast nothing (#3895). Such a face does not
+// stop it either. Each one did: seen from inside, the wall of a sky dome
+// is a hollow, and the ray of a facet turned from the sun leaves through
+// that facet or the next ones round, met from their front. Every turned
+// facet was dark whole, where the smooth normals fade the light out over
+// several of them: a dark cap with a stepped edge (2026-12-12, grid
+// report; the demo under `AURORA_DEMO_DOME=500`). Where its smooth normal
+// is turned from the light as well, though, it is the way into something,
+// and a rounding met behind it is no longer the pixel's own (`way`): the
+// arm beside a crease, thin enough for its far side to pass for one, which
+// the stop on the way in stood for. The sun's and the moon's rays alone,
+// and `AURORA_RT_AB`'s `facet` takes it out (`facet_rule`).
+//
+// Written short, with one reading of the mask: the rays that do not take
+// the rule pay for what stands here (a quarter more of the lights' second
+// pass in a crowd for a longer version of the same, 2026-12-13).
 fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {
+    // what the face is to the ray: 0 stops it, 1 lets it by, 2 is a way
+    // in and 3 a way out
+    var kind = 0u;
+    if (curved) {
+        let left_out = cull_leaves_out(c.front_face);
+        if (s.back && own_rounding(c.t, h.record, h.primitive)) {
+            kind = select(3u, 1u, left_out || !facet_rule());
+        } else if (left_out && facet_rule() && !two_sided(h.record)) {
+            kind = select(2u, 1u, s.back);
+        }
+    }
+    if (kind == 1u || masked_out(h.record, s.uv)) {
         return false;
     }
-    return !masked_out(h.record, s.uv);
+    if (kind == 0u) {
+        return true;
+    }
+    if (kind == 3u) {
+        way.y = max(way.y, c.t);
+    } else if (c.t <= way.z) {
+        // the pixel's own surface, turned from the light by its smooth
+        // normal too: none of this light is for the pixel, and the ray
+        // ends here as it did, without looking for what else it would meet
+        return true;
+    } else {
+        way.x = min(way.x, c.t);
+    }
+    return way.x < way.y;
+}
+
+// What the ray of a curved pixel towards the sun or the moon met so far
+// (`shadows_at`): x the nearest way in, a one-sided face turned from the
+// light that it enters something through (m), y the furthest way out, a
+// face let through as the pixel's own rounding, z how far along it a way
+// in is still the pixel's own surface (rt_view.wgsl `own_surface_within`;
+// 0: not such a ray, and the rule is not taken). A way out behind a way in is
+// a caster: the candidate that shows it stops the ray, whichever of the
+// two comes second (a traversal is in no order). Over both levels of one
+// ray, between `turned_ray_starts` and `turned_ray_ends` (rt_sun_ray.wgsl
+// `sun_ray`). The lamps' rays keep the rule they had: a shell that large
+// is lit from outside by the sun and the moon alone.
+var<private> way: vec3<f32>;
+fn turned_ray_starts(at: f32) {
+    way = vec3<f32>(1e30, -1.0, at);
+}
+
+fn turned_ray_ends() {
+    way.z = 0.0;
+}
+
+// Whether the shadow rays' culling (`SHADOW_CULL`) leaves out a one-sided
+// face met from this side: from its front by default.
+fn cull_leaves_out(front: bool) -> bool {
+    return ((SHADOW_CULL & RAY_FLAG_CULL_FRONT_FACING) != 0u && front) || ((SHADOW_CULL & RAY_FLAG_CULL_BACK_FACING) != 0u && !front);
+}
+
+// (`AURORA_RT_AB`'s `facet` taken out: the second low bit of the clock's
+// last word, rt_shadows.rs `encode`)
+fn facet_rule() -> bool {
+    return way.z > 0.0 && (tex_clock.w & 2u) == 0u;
 }
 
 // Whether triangle `primitive` of `record`, which a curved pixel's ray

@@ -71,6 +71,7 @@ fn sun_ray(
     let curved = dot(n, dir) <= 0.0;
     // the faces turned from the sun let it through (#3895, rt_common.wgsl
     // `SHADOW_CULL`), but on a curved pixel, whose own mesh `shadows` sorts
+    // (and lets those faces through itself: `shadows_at`)
     let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
         | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
     // The glass rides along (`sun_meets`): its panes are candidates the
@@ -93,6 +94,9 @@ fn sun_ray(
     let lying = lying_on(n, dir, dist);
     var shadow = 0.0;
     var glass = vec3<f32>(1.0);
+    if (curved) {
+        turned_ray_starts(own_surface_within(dist));
+    }
     // (one query for both levels: a pass pays for each query it holds)
     var rq: ray_query;
     rayQueryInitialize(&rq, scene_tlas, ray);
@@ -141,6 +145,7 @@ fn sun_ray(
             }
         }
     }
+    turned_ray_ends();
     return vec4<f32>(select(glass, vec3<f32>(0.0), shadow > 0.5), 1.0 - shadow);
 }
 
