@@ -3990,3 +3990,78 @@ fn unread_conversations_on_both_sides_have_a_button_each() {
         );
     }
 }
+
+/// The window with twenty conversations, the first one shown, and the last
+/// `unread` of them unread, out of the view of its list.
+fn unread_below(style: ChatStyle, width: f32, unread: u128) -> Harness {
+    let mut h = Harness::new(style);
+    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 400.0));
+    for n in 0..20 {
+        let id = Uuid::from_u128(0x100 + n);
+        h.world.social.names.insert(id, format!("Other {n}"));
+        h.world.conversation_line(id, line("Other", id, ChatKind::Im, "test"));
+    }
+    h.world.social.names.insert(JANE, "Jane".into());
+    h.world.social.names.insert(BOB, "Bob".into());
+    h.st.select_tab(Some(JANE));
+    h.settle();
+    for s in &mut h.world.social.ims {
+        s.unread = 0;
+    }
+    for n in 20 - unread..20 {
+        h.world.social.session_mut(Uuid::from_u128(0x100 + n)).unread = 1;
+    }
+    for _ in 0..20 {
+        h.frame(Vec::new());
+    }
+    h
+}
+
+/// A press on the button that moves is not the entry's beneath it: no
+/// conversation is picked up. Under the pointer, its tooltip says who
+/// waits, not whose entry it covers.
+#[test]
+fn a_press_on_the_out_of_view_button_leaves_the_entry_beneath() {
+    for (style, width) in [(ChatStyle::Aurora, 760.0), (ChatStyle::Aurora, 460.0), (ChatStyle::Legacy, 760.0)] {
+        let case = format!("{style:?} {width}");
+        let mut h = unread_below(style, width, 1);
+        let texts = h.settle();
+        let label = if width < 500.0 { "1" } else { "Other 19" };
+        let at = last(&texts, label).center();
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+        let mut tip = Vec::new();
+        for _ in 0..90 {
+            tip = h.frame(Vec::new());
+        }
+        // the tooltip has two lines: how many, then who
+        let tip: Vec<_> = tip.iter().filter(|t| t.source.contains('\n')).collect();
+        assert!(tip.iter().any(|t| t.source.ends_with("\nOther 19")), "{case}: who waits");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.frame(vec![press(at, true)]);
+        for step in 1..8 {
+            let to = at - egui::vec2(0.0, step as f32 * 6.0);
+            h.frame(vec![egui::Event::PointerMoved(to)]);
+            assert!(!h.st.reorder.carrying(), "{case}: no entry is carried");
+        }
+        h.frame(vec![press(at - egui::vec2(0.0, 42.0), false)]);
+        h.settle();
+        assert_eq!(h.st.selected, Some(JANE), "{case}: nothing opened");
+    }
+}
+
+/// The rail has room for one digit beside the arrow: past nine, "9+",
+/// painted whole.
+#[test]
+fn the_rail_counts_the_unread_out_of_view_up_to_nine() {
+    for (unread, label) in [(9, "9"), (10, "9+"), (12, "9+")] {
+        let mut h = unread_below(ChatStyle::Aurora, 460.0, unread);
+        let texts = h.settle();
+        let text = texts.iter().rev().find(|t| t.source == label).expect("the number is painted");
+        assert!(!text.cut, "{unread}: whole");
+    }
+}
