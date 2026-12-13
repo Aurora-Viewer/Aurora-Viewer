@@ -2740,6 +2740,7 @@ fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
     let (mut world, mut tool, _) = fixture();
     let (_, o) = world.objects.iter().find(|(_, o)| o.parent_id == 0 && !o.is_avatar()).unwrap();
     let (key, full_id) = (o.key, o.full_id);
+    let before = world.notifications.list.len();
     tool.copy_refused_notice(&mut world, key);
     assert_eq!(
         world.chat.back().map(|line| line.text.clone()),
@@ -2756,4 +2757,8 @@ fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
     tool.copy_refused_notice(&mut world, key);
     let text = world.chat.back().map(|line| line.text.clone()).unwrap_or_default();
     assert!(text.contains("Garden bench"), "{text}");
+    // shown as a toast too, whatever the chat's toasts are set to
+    let toasts: Vec<_> = world.notifications.list.iter().map(|n| n.body.clone()).collect();
+    assert_eq!(toasts.len(), before + 2, "{toasts:?}");
+    assert_eq!(toasts.last(), Some(&text));
 }
