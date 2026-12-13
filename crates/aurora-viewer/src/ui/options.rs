@@ -1725,6 +1725,10 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+    if *open && !st.was_open && crate::frame_profile::collecting() {
+        log::info!("preferences shown: page {}", st.page.key());
+    }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
     }
@@ -1751,6 +1755,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     floater.show(ctx, p, open, |ui| {
         body(ui, p, s, &d, st, &mut r, &mut close);
     });
+    let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
     }
@@ -2060,6 +2065,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     }
     let input = interaction(ui);
     if count_due(st, now, input) {
+        let _count = crate::frame_profile::Scope::new("options_count");
         count(ui, p, s, d, st, r);
         st.counted = Some((now, st.query.clone()));
     }
@@ -2069,11 +2075,15 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let side = Rect::from_min_max(full.left_top(), pos2(full.left() + SIDEBAR_W, footer.top()));
     let main = Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), footer.top()));
 
+    let t = std::time::Instant::now();
     sidebar(ui, p, s, d, st, r, side, now);
+    let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, close);
     undo_bar(ui, p, s, st, r, content_rect);
+    crate::frame_profile::step("options_footer", t);
     st.count_stale = input || r.changed;
 }
 

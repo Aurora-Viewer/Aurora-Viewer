@@ -20004,6 +20004,7 @@ impl App {
     /// before login; only the transcripts folder belongs to an account, and
     /// its group says so until one is logged in (`chat_log_dir` stays empty).
     fn draw_options(&mut self, ctx: &egui::Context, p: &Palette, a: &mut UiActions) {
+        let started = std::time::Instant::now();
         let mut open = self.panels.settings;
         self.options_ui.cache_usage = self.disk_cache.usage();
         self.options_ui.cache_clearing = self.disk_cache.is_clearing();
@@ -20101,7 +20102,10 @@ impl App {
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
+        let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        crate::frame_profile::step("options_show", shown);
+        let _after = crate::frame_profile::Scope::new("options_after");
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }
@@ -24150,6 +24154,8 @@ impl App {
                 );
                 self.draw_env_editor(&ctx, &p);
                 self.draw_day_editor(&ctx, &p);
+                // (the environment windows above, the Preferences in draw_options)
+                crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
                 self.chat_ui.remember_layout(&mut self.settings);
