@@ -639,7 +639,7 @@ mod tests {
             // a nearer light behind the camera, out of the view
             lights.push(candidate(&view, 50, view.eye - Vec3::X * 4.0, 0.5));
             // and more than the shaders hold beyond them
-            lights.extend((0..80).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
+            lights.extend((0..MAX_LIGHTS).map(|i| candidate(&view, 100 + i, view.eye + Vec3::X * (40.0 + i as f32), 1.0)));
             lights
         };
         let mut lights = all();
