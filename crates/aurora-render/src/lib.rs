@@ -43,6 +43,7 @@ mod blend_tests;
 mod bloom;
 mod clouds;
 pub mod clouds_noise;
+mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
@@ -480,6 +481,7 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
             }
         }
     }
+    crate::compute_modules::from_the_checkout();
     source.into()
 }
 

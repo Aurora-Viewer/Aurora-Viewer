@@ -46,6 +46,7 @@
 //! casts (before the blended faces and the cards were added), `shell`: the
 //! occluders are Bend's thin shell instead of [`OCCLUDER_DEPTH`] deep.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -600,7 +601,7 @@ impl Filter {
     /// the AMD RX 9000 cards ([`Variant::NoShared`]), which keep the filter
     /// without an atomic in workgroup memory, like their pass.
     fn new(device: &wgpu::Device, skip_lit: bool) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows filter"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/contact_shadows_filter.wgsl").into()),
         });
@@ -706,7 +707,7 @@ impl ContactShadows {
 
     /// [`Self::new`] with the window's shader of `variant`.
     pub(crate) fn with_variant(device: &wgpu::Device, variant: Variant) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows"),
             source: wgpu::ShaderSource::Wgsl(variant_source(variant).into()),
         });
@@ -795,7 +796,7 @@ impl ContactShadows {
             return;
         }
         let (count, hard) = self.samples;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows (photo)"),
             source: wgpu::ShaderSource::Wgsl(photo_source(self.variant, count, hard).into()),
         });
