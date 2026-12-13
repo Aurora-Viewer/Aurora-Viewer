@@ -30,7 +30,7 @@ fn cloth_slopes(t: f32) -> vec3<f32> {
 
 // The constraints keep the guides outside. This second, per-vertex
 // test catches the inside of a fold or the span between adjacent guides.
-fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>) -> vec3<f32> {
+fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>, fitted: f32) -> vec3<f32> {
     let ab = b.xyz - a.xyz;
     let t = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 1e-8), 0.0, 1.0);
     let center = a.xyz + t * ab;
@@ -41,8 +41,16 @@ fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>) -> v
         // in camera-relative precision must not change the contact side.
         let dist = length(d);
         let guide = 1.0 - smoothstep(0.05 * radius, 0.65 * radius, dist);
-        let n = cloth_unit(d + side * (guide * max(0.15 * radius - dot(side, d), 0.0)), side);
-        return center + n * radius;
+        let bias = guide * max(0.15 * radius - dot(side, d), 0.0);
+        // At a deep contact keep the fitted side well defined even if
+        // two passes round the input to opposite sides of the centre.
+        let depth = fitted * (1.0 - smoothstep(0.46 * radius, radius, dist));
+        let n = cloth_unit(d + side * max(bias, depth * max(0.63 * radius - dot(side, d), 0.0)), side);
+        let contact = center + n * radius;
+        // Slide the correction along the tangent plane so a fitted
+        // pleat clears a rounded hip without riding up the curve.
+        let lift = (contact.z - p.z) * fitted * (1.0 - smoothstep(0.40, 0.85, abs(n.z)));
+        return contact + vec3<f32>(n.xy * (lift * n.z / max(dot(n.xy, n.xy), 0.01)), -lift);
     }
     return p;
 }
@@ -123,7 +131,8 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     let drop = -neutral.z;
     let radius = length(neutral.xy);
     let info = skin_binds[grid].inverse_bind[0];
-    let split = skin_binds[grid].inverse_bind[1].x;
+    let cut = skin_binds[grid].inverse_bind[1];
+    let split = cut.x;
     if (amount <= 0.0 || drop <= 0.0 || drop > info.x + 0.12 || radius < mix(0.025, 0.005, split) || radius > 0.95 || info.x < 0.08) {
         return result;
     }
@@ -134,7 +143,11 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     // Retain the wearer's fitted seat higher up. Let the rear panel
     // release below the curve, avoiding a second bulge at the waist.
     let rear = smoothstep(0.30, 0.80, -neutral.x / radius);
-    let release = smoothstep(rear * min(0.065, 0.16 * info.x), info.y + rear * min(0.075, 0.16 * info.x), drop);
+    let seat = rear * min(0.065, 0.16 * info.x);
+    let back = rear * min(0.075, 0.16 * info.x);
+    let motion = smoothstep(seat, cut.y + back, drop);
+    let fitted_part = cut.w * (1.0 - smoothstep(cut.z, info.y, drop));
+    let release = motion * (1.0 - fitted_part);
 
     // A periodic quadratic spline of the simulated *offsets*. Positions
     // in an authored pleat remain distinct, even across material seams.
@@ -171,16 +184,34 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         result.linear = basis * moved * transpose(old) * mat3x3<f32>(bind[0].xyz, bind[1].xyz, bind[2].xyz);
         result.weight = release * gain;
     }
-    let free = mix(fitted, neutral + shift, release);
+    // Short pleats retain their fitted position plus the moving part
+    // of the simulation. Free panels use the full neutral-space offset.
+    var free = mix(fitted, neutral, release) + shift * motion;
+    // The side silhouette has little front/back depth coverage. An
+    // inward swing there must not expose a fitted outer thigh.
+    let side_fit = 1.0 - smoothstep(0.24, 0.66, abs(radial.x));
+    free += radial * (fitted_part * side_fit * max(0.0, dot(fitted - free, radial) - 0.002));
+    // The radius measured halfway down the thigh can be much wider
+    // than a fitted waist. Fit just the top of each thigh to the cut.
+    var thighs = skin_binds[grid + 37u].inverse_bind;
+    if (fitted_part > 0.0) {
+        for (var i = 0u; i < 4u; i += 2u) {
+            let hip = thighs[i];
+            let width = length(neutral.xy - hip.xy) - 0.002;
+            thighs[i].w = mix(hip.w, clamp(width, 0.60 * hip.w, hip.w), fitted_part);
+        }
+    }
     var outside = free;
     // Clearing one leg can push a fold into the other or the seat.
     // Free fabric exits on the first sweep. Only repeat near contacts.
     for (var iter = 0u; iter < 5u; iter++) {
         let start = outside;
-        for (var k = 0u; k < 4u; k++) {
+        outside = cloth_contact(outside, thighs[0], thighs[1], out_dir, fitted_part);
+        outside = cloth_contact(outside, thighs[2], thighs[3], out_dir, fitted_part);
+        for (var k = 1u; k < 4u; k++) {
             let pair = skin_binds[grid + 37u + k].inverse_bind;
-            outside = cloth_contact(outside, pair[0], pair[1], out_dir);
-            outside = cloth_contact(outside, pair[2], pair[3], out_dir);
+            outside = cloth_contact(outside, pair[0], pair[1], out_dir, fitted_part);
+            outside = cloth_contact(outside, pair[2], pair[3], out_dir, fitted_part);
         }
         let travel = start - outside;
         if (dot(travel, travel) < 1e-8) { break; }
@@ -189,6 +220,22 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     // leg as its centre. A closed skirt still wraps around the side.
     let facing = radial.x * (1.0 + 2.0 * split * smoothstep(0.14, 0.24, drop));
     outside = cloth_surface(free, outside, facing, info);
+    if (info.z > 0.0 && fitted_part > 0.0) {
+        // The live field spans the whole hip. Do not push an already
+        // fitted waist out to the broadest point of every depth sample.
+        // Allow for any part of the stride the garment did not follow.
+        let contact = outside - free;
+        let normal = cloth_unit(contact, radial);
+        let side_weight = smoothstep(-0.085, 0.085, neutral.y);
+        let hip = mix(thighs[2].xyz, thighs[0].xyz, side_weight);
+        let knee = mix(thighs[3].xyz, thighs[1].xyz, side_weight);
+        let along = clamp((drop + hip.z) / max(0.04, hip.z - knee.z), 0.0, 1.0);
+        let remaining = (knee.xy - hip.xy) * along - (fitted.xy - neutral.xy);
+        let allowance = max(0.0, dot(fitted - free, normal))
+            + motion * (0.004 + max(0.0, dot(remaining, normal.xy)));
+        let upper = 1.0 - smoothstep(0.4 * cut.z, cut.z, drop);
+        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part * upper);
+    }
     let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
     return result;

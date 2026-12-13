@@ -149,9 +149,13 @@ impl Body {
         Some(Self(shapes))
     }
 
-    fn upright(&self) -> f32 {
+    fn thigh_vertical(&self) -> f32 {
         let thigh = (self.0[0].b - self.0[0].a) + (self.0[1].b - self.0[1].a);
-        ramp(0.38, 0.82, -thigh.normalize_or(Vec3::NEG_Z).z)
+        -thigh.normalize_or(Vec3::NEG_Z).z
+    }
+
+    fn upright(&self) -> f32 {
+        ramp(0.38, 0.82, self.thigh_vertical())
     }
 
     fn middle(&self, depth: f32, rest: &Self) -> Vec3 {
@@ -1011,6 +1015,7 @@ impl Scene {
 struct Particle {
     p: Vec3,
     draped: Vec3,
+    swing: Vec3,
     before: Vec3,
     velocity: Vec3,
     goal: Vec3,
@@ -1129,6 +1134,7 @@ impl Motion {
                 self.rotation = rotation;
                 for n in &mut self.nodes {
                     n.velocity = Vec3::ZERO;
+                    n.swing = Vec3::ZERO;
                 }
                 return;
             }
@@ -1395,8 +1401,20 @@ impl Motion {
         } else {
             (-dt * (15.0 + 90.0 * active) / (1.0 - active)).exp()
         };
+        // Follow only changes in the simulated offset at a fitted hip.
+        // Constant pressure on a guide must not lift a pleat indefinitely.
+        // Ignore the solver settling against a new body on equip. A real
+        // step wakes this channel through the same activity filter as flex.
+        let excitation = ramp(0.0, 0.35, self.flow);
+        let decay = (-dt * (4.5 + 16.0 * settle)).exp();
         for node in &mut self.nodes {
-            node.draped = node.p.lerp(node.draped, keep);
+            let draped = node.p.lerp(node.draped, keep);
+            node.swing = if reset {
+                Vec3::ZERO
+            } else {
+                (node.swing + (draped - node.draped) * excitation) * decay
+            };
+            node.draped = draped;
         }
         self.origin = origin;
         self.rotation = rotation;
@@ -1405,11 +1423,35 @@ impl Motion {
     fn pack(&self, pattern: &Pattern, body: Body) -> [SkinBind; FRAME] {
         let body = self.resting_body.unwrap_or(body);
         let mut out = [EMPTY; FRAME];
-        out[0].inverse_bind[0] = [pattern.length, (pattern.length * 0.48).min(0.13), 0.0, body.upright()];
-        out[0].inverse_bind[1][0] = if pattern.split() { 1.0 } else { 0.0 };
-        for i in 0..N {
-            let j = i / COLS * COLS + pattern.columns[i % COLS];
-            out[1 + i / 4].inverse_bind[i % 4] = (self.nodes[j].draped - pattern.grid[j]).extend(0.0).to_array();
+        // Keep fitted pleats on the moving hip. Release to the full
+        // simulation over the thigh, scaled by the wearer's knee height.
+        // A seated lap and long split panels still need the whole solver.
+        let split = pattern.split();
+        let knee = (-0.5 * (pattern.neutral.0[0].b.z + pattern.neutral.0[1].b.z)).clamp(0.32, 0.74);
+        let upright = body.upright();
+        let open = if split { ramp(0.60, 1.05, pattern.length / knee) } else { 0.0 };
+        // Let the guides lift the front before both rising knees can
+        // overtake the fitted layer, including on the way out of a sit.
+        let hold = ramp(0.80, 0.92, body.thigh_vertical()) * (1.0 - open);
+        let waist = (pattern.length * 0.48).min(0.13);
+        let (start, end) = if hold > 0.0 { (knee * 0.46, knee * 0.94) } else { (0.0, waist) };
+        // cloth_pose uses the same transition for the fitted vertex and
+        // the lighting frame. The waistband pins both kinds of motion.
+        out[0].inverse_bind[0] = [pattern.length, end, 0.0, upright];
+        out[0].inverse_bind[1] = [if split { 1.0 } else { 0.0 }, waist, start, hold];
+        for row in 0..ROWS {
+            let drop = -pattern.grid[row * COLS].z;
+            let fitted = hold * (1.0 - ramp(start, end, drop));
+            for (col, &source) in pattern.columns.iter().enumerate() {
+                let i = row * COLS + col;
+                let j = row * COLS + source;
+                let node = &self.nodes[j];
+                let offset = node.draped - pattern.grid[j];
+                // Most of a short fold's swing is sideways. Limit lift
+                // so adjacent rings cannot stack up against the waist.
+                let sway = node.swing.with_z(node.swing.z * 0.34).clamp_length_max(0.16 * drop);
+                out[1 + i / 4].inverse_bind[i % 4] = offset.lerp(sway, fitted).extend(0.0).to_array();
+            }
         }
         for (i, cap) in body.0.into_iter().enumerate() {
             let m = &mut out[1 + N / 4 + i / 2].inverse_bind;
@@ -1557,6 +1599,52 @@ mod tests {
                 assert!(motion.resting_body.is_some());
                 assert_eq!(motion.flow, 0.0);
                 assert_eq!(motion.nodes[tip].velocity, Vec3::ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_skirt_keeps_its_fit_on_equip_and_swings_only_with_motion() {
+        let pat = pattern(0.22);
+        let legs = body(0.0, 0.0, 0.28);
+        let rot = Quat::from_rotation_y(0.28);
+        let start = Instant::now();
+        for hz in [30, 60, 120] {
+            let mut motion = Motion::default();
+            let mut peak = 0.0_f32;
+            for i in 0..=4 * hz {
+                let t = i as f32 / hz as f32;
+                let wave = (t * std::f32::consts::TAU).sin() * ramp(1.0, 1.3, t) * (1.0 - ramp(2.7, 3.0, t));
+                let origin = Vec3::Y * (0.062 * wave);
+                motion.step(&pat, rot, origin, legs, start + Duration::from_secs_f32(t), true);
+                let packed = motion.pack(&pat, legs);
+                let header = packed[0].inverse_bind;
+                assert!(header[1][2] >= pat.length && header[1][3] == 1.0);
+                for j in 0..N {
+                    let delta = Vec3::from_slice(&packed[1 + j / 4].inverse_bind[j % 4]);
+                    if i < hz || i == 4 * hz || j < COLS {
+                        assert_eq!(delta, Vec3::ZERO, "{hz} Hz, frame {i}, node {j}");
+                    }
+                    if j >= N - COLS {
+                        peak = peak.max(delta.length());
+                    }
+                }
+            }
+            assert!((0.006..0.036).contains(&peak), "{hz} Hz, peak {peak} m");
+        }
+    }
+
+    #[test]
+    fn long_open_panels_and_a_seated_lap_keep_the_full_drape() {
+        for (pat, legs) in [(panels(), body(0.26, 0.0, 0.0)), (pattern(0.22), body(0.0, 0.0, 1.5))] {
+            let mut motion = Motion::default();
+            motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, Instant::now(), true);
+            let packed = motion.pack(&pat, legs);
+            assert_eq!(packed[0].inverse_bind[1][3], 0.0);
+            for i in 0..N {
+                let j = i / COLS * COLS + pat.columns[i % COLS];
+                let delta = motion.nodes[j].draped - pat.grid[j];
+                assert_eq!(packed[1 + i / 4].inverse_bind[i % 4], delta.extend(0.0).to_array());
             }
         }
     }
