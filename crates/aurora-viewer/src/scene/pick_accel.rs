@@ -239,6 +239,10 @@ impl Accel {
         let mut stack = [0u32; 64];
         let mut top = 1;
         let mut bound = best;
+        // of two triangles at the same distance the earlier in the
+        // face wins, as in the full search (a finite bound from an
+        // earlier face keeps its hit: no ordinal is below 0)
+        let mut best_number = if best.is_finite() { 0 } else { u32::MAX };
         let mut found: Option<(TriangleHit, [u16; 3])> = None;
         while top > 0 {
             top -= 1;
@@ -279,9 +283,10 @@ impl Accel {
                 };
                 if let Some(hit) = ray_triangle(o, d, p0, p1, p2, two_sided)
                     && hit.t > 0.0
-                    && hit.t < bound
+                    && (hit.t < bound || (hit.t == bound && number < best_number))
                 {
                     bound = hit.t;
+                    best_number = number;
                     found = Some((hit, [t[0], t[1], t[2]]));
                 }
             }
@@ -428,13 +433,38 @@ mod tests {
                     expected.map(f32::to_bits),
                     "ray {o} {d}, two_sided={two_sided}: {got} for {expected:?}"
                 );
-                // the hit-keeping search finds the same nearest triangle
+                // the hit-keeping search finds the same nearest triangle,
+                // with the same normal (its barycentric coordinates give
+                // the same uv in the caller)
                 let kept = accel.nearest_hit(positions, indices, o, d, two_sided, f32::INFINITY);
                 assert_eq!(
-                    kept.map(|(h, _)| h.t.to_bits()),
+                    kept.as_ref().map(|(h, _)| h.t.to_bits()),
                     expected.map(f32::to_bits),
                     "ray {o} {d}, two_sided={two_sided}: kept hit for {expected:?}"
                 );
+                let brute_hit = ray_faces_with_sidedness(
+                    std::iter::once(FaceTris {
+                        face: 0,
+                        positions,
+                        uvs: &[],
+                        indices,
+                        accel: None,
+                    }),
+                    Mat4::IDENTITY,
+                    o,
+                    d,
+                    |_| two_sided,
+                );
+                match (kept, brute_hit) {
+                    (Some((_, tri)), Some(eh)) => {
+                        let p = |i: u16| Vec3::from_array(positions[i as usize]);
+                        let normal = (p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0])).normalize_or_zero();
+                        assert_eq!(normal, eh.normal, "ray {o} {d}, two_sided={two_sided}");
+                    }
+                    (kept, brute_hit) => {
+                        assert_eq!(kept.is_some(), brute_hit.is_some(), "ray {o} {d}, two_sided={two_sided}");
+                    }
+                }
                 // A hit beyond the current nearest distance cannot replace it.
                 if let Some(t) = expected {
                     hits += 1;
@@ -444,6 +474,25 @@ mod tests {
             }
         }
         hits
+    }
+
+    #[test]
+    fn nearest_hit_keeps_the_first_of_two_equal_triangles() {
+        // two copies of one triangle at the same distance: the earlier
+        // triangle in the face wins, as in the full search, whatever
+        // order the hierarchy visits them in
+        let positions = [
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let indices = [0u16, 1, 2, 3, 4, 5];
+        let accel = Accel::build(&positions, &indices);
+        let kept = accel.nearest_hit(&positions, &indices, Vec3::new(0.25, 0.25, -2.0), Vec3::Z, true, f32::INFINITY);
+        assert_eq!(kept.map(|(_, tri)| tri), Some([0, 1, 2]));
     }
 
     #[test]
