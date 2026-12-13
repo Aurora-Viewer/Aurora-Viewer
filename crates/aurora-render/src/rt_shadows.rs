@@ -4294,44 +4294,53 @@ struct Paced {
     /// [`POSE_FRAME_MS`]: a pause or a load is no slow frame).
     frames: u32,
     ms: f64,
-    /// Those whose GPU times the timer reads ([`Timer::timed`]), and the
-    /// vertices they posed: the timer's means are of those frames alone.
-    /// Counted over every frame, with a timer that reads one frame in
-    /// eight and the levels built one frame in eight
-    /// (`AURORA_RT_POSE_EVERY`), the vertices were the builds' and the
-    /// time that of frames that posed nothing, or of the builds alone: the
-    /// budget went to the ceiling, or was held at an eighth of the card's.
-    timed: u32,
-    posed: u64,
 }
 
 impl Paced {
     fn new(last: std::time::Instant) -> Self {
-        Self {
-            last,
-            frames: 0,
-            ms: 0.0,
-            timed: 0,
-            posed: 0,
-        }
-    }
-
-    /// The frame posed `vertices`; `timed`: its GPU times are read.
-    fn pose(&mut self, vertices: u64, timed: bool) {
-        if timed {
-            self.timed += 1;
-            self.posed += vertices;
-        }
-    }
-
-    /// The vertices a frame posed, of those whose GPU times are read.
-    fn posed_a_frame(&self) -> f64 {
-        self.posed as f64 / f64::from(self.timed.max(1))
+        Self { last, frames: 0, ms: 0.0 }
     }
 }
 
 /// Readbacks in flight for the pass's timestamps.
 const RING: usize = 4;
+
+/// What the frames a [`Timer`] measured weighed (the shadows': the vertices
+/// they posed), kept with each readback until its timestamps are taken: a
+/// mean of the times is of the frames whose timestamps were accepted, and
+/// what is divided by it has to be of those same frames. A frame that is
+/// not timed, one whose timestamps are refused ([`one_frame`]) and one
+/// still in flight at a report are in no time the report has.
+#[derive(Default)]
+struct Weighed {
+    /// This frame's, until its timestamps go to a readback.
+    frame: u64,
+    slots: [u64; RING],
+    /// Of the timestamps accepted since the last report.
+    sum: u64,
+}
+
+impl Weighed {
+    fn frame(&mut self, weight: u64) {
+        self.frame = weight;
+    }
+
+    /// This frame's timestamps go to the readback `slot`.
+    fn stamped(&mut self, slot: usize) {
+        self.slots[slot] = self.frame;
+    }
+
+    /// The timestamps of `slot` are read: one frame's, or refused.
+    fn taken(&mut self, slot: usize, accepted: bool) {
+        if accepted {
+            self.sum += self.slots[slot];
+        }
+    }
+
+    fn report(&mut self) -> u64 {
+        std::mem::take(&mut self.sum)
+    }
+}
 
 /// The GPU time of a pass's steps: a timestamp at each step's start and one
 /// at the last one's end, resolved and read back a few frames later; their
@@ -4352,6 +4361,9 @@ pub(crate) struct Timer {
     samples: u32,
     frames: u32,
     later: Option<Later>,
+    weighed: Weighed,
+    /// What the frames of the last report weighed ([`Timer::weigh`]).
+    pub(crate) weight: u64,
 }
 
 /// Metal: one frame in [`Later::EVERY`] is timed, and its timestamps are
@@ -4485,6 +4497,8 @@ impl Timer {
             samples: 0,
             frames: 0,
             later,
+            weighed: Weighed::default(),
+            weight: 0,
         })
     }
 
@@ -4513,8 +4527,15 @@ impl Timer {
     /// Whether this frame's times are read, between [`Timer::harvest`] and
     /// [`Timer::resolve`]: every frame's, on Metal ([`Later`]) one frame's
     /// in [`Later::EVERY`].
+    #[cfg(test)]
     pub(crate) fn timed(&self) -> bool {
         self.later.as_ref().is_none_or(|later| later.slot.is_some())
+    }
+
+    /// What this frame weighs, for [`Timer::weight`] if its timestamps are
+    /// taken.
+    pub(crate) fn weigh(&mut self, weight: u64) {
+        self.weighed.frame(weight);
     }
 
     /// Before this frame's work: the readbacks the last frames wrote are
@@ -4525,7 +4546,7 @@ impl Timer {
     pub(crate) fn harvest(&mut self) -> Option<(Vec<f64>, u32)> {
         use std::sync::atomic::Ordering;
         let n = self.count as usize;
-        for (buffer, state) in &self.ring {
+        for (slot, (buffer, state)) in self.ring.iter().enumerate() {
             match state.load(Ordering::Acquire) {
                 STAMPED => {
                     // (its frame is submitted: the GPU's word that it is done)
@@ -4546,13 +4567,15 @@ impl Timer {
                     if let Ok(data) = buffer.slice(..).get_mapped_range() {
                         let mut t = vec![0u64; n];
                         bytemuck::cast_slice_mut::<u64, u8>(&mut t).copy_from_slice(&data[..n * 8]);
-                        if one_frame(&t) {
+                        let accepted = one_frame(&t);
+                        if accepted {
                             let ms = |a: u64, b: u64| (b - a) as f64 * self.period_ns as f64 / 1e6;
                             for (k, sum) in self.sums.iter_mut().enumerate() {
                                 *sum += ms(t[k], t[k + 1]);
                             }
                             self.samples += 1;
                         }
+                        self.weighed.taken(slot, accepted);
                     }
                     buffer.unmap();
                     state.store(FREE, Ordering::Release);
@@ -4577,6 +4600,7 @@ impl Timer {
         self.sums.iter_mut().for_each(|s| *s = 0.0);
         self.samples = 0;
         self.frames = 0;
+        self.weight = self.weighed.report();
         Some((means, samples))
     }
 
@@ -4602,6 +4626,7 @@ impl Timer {
         if let Some(later) = &mut self.later {
             if let Some(slot) = later.slot.take() {
                 self.ring[slot].1.store(STAMPED, Ordering::Release);
+                self.weighed.stamped(slot);
                 later.since = 0;
             }
             return;
@@ -4611,6 +4636,7 @@ impl Timer {
         if state.load(Ordering::Acquire) == FREE {
             encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
             state.store(WRITTEN, Ordering::Release);
+            self.weighed.stamped(self.next);
             self.next = (self.next + 1) % RING;
         }
     }
@@ -5716,13 +5742,14 @@ impl RtShadows {
             // of all of them, the timer's count of those it read alone (on
             // Metal one in eight, [`Later`])
             let encoded = self.paced.frames;
-            if let Some((ms, _)) = &report {
+            if let Some((ms, samples)) = &report {
                 let paced = std::mem::replace(&mut self.paced, Paced::new(started));
                 let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
                 let next = next_budget(
                     budget,
-                    paced.posed_a_frame(),
+                    // (of the frames those times are of, [`Weighed`])
+                    timer.weight as f64 / f64::from((*samples).max(1)),
                     ms[0] + ms[1],
                     frame_ms,
                     pose_share(),
@@ -5867,10 +5894,14 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
-        let timed = self.timer.as_ref().is_some_and(Timer::timed);
-        self.paced
-            .pose(posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>(), timed);
-        if let Some(timer) = &self.timer {
+        // (the vertices posed are the timer's to keep with the frame's
+        // timestamps: counted over every frame, with a timer that reads one
+        // frame in eight and the levels built one frame in eight,
+        // `AURORA_RT_POSE_EVERY`, they were the builds' and the time that
+        // of frames that posed nothing, or of the builds alone: the budget
+        // went to the ceiling, or was held at an eighth of the card's)
+        if let Some(timer) = &mut self.timer {
+            timer.weigh(posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>());
             timer.mark(encoder, "rt shadows posed", 1);
         }
         part(0);
@@ -10483,6 +10514,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rt_shadows_what_a_timer_weighs_is_of_the_frames_whose_times_it_took() {
+        let mut weighed = Weighed::default();
+        // read and accepted
+        weighed.frame(100);
+        weighed.stamped(0);
+        weighed.taken(0, true);
+        // its timestamps are refused
+        weighed.frame(900);
+        weighed.stamped(1);
+        weighed.taken(1, false);
+        // not timed
+        weighed.frame(500);
+        // still in flight at the report: the next one's
+        weighed.frame(300);
+        weighed.stamped(2);
+        assert_eq!(weighed.report(), 100);
+        weighed.taken(2, true);
+        assert_eq!(weighed.report(), 300);
+        assert_eq!(weighed.report(), 0);
+    }
+
     /// The budget's measure is of the frames whose GPU times are read. A
     /// timer that reads one frame in eight (Metal, [`Later`]), with the
     /// levels built again one frame in eight (`AURORA_RT_POSE_EVERY=8`),
@@ -10498,14 +10551,17 @@ mod tests {
         let (built, between) = (frame_ms * POSE_SHARE / 2.0, 0.05);
         let budget_after = |read: u64| {
             let mut paced = Paced::new(std::time::Instant::now());
+            let mut weighed = Weighed::default();
             let (mut gpu_ms, mut samples) = (0.0, 0u32);
             for frame in 0..Timer::REPORT as u64 {
                 paced.frames += 1;
                 paced.ms += frame_ms;
                 let builds = ceiling_at(frame, 8, ceiling) > 0;
-                let timed = frame % u64::from(Later::EVERY) == read;
-                paced.pose(if builds { least } else { 0 }, timed);
-                if timed {
+                weighed.frame(if builds { least } else { 0 });
+                if frame % u64::from(Later::EVERY) == read {
+                    let slot = samples as usize % RING;
+                    weighed.stamped(slot);
+                    weighed.taken(slot, true);
                     gpu_ms += if builds { built } else { between };
                     samples += 1;
                 }
@@ -10513,7 +10569,7 @@ mod tests {
             let frame_ms = paced.ms / f64::from(paced.frames);
             next_budget(
                 least,
-                paced.posed_a_frame(),
+                weighed.report() as f64 / f64::from(samples),
                 gpu_ms / f64::from(samples),
                 frame_ms,
                 POSE_SHARE,
@@ -12921,6 +12977,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for frame in 0..8 * Later::EVERY {
             timer.harvest();
             timed += u32::from(timer.timed());
+            timer.weigh(1);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             timer.mark(&mut encoder, "mark", 0);
             {
@@ -12950,6 +13007,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // counts: one in `Later::EVERY` on Metal, and no time but theirs)
         assert_eq!(timed, if metal { 8 } else { 8 * Later::EVERY });
         assert!(timer.samples <= timed, "{} frames read of {timed} timed", timer.samples);
+        // (each frame weighed 1: what the timer weighs is its samples')
+        assert_eq!(timer.weighed.sum, u64::from(timer.samples));
         for (step, sum) in timer.sums.iter().enumerate() {
             let ms = sum / f64::from(timer.samples);
             assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");

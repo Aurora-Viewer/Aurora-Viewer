@@ -15679,8 +15679,9 @@ What the inventory must show with these scenarios:
   to read. Read every frame by the frame's own commands, as on a PC, they
   cost a fifth of the frame rate with everything traced, and the pose and
   build times came out as 0 ms and hours, which held the budget at the
-  least. The budget's measure counts the vertices of those frames alone
-  (`Paced`): with `AURORA_RT_POSE_EVERY` it is of the builds' frames that
+  least. The budget's measure counts the vertices of those frames alone,
+  kept with each frame's timestamps until they are accepted (`Weighed`):
+  with `AURORA_RT_POSE_EVERY` it is of the builds' frames that
   were read, and stays as it was when none was. The line's main-thread
   figures (`main thread … ms a frame`, `faces looked at`) are of every
   frame.
