@@ -612,10 +612,10 @@ struct MetalFxGen {
     commands: Option<wgpu::CommandBuffer>,
     /// The time of the frame before (s).
     time: Option<f32>,
-    /// The frame whose generated frame the result holds, for the files
-    /// (MetalFX writes it after the frame's own encoder: read a frame
-    /// later); none once the result is made again, which holds nothing.
-    made: Option<u64>,
+    /// The generated frame read back for the files, to submit after
+    /// `commands`: MetalFX writes the result after the frame's own
+    /// encoder, and the next frame may make the result again.
+    read: Option<wgpu::CommandBuffer>,
 }
 
 /// The files of `AURORA_FG_PROTO_DIR`: the folder, the frames wanted, the
@@ -915,8 +915,8 @@ impl FrameGen {
             if let Some(m) = &mut self.metalfx {
                 m.interpolation = None;
                 m.commands = None;
+                m.read = None;
                 m.time = None;
-                m.made = None;
             }
             self.generated = None;
             self.camera = None;
@@ -1090,7 +1090,6 @@ impl FrameGen {
             self.sized = None;
             if let Some(m) = &mut self.metalfx {
                 m.interpolation = None;
-                m.made = None;
             }
             let metalfx = self.metalfx.is_some();
             let ((frames, sized), refused) = crate::gpu_alloc::scoped(device, || {
@@ -1162,9 +1161,8 @@ impl FrameGen {
                 (follows(self.last, 1) && follows(self.before_last, 2) && (n - start).is_multiple_of(2)).then_some(2)
             }
         };
-        let made_before = self.metalfx.as_mut().and_then(|m| m.made.take());
         if self.metalfx.is_some() {
-            self.encode_metalfx(device, queue, encoder, &f, slot, pair.is_some().then_some(n));
+            self.encode_metalfx(device, queue, encoder, &f, slot, pair.is_some());
         } else {
             self.encode_amd(device, queue, encoder, &f, slot, pair);
         }
@@ -1186,9 +1184,17 @@ impl FrameGen {
             self.read_back(device, encoder, format!("real_{n}"), &frames.scene[slot].0);
         }
         if self.metalfx.is_some() {
-            // (the result still holds the frame before's here)
-            if let Some(made) = made_before.filter(|made| self.wanted(*made)) {
-                self.read_back(device, encoder, format!("live_{made}"), &frames.result.0);
+            // (MetalFX writes the result after this encoder: read after
+            // its commands, in this frame, while the result is this one)
+            let read = (self.generated.is_some() && self.wanted(n)).then(|| {
+                let mut after = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("frame gen readback"),
+                });
+                self.read_back(device, &mut after, format!("live_{n}"), &frames.result.0);
+                after.finish()
+            });
+            if let Some(m) = &mut self.metalfx {
+                m.read = read;
             }
         } else if let (true, Some(name)) = (gen_wanted, gen_name) {
             self.read_back(device, encoder, name, &frames.result.0);
@@ -1200,7 +1206,7 @@ impl FrameGen {
     }
 
     /// MetalFX's interpolation between this frame and the one before
-    /// (`follows`: there is one, this frame's number), into a command buffer the renderer submits
+    /// (`follows`: there is one), into a command buffer the renderer submits
     /// after the frame's own (`take_commands`). No frame is generated while
     /// the interpolator is being made, or where MetalFX refuses.
     fn encode_metalfx(
@@ -1210,15 +1216,16 @@ impl FrameGen {
         encoder: &mut wgpu::CommandEncoder,
         f: &FrameInputs,
         slot: usize,
-        follows: Option<u64>,
+        follows: bool,
     ) {
         let fr = self.frames.as_ref().expect("made by encode");
         let m = self.metalfx.as_mut().expect("asked by encode");
         m.commands = None;
+        m.read = None;
         let delta = m.time.replace(f.time).map_or(0.0, |before| f.time - before);
-        let Some(n) = follows else {
+        if !follows {
             return;
-        };
+        }
         if m.interpolation.is_none() {
             let Some(interpolator) = m.maker.interpolator(device, fr.render, fr.display, fr.scene_format) else {
                 return;
@@ -1256,7 +1263,6 @@ impl FrameGen {
                 // scene as it is: not shown)
                 if self.since_reset >= crate::metalfx_fg::WARM_UP {
                     self.generated = Some(slot);
-                    m.made = Some(n);
                 }
                 self.since_reset += 1;
             }
@@ -1267,10 +1273,13 @@ impl FrameGen {
         }
     }
 
-    /// MetalFX's command buffer of the frame just encoded, to submit after
-    /// the frame's encoders and before `present`.
-    pub(crate) fn take_commands(&mut self) -> Option<wgpu::CommandBuffer> {
-        self.metalfx.as_mut()?.commands.take()
+    /// MetalFX's command buffer of the frame just encoded, then the
+    /// generated frame's readback for the files, to submit in this order
+    /// after the frame's encoders and before `present`.
+    pub(crate) fn take_commands(&mut self) -> impl Iterator<Item = wgpu::CommandBuffer> + use<> {
+        let m = self.metalfx.as_mut();
+        let (commands, read) = m.map_or((None, None), |m| (m.commands.take(), m.read.take()));
+        commands.into_iter().chain(read)
     }
 
     /// MetalFX interpolates: the prepass writes the motion vectors for it
@@ -1743,14 +1752,13 @@ mod tests {
         assert_eq!(amd_wanted(true), cfg!(not(target_os = "macos")));
     }
 
-    /// MetalFX's generated frame is read back a frame late, from the result
-    /// it was written into. A result made again meanwhile (the window
-    /// resized, frame generation turned off and on) holds nothing of it:
-    /// no picture is written in that frame's name, where the new, empty
-    /// result was.
+    /// MetalFX's generated frame is read back in the frame that made it,
+    /// after MetalFX's own commands: a result made again in the next frame
+    /// (the window resized, frame generation turned off and on) takes
+    /// nothing from its picture and gives none in its name.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_result_made_again_gives_no_picture_of_the_frame_before_gpu() {
+    fn a_generated_frames_picture_is_read_before_its_result_is_made_again_gpu() {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: crate::BACKENDS,
@@ -1813,15 +1821,14 @@ mod tests {
             let commands: Vec<_> = std::iter::once(encoder.finish()).chain(fg.take_commands()).collect();
             queue.submit(commands);
         };
-        let pending = |fg: &FrameGen| fg.metalfx.as_ref().and_then(|m| m.made);
-        // frames until the result holds a generated one
+        // frames until one generates: its number
         let until_made = |fg: &mut FrameGen, next: &mut u64, side: u32| -> u64 {
             let started = std::time::Instant::now();
             loop {
                 frame(fg, *next, side);
                 *next += 1;
-                if let Some(made) = pending(fg) {
-                    return made;
+                if fg.generated.is_some() {
+                    return *next - 1;
                 }
                 assert!(
                     started.elapsed() < std::time::Duration::from_secs(30),
@@ -1830,25 +1837,35 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         };
-        let read = |fg: &FrameGen, made: u64| fg.readbacks.iter().any(|r| r.name == format!("live_{made}"));
-        let mut next = 0;
-        let made = until_made(&mut fg, &mut next, 256);
-        // every picture wanted from here on (read back, written nowhere)
+        // the pictures read in a generated frame's name: their sizes
+        let read = |fg: &FrameGen, made: u64| -> Vec<(u32, u32)> {
+            let name = format!("live_{made}");
+            fg.readbacks.iter().filter(|r| r.name == name).map(|r| r.size).collect()
+        };
+        // every picture wanted (read back, written nowhere)
         fg.frames_wanted = Some((0, u64::MAX / 2));
         fg.dir = Some(PathBuf::new());
-        frame(&mut fg, next, 256);
-        assert!(read(&fg, made), "the same result: its picture is read a frame late");
-        let made = pending(&fg).expect("a frame generated with each frame that follows");
-        frame(&mut fg, next + 1, 128);
-        assert!(!read(&fg, made), "live_{made} read from the result of another size");
-        fg.dir = None;
-        next += 2;
+        let mut next = 0;
+        let made = until_made(&mut fg, &mut next, 256);
+        assert_eq!(read(&fg, made), [(256, 256)], "read in the frame that made it");
+        // the window resized
+        frame(&mut fg, next, 128);
+        assert_eq!(
+            read(&fg, made),
+            [(256, 256)],
+            "live_{made} read again, from the result of another size"
+        );
+        next += 1;
         let made = until_made(&mut fg, &mut next, 128);
-        fg.dir = Some(PathBuf::new());
+        assert_eq!(read(&fg, made), [(128, 128)]);
         fg.set_enabled(false);
         fg.set_enabled(true);
         frame(&mut fg, next, 128);
-        assert!(!read(&fg, made), "live_{made} read from the result made after it was turned off");
+        assert_eq!(
+            read(&fg, made),
+            [(128, 128)],
+            "live_{made} read again, from the result made after it was turned off"
+        );
     }
 
     #[test]
