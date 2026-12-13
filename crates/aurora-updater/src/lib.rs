@@ -27,13 +27,25 @@ pub mod package;
 pub mod signature;
 mod user_data;
 
-pub use user_data::clear_deferred_cache;
+pub use user_data::{CHOSEN_CACHE, clear_deferred_cache};
 
 /// Effects resolved for the installed version, including skipped releases.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Maintenance {
     pub clear_cache: bool,
     pub reset_settings: bool,
+}
+
+/// A beta going back to the stable version (`feed::Source::back_to_stable`),
+/// the only install of a lower version. The beta may have written its files
+/// in a form the stable version does not read the same way, so the helper
+/// copies the settings folder aside first (`user_data`) and empties the
+/// cache, which the stable version downloads again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Downgrade {
+    /// The cache folder the viewer uses: the default one, or one chosen in
+    /// the preferences (`AuroraViewerCache` inside it).
+    pub cache: std::path::PathBuf,
 }
 
 pub struct TestEnvironment {

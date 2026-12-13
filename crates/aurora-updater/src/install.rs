@@ -382,7 +382,8 @@ impl Workspace {
     }
 
     /// Called on a worker; copies the helper before the viewer shuts down.
-    pub fn handoff(mut self, version: &str, maintenance: crate::Maintenance) -> Result<()> {
+    /// `downgrade`: a beta going back to a stable version (`crate::Downgrade`).
+    pub fn handoff(mut self, version: &str, maintenance: crate::Maintenance, downgrade: Option<crate::Downgrade>) -> Result<()> {
         let exe = std::env::current_exe()?.canonicalize()?;
         ensure!(exe == self.install.join(EXE), "updater is not running from its installation");
         fs::copy(&exe, self.root.join(HELPER))?;
@@ -397,6 +398,7 @@ impl Workspace {
             args,
             version: version.into(),
             maintenance,
+            downgrade,
         };
         let mut file = OpenOptions::new().write(true).create_new(true).open(self.root.join("plan.json"))?;
         file.write_all(&serde_json::to_vec(&plan)?)?;
@@ -447,6 +449,9 @@ struct Plan {
     version: String,
     #[serde(default)]
     maintenance: crate::Maintenance,
+    /// Absent from the plan of a viewer older than going back to Stable.
+    #[serde(default)]
+    downgrade: Option<crate::Downgrade>,
 }
 
 fn validate_work(work: &Path, plan: &Plan) -> Result<()> {
@@ -475,6 +480,7 @@ fn cleanup_work(work: &Path, install: &Path, token: &str) -> Result<()> {
         args: vec![],
         version: String::new(),
         maintenance: Default::default(),
+        downgrade: None,
     };
     validate_work(work, &plan)?;
     validate_tree(work)?;
@@ -602,10 +608,10 @@ pub fn run_helper(stage: &mut dyn FnMut(&str, HelperStage)) -> Result<bool> {
         validate_install(&plan.install)?;
         validate_package(&work.join("prepared"))?;
         apply(&plan.install, &work, || {
-            if plan.maintenance.clear_cache {
+            if plan.maintenance.clear_cache || plan.downgrade.is_some() {
                 stage(HelperStage::ClearingCache);
             }
-            let mut data = crate::user_data::Backup::prepare(&plan.install, &plan.token, plan.maintenance)?;
+            let mut data = crate::user_data::Backup::prepare(&plan.install, &plan.token, plan.maintenance, plan.downgrade.as_ref())?;
             stage(HelperStage::Launching);
             let mut command = Command::new(plan.install.join(EXE));
             // a viewer restored by an earlier failure passes its notice on:
@@ -671,6 +677,7 @@ pub fn apply(install: &Path, work: &Path, launch: impl FnOnce() -> Result<()>) -
             args: vec![],
             version: String::new(),
             maintenance: Default::default(),
+            downgrade: None,
         },
     )?;
     let entries = validate_install(install)?.entries();
@@ -1103,6 +1110,7 @@ mod tests {
             args: Vec::new(),
             version: version.into(),
             maintenance: Default::default(),
+            downgrade: None,
         };
         fs::write(work.join("plan.json"), serde_json::to_vec(&plan).expect("plan")).expect("plan file");
         (root, work)

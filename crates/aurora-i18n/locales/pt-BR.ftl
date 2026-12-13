@@ -9950,7 +9950,6 @@ update-mode-disabled = Só as obrigatórias
 update-mode-ask = Perguntar antes de baixar
 update-mode-auto = Baixar automaticamente
 update-channel = Versões
-update-channel-help = A Beta traz as mudanças alguns dias antes da versão estável e é compilada duas vezes por dia: novos recursos primeiro, mas mais bugs. Voltar para Estável mantém esta beta até a próxima versão estável.
 update-channel-stable = Estável
 update-channel-beta = Beta (compilada duas vezes por dia)
 update-interval = Verificar novas versões
