@@ -6289,7 +6289,8 @@ impl Backend {
         // (present.rs `try_configure`, #5341). The start stops with the
         // reason instead: the message of a renderer that could not start, or
         // after a device-lost recovery, the close it already makes for one.
-        // (A device lost meanwhile leaves it unconfigured: `lost_at_start`.)
+        // (A device lost meanwhile is not reported here: it is left to the
+        // code after it, as before.)
         if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
@@ -13835,7 +13836,10 @@ impl Backend {
             // swapchain refused, `try_configure_main`: this one stays and a
             // later try configures it again. The surface was configured
             // before, so wgpu reports a refusal to the device's handler, never
-            // the panic of a first configuration)
+            // the panic of a first configuration; except a surface DLSS frame
+            // generation made again on Wayland, `remake_surface`, which
+            // `stop_fg_presenter` configures unchecked: not guarded yet,
+            // TASKS.md)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
