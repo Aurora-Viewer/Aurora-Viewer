@@ -42,6 +42,9 @@ struct Edge {
     b: usize,
     length: f32,
     stiffness: f32,
+    // Amount the constraint can relax during a bend. Zero along
+    // the grain and across the panel, where length must be preserved.
+    give: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -548,24 +551,25 @@ impl Pattern {
         let mut edges = Vec::with_capacity(N * 5);
         for i in 0..N {
             let next = i / COLS * COLS + (i + 1) % COLS;
-            let mut join = |a: usize, b: usize, stiffness| {
+            let mut join = |a: usize, b: usize, stiffness, give| {
                 edges.push(Edge {
                     a,
                     b,
                     length: grid[a].distance(grid[b]),
                     stiffness,
+                    give,
                 })
             };
             if i >= COLS {
-                join(i - COLS, i, 0.88);
+                join(i - COLS, i, 0.88, 0.0);
                 if columns[i % COLS] == i % COLS && columns[next % COLS] == next % COLS {
-                    join(i, next, 0.68);
-                    join(i - COLS, next, 0.30);
-                    join(next - COLS, i, 0.30);
+                    join(i, next, 0.68, 0.0);
+                    join(i - COLS, next, 0.30, 0.25);
+                    join(next - COLS, i, 0.30, 0.25);
                 }
             }
             if i >= 2 * COLS {
-                join(i - 2 * COLS, i, 0.20);
+                join(i - 2 * COLS, i, 0.20, 0.17);
             }
         }
         Some(Box::new(Self {
@@ -1031,6 +1035,7 @@ pub(super) struct Motion {
     // single-frame joint noise without delaying incoming contacts.
     reference: Option<(Vec3, Quat, Body)>,
     activity: f32,
+    flow: f32,
     resting_body: Option<Body>,
     quiet_for: f32,
     quiet_pose: Option<(Vec3, Quat, Body)>,
@@ -1070,6 +1075,21 @@ impl Motion {
         })
     }
 
+    // Use the same incoming velocities for both ends of each edge.
+    // Equal and opposite exchanges preserve the panel's overall swing.
+    fn share_velocity(&mut self, pattern: &Pattern, flex: &[f32; ROWS], coupling: f32) {
+        let incoming: [Vec3; N] = std::array::from_fn(|i| self.nodes[i].velocity);
+        for edge in &pattern.edges {
+            // Use only actual fabric edges, never diagonals or
+            // links spanning a fold, an open slit or the pinned row.
+            if edge.give == 0.0 && edge.a >= COLS {
+                let impulse = (incoming[edge.b] - incoming[edge.a]) * (coupling * flex[edge.b / COLS]);
+                self.nodes[edge.a].velocity += impulse;
+                self.nodes[edge.b].velocity -= impulse;
+            }
+        }
+    }
+
     /// Simulate in a moving pelvis frame, carrying velocity across
     /// rotations. A discontinuity puts the cloth directly on its new
     /// supports rather than turning a teleport into a large impulse.
@@ -1085,6 +1105,7 @@ impl Motion {
             || self.nodes.len() != N;
         if reset {
             self.reference = None;
+            self.flow = 0.0;
             self.resting_body = None;
         }
         let active = self.activity(origin, rotation, body, dt);
@@ -1102,6 +1123,7 @@ impl Motion {
                 // Hold the same joint fallback as the depth samples.
                 // Keep the moving frame current, otherwise waking injects
                 // the entire displacement since sleep in one substep.
+                self.flow = 0.0;
                 self.resting_body.get_or_insert(body);
                 self.origin = origin;
                 self.rotation = rotation;
@@ -1116,6 +1138,11 @@ impl Motion {
         }
         self.resting_body = None;
         let settle = ramp(0.16, 0.75, self.quiet_for);
+        // Let flex build over a few frames and decay smoothly into the
+        // original rest pose. Small idle joint changes cannot excite it.
+        let moving = ramp(0.07, 0.75, active);
+        let rate = if moving > self.flow { 22.0 } else { 7.5 };
+        self.flow += (moving - self.flow) * (1.0 - (-rate * dt).exp());
         let down = rotation.conjugate() * Vec3::NEG_Z;
         let steps = if reset {
             1
@@ -1136,6 +1163,12 @@ impl Motion {
         let advance = advance.clamp_length_max(1.0);
         let upright = body.upright();
         let long = ramp(0.12, 0.42, pattern.length);
+        // A silk panel resists stretch, but bends and shears freely.
+        // Keep the waistband firm and increase compliance down the grain.
+        let flex: [f32; ROWS] = std::array::from_fn(|row| {
+            let u = row as f32 / (ROWS - 1) as f32;
+            self.flow * (1.0 - settle) * (0.50 + 0.50 * long) * ramp(0.06, 0.70, u) * ramp(0.035, 0.20, u * pattern.length)
+        });
         let split = pattern.split();
         let tilt = ramp(0.004, 0.10, down.with_z(0.0).length());
         let drape = if split {
@@ -1243,6 +1276,9 @@ impl Motion {
                 }
             }
         }
+        // At most four neighbours share velocity at each particle.
+        // Keep their combined contribution below one even at long steps.
+        let coupling = 0.23 * (1.0 - (-38.0 * h).exp());
         let mut old_rot = if reset { rotation } else { self.rotation };
         let mut old_pos = if reset { origin } else { self.origin };
         for sub in 1..=steps {
@@ -1257,6 +1293,9 @@ impl Motion {
             let gravity = q.conjugate() * (Vec3::NEG_Z * 9.81);
             old_rot = q;
             old_pos = p;
+            if self.flow > 0.001 {
+                self.share_velocity(pattern, &flex, coupling);
+            }
             // Integrate gravity and a weak restoring force for the
             // tailored silhouette. The bottom has the most freedom.
             for (i, node) in self.nodes.iter_mut().enumerate() {
@@ -1266,9 +1305,15 @@ impl Motion {
                 }
                 let u = (i / COLS) as f32 / (ROWS - 1) as f32;
                 node.before = delta * node.p + shift;
-                let omega = 22.0 - 11.0 * u;
+                let softness = flex[i / COLS];
+                let omega = (22.0 - 11.0 * u) * (1.0 - 0.215 * softness);
                 let a = (node.goal - node.before) * (omega * omega) + gravity;
-                node.velocity = (delta * node.velocity + a * h) * ((-12.0 + 4.0 * u - settle * 22.0 - 14.0 * (1.0 - active)) * h).exp();
+                let drag = (12.0 - 4.0 * u) * (1.0 - 0.12 * softness) + settle * 22.0 + 14.0 * (1.0 - active);
+                // The upper panel is carried along by the outfit. Taper
+                // this drag away towards the freely trailing hem.
+                let carry = 0.80 * self.flow * (1.0 - ramp(0.10, 0.94, u));
+                let carried = (node.p - node.before).clamp_length_max(2.5 * h) * (carry / h);
+                node.velocity = carried.lerp(delta * node.velocity + a * h, (-drag * h).exp());
                 node.p = node.before + node.velocity * h;
             }
             let iterations = if local { 4 } else { 2 };
@@ -1281,7 +1326,11 @@ impl Motion {
                     let b = self.nodes[edge.b].p;
                     let delta = b - a;
                     let length = delta.length().max(1e-6);
-                    let correction = delta * ((1.0 - edge.length / length) * edge.stiffness);
+                    // Relax diagonal shear and two-row bending first.
+                    // Restore their full strength before a fold can collapse.
+                    let strain = 1.0 - edge.length / length;
+                    let give = edge.give * flex[edge.b / COLS] * (1.0 - ramp(0.06, 0.22, strain.abs()));
+                    let correction = delta * (strain * (edge.stiffness - give));
                     let share = if edge.a < COLS { 0.0 } else { 0.5 };
                     self.nodes[edge.a].p += share * correction;
                     self.nodes[edge.b].p -= (1.0 - share) * correction;
@@ -1291,7 +1340,7 @@ impl Motion {
                 for i in COLS..N - COLS {
                     let offset = |n: Particle| n.p - n.goal;
                     let avg = (offset(self.nodes[i - COLS]) + offset(self.nodes[i + COLS])) * 0.5;
-                    let correction = (avg - offset(self.nodes[i])) * 0.24;
+                    let correction = (avg - offset(self.nodes[i])) * (0.24 - 0.196 * flex[i / COLS]);
                     self.nodes[i].p += correction;
                 }
                 for (i, node) in self.nodes.iter_mut().enumerate().skip(COLS) {
@@ -1447,6 +1496,69 @@ mod tests {
         let mut points = skirt_points(0.88);
         points.retain(|p| p.y.abs() < 0.091);
         Pattern::fit(points, vec![], body(0.0, 0.0, 0.0), sizes()).unwrap()
+    }
+
+    #[test]
+    fn motion_spreads_only_to_connected_cloth_without_losing_the_swing() {
+        let pat = panels();
+        let mut motion = Motion {
+            nodes: vec![Particle::default(); N],
+            ..Default::default()
+        };
+        let k = 4 * COLS;
+        motion.nodes[k].velocity = Vec3::Y;
+        motion.share_velocity(&pat, &[1.0; ROWS], 0.12);
+        // The front panel wraps around column zero. A single substep
+        // reaches the adjacent row and column on either side, no further.
+        for (i, node) in motion.nodes.iter().enumerate() {
+            if [k, k - COLS, k + COLS, k + 1, k + COLS - 1].contains(&i) {
+                assert!(node.velocity.y > 0.0 && node.velocity.y < 1.0, "node {i}");
+            } else {
+                assert_eq!(node.velocity, Vec3::ZERO, "node {i}");
+            }
+        }
+        let total: Vec3 = motion.nodes.iter().map(|n| n.velocity).sum();
+        assert!(total.distance(Vec3::Y) < 1e-6);
+    }
+
+    #[test]
+    fn a_soft_hem_follows_through_on_a_sway_and_settles_at_rest() {
+        for pat in [panels(), pattern(0.88)] {
+            for hz in [30, 60, 120] {
+                let start = Instant::now();
+                let mut motion = Motion::default();
+                let tip = (ROWS - 1) * COLS + COLS / 2;
+                let knee = (ROWS / 2) * COLS + COLS / 2;
+                let mut rest = Vec3::ZERO;
+                let mut travel = 0.0_f32;
+                let mut stretch = 1.0_f32;
+                for i in 0..=4 * hz {
+                    let t = i as f32 / hz as f32;
+                    let wave = (0.98 * (t - 1.0) * std::f32::consts::TAU).sin() * ramp(0.92, 1.22, t) * (1.0 - ramp(2.67, 3.0, t));
+                    let origin = Vec3::Y * (0.062 * wave);
+                    motion.step(&pat, Quat::IDENTITY, origin, pat.neutral, start + Duration::from_secs_f32(t), true);
+                    let offset = motion.nodes[tip].draped - motion.nodes[knee].draped;
+                    if i == hz * 9 / 10 {
+                        rest = offset;
+                    }
+                    if i >= hz {
+                        travel = travel.max(offset.distance(rest));
+                        for edge in &pat.edges {
+                            if edge.give == 0.0 && pat.columns[edge.a % COLS] == edge.a % COLS {
+                                let length = motion.nodes[edge.b].draped.distance(motion.nodes[edge.a].draped);
+                                stretch = stretch.max(length / edge.length);
+                            }
+                        }
+                    }
+                }
+                let range = if pat.split() { 0.022..0.040 } else { 0.016..0.036 };
+                assert!(range.contains(&travel), "{hz} Hz, hem travel {travel} m");
+                assert!(stretch < 1.17, "{hz} Hz, edge stretch {stretch}");
+                assert!(motion.resting_body.is_some());
+                assert_eq!(motion.flow, 0.0);
+                assert_eq!(motion.nodes[tip].velocity, Vec3::ZERO);
+            }
+        }
     }
 
     #[test]
