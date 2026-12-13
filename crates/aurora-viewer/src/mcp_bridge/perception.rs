@@ -290,6 +290,7 @@ pub(super) fn serialize_object_inspect(
         "creator_id": props.map(|p| p.creator_id.to_string()),
         "group_id": props.map(|p| p.group_id.to_string()),
         "last_owner_id": props.map(|p| p.last_owner_id.to_string()),
+        "from_task_id": props.filter(|p| p.full && !p.from_task_id.is_nil()).map(|p| p.from_task_id.to_string()),
         "creation_date": props.map(|p| p.creation_date),
         "permissions": permissions,
         "sale_type": props.map(|p| p.sale_type),

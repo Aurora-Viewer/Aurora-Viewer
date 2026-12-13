@@ -207,13 +207,30 @@ struct PendingTakeSpec {
     started: Instant,
 }
 
+struct PendingSaveToContents {
+    handle: aurora_net::RegionHandle,
+    local_id: u32,
+    object_uuid: Uuid,
+    started: Instant,
+    reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
+}
+
+struct PendingSaveToContentsSpec {
+    handle: aurora_net::RegionHandle,
+    local_id: u32,
+    object_uuid: Uuid,
+    started: Instant,
+}
+
 enum TakeOrDerezOutcome {
     Pending(PendingTakeSpec),
+    PendingSave(PendingSaveToContentsSpec),
     Immediate(ViewerResponse),
 }
 
 fn dispatch_take_or_derez_outcome(
     pending_takes: &mut VecDeque<PendingTake>,
+    pending_saves: &mut VecDeque<PendingSaveToContents>,
     outcome: Result<TakeOrDerezOutcome, McpError>,
     reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
 ) {
@@ -228,6 +245,16 @@ fn dispatch_take_or_derez_outcome(
                 before: take.before,
                 last_checked_gen: None,
                 started: take.started,
+                reply_tx,
+            });
+        }
+        // save back to object contents: waiting for full ObjectProperties (from_task_id)
+        Ok(TakeOrDerezOutcome::PendingSave(save)) => {
+            pending_saves.push_back(PendingSaveToContents {
+                handle: save.handle,
+                local_id: save.local_id,
+                object_uuid: save.object_uuid,
+                started: save.started,
                 reply_tx,
             });
         }
@@ -330,6 +357,7 @@ pub struct McpBridge {
     pending_script_creations: VecDeque<PendingScriptCreation>,
     pending_contents: VecDeque<contents::PendingContents>,
     pending_takes: VecDeque<PendingTake>,
+    pending_saves: VecDeque<PendingSaveToContents>,
     pending_trash: VecDeque<inv_tools::PendingTrash>,
     pending_radar: VecDeque<PendingRadar>,
     pending_offers: VecDeque<offers::PendingOffer>,
@@ -430,7 +458,7 @@ impl McpBridge {
             | ViewerRequest::TaskItemRemove { .. }
             | ViewerRequest::TaskItemAdd { .. }
             | ViewerRequest::TaskNotecardWrite { .. } => Some(("object_contents", self.pending_contents.len())),
-            ViewerRequest::ObjectTakeOrDerez { .. } => Some(("object_take_or_derez", self.pending_takes.len())),
+            ViewerRequest::ObjectTakeOrDerez { .. } => Some(("object_take_or_derez", self.pending_takes.len() + self.pending_saves.len())),
             ViewerRequest::InventoryDelete { .. } => Some(("inventory_delete", self.pending_trash.len())),
             ViewerRequest::InventoryOfferRespond { .. } => Some(("inventory_offer_respond", self.pending_offers.len())),
             ViewerRequest::ObjectInspect { .. } => Some(("object_inspect", self.pending_object_inspects.len())),
@@ -1208,6 +1236,70 @@ impl App {
                 }))));
             } else {
                 self.mcp_bridge.pending_takes.push_back(take);
+            }
+        }
+
+        // 2a''. Save back to object contents waiting for full ObjectProperties (from_task_id)
+        let saves = std::mem::take(&mut self.mcp_bridge.pending_saves);
+        for save in saves {
+            let ready = self.build.props.get(&save.object_uuid).filter(|p| p.full).map(|p| p.from_task_id);
+            if let Some(from_task_id) = ready {
+                if !self
+                    .build
+                    .selection
+                    .iter()
+                    .any(|k| k.region == save.handle && k.local_id == save.local_id)
+                {
+                    let _ = self.mcp_send(NetCommand::Build(BuildCmd::Deselect {
+                        handle: save.handle,
+                        local_ids: vec![save.local_id],
+                    }));
+                }
+                if from_task_id.is_nil() {
+                    let _ = save.reply_tx.send(Err(McpError::InvalidParams(
+                        "object was not rezzed from another object's contents (from_task_id is nil)".into(),
+                    )));
+                    continue;
+                }
+                let res = self.mcp_send(NetCommand::Build(BuildCmd::DeRez {
+                    handle: save.handle,
+                    local_ids: vec![save.local_id],
+                    destination: aurora_net::build::derez::SAVE_INTO_TASK_INVENTORY,
+                    destination_id: from_task_id,
+                    group_id: self.world.groups.active,
+                }));
+                match res {
+                    Ok(()) => {
+                        self.build.contents_changed(from_task_id);
+                        let _ = save.reply_tx.send(Ok(ViewerResponse::Json(json!({
+                            "ok": true,
+                            "local_id": save.local_id,
+                            "action": "save_to_object_contents",
+                            "destination_object_id": from_task_id.to_string(),
+                        }))));
+                    }
+                    Err(e) => {
+                        let _ = save.reply_tx.send(Err(e));
+                    }
+                }
+            } else if now.duration_since(save.started) > Duration::from_secs(5) {
+                if !self
+                    .build
+                    .selection
+                    .iter()
+                    .any(|k| k.region == save.handle && k.local_id == save.local_id)
+                {
+                    let _ = self.mcp_send(NetCommand::Build(BuildCmd::Deselect {
+                        handle: save.handle,
+                        local_ids: vec![save.local_id],
+                    }));
+                }
+                let _ = save.reply_tx.send(Err(McpError::Internal(format!(
+                    "timed out waiting for full object properties for local_id {} to resolve from_task_id",
+                    save.local_id
+                ))));
+            } else {
+                self.mcp_bridge.pending_saves.push_back(save);
             }
         }
 
@@ -2782,8 +2874,9 @@ impl App {
                 action,
                 folder_id,
                 folder_name,
+                destination_object_id,
             } => {
-                self.handle_mcp_object_take_or_derez(local_id, &action, folder_id, folder_name, reply_tx);
+                self.handle_mcp_object_take_or_derez(local_id, &action, folder_id, folder_name, destination_object_id, reply_tx);
             }
             ViewerRequest::PrimSetMaterial {
                 local_id,
@@ -5696,26 +5789,89 @@ impl App {
         action: &str,
         folder_id: Option<Uuid>,
         folder_name: Option<String>,
+        destination_object_id: Option<Uuid>,
         reply_tx: oneshot::Sender<Result<ViewerResponse, McpError>>,
     ) {
-        let outcome = self.mcp_take_or_derez(local_id, action, folder_id, folder_name);
-        dispatch_take_or_derez_outcome(&mut self.mcp_bridge.pending_takes, outcome, reply_tx);
+        let outcome = self.mcp_take_or_derez(local_id, action, folder_id, folder_name, destination_object_id);
+        dispatch_take_or_derez_outcome(
+            &mut self.mcp_bridge.pending_takes,
+            &mut self.mcp_bridge.pending_saves,
+            outcome,
+            reply_tx,
+        );
     }
 
     /// Sends the DeRez. A take or take_copy waits as a PendingTake for its
-    /// inventory item; delete and return answer immediately.
+    /// inventory item; save_to_object_contents resolves from_task_id (fetching
+    /// full ObjectProperties if needed) and sends SAVE_INTO_TASK_INVENTORY;
+    /// delete and return answer immediately.
     fn mcp_take_or_derez(
         &mut self,
         local_id: u32,
         action: &str,
         folder_id: Option<Uuid>,
         folder_name: Option<String>,
+        destination_object_id: Option<Uuid>,
     ) -> Result<TakeOrDerezOutcome, McpError> {
         let Some(handle) = self.world.main_region else {
             return Err(McpError::NotInWorld);
         };
-        let (_, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
+        let (idx, object_uuid) = self.resolve_prim_by_local_id(local_id)?;
         let act = action.trim().to_ascii_lowercase();
+        if matches!(act.as_str(), "save_to_object_contents" | "save_back") {
+            let root_idx = crate::build::root_of(&self.world, idx);
+            let root = self
+                .world
+                .objects
+                .get(root_idx)
+                .ok_or_else(|| McpError::InvalidParams(format!("Object {local_id} not found")))?;
+            if root.parent_id != 0 {
+                return Err(McpError::InvalidParams("cannot save an attachment back to object contents".into()));
+            }
+            let root_handle = root.key.region;
+            let root_local_id = root.key.local_id;
+            let root_uuid = root.full_id;
+            let dest = if let Some(explicit) = destination_object_id {
+                if explicit.is_nil() {
+                    return Err(McpError::InvalidParams("destination_object_id cannot be nil".into()));
+                }
+                explicit
+            } else if let Some(props) = self.build.props.get(&root_uuid).filter(|p| p.full) {
+                if props.from_task_id.is_nil() {
+                    return Err(McpError::InvalidParams(
+                        "object was not rezzed from another object's contents (from_task_id is nil)".into(),
+                    ));
+                }
+                props.from_task_id
+            } else {
+                // Full ObjectProperties (carrying from_task_id) are not cached yet:
+                // request them via ObjectSelect and dispatch the DeRez once they arrive.
+                self.mcp_send(NetCommand::Build(BuildCmd::Select {
+                    handle: root_handle,
+                    local_ids: vec![root_local_id],
+                }))?;
+                return Ok(TakeOrDerezOutcome::PendingSave(PendingSaveToContentsSpec {
+                    handle: root_handle,
+                    local_id: root_local_id,
+                    object_uuid: root_uuid,
+                    started: Instant::now(),
+                }));
+            };
+            self.mcp_send(NetCommand::Build(BuildCmd::DeRez {
+                handle: root_handle,
+                local_ids: vec![root_local_id],
+                destination: aurora_net::build::derez::SAVE_INTO_TASK_INVENTORY,
+                destination_id: dest,
+                group_id: self.world.groups.active,
+            }))?;
+            self.build.contents_changed(dest);
+            return Ok(TakeOrDerezOutcome::Immediate(ViewerResponse::Json(json!({
+                "ok": true,
+                "local_id": root_local_id,
+                "action": "save_to_object_contents",
+                "destination_object_id": dest.to_string(),
+            }))));
+        }
         let destination = match act.as_str() {
             "take" => aurora_net::build::derez::TAKE_INTO_AGENT_INVENTORY,
             "take_copy" | "copy" => aurora_net::build::derez::ACQUIRE_TO_AGENT_INVENTORY,
@@ -5723,7 +5879,7 @@ impl App {
             "return" => aurora_net::build::derez::RETURN_TO_OWNER,
             other => {
                 return Err(McpError::InvalidParams(format!(
-                    "Unknown object_take_or_derez action '{other}'. Use take, take_copy, delete, or return."
+                    "Unknown object_take_or_derez action '{other}'. Use take, take_copy, delete, return, or save_to_object_contents."
                 )));
             }
         };
@@ -8618,10 +8774,12 @@ mod tests {
     #[test]
     fn object_take_or_derez_outcome_replies_immediately_for_non_takes() {
         let mut pending = VecDeque::new();
+        let mut pending_saves = VecDeque::new();
         let (tx, rx) = oneshot::channel();
         let folder = Uuid::new_v4();
         super::dispatch_take_or_derez_outcome(
             &mut pending,
+            &mut pending_saves,
             Ok(super::TakeOrDerezOutcome::Immediate(ViewerResponse::Json(json!({
                 "ok": true,
                 "local_id": 42,
@@ -8631,6 +8789,7 @@ mod tests {
             tx,
         );
         assert!(pending.is_empty());
+        assert!(pending_saves.is_empty());
         let reply = rx.blocking_recv().expect("reply_tx must not be dropped").expect("ok response");
         match reply {
             ViewerResponse::Json(v) => {
@@ -8645,6 +8804,7 @@ mod tests {
         let (tx_take, mut rx_take) = oneshot::channel();
         super::dispatch_take_or_derez_outcome(
             &mut pending,
+            &mut pending_saves,
             Ok(super::TakeOrDerezOutcome::Pending(super::PendingTakeSpec {
                 local_id: 77,
                 action: "take".into(),
@@ -8656,10 +8816,26 @@ mod tests {
             tx_take,
         );
         assert_eq!(pending.len(), 1);
+        assert!(pending_saves.is_empty());
         assert!(matches!(rx_take.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
 
+        let (tx_save, mut rx_save) = oneshot::channel();
+        super::dispatch_take_or_derez_outcome(
+            &mut pending,
+            &mut pending_saves,
+            Ok(super::TakeOrDerezOutcome::PendingSave(super::PendingSaveToContentsSpec {
+                handle: 1,
+                local_id: 88,
+                object_uuid: Uuid::new_v4(),
+                started: Instant::now(),
+            })),
+            tx_save,
+        );
+        assert_eq!(pending_saves.len(), 1);
+        assert!(matches!(rx_save.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+
         let (tx_err, rx_err) = oneshot::channel();
-        super::dispatch_take_or_derez_outcome(&mut pending, Err(McpError::NotInWorld), tx_err);
+        super::dispatch_take_or_derez_outcome(&mut pending, &mut pending_saves, Err(McpError::NotInWorld), tx_err);
         let err = rx_err.blocking_recv().expect("reply_tx must deliver error").unwrap_err();
         assert!(matches!(err, McpError::NotInWorld));
     }

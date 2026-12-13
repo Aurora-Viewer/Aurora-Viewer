@@ -488,6 +488,9 @@ pub enum ViewerRequest {
         /// The destination folder by its exact name (agent inventory, never the
         /// Library), when no folder_id is given.
         folder_name: Option<String>,
+        /// Optional target container object UUID for `save_to_object_contents`.
+        /// When omitted, defaults to the root object's `from_task_id`.
+        destination_object_id: Option<Uuid>,
     },
     PrimSetMaterial {
         local_id: u32,

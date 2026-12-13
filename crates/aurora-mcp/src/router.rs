@@ -2019,6 +2019,7 @@ impl McpRouter {
                 let action = args.get("action").and_then(Value::as_str).unwrap_or("take").to_owned();
                 let folder_id = parse_opt_uuid(args, "folder_id")?;
                 let folder_name = args.get("folder_name").and_then(Value::as_str).map(str::to_owned);
+                let destination_object_id = parse_opt_uuid(args, "destination_object_id")?;
                 let resp = self
                     .send_to_viewer(
                         lease_id,
@@ -2027,6 +2028,7 @@ impl McpRouter {
                             action,
                             folder_id,
                             folder_name,
+                            destination_object_id,
                         },
                         20_000,
                     )
@@ -5549,18 +5551,19 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
         },
         ToolDefinition {
             name: "object_take_or_derez".into(),
-            description: "Take, take a copy, delete to trash, or return an in-world object by local_id. take and take_copy answer once the new inventory item exists, with its item_id; the folder is folder_id, or folder_name (an agent-inventory folder of that exact name), else Objects (never the Library's).".into(),
+            description: "Take, take a copy, delete to trash, return, or save an in-world object back to object contents by local_id. take and take_copy answer once the new inventory item exists, with its item_id; the folder is folder_id, or folder_name (an agent-inventory folder of that exact name), else Objects (never the Library's). save_to_object_contents (alias save_back) saves a copy of the linkset's root back into the contents of the object it was rezzed from (from_task_id, or destination_object_id if specified), leaving the in-world copy rezzed.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "local_id": { "type": "integer" },
                     "action": {
                         "type": "string",
-                        "enum": ["take", "take_copy", "delete", "return"],
+                        "enum": ["take", "take_copy", "delete", "return", "save_to_object_contents"],
                         "default": "take"
                     },
                     "folder_id": { "type": "string" },
-                    "folder_name": { "type": "string", "description": "an agent-inventory folder by exact name (refused if two share it)" }
+                    "folder_name": { "type": "string", "description": "an agent-inventory folder by exact name (refused if two share it)" },
+                    "destination_object_id": { "type": "string", "description": "Optional container object UUID for save_to_object_contents; defaults to the root object's from_task_id" }
                 },
                 "required": ["local_id"]
             }),
