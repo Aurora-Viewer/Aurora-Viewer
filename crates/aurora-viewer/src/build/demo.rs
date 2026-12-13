@@ -1,10 +1,11 @@
 //! Offline test script of the build tools (demo mode):
 //! `AURORA_DEMO_BUILD="mode,x,y[,part,dx,dy]"`.
 //!
-//! - mode: move | copy | rotate | stretch | face | align | grab | focus |
-//!   create | land | select | select-join (a simulated multi-parcel
-//!   selection); `copy` is `move` with Shift held from the press on (a
-//!   shift-drag copy, logged as `build: shift-drag`)
+//! - mode: move | copy | copy-no-rights | rotate | stretch | face | align |
+//!   grab | focus | create | land | select | select-join (a simulated
+//!   multi-parcel selection); `copy` is `move` with Shift held from the press
+//!   on (a shift-drag copy, logged as `build: shift-drag`), `copy-no-rights`
+//!   the same on an object whose copy right the script takes away first
 //!   rect | rect-shift | rect-ctrl | rect-focus | rect-tool
 //!   (`rect,x,y,-,dx,dy` or `rect,object:<id>,-,dx,dy`, then
 //!   `keep:<id>` once per object): a press through the real click path, a
@@ -122,6 +123,8 @@ pub enum Step {
     Release,
     /// Shift held for the mouse.
     Shift(bool),
+    /// The object loses its copy right (`copy-no-rights`).
+    NoCopy(usize),
     /// Ctrl held for the mouse (a deselect rectangle).
     Ctrl(bool),
     /// The window loses the focus with the button down: the release that
@@ -413,6 +416,15 @@ pub fn target_index(spec: &str, world: &World) -> Option<usize> {
     }
     let id = target.parse::<u32>().ok()?;
     world.objects.iter().find_map(|(i, o)| (o.key.local_id == id).then_some(i))
+}
+
+/// `copy-no-rights`: the object's root keeps every right but copy, as the
+/// simulator's ObjectUpdate flags would say of a no-copy object.
+pub fn no_copy(world: &mut World, idx: usize) {
+    let root = super::root_of(world, idx);
+    if let Some(o) = world.objects.get_mut(root) {
+        o.update_flags &= !crate::ui::context::flags::OBJECT_COPY;
+    }
 }
 
 /// Another resident's linkset, with effective rights supplied by the demo simulator.
@@ -848,6 +860,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
     match frame {
         215 => vec![Step::Open(t, m, land)],
         280 if parts[0] == "material-deselect" => vec![Step::CloseEditor],
+        220 if object.is_some() && parts[0] == "copy-no-rights" => {
+            object.into_iter().flat_map(|idx| [Step::NoCopy(idx), Step::Select(idx)]).collect()
+        }
         220 if object.is_some() => object.into_iter().map(Step::Select).collect(),
         230 if bp_alpha_demo() => vec![Step::TransparentDiffuse],
         220 => vec![Step::Cursor(x, y), Step::Press],
@@ -878,7 +893,7 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             Some((hx, hy)) => {
                 log::info!("demo build: grabbing {:?} at {hx:.0},{hy:.0}", handle);
                 // `copy`: Shift held from the press on, a shift-drag copy
-                let shift = (parts[0] == "copy").then_some(Step::Shift(true));
+                let shift = matches!(parts[0], "copy" | "copy-no-rights").then_some(Step::Shift(true));
                 shift.into_iter().chain([Step::Cursor(hx, hy), Step::Press]).collect()
             }
             None => Vec::new(),

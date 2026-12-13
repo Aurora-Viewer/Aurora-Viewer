@@ -2569,6 +2569,51 @@ mod tests {
         }
     }
 
+    /// The demo simulator's ObjectDuplicate: the copy is made where the
+    /// simulator holds the original, not where the drag has moved it.
+    #[test]
+    fn demo_duplicate_copies_at_the_simulators_placement_with_new_ids() {
+        use aurora_net::NetEvent;
+        use uuid::Uuid;
+
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99622)).unwrap();
+        let root = world.objects.get(idx).unwrap();
+        let (key, full_id, placed) = (root.key, root.full_id, root.position);
+        let children = world.objects.children_of(&key).len();
+        let mut sim = super::super::demo_sim::DemoSim::default();
+        sim.reply(
+            &world,
+            &BuildCmd::Select {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            },
+        );
+        world.objects.get_mut(idx).unwrap().position += Vec3::X * 2.0;
+        let events = sim.reply(
+            &world,
+            &BuildCmd::Duplicate {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+                offset: Vec3::ZERO,
+                flags: 0,
+                group_id: Uuid::nil(),
+            },
+        );
+        let [NetEvent::ObjectUpdates { handle, objects }] = &events[..] else {
+            panic!("one ObjectUpdates: {events:?}");
+        };
+        assert_eq!(*handle, key.region);
+        assert_eq!(objects.len(), 1 + children);
+        let copy = &objects[0];
+        assert!(copy.local_id != key.local_id && copy.full_id != full_id);
+        assert!(copy.position.abs_diff_eq(placed, 1e-5), "{:?} != {placed:?}", copy.position);
+        assert!(objects[1..].iter().all(|part| part.parent_id == copy.local_id));
+    }
+
     #[test]
     fn seated_linkset_transforms_preserve_occupant_and_attachment_local_transforms() {
         for on_child in [false, true] {

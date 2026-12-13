@@ -488,6 +488,54 @@ impl DemoSim {
                     result: Ok(items),
                 }]
             }
+            // ObjectDuplicate (Ctrl+D, a shift-drag): a copy of each root
+            // with its child prims, new ids, at the simulator's placement of
+            // the original plus the offset; the viewer has moved the
+            // original already when a shift-drag sends it (#5499).
+            BuildCmd::Duplicate {
+                handle, local_ids, offset, ..
+            } => {
+                let mut objects = Vec::new();
+                for &local_id in local_ids {
+                    let key = crate::world::objects::ObjKey { region: *handle, local_id };
+                    let Some(root) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) else {
+                        continue;
+                    };
+                    let (position, rotation, scale) =
+                        self.history
+                            .get(&root.full_id)
+                            .and_then(|h| h.placed)
+                            .unwrap_or((root.position, root.rotation, root.scale));
+                    let mut copy = super::replace::demo_update(root);
+                    copy.local_id = crate::demo::next_rez_local_id();
+                    copy.full_id = Uuid::new_v4();
+                    copy.position = position + *offset;
+                    copy.rotation = rotation;
+                    copy.scale = scale;
+                    let props = self.props_of(world, root.full_id).clone();
+                    self.props.insert(
+                        copy.full_id,
+                        ObjectProps {
+                            object_id: copy.full_id,
+                            ..props
+                        },
+                    );
+                    let parent = copy.local_id;
+                    objects.push(copy);
+                    for &child in world.objects.children_of(&key) {
+                        let Some(o) = world.objects.get(child).filter(|o| !o.is_avatar()) else {
+                            continue;
+                        };
+                        let mut part = super::replace::demo_update(o);
+                        part.local_id = crate::demo::next_rez_local_id();
+                        part.full_id = Uuid::new_v4();
+                        part.parent_id = parent;
+                        objects.push(part);
+                    }
+                }
+                log::info!("demo server: ObjectDuplicate of {} prims", objects.len());
+                vec![NetEvent::ObjectUpdates { handle: *handle, objects }]
+            }
             // worn: it leaves the world (the demo has no inventory item to
             // wear it from)
             BuildCmd::Attach { handle, objects, .. } => vec![NetEvent::ObjectsKilled {
