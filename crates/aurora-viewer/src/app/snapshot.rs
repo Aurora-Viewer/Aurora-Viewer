@@ -403,6 +403,43 @@ fn quality_fit_from(step: usize, held_start: bool, may_raise: bool) -> Option<us
     (!(held_start && may_raise)).then_some(step)
 }
 
+/// What a reading of the photo quality leaves: its step, whether it still
+/// climbs, whether its next step up is still to be planned afresh
+/// (`quality_fit_from`), and whether the climb ended at this reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitReading {
+    step: usize,
+    climbing: bool,
+    held_start: bool,
+    climbed: bool,
+}
+
+/// One reading of the photo quality, from the step it held (`current`)
+/// and the step planned (`planned`), planned afresh or not (`fresh`). The
+/// climb ends where no step up fits, but not on a fresh plan: that one
+/// judges a step up as a turn-on does, its cost doubled, so the next
+/// reading still tries the one step. Planned afresh only once, and never
+/// after the step changed: the fresh plan counts the step held as the
+/// user's own settings, which only the held start is.
+fn quality_fit_reading(current: usize, planned: usize, climbing: bool, held_start: bool, fresh: bool, may_raise: bool) -> FitReading {
+    if planned == current {
+        let climbed = climbing && may_raise && !fresh;
+        return FitReading {
+            step: current,
+            climbing: climbing && !climbed,
+            held_start: held_start && !fresh,
+            climbed,
+        };
+    }
+    let lowered = planned > current;
+    FitReading {
+        step: planned,
+        climbing: climbing && !lowered && planned > 0,
+        held_start: false,
+        climbed: false,
+    }
+}
+
 /// The video memory read again this often while the photo quality is on…
 const FIT_EVERY: Duration = Duration::from_secs(1);
 /// …but not this soon after a step, while the driver's figures follow
@@ -3259,21 +3296,20 @@ LUT_3D_SIZE {n}
             return;
         };
         fit.checked = now;
-        fit.held_start &= from.is_some();
-        if plan.step == current {
-            if fit.climbing && may_raise {
+        let next = quality_fit_reading(current, plan.step, fit.climbing, fit.held_start, from.is_none(), may_raise);
+        (fit.climbing, fit.held_start) = (next.climbing, next.held_start);
+        if next.step == current {
+            if next.climbed {
                 // no room for the next step: the climb ends here
-                fit.climbing = false;
                 self.snapshots.fit_note = current > 0;
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
             return;
         }
-        let lowered = plan.step > current;
-        fit.step = plan.step;
+        let lowered = next.step > current;
+        fit.step = next.step;
         fit.changed = now;
-        fit.climbing &= !lowered && plan.step > 0;
         held.retarget(&mut self.settings, plan.values);
         self.snapshots.settings_changed = true;
         self.snapshots.fit_note |= lowered;
@@ -3844,24 +3880,80 @@ mod tests {
         assert_eq!(step(Some(Duration::ZERO)), 3, "small: the user's own");
     }
 
+    /// Readings of the photo quality as `photo_quality_fit` makes them, on
+    /// fixed figures: the user's own settings take `base`, the step held its
+    /// cost on top; each entry of `allowed` is a reading, allowed to raise
+    /// or not. Gives the step each reading started from and what it left.
+    fn fit_readings(base: u64, costs: &[u64], held_start: bool, allowed: &[bool]) -> Vec<(Option<usize>, FitReading)> {
+        let last = costs.len() - 1;
+        let mut r = FitReading {
+            step: last,
+            climbing: true,
+            held_start,
+            climbed: false,
+        };
+        let mut out = Vec::new();
+        for &may_raise in allowed {
+            let memory = snapshot::quality::Memory {
+                budget: 32 << 30,
+                usage: base + costs[r.step],
+                pressure: 0,
+            };
+            let from = quality_fit_from(r.step, r.held_start, may_raise);
+            let planned = snapshot::quality::choose(Some(memory), costs, |_, _| 0, from, may_raise);
+            r = quality_fit_reading(r.step, planned, r.climbing, r.held_start, from.is_none(), may_raise);
+            out.push((from, r));
+        }
+        out
+    }
+
     /// Came on held back, the first reading allowed to raise plans afresh
-    /// (the whole boost at once where there is room), not one step up; the
-    /// readings before it, and every reading of a normal turn-on, start
-    /// from the step held.
+    /// (the whole boost at once where there is room), once; a fresh plan
+    /// that finds no room at a turn-on's doubled cost does not end the
+    /// climb, the next reading tries the one step; a change of step ends
+    /// the fresh plan; a normal climb ends where no step up fits.
     #[test]
     fn photo_quality_held_back_plans_afresh_once_allowed_to_raise() {
-        assert_eq!(quality_fit_from(3, true, false), Some(3), "still held");
-        assert_eq!(quality_fit_from(3, true, true), None, "allowed: from the figures");
-        assert_eq!(quality_fit_from(3, false, true), Some(3), "normal turn-on: one step at a time");
-        let room = snapshot::quality::Memory {
+        const GB: u64 = 1 << 30;
+        let costs = [3 * GB, 2 * GB, GB, 0];
+        // room for everything
+        let r = fit_readings(GB, &costs, true, &[false, false, true, true]);
+        assert_eq!((r[0].0, r[1].0), (Some(3), Some(3)), "held: from the step held");
+        assert!(r[1].1.held_start && r[1].1.climbing, "held: still to plan afresh");
+        assert_eq!(r[2].0, None, "allowed: planned afresh");
+        assert_eq!(r[2].1.step, 0, "the whole boost at once");
+        assert!(!r[2].1.held_start && !r[2].1.climbing);
+        assert_eq!(r[3].0, Some(0), "afresh only once");
+        // a normal climb on the same figures: one step
+        assert_eq!(fit_readings(GB, &costs, false, &[true])[0].1.step, 2);
+        // a card with room for the next step at its cost, not at the doubled
+        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 1.6 GB of margin
+        // for a step up; the step up costs 1 GB)
+        let tight = 32 * GB - 16 * GB / 5 - 3 * GB;
+        let memory = snapshot::quality::Memory {
             budget: 32 << 30,
-            usage: 1 << 30,
+            usage: tight,
             pressure: 0,
         };
-        let costs = [3 << 30, 2 << 30, 1 << 30, 0];
-        let made = |_: usize, _: usize| 0;
-        let next = |held| snapshot::quality::choose(Some(room), &costs, made, quality_fit_from(3, held, true), true);
-        assert_eq!(next(true), 0, "held back: the whole boost at once");
-        assert_eq!(next(false), 2, "climbing: one step");
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, None, true),
+            3,
+            "afresh: no room"
+        );
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, Some(3), true),
+            2,
+            "one step: room"
+        );
+        let r = fit_readings(tight, &costs, true, &[true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 3), "afresh: stays");
+        assert!(r[0].1.climbing && !r[0].1.climbed, "the climb goes on");
+        assert_eq!((r[1].0, r[1].1.step), (Some(3), 2), "then one step up");
+        // a normal climb where no step up fits ends there
+        let top = quality_fit_reading(2, 2, true, false, false, true);
+        assert!(top.climbed && !top.climbing);
+        // a step down before the hold ends: no fresh plan from that step
+        let down = quality_fit_reading(0, 2, true, true, false, false);
+        assert_eq!((down.step, down.held_start, down.climbing), (2, false, false));
     }
 }
