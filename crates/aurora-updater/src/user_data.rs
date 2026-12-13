@@ -76,8 +76,11 @@ pub const CHOSEN_CACHE: &str = "AuroraViewerCache";
 /// default folder, or its own folder inside a chosen one. Anything else
 /// would be another program's folder, never set aside.
 fn downgrade_cache(planned: &Path, default: &Path) -> Result<PathBuf> {
+    // the viewer and the helper may spell the default folder differently
+    // (through a link, or one canonical and one not): the folder itself counts
+    let same = |a: &Path, b: &Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
     ensure!(
-        planned.is_absolute() && (planned == default || planned.file_name().is_some_and(|n| n == CHOSEN_CACHE)),
+        planned.is_absolute() && (same(planned, default) || planned.file_name().is_some_and(|n| n == CHOSEN_CACHE)),
         "the cache to clear is not the viewer's"
     );
     Ok(planned.to_path_buf())
@@ -772,5 +775,10 @@ mod tests {
         for refused in [tmp.0.join("Games"), tmp.0.join("Documents"), PathBuf::from(CHOSEN_CACHE)] {
             assert!(downgrade_cache(&refused, &default).is_err(), "{}", refused.display());
         }
+        // the default folder spelt another way by the viewer is still it
+        fs::create_dir_all(&default).expect("cache");
+        fs::create_dir_all(tmp.0.join("Games")).expect("Games");
+        let spelt = tmp.0.join("Games").join("..").join("cache");
+        assert_eq!(downgrade_cache(&spelt, &default).expect("same folder"), spelt);
     }
 }
