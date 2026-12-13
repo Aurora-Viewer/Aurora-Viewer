@@ -328,6 +328,13 @@ impl Updater {
         self.notice.take()
     }
 
+    /// Whether a check also looks for a stable version below this beta:
+    /// asked by the tester, on the Stable channel, never for a package
+    /// manager's installation (it chooses the version it installs).
+    fn looks_back(asked: bool, channel: Channel, packaged: bool) -> bool {
+        asked && channel == Channel::Stable && !packaged
+    }
+
     /// The tester chose Stable in the preferences (`OptionsResult`): the
     /// check of the new channel offers to go back from this beta now, once
     /// it finds no stable version above it. Only a beta asks it.
@@ -375,9 +382,7 @@ impl Updater {
         let channel = self.channel;
         let tx = self.tx.clone();
         let packaged = self.packaged;
-        // a package manager chooses the version it installs: no lower one
-        // is offered to it
-        let back_to_stable = back_to_stable && channel == Channel::Stable && !packaged;
+        let back_to_stable = Self::looks_back(back_to_stable, channel, packaged);
         runtime.spawn(async move {
             let current = aurora_version::version();
             let result = async {
@@ -725,11 +730,12 @@ impl Updater {
         self.cancel.cancel();
     }
 
-    /// "Keep this beta" on the offer to go back: the beta stays until a
-    /// newer stable version is out, and the offer goes until the tester asks
-    /// again (a check, or Stable chosen again).
+    /// "Keep this beta" on the offer to go back, or its window closed (after
+    /// a failed download too): the beta stays until a newer stable version
+    /// is out, and the offer goes until the tester asks again (a check, or
+    /// Stable chosen again).
     pub fn keep_beta(&mut self) {
-        if matches!(self.state, State::Offer | State::Ready) && self.release.as_ref().is_some_and(|r| r.downgrade) {
+        if matches!(self.state, State::Offer | State::Ready | State::Error(_)) && self.release.as_ref().is_some_and(|r| r.downgrade) {
             self.release = None;
             self.prepared.take();
             self.state = State::Current;
@@ -1229,6 +1235,51 @@ mod tests {
         );
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(updater.open && matches!(updater.state, State::Offer));
+    }
+
+    #[test]
+    fn only_a_check_the_tester_asked_on_stable_looks_back_and_never_for_a_package() {
+        assert!(Updater::looks_back(true, Channel::Stable, false));
+        assert!(
+            !Updater::looks_back(false, Channel::Stable, false),
+            "a check at launch or a periodic one"
+        );
+        assert!(!Updater::looks_back(true, Channel::Beta, false));
+        assert!(
+            !Updater::looks_back(true, Channel::Stable, true),
+            "a package manager's installation"
+        );
+        // the check the user asks asks it too, the one at launch never
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.back_to_stable_asked = false;
+        updater.check(rt.handle(), false);
+        assert!(!updater.open, "a check nobody asked for opens nothing");
+    }
+
+    #[test]
+    fn closing_the_offer_to_go_back_keeps_the_beta_once_downloaded_or_failed() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for state in [State::Ready, State::Error(Failure::Network)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.release = Some(Release {
+                downgrade: true,
+                ..release("v0.9.14", false)
+            });
+            updater.state = state;
+            updater.open = true;
+            updater.keep_beta();
+            assert!(!updater.open && updater.release.is_none() && updater.prepared.is_none());
+            assert!(matches!(updater.state, State::Current));
+        }
+        // an update's failure stays to be told
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.release = Some(release("v0.9.16", false));
+        updater.state = State::Error(Failure::Network);
+        updater.open = true;
+        updater.keep_beta();
+        assert!(!updater.open && updater.release.is_some() && matches!(updater.state, State::Error(_)));
     }
 
     #[test]

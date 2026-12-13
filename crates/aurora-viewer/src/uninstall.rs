@@ -351,7 +351,8 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
 
 /// The copies of the settings folder that going back to a stable version
 /// keeps beside it (`aurora_updater::BEFORE_DOWNGRADE`): the last one, and
-/// any a failed restoration left with its token.
+/// any a failed restoration left with its token. Only folders of those
+/// exact names: anything else that starts the same is not the viewer's.
 pub fn settings_copies(settings: &Path) -> Vec<PathBuf> {
     let (Some(parent), Some(name)) = (settings.parent(), settings.file_name()) else {
         return Vec::new();
@@ -362,7 +363,14 @@ pub fn settings_copies(settings: &Path) -> Vec<PathBuf> {
     };
     let mut copies: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ours = name
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|token| uuid::Uuid::parse_str(token).is_ok()));
+            // a link is never followed, nor offered for removal
+            ours && e.file_type().is_ok_and(|t| t.is_dir())
+        })
         .map(|e| e.path())
         .collect();
     copies.sort();

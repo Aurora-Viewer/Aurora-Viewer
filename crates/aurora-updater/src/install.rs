@@ -1153,7 +1153,7 @@ mod tests {
         // a cache another program holds: a file open in it on Windows, a
         // link elsewhere here (never moved either)
         #[cfg(windows)]
-        let _held = {
+        let held = {
             use std::os::windows::fs::OpenOptionsExt;
             fs::OpenOptions::new()
                 .read(true)
@@ -1171,6 +1171,8 @@ mod tests {
         let error = going
             .failed_start(&work, |_| panic!("the stable version never starts"))
             .expect_err("refused");
+        #[cfg(windows)]
+        drop(held);
         assert!(!format!("{error:#}").contains("did not render a frame"), "{error:#}");
         assert_eq!(fs::read(going.install().join(EXE)).expect("viewer"), b"beta");
         assert_eq!(fs::read(going.profile().join("settings.json")).expect("settings"), b"beta settings");

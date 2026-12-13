@@ -179,7 +179,7 @@ impl ConfigCopy {
     /// them). Kept when anything could not go back.
     fn restore(self) -> Result<()> {
         put_back(&self.copy, &self.original).with_context(|| format!("the beta's settings are kept in {}", self.copy.display()))?;
-        fs::remove_dir_all(&self.copy)?;
+        fs::remove_dir_all(&self.copy).with_context(|| format!("the settings went back; their copy stays in {}", self.copy.display()))?;
         Ok(())
     }
 }
@@ -349,8 +349,22 @@ impl Backup {
             config: None,
         };
         backup.set_aside(cache, true, token, patience, Aside::Downgrade)?;
-        if config.try_exists()? {
-            backup.config = Some(ConfigCopy::make(config, token)?);
+        let copied = (|| -> Result<Option<ConfigCopy>> {
+            if config.try_exists()? {
+                return Ok(Some(ConfigCopy::make(config, token)?));
+            }
+            Ok(None)
+        })();
+        match copied {
+            Ok(copy) => backup.config = copy,
+            // the cache goes back now: what could not joins the reason (the
+            // helper has no log of its own)
+            Err(e) => {
+                return Err(match backup.restore() {
+                    Ok(()) => e,
+                    Err(kept) => e.context(format!("{kept:#}")),
+                });
+            }
         }
         Ok(backup)
     }
@@ -465,7 +479,11 @@ impl Backup {
                 Ok(())
             })();
             if let Err(e) = result {
-                failures.push(format!("{e:#}"));
+                failures.push(if entry.existed && !entry.deferred {
+                    format!("{} is kept as {} ({e:#})", entry.original.display(), entry.saved.display())
+                } else {
+                    format!("{} ({e:#})", entry.original.display())
+                });
             }
         }
         if let Some(config) = self.config.take()
