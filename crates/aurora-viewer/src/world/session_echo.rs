@@ -61,9 +61,13 @@ use uuid::Uuid;
 /// delivers one message, not the same rule: here two live copies are
 /// matched.
 ///
-/// The one thing it costs: a resident's genuine repeat is hidden only if the
-/// grid sent the first by invitation and the repeat as IM_SESSION_SEND
-/// within the minute. A repeat by the same path is always kept.
+/// The one thing it costs: a resident's genuine repeat can be hidden when the
+/// two messages arrive by opposite paths within the minute, in either order
+/// (the first by invitation and the repeat as IM_SESSION_SEND, or the
+/// reverse): the repeat is taken for the first one's other copy. That needs
+/// a message the grid sent by one path only, which never occurred in the
+/// grid test (every invitation came with its IM_SESSION_SEND copy). A
+/// repeat by the same path is always kept.
 pub const WINDOW: Duration = Duration::from_secs(60);
 
 /// The path a session message came by.
