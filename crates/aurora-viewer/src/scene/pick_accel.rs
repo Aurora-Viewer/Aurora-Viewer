@@ -220,6 +220,75 @@ impl Accel {
         best
     }
 
+    /// The nearest triangle the ray `o + t d` (object space) meets
+    /// nearer than `best`, with its hit and indices: `nearest_filtered`
+    /// without a filter, keeping the hit (the support traces need its
+    /// barycentric coordinates for the uv and the normal).
+    pub fn nearest_hit(
+        &self,
+        positions: &[[f32; 3]],
+        indices: &[u16],
+        o: Vec3,
+        d: Vec3,
+        two_sided: bool,
+        best: f32,
+    ) -> Option<(TriangleHit, [u16; 3])> {
+        // (the traversal of `nearest_filtered`, tracking the hit)
+        let pad = 1e-4 * (o.abs().max_element() + self.extent);
+        let inv = d.recip();
+        let mut stack = [0u32; 64];
+        let mut top = 1;
+        let mut bound = best;
+        let mut found: Option<(TriangleHit, [u16; 3])> = None;
+        while top > 0 {
+            top -= 1;
+            let Some(node) = self.nodes.get(stack[top] as usize) else {
+                continue;
+            };
+            let (mut near, mut far) = (0.0f32, bound);
+            let mut miss = false;
+            for axis in 0..3 {
+                let (lo, hi) = (node.min[axis] - pad, node.max[axis] + pad);
+                if d[axis] == 0.0 {
+                    miss |= o[axis] < lo || o[axis] > hi;
+                } else {
+                    let (a, b) = ((lo - o[axis]) * inv[axis], (hi - o[axis]) * inv[axis]);
+                    near = near.max(a.min(b));
+                    far = far.min(a.max(b));
+                }
+            }
+            if miss || far < near {
+                continue;
+            }
+            if node.count == INNER {
+                if top + 2 <= stack.len() {
+                    stack[top] = node.first;
+                    stack[top + 1] = node.first + 1;
+                    top += 2;
+                }
+                continue;
+            }
+            let leaf = self.order.get(node.first as usize..(node.first + node.count) as usize);
+            for &number in leaf.unwrap_or_default() {
+                let Some(t) = indices.get(number as usize * 3..number as usize * 3 + 3) else {
+                    continue;
+                };
+                let p = |i: u16| positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                let (Some(p0), Some(p1), Some(p2)) = (p(t[0]), p(t[1]), p(t[2])) else {
+                    continue;
+                };
+                if let Some(hit) = ray_triangle(o, d, p0, p1, p2, two_sided)
+                    && hit.t > 0.0
+                    && hit.t < bound
+                {
+                    bound = hit.t;
+                    found = Some((hit, [t[0], t[1], t[2]]));
+                }
+            }
+        }
+        found
+    }
+
     /// Where the segment `o + t d`, `t0 < t < t1` (object space), crosses
     /// triangles, into `out` (`t`, in no order): what testing every
     /// triangle of `indices` in turn finds (sound occlusion,
@@ -335,6 +404,7 @@ mod tests {
             positions,
             uvs: &[],
             indices,
+            accel: None,
         };
         ray_faces_with_sidedness(std::iter::once(face), Mat4::IDENTITY, o, d, |_| two_sided).map(|h| h.t)
     }
@@ -357,6 +427,13 @@ mod tests {
                     (got < f32::INFINITY).then_some(got).map(f32::to_bits),
                     expected.map(f32::to_bits),
                     "ray {o} {d}, two_sided={two_sided}: {got} for {expected:?}"
+                );
+                // the hit-keeping search finds the same nearest triangle
+                let kept = accel.nearest_hit(positions, indices, o, d, two_sided, f32::INFINITY);
+                assert_eq!(
+                    kept.map(|(h, _)| h.t.to_bits()),
+                    expected.map(f32::to_bits),
+                    "ray {o} {d}, two_sided={two_sided}: kept hit for {expected:?}"
                 );
                 // A hit beyond the current nearest distance cannot replace it.
                 if let Some(t) = expected {

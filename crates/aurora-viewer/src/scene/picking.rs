@@ -1177,6 +1177,7 @@ impl Scene {
                 positions: &f.positions,
                 uvs: &f.uvs,
                 indices: &f.indices,
+                accel: Some(&f.accel),
             })
         });
         if matches!(mode, FacePick::Left | FacePick::LeftBlend | FacePick::Edit) && !g.hud && g.owner_avatar.is_none() {
@@ -1255,7 +1256,77 @@ impl Scene {
         // LLVolume::lineSegmentIntersect rejects back-facing triangles.
         // Collisions still use both sides; interactions follow what is drawn.
         if mode == FacePick::Geometry {
-            return pick::ray_faces(faces, model, ray.0, ray.1);
+            // The support traces (foot placement) test the same meshes
+            // every frame: through the faces' hierarchies when built,
+            // asking for them as the hover search does (pick_accel.rs);
+            // until then every triangle, as `pick::ray_faces` did.
+            let inv = model.inverse();
+            let origin = inv.transform_point3(ray.0);
+            let dir = inv.transform_vector3(ray.1);
+            let mut best: Option<pick::FaceHit> = None;
+            for f in faces {
+                let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
+                let accel = if f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
+                    f.accel.and_then(|a| {
+                        a.get_or_ask(|| {
+                            let geom = geom.clone();
+                            let face = f.face;
+                            self.jobs.run(move || {
+                                if let Some(Some(pf)) = geom.pick_faces.get(face) {
+                                    pf.accel.build(&pf.positions, &pf.indices);
+                                }
+                            });
+                        })
+                    })
+                } else {
+                    None
+                };
+                let found = if let Some(accel) = accel {
+                    counts.hierarchies.fetch_add(1, Relaxed);
+                    accel.nearest_hit(f.positions, f.indices, origin, dir, true, bound)
+                } else {
+                    counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+                    let mut bound = bound;
+                    let mut found = None;
+                    for tri in f.indices.as_chunks::<3>().0 {
+                        let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                        let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
+                            continue;
+                        };
+                        if let Some(hit) = pick::ray_triangle(origin, dir, p0, p1, p2, true)
+                            && hit.t > 0.0
+                            && hit.t < bound
+                        {
+                            bound = hit.t;
+                            found = Some((hit, *tri));
+                        }
+                    }
+                    found
+                };
+                if let Some((hit, tri)) = found {
+                    let uv_of = |i: u16| f.uvs.get(i as usize).map(|a| Vec2::from_array(*a)).unwrap_or(Vec2::ZERO);
+                    let uv = uv_of(tri[0]) * (1.0 - hit.u - hit.v) + uv_of(tri[1]) * hit.u + uv_of(tri[2]) * hit.v;
+                    let normal = inv.transpose().transform_vector3(hit.e1.cross(hit.e2)).normalize_or_zero();
+                    let duv1 = uv_of(tri[1]) - uv_of(tri[0]);
+                    let duv2 = uv_of(tri[2]) - uv_of(tri[0]);
+                    let uv_det = duv1.x * duv2.y - duv1.y * duv2.x;
+                    let binormal = if uv_det.abs() > 1e-8 {
+                        model
+                            .transform_vector3((hit.e2 * duv1.x - hit.e1 * duv2.x) / uv_det)
+                            .normalize_or_zero()
+                    } else {
+                        Vec3::ZERO
+                    };
+                    best = Some(pick::FaceHit {
+                        face: f.face,
+                        t: hit.t,
+                        uv,
+                        normal,
+                        binormal,
+                    });
+                }
+            }
+            return best;
         }
         pick::ray_faces_with_sidedness(faces, model, ray.0, ray.1, |face| self.face_double_sided(world, o, face))
     }
