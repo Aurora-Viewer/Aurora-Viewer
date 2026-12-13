@@ -10791,6 +10791,7 @@ update-back-keep = このベータのままにする
 update-back-settings = 設定：保持されます。会話の記録と写真を除く設定フォルダーのコピーが、このベータの状態のまま隣に残ります。
 update-back-lost = このベータで追加された設定は失われることがありますが、コピーには残ります。
 update-back-close = 先にAuroraの他のウィンドウをすべて閉じてください。設定を共有しています。
+update-back-manual = リリースページから手動でインストールする場合、設定のコピーもキャッシュのクリアも行われません。先に設定フォルダーを別の場所にコピーしてAuroraのウィンドウをすべて閉じ、起動する前にキャッシュを空にしてください。
 update-channel-stable = 安定版
 update-channel-beta = ベータ（1日2回ビルド）
 update-interval = 新しいバージョンの確認

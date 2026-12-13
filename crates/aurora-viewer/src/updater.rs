@@ -350,7 +350,9 @@ impl Updater {
         }
         self.manual = manual;
         self.policy_pending = true;
-        if manual {
+        // a check the tester asked for answers them, not an earlier
+        // install's failure (still in the log)
+        if manual || back_to_stable {
             self.rollback_notice = false;
         }
         self.prepared.take();
@@ -461,6 +463,11 @@ impl Updater {
 
     pub fn poll(&mut self, settings: &mut Settings, info: &mut LoginInfo, runtime: &tokio::runtime::Handle) -> bool {
         info.can_check_updates = self.enabled;
+        // Stable chosen and given up again while a check ran: nothing was
+        // asked, and a settings file restored or reset later asks nothing
+        if settings.update_channel == self.channel {
+            self.back_to_stable_asked = false;
+        }
         // Joining the Beta channel shows its newest beta now; leaving it
         // forgets an offered beta (a stable newer than the installed one
         // comes at the next check).
@@ -1166,6 +1173,57 @@ mod tests {
         for version in ["0.9.14", "0.9.15-beta.20261213.1+3.gabc123", "0.9.15-rc.1", "dev"] {
             assert!(!runs_a_beta(version), "{version}");
         }
+    }
+
+    #[test]
+    fn stable_chosen_and_given_up_during_a_check_leaves_nothing_asked() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Beta);
+        updater.enabled = true;
+        settings.update_channel = Channel::Beta;
+        // a check runs: the change of channel waits for it
+        updater.state = State::Checking;
+        updater.back_to_stable_asked = true;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.back_to_stable_asked, "still Stable: the question waits for the check");
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked, "Beta again: nothing is asked");
+        // a settings file restored or reset to Stable later asks nothing
+        updater.state = State::Idle;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked && !updater.open);
+    }
+
+    #[test]
+    fn going_back_asked_after_a_failed_install_shows_the_offer_not_the_failure() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_channel: Channel::Beta,
+            ..Default::default()
+        };
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Beta);
+        updater.enabled = true;
+        // the notice of an earlier failed install, its window closed
+        updater.rollback_notice = true;
+        updater.state = State::Current;
+        updater.back_to_stable_asked = true;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        checked(
+            &updater,
+            Ok(Some(Release {
+                downgrade: true,
+                ..release("v0.9.14", false)
+            })),
+        );
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.open && matches!(updater.state, State::Offer));
     }
 
     #[test]

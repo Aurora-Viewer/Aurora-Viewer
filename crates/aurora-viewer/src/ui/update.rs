@@ -762,10 +762,17 @@ pub fn show_real(
                 // what Aurora's own install does (cache, settings, restart):
                 // none of it happens on an installation that cannot update
                 // itself
-                if let Some(release) = updater.release.as_ref().filter(|_| updater.blocked.is_none()) {
+                if let Some(release) = updater.release.as_ref() {
                     if release.downgrade {
-                        back_summary(ui, p);
-                    } else {
+                        if updater.blocked.is_none() {
+                            back_summary(ui, p);
+                        }
+                        // the release page offered instead: the older
+                        // version installed by hand gets no copy and no clear
+                        if updater.blocked.is_some() || matches!(updater.state, State::Error(_)) {
+                            ui.label(RichText::new(aurora_i18n::tr!("update-back-manual")).size(12.0).color(p.amber));
+                        }
+                    } else if updater.blocked.is_none() {
                         maintenance_summary(ui, p, release.maintenance);
                     }
                 }
@@ -1264,7 +1271,25 @@ mod tests {
         ] {
             assert!(!shown(label), "forbidden: {label}");
         }
+        assert!(!shown(aurora_i18n::tr!("update-back-manual")));
         assert!(!settings.ignored_update.contains("0.9.14"));
+        // an installation that cannot update itself: the release page, and
+        // what installing by hand leaves to the tester
+        updater.blocked = Some(aurora_updater::Failure::Protected);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+            },
+        );
+        output.textures_delta.clear();
+        let shown = |label: &str| output.shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+        assert!(shown(aurora_i18n::tr!("update-back-manual")));
+        assert!(shown(aurora_i18n::tr!("update-open-release")));
+        assert!(!shown(aurora_i18n::tr!("update-back-close")) && !shown(install.as_str()));
     }
 
     #[test]

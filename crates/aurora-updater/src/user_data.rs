@@ -34,6 +34,33 @@ struct Entry {
     /// The cache could not be set aside: the new viewer clears it at its
     /// start ([`clear_deferred_cache`]), and a rollback only drops the marker.
     deferred: bool,
+    /// Only the folder itself is checked ([`Aside::Downgrade`]).
+    shallow: bool,
+}
+
+impl Entry {
+    /// `path` (the data or its backup) is still what was set aside: a
+    /// shallow entry's folder only, since a rename and `remove_dir_all`
+    /// never follow a link inside it.
+    fn check(&self, path: &Path) -> Result<()> {
+        if self.shallow {
+            plain_dir(path)
+        } else {
+            validate(path, self.directory)
+        }
+    }
+}
+
+/// How [`Backup::set_aside`] treats data it cannot move.
+#[derive(Clone, Copy, PartialEq)]
+enum Aside {
+    /// An update: a link anywhere in the data refuses the move, and a cache
+    /// that cannot be moved is cleared at the new viewer's start instead.
+    Update,
+    /// Going back to a stable version: the cache must be moved, since an
+    /// older version may not clear it at its start; a link inside it (the
+    /// browser's lock files after a crash) does not refuse the move.
+    Downgrade,
 }
 
 /// How long a held cache gets to be let go of after the old viewer exits:
@@ -157,12 +184,26 @@ impl ConfigCopy {
     }
 }
 
-/// Copies the folder `from` to the new folder `to`, leaving out [`NOT_COPIED`]
-/// and anything but folders and plain files: a link is neither followed nor
-/// copied, so nothing outside the settings folder is read.
+/// Copies the settings folder `from` to the new folder `to` (see
+/// [`copy_entries`]). The copy keeps the folder's own permissions, set once
+/// it is filled (a read-only folder would refuse its files), and stays
+/// writable by its owner, to be replaced or removed later.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir(to)?;
-    fs::set_permissions(to, fs::metadata(from)?.permissions())?;
+    copy_entries(from, to)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(from)?.permissions().mode() | 0o700;
+        fs::set_permissions(to, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+/// Copies what is in the folder `from` into `to`, leaving out [`NOT_COPIED`]
+/// and anything but folders and plain files: a link is neither followed nor
+/// copied, so nothing outside the settings folder is read.
+fn copy_entries(from: &Path, to: &Path) -> Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -171,7 +212,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
         }
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_tree(&entry.path(), &to.join(&name))?;
+            fs::create_dir(to.join(&name))?;
+            copy_entries(&entry.path(), &to.join(&name))?;
         } else if kind.is_file() {
             fs::copy(entry.path(), to.join(&name))?;
         } else {
@@ -181,19 +223,49 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Copies every file of `copy` over the same path in `original`.
+/// Copies every file of `copy` over the same path in `original`. A file
+/// that cannot go back does not stop the others: all are tried, and the
+/// ones that failed are named.
 fn put_back(copy: &Path, original: &Path) -> Result<()> {
-    fs::create_dir_all(original)?;
-    for entry in fs::read_dir(copy)? {
-        let entry = entry?;
-        let target = original.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            put_back(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target)?;
+    let mut failures = Vec::new();
+    put_back_into(copy, original, &mut failures);
+    ensure!(failures.is_empty(), "not put back: {}", failures.join("; "));
+    Ok(())
+}
+
+fn put_back_into(copy: &Path, original: &Path, failures: &mut Vec<String>) {
+    let entries = fs::create_dir_all(original).and_then(|()| fs::read_dir(copy));
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(e) => return failures.push(format!("{}: {e}", original.display())),
+    };
+    for entry in entries {
+        let result = entry.and_then(|entry| {
+            let target = original.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                put_back_into(&entry.path(), &target, failures);
+                Ok(())
+            } else {
+                fs::copy(entry.path(), &target)
+                    .map(drop)
+                    .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", target.display())))
+            }
+        });
+        if let Err(e) = result {
+            failures.push(e.to_string());
         }
     }
-    Ok(())
+}
+
+/// `path` with every link in it resolved, itself absent or not: the cache
+/// may not exist yet.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    if let Ok(path) = path.canonicalize() {
+        return Ok(path);
+    }
+    let parent = path.parent().context("data parent")?;
+    let name = path.file_name().context("data name")?;
+    Ok(resolved(parent)?.join(name))
 }
 
 fn paths(install: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -250,33 +322,43 @@ impl Backup {
             (settings, maintenance.reset_settings, false),
         ] {
             if requested {
-                backup.set_aside(original, directory, token, patience, true)?;
+                backup.set_aside(original, directory, token, patience, Aside::Update)?;
             }
         }
         Ok(backup)
     }
 
-    /// Going back to a stable version: the settings folder copied aside,
-    /// then the cache set aside. A cache that cannot be set aside stops the
-    /// install, unlike an update's: the stable version may not clear it at
-    /// its start (an older one clears only the default folder), and it must
-    /// not read the beta's cache.
+    /// Going back to a stable version: the cache set aside, then the
+    /// settings folder copied aside. A cache that cannot be set aside stops
+    /// the install, unlike an update's: the stable version may not clear it
+    /// at its start (an older one clears only the default folder), and it
+    /// must not read the beta's cache. It goes first, so that a held cache
+    /// stops the install before any copy exists, and nothing then puts an
+    /// older copy back over settings another viewer may have saved since.
     fn for_downgrade(cache: &Path, config: &Path, token: &str, patience: std::time::Duration) -> Result<Self> {
         ensure!(uuid::Uuid::parse_str(token).is_ok(), "invalid data backup token");
+        let (c, s) = (resolved(cache)?, resolved(config)?);
+        ensure!(
+            !c.starts_with(&s) && !s.starts_with(&c),
+            "the cache and the settings folder overlap: {} and {}",
+            c.display(),
+            s.display()
+        );
         let mut backup = Self {
             entries: Vec::new(),
             config: None,
         };
+        backup.set_aside(cache, true, token, patience, Aside::Downgrade)?;
         if config.try_exists()? {
             backup.config = Some(ConfigCopy::make(config, token)?);
         }
-        backup.set_aside(cache, true, token, patience, false)?;
         Ok(backup)
     }
 
     /// Moves `original` aside (`.aurora-before-update-<token>`). A cache
-    /// that cannot be moved leaves a marker instead when `defer`.
-    fn set_aside(&mut self, original: &Path, directory: bool, token: &str, patience: std::time::Duration, defer: bool) -> Result<()> {
+    /// that cannot be moved on an update leaves a marker instead.
+    fn set_aside(&mut self, original: &Path, directory: bool, token: &str, patience: std::time::Duration, aside: Aside) -> Result<()> {
+        let shallow = aside == Aside::Downgrade && directory;
         let existed = original.try_exists()?;
         // Resolve the parent, keeping the final component un-followed. A
         // junction in the data itself is rejected below before any rename.
@@ -289,9 +371,13 @@ impl Backup {
         let saved = parent.join(format!("{}.aurora-before-update-{token}", name.to_string_lossy()));
         ensure!(!saved.try_exists()?, "data backup already exists");
         let moved = if existed {
-            validate(&original, directory)
-                .and_then(|()| rename_patiently(&original, &saved, patience).map_err(Into::into))
-                .context("cannot back up user data")
+            if shallow {
+                plain_dir(&original)
+            } else {
+                validate(&original, directory)
+            }
+            .and_then(|()| rename_patiently(&original, &saved, patience).map_err(Into::into))
+            .context("cannot back up user data")
         } else {
             Ok(())
         };
@@ -302,11 +388,12 @@ impl Backup {
                 directory,
                 existed,
                 deferred: false,
+                shallow,
             }),
             // A cache that cannot be set aside never stops the update
             // (only data the viewer downloads again): the new viewer
             // clears it at its start, once whatever held it let go.
-            Err(e) if directory && defer => {
+            Err(e) if directory && aside == Aside::Update => {
                 let marker = pending_marker(&original).context("cache marker")?;
                 fs::write(&marker, token).context("cannot defer the cache clear")?;
                 log::warn!("update: cache cleared at the new viewer's start instead ({e:#})");
@@ -316,6 +403,7 @@ impl Backup {
                     directory,
                     existed,
                     deferred: true,
+                    shallow,
                 });
             }
             Err(e) => return Err(e),
@@ -332,7 +420,7 @@ impl Backup {
             if !entry.existed || entry.deferred {
                 continue;
             }
-            if let Err(e) = validate(&entry.saved, entry.directory).and_then(|()| {
+            if let Err(e) = entry.check(&entry.saved).and_then(|()| {
                 if entry.directory {
                     fs::remove_dir_all(&entry.saved)
                 } else {
@@ -359,10 +447,10 @@ impl Backup {
                     };
                 }
                 if entry.existed {
-                    validate(&entry.saved, entry.directory)?;
+                    entry.check(&entry.saved)?;
                 }
                 if entry.original.try_exists()? {
-                    validate(&entry.original, entry.directory)?;
+                    entry.check(&entry.original)?;
                     if entry.directory {
                         fs::remove_dir_all(&entry.original)?;
                     } else {
@@ -453,8 +541,12 @@ mod tests {
     }
 
     fn back(cache: &Path, settings: &Path) -> Result<Backup> {
+        back_with(cache, settings, &uuid::Uuid::new_v4().to_string())
+    }
+
+    fn back_with(cache: &Path, settings: &Path, token: &str) -> Result<Backup> {
         let config = settings.parent().expect("profile");
-        Backup::for_downgrade(cache, config, &uuid::Uuid::new_v4().to_string(), std::time::Duration::ZERO)
+        Backup::for_downgrade(cache, config, token, std::time::Duration::ZERO)
     }
 
     struct Temp(PathBuf);
@@ -731,20 +823,138 @@ mod tests {
         assert!(profile.join("accounts/a/chat_logs/agni/friend.txt").exists());
     }
 
+    /// Something keeps the cache from being moved when going back, where a
+    /// link inside it does not: a file open in it on Windows, the cache
+    /// itself a link elsewhere.
+    fn hold_for_going_back(cache: &Path) -> impl Sized {
+        #[cfg(windows)]
+        {
+            hold(cache)
+        }
+        #[cfg(not(windows))]
+        {
+            let real = cache.with_file_name("elsewhere");
+            fs::rename(cache, &real).expect("fixture");
+            std::os::unix::fs::symlink(&real, cache).expect("link");
+        }
+    }
+
     #[test]
-    fn a_held_cache_stops_going_back_and_leaves_everything_as_it_was() {
+    fn a_held_cache_stops_going_back_before_any_copy_and_leaves_everything_as_it_was() {
         let tmp = Temp::new();
         let (cache, settings) = tmp.paths();
-        let held = hold(&cache);
+        // a settings file another viewer saved long ago: a copy put back
+        // over it would rewrite it
+        let saved_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&settings)
+            .and_then(|f| f.set_modified(saved_at))
+            .expect("fixture");
+        let held = hold_for_going_back(&cache);
         assert!(back(&cache, &settings).is_err());
         drop(held);
+        assert_eq!(
+            fs::metadata(&settings).and_then(|m| m.modified()).expect("settings"),
+            saved_at,
+            "the settings file was not rewritten"
+        );
         assert!(
             !pending_marker(&cache).expect("marker").exists(),
             "no clear left for a start that may ignore it"
         );
-        assert_eq!(names(&tmp.0), ["cache", "profile"]);
+        assert!(
+            !names(&tmp.0).iter().any(|n| n.contains("aurora-before")),
+            "no copy of the settings was made, so none is put back over another viewer's"
+        );
         assert_eq!(fs::read(cache.join("old-texture")).expect("cache"), b"cache");
         assert_eq!(fs::read(&settings).expect("settings"), b"old settings");
+    }
+
+    #[test]
+    fn a_settings_copy_that_cannot_be_made_puts_the_cache_back() {
+        let tmp = Temp::new();
+        let (cache, settings) = tmp.paths();
+        let token = uuid::Uuid::new_v4().to_string();
+        let in_the_way = tmp.0.join(format!("profile{BEFORE_DOWNGRADE}-{token}"));
+        fs::create_dir(&in_the_way).expect("fixture");
+        assert!(back_with(&cache, &settings, &token).is_err());
+        assert_eq!(names(&tmp.0), ["cache", "profile", &format!("profile{BEFORE_DOWNGRADE}-{token}")]);
+        assert_eq!(fs::read(cache.join("old-texture")).expect("cache"), b"cache");
+        assert_eq!(fs::read(&settings).expect("settings"), b"old settings");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_the_cache_does_not_stop_going_back_and_is_never_followed() {
+        let tmp = Temp::new();
+        let (cache, settings) = tmp.paths();
+        let outside = tmp.0.join("outside");
+        fs::create_dir(&outside).expect("fixture");
+        fs::write(outside.join("keep"), b"keep").expect("fixture");
+        // the browser's lock, left by a crash
+        fs::create_dir_all(cache.join("web-private/cef_cache/1234")).expect("fixture");
+        std::os::unix::fs::symlink(&outside, cache.join("web-private/cef_cache/1234/SingletonLock")).expect("link");
+        let mut backup = back(&cache, &settings).expect("going back");
+        assert!(!cache.exists());
+        backup.commit();
+        assert_eq!(names(&tmp.0), ["outside", "profile", "profile.aurora-before-downgrade"]);
+        assert_eq!(fs::read(outside.join("keep")).expect("outside"), b"keep");
+    }
+
+    #[test]
+    fn going_back_refuses_a_cache_and_settings_folder_inside_each_other() {
+        let tmp = Temp::new();
+        let (_, settings) = tmp.paths();
+        let profile = settings.parent().expect("profile").to_path_buf();
+        for cache in [profile.clone(), profile.join("cache"), tmp.0.clone()] {
+            assert!(back(&cache, &settings).is_err(), "{}", cache.display());
+            assert_eq!(fs::read(&settings).expect("settings"), b"old settings");
+            assert!(!names(&tmp.0).iter().any(|n| n.contains("aurora-before")));
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_go_back_does_not_stop_the_others() {
+        let tmp = Temp::new();
+        let (cache, settings) = tmp.paths();
+        let profile = settings.parent().expect("profile").to_path_buf();
+        full_profile(&profile);
+        let backup = back(&cache, &settings).expect("going back");
+        fs::write(&settings, b"stable settings").expect("fixture");
+        fs::write(profile.join("accounts/a/contact_sets.json"), b"stable sets").expect("fixture");
+        // a file the stable version turned into a folder cannot be copied over
+        fs::remove_file(profile.join("contacts.json")).expect("fixture");
+        fs::create_dir(profile.join("contacts.json")).expect("fixture");
+        drop(backup);
+        assert_eq!(fs::read(&settings).expect("settings"), b"old settings");
+        assert_eq!(fs::read(profile.join("accounts/a/contact_sets.json")).expect("sets"), b"sets");
+        let copy: Vec<String> = names(&tmp.0).into_iter().filter(|n| n.contains(BEFORE_DOWNGRADE)).collect();
+        assert_eq!(copy.len(), 1, "the copy is kept for what did not go back");
+        assert_eq!(fs::read(tmp.0.join(&copy[0]).join("contacts.json")).expect("copy"), b"contacts");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_in_the_settings_is_copied_and_the_copy_stays_removable() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = Temp::new();
+        let (cache, settings) = tmp.paths();
+        let profile = settings.parent().expect("profile").to_path_buf();
+        let skins = profile.join("skins");
+        fs::create_dir(&skins).expect("fixture");
+        fs::write(skins.join("dark.json"), b"dark").expect("fixture");
+        fs::set_permissions(&skins, fs::Permissions::from_mode(0o555)).expect("read-only");
+        let mut backup = back(&cache, &settings).expect("going back");
+        backup.commit();
+        let kept = tmp.0.join(format!("profile{BEFORE_DOWNGRADE}"));
+        assert_eq!(fs::read(kept.join("skins/dark.json")).expect("copy"), b"dark");
+        // the next downgrade replaces it
+        fs::create_dir_all(&cache).expect("cache");
+        let mut again = back(&cache, &settings).expect("going back again");
+        again.commit();
+        assert_eq!(fs::read(kept.join("skins/dark.json")).expect("copy"), b"dark");
+        fs::set_permissions(&skins, fs::Permissions::from_mode(0o755)).expect("cleanup");
     }
 
     #[cfg(unix)]

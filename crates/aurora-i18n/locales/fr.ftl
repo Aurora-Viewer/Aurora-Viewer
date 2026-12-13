@@ -10922,6 +10922,7 @@ update-back-keep = Garder cette bêta
 update-back-settings = Paramètres : conservés. Une copie du dossier des paramètres tel que cette bêta l’a laissé, sans les transcriptions des conversations ni les photos, reste à côté de lui.
 update-back-lost = Des paramètres arrivés avec cette bêta peuvent être perdus ; la copie les garde.
 update-back-close = Fermez d’abord toute autre fenêtre d’Aurora : elles partagent les paramètres.
+update-back-manual = Installée à la main depuis la page de la version, rien n’est copié ni vidé : copiez d’abord le dossier des paramètres à part et fermez toute fenêtre d’Aurora, puis videz le cache avant de la lancer.
 update-channel-stable = Stable
 update-channel-beta = Bêta (construite deux fois par jour)
 update-interval = Chercher les nouvelles versions
