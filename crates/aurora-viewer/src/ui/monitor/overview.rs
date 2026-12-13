@@ -429,19 +429,25 @@ enum Limit {
 const GPU_FILLS_FRAME: f32 = 0.85;
 
 /// What holds a frame of `frame_ms` back, from the processor's time at work
-/// (`busy`), its time `waiting`, and the graphics card's time. The wait is
+/// (`busy`), its time `waiting`, the graphics card's time, and whether the
+/// frame limit or the vertical sync holds the loop (`held`). The wait is
 /// whatever the processor's work leaves of the frame (`perf.rs`
 /// `cpu_parts`): the vertical sync and the frame limit, but also the
-/// presentation waiting for the card. So a processor that waits while the
-/// card's time fills the frame waits for the card, and the card is named
-/// before the wait is read: an Apple GPU in a crowd gave 45.6 of a frame's
-/// 46.3 ms to the card and read "waiting". Aurora's own rule: Firestorm's
-/// performance window (fsfloaterperformance.cpp) says "User Limited" only
-/// for the time its own limiter slept and names neither side otherwise.
-fn limit(frame_ms: f32, busy: f32, waiting: f32, gpu: Option<f32>) -> Limit {
+/// presentation and the render thread waiting for the card. So:
+/// - a processor that waits while the card's time fills the frame waits for
+///   the card, which is named before the wait is read: an Apple GPU in a
+///   crowd gave 45.6 of a frame's 46.3 ms to the card and read "waiting";
+/// - a wait with neither the sync nor a limit on is not theirs, and the
+///   longer of the card and the processor is named. Without a time from the
+///   card nothing says what the wait is for, and it stays a wait.
+///
+/// Aurora's own rule: Firestorm's performance window
+/// (fsfloaterperformance.cpp) says "User Limited" only for the time its own
+/// limiter slept, and names neither side otherwise.
+fn limit(frame_ms: f32, busy: f32, waiting: f32, gpu: Option<f32>, held: bool) -> Limit {
     if gpu.is_some_and(|g| g > 0.0 && g >= frame_ms * GPU_FILLS_FRAME) {
         Limit::Gpu
-    } else if waiting > frame_ms * 0.3 {
+    } else if waiting > frame_ms * 0.3 && (held || gpu.is_none()) {
         Limit::Waiting
     } else if gpu.is_some_and(|g| g > busy) {
         Limit::Gpu
@@ -459,7 +465,7 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         let cpu = s.parts.cpu;
         let busy: f32 = cpu[..6].iter().sum();
         let gpu_total = s.parts.gpu_total;
-        let limit = match limit(s.frame_ms, busy, cpu[6], gpu_total) {
+        let limit = match limit(s.frame_ms, busy, cpu[6], gpu_total, s.parts.held_fps >= 1.0) {
             Limit::Gpu => tr!("monitor-limited-gpu"),
             Limit::Waiting => tr!("monitor-limited-waiting"),
             Limit::Cpu => tr!("monitor-limited-cpu"),
@@ -629,19 +635,32 @@ mod tests {
     #[test]
     fn a_frame_the_graphics_card_fills_is_limited_by_it_though_the_processor_waits() {
         // a crowd on a Mac: 46.3 ms a frame, 39.0 of them waiting, 45.6 on the card
-        assert_eq!(limit(46.3, 7.3, 39.0, Some(45.6)), Limit::Gpu);
+        assert_eq!(limit(46.3, 7.3, 39.0, Some(45.6), true), Limit::Gpu);
         // just under the share that fills a frame: still the wait
-        assert_eq!(limit(20.0, 4.0, 16.0, Some(16.9)), Limit::Waiting);
-        assert_eq!(limit(20.0, 4.0, 16.0, Some(17.5)), Limit::Gpu);
+        assert_eq!(limit(20.0, 4.0, 16.0, Some(16.9), true), Limit::Waiting);
+        assert_eq!(limit(20.0, 4.0, 16.0, Some(17.5), true), Limit::Gpu);
         // the same wait under a frame limit: the card is done long before
-        assert_eq!(limit(16.7, 3.0, 11.0, Some(4.0)), Limit::Waiting);
+        assert_eq!(limit(16.7, 3.0, 11.0, Some(4.0), true), Limit::Waiting);
         // no time from the card: the wait is all there is to go by
-        assert_eq!(limit(46.3, 7.3, 39.0, None), Limit::Waiting);
+        assert_eq!(limit(46.3, 7.3, 39.0, None, true), Limit::Waiting);
         // no wait to speak of: the longer of the two
-        assert_eq!(limit(20.0, 9.0, 1.0, Some(12.0)), Limit::Gpu);
-        assert_eq!(limit(20.0, 17.0, 1.0, Some(6.0)), Limit::Cpu);
-        assert_eq!(limit(20.0, 17.0, 1.0, None), Limit::Cpu);
+        assert_eq!(limit(20.0, 9.0, 1.0, Some(12.0), true), Limit::Gpu);
+        assert_eq!(limit(20.0, 17.0, 1.0, Some(6.0), true), Limit::Cpu);
+        assert_eq!(limit(20.0, 17.0, 1.0, None, true), Limit::Cpu);
         // nothing measured yet: no frame is filled by a card that took no time
-        assert_eq!(limit(0.0, 0.0, 0.0, Some(0.0)), Limit::Cpu);
+        assert_eq!(limit(0.0, 0.0, 0.0, Some(0.0), true), Limit::Cpu);
+    }
+
+    #[test]
+    fn a_wait_is_not_the_sync_or_the_limit_when_neither_holds_the_loop() {
+        // vertical sync off and no frame limit, ray tracing on: 20 ms a frame,
+        // 19.2 of them waiting, 15 on the card
+        assert_eq!(limit(20.0, 1.6, 19.2, Some(15.0), false), Limit::Gpu);
+        // the same frame held by the sync or a limit: the wait may be theirs
+        assert_eq!(limit(20.0, 1.6, 19.2, Some(15.0), true), Limit::Waiting);
+        // the card does less than the processor: the wait is for the processor's other threads
+        assert_eq!(limit(20.0, 5.0, 15.0, Some(4.0), false), Limit::Cpu);
+        // no time from the card: nothing says what the wait is for
+        assert_eq!(limit(20.0, 1.6, 19.2, None, false), Limit::Waiting);
     }
 }
