@@ -1187,6 +1187,13 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
 }
 
+// The pipeline that draws the furthest see-through rigged surface of each
+// pixel, before the solid ones, in place of the nearest (`fs_sky_layer`).
+override FAR_LAYER: bool = false;
+// The least opacity that surface has (a hair's own faint edges tell nothing
+// of what it hangs before).
+const FAR_LAYER_ALPHA: f32 = 0.1;
+
 // The nearest fading surface that needs its own probe lighting. This
 // target has its own depth test; the opaque background keeps its lighting.
 @fragment
@@ -1202,6 +1209,14 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
     let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
+    if (FAR_LAYER) {
+        if (!fiber || raw < FAR_LAYER_ALPHA) { discard; }
+        // (none of those a solid surface hides)
+        let uv = in.motion_cur.xy / in.motion_cur.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let size = vec2<i32>(textureDimensions(solid_depth));
+        let solid = textureLoad(solid_depth, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
+        if (in.clip.z < solid) { discard; }
+    }
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -2770,6 +2785,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
+    layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
@@ -2777,7 +2793,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let screen = frame_misc().x > 0.5;
         let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
-        if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
+        if (SCREEN_PATH && in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
         }
         screen_share = select(0.0, max(share, on), in_depth);
@@ -2934,8 +2950,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         col = water_scene_lit(col, own, in.world_pos);
     }
     col = rez_apply(rec, in, m.n, col);
-    if (!hazed || water_fogs_source(in.world_pos)) {
-        col = apply_fog(col, in.world_pos);
+    let in_water = water_fogs_source(in.world_pos);
+    if (!hazed || in_water) {
+        col = apply_fog_known(col, in.world_pos, in_water);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
@@ -2956,7 +2973,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if ((frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
+    if (DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {
@@ -5193,10 +5210,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // particles within centimetres of the body and the ground, where the
     // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;
+    let in_water = water_fogs_source(in.world_pos);
     if (additive) {
-        col = apply_fog_additive(col, in.world_pos);
+        col = apply_fog_additive(col, in.world_pos, in_water);
     } else {
-        col = apply_fog(col, in.world_pos);
+        col = apply_fog_known(col, in.world_pos, in_water);
     }
     if (alpha < 0.002) {
         discard;
@@ -5293,7 +5311,8 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
-    if(!is_classic_sky() || water_fogs_source(in.world_pos)){col=apply_fog(col,in.world_pos);}
+    let in_water=water_fogs_source(in.world_pos);
+    if(!is_classic_sky() || in_water){col=apply_fog_known(col,in.world_pos,in_water);}
     else{col=weather_fog(col,in.world_pos);}
     return vec4<f32>(col, 1.0);
 }
@@ -5345,12 +5364,68 @@ fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @locati
     return vec4<f32>(s.color.rgb, 1.0);
 }
 
-// Blended faces (hair, lace): kept where mostly opaque.
+// The lowest alpha of a blended face's texel in an impostor's picture: the
+// Second Life viewer's (MINIMUM_IMPOSTOR_ALPHA, lldrawpoolalpha.cpp, which
+// alphaF.glsl discards under with FOR_IMPOSTOR).
+const IMPOSTOR_MIN_ALPHA: f32 = 0.1;
+// From here a blended texel is drawn solid, with its depth.
+const IMPOSTOR_SOLID_ALPHA: f32 = 0.5;
+
+// Blended faces (hair, lace), where mostly opaque: solid, with their depth.
+// By the tests fs_blend makes before its lighting, neither the back of a
+// single-sided face nor a texel under its mask's cutoff is in the picture,
+// as on the avatar drawn in full. The rest leaves before the lighting,
+// unless the lighting can raise its alpha (the rule of fs_blend's invisible
+// fragments): the empty texels of a hair cost their texture samples only.
 @fragment
 fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let s = shade(in, front);
-    if (s.color.a < 0.5) {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    if (m.color.a < IMPOSTOR_SOLID_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_SOLID_ALPHA) {
         discard;
     }
     return vec4<f32>(s.color.rgb, 1.0);
+}
+
+// Their fainter texels (thin and layered hair, lace), drawn after the solid
+// ones: blended over the picture behind no depth of their own, so that the
+// layers of a hair add up to what they cover together, and the card shows a
+// pixel from half covered (impostor_color). The Second Life viewer blends
+// them over a black picture and takes the card's shape from every texel it
+// kept (LLPipeline::generateImpostor's depth pass, pipeline.cpp): one thin
+// layer there is a dark solid patch. Here its colour is its own (the
+// picture is premultiplied) and one layer under half is left out. Without
+// this pass every texel under half was, and a layered hair, each layer
+// faint, was missing from its impostor.
+@fragment
+fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    // (the lighting only raises an alpha: a solid texel stays the other
+    // pass's, an empty one stays empty unless it may glare)
+    if (m.color.a >= IMPOSTOR_SOLID_ALPHA ||
+        (m.color.a < IMPOSTOR_MIN_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy))) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_MIN_ALPHA || s.color.a >= IMPOSTOR_SOLID_ALPHA) {
+        discard;
+    }
+    return vec4<f32>(s.color.rgb * s.color.a, s.color.a);
 }

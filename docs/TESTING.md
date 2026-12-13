@@ -569,7 +569,10 @@ Keep the flycam level gradually levels the camera when
 enabled and preserves free roll when disabled. The Flycam mapping list includes pressure-sensitive travel slowdown
 and speedup triggers;
 `axes` filters the axis mapping rows in preference search; `avatar` walks and turns;
-`flycam` starts at frame 630 and moves after 650;
+`flycam` starts at frame 630 and moves after 650; with
+`AURORA_DEMO_KEY=up` the key flies the flycam too and the avatar stays put,
+as in the Legacy Viewer (#4613; the log gives `demo flycam: frame=…
+flycam=… avatar=…` at 640 and 900, the avatar's position unchanged);
 `roll` also enables roll and disables auto-level. Capture after frame 900.
 `avatar-camera` (add `AURORA_DEMO_CROWD=6` for several targets) pans the player view down during frames 620–699, cycles to the
 nearest loaded avatar at 720, moves that avatar at 800, cycles forward at 900
@@ -826,6 +829,9 @@ photo at a quarter of each side (the log counts it in no part), whose depth
 GTAO's samples read past each tile: in a close-up (the camera a metre from
 the avatar, looking down at its feet), the occlusion's wide gradients must
 run across the borders without a step, the same as the photo in one pass.
+With `AURORA_DEMO_NEON_ROOM=1`, `AURORA_AO=gtao:2`, `AURORA_SSIL=1` and
+`AURORA_SSIL_INTENSITY=4`, the neons' glow on the walls and the ceiling is in
+the photo as in the window, in one part or in tiles.
 The screen-space reflections fade only at the photo's edges, not along the
 tiles' borders. With `AURORA_DEBUG_SHADOWS=1`, the sun's shadows are those of the
 photo in one pass, in every tile (the shadow of the box on the right of the
@@ -1664,6 +1670,11 @@ when unfocused") is ignored during a screenshot.
   the camera must follow the animated eyes without orbiting around the head;
   returning to third person at 1060 restores the seat camera, then standing at
   1100 restores the normal rear view.
+  `sit-ml-periscope` is `sit-ml` with a seat animation that raises only the
+  left system eye (mEyeLeft) 1.5 m above the head, as a vehicle's periscope
+  does (#4606):
+  capture at 860, the camera looks from 1.5 m above the avatar's head (its
+  head and seat below), not from inside the head.
   `ml-body-on` / `ml-body-off` set the own-avatar preference for this demo,
   enter first person at 600, look down at 620–640 and leave at 700. Capture at
   650 and 740. The enabled body and yellow chest attachment stay visible below
@@ -2206,6 +2217,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_BUILD_SIZE=<width>,<height>` | Initial dimensions of the construction window |
 | `AURORA_DEMO_BUILD_STYLE=aurora\|legacy` | Construction window presentation for this demo run |
 | `AURORA_DEMO_CONTENTS_CAP=0` | The region without CreateTaskInventoryItem: New script by RezScript, New notecard disabled |
+| `AURORA_DEMO_CONTENTS_ITEMS=<n>` | The demo object holds `n` contents items, to profile the Contents list with `contents-perf` |
 | `AURORA_DEMO_OBJECT_SNAP=1\|on` | Boxes to snap together with "Snap to objects" |
 | `AURORA_DEMO_MOVE_HOLOGRAM=moving\|start` | The hologram of a move, for a build script |
 | `AURORA_DEMO_PARTICLE_EDITOR=1\|fountain\|inject` | Build › Edit particles on the object selected by `AURORA_DEMO_BUILD` |
@@ -2916,6 +2928,15 @@ folders for the texture. On the grid, the human also checks the group
 permissions, the contents of another owner and the non-copyable items of
 worn objects.
 
+`AURORA_DEMO_BUILD=contents-perf,object:118` with `AURORA_DEMO_BUILD_TAB=contents`
+opens one object's Contents and does nothing else, to profile the list at
+scale. `AURORA_DEMO_CONTENTS_ITEMS=<n>` gives the object `n` items instead of
+the four reference ones (mixed types, names carrying numbers for the natural
+order, a few without copy or without transfer). With `AURORA_PROFILE=1`,
+compare the `u_overlays` step (where the build window is timed) at `n=1` and
+`n=1000`: the clone, the sort and the row layout of the whole listing must not
+run on every frame, only the rows in sight.
+
 `AURORA_DEMO_BUILD=multi-rename,118,151` selects two independent roots,
 opens Edit > General, and applies the shared name `Shared edit`. Capture at
 620, 650 and 660: both selected roots before the edit, then each root in turn
@@ -3080,6 +3101,24 @@ it, Properties opens the inventory's window, Delete asks the inventory's
 confirmation and leaves the Inventory window's selection alone, a refusal
 shows in the picker's status line. The Local tab and the greyed-out rows
 have no menu.
+
+`,keys` after a `faces-picker` scenario (`faces-picker,object:99620,keys`)
+clicks the picker's selected row once its list has been shown for 40
+frames, then presses Up, Up and Left: the list has the keyboard, each Up
+chooses the row above as a click does ("Light wood 10" ends up chosen),
+and Left puts the keyboard on the row's folder, outlined, while the chosen
+texture keeps its highlight; capture at 760. The scenario leaves out the notice of a
+texture that cannot be previewed live, which the demo's textures would open
+at the first row. By hand, in every picker and on its three
+tabs: click a row, then the arrows move in the list and no longer move the
+avatar. Up and Down step over the greyed-out rows; Right opens a folder,
+Left closes it or goes to its parent; Up from the top row goes to the
+filter field, Down or Enter in the field comes back to the list; Home, End,
+Page Up and Page Down scroll without changing the choice. A click in the
+world gives the arrows back to the avatar. Choosing a texture that is not
+loaded yet leaves the tabs and the list where they are: the line of the
+image's size under the preview stays, with "…" until the size is known
+(the material picker has no such line, its preview ready or not).
 
 `AURORA_DEMO_FLEXIBLE` replaces the objects of the plaza with six prims with
 four levels of softness, square / circular profiles, hollow, twist and
@@ -3404,10 +3443,10 @@ Transaction windows, with the same variable:
   field and hidden buttons, maximum amount.
 - `pay-vendor`, `pay-vendor-short` (#1869): a vendor with one L$ 180 price
   and no free amount, like CasperVend. With Contactless payment off
-  (Preferences › Aurora › Pay window), the price button pays at once (no
+  (Preferences › Just for fun, the default), the price button pays at once (no
   Pay button below it); `-short` starts with L$ 100: the button stays
   enabled and opens Buy L$ for the missing L$ 80, the window staying open.
-  With Contactless payment on (the default), the price is chosen already
+  With Contactless payment on, the price is chosen already
   and the terminal's card, or the Pay button, pays it at the end of its
   hold; short of L$, the same hold opens Buy L$. The window then says
   "Payment accepted" and closes by itself after 1.5 s.
@@ -3437,8 +3476,12 @@ llRequestPermissions question, an llLoadURL link and an object's
 llGiveInventory), then four pieces of information. The windows stay out
 until answered, in both notification styles: the newest three shown, the
 others behind "+ N more", the information folding away after its time;
-open and close the list, or go into mouselook and back, and they come out
-again. `repeat`: a fountain's menu sent three times on one channel, once on
+open and close the list and they come out again. In mouselook the windows
+stay drawn and the information does not (#4363): with
+`AURORA_DEMO_CAMERA=ml` and a capture at frame 650, the newest three at
+the top right, without the "+ N more" link;
+with `AURORA_DEMO_CAMERA=ml-alt` Alt frees the cursor from frame 620 to
+click them (`alt free=true` in the log). `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the
@@ -3786,7 +3829,7 @@ walk/run starts and stops, including short taps and turning, while confirming
 the anchor still resists pushes at rest. A cold observer's animation download
 cannot be acknowledged by this viewer; this fixture tests known loaded clips.
 
-**`AURORA_DEMO_MOVELOCK=on|off|moving|seated|error|timeout|endpoint|halted`** — Aurora's bridge and position lock. The demo seeds the library object, runs the nested inventory creation/copy/attach/script-upload/save callbacks, opens the options and shows the requested activation immediately in the bottom toolbar (the bottom-left indicator is off by default; tick it in the options); provisioning remains a separate diagnostic. `moving` and `seated` change physical maintenance internally while the button, enabled label and indicator remain active; `error` simulates failed compilation; `timeout` withholds the first hello and reports the script-startup timeout after 60 seconds; `endpoint` supplies an untrusted address and must show a refused connection response without exposing its URL. `halted` stops the script once it is ready, as a Stack-Heap Collision does: every request then times out; about ten seconds later the viewer finds the script not running, says it is reinstalling the bridge, recompiles it and saves it again (detach/reattach), and Movelock returns without any action. After three automatic reinstalls in ten minutes it stops and leaves Repair to the user. The demo installs both scripts of the bridge (controller and read-only query service) and answers the discovery probe with both hellos. A real bridge also reports the controller's lowest free memory with each status: the log line `script memory low mark` shows the margin left in Mono's 64 KB. The normal fixture uses the current secondlife.io simulator domain. Click the lock icon or press Ctrl+Alt+P to toggle; its right-click menu opens the options. Settings are saved per avatar. The human must validate real LSL permissions, physical bump resistance, movement/sitting, relog and region changes. Confirm a single existing object is reused/moved into inventory root → `#Aurora` → `Aurora Bridge`, with `#Aurora` sorted above system folders. The stable object/script name remains `#Aurora Bridge v1.0`; the installed protocol is 1.8. The factory waits for the new script to respond before detaching, then five seconds after detachment before reattaching, without requiring an inventory asset UUID update. A lost hello is repeated until confirmed; a stopped script can be started once. Startup, movement permission, simulator connection, inventory save and rejected responses have distinct progress/timeout messages. HTTPS must use the same simulator TLS trust as the other capability requests; redirects remain disabled. on_rez must preserve the queued attach event. Readiness must follow the real TAKE_CONTROLS grant without a script-debug error. The visible enabled state follows the user selection even while physically moving, seated, being pushed, waiting for acknowledgements or encountering a connection error; diagnostics remain in the options. Physical convergence (within 0.35 m of the anchor and below 0.5 m/s) remains internal. Region changes keep activation enabled; the obsolete region-off option is ignored. Movelock has no timeout/keepalive: it must still resist pushes after a long gap without viewer HTTP, until explicitly disabled. LSL control events alone release/reanchor the hold. Movement always releases the hold through simulator control events and relocks at the new position on release; all movement/nudge keys remain available. Old hard-lock settings are ignored. Toggling from the toolbar, shortcut or options emits no dedicated Movelock sound. Detach it explicitly: Movelock turns off, enhanced movement pauses and the bridge stays detached for the current session until enabled, worn or repaired again. The internal installation save must still reattach after its delay. Check explicit unlock and cleanup at logout; no elapsed timer may disable Movelock. Demo validates lifecycle and UI; it does not execute simulator physics. The human validated Movelock on 2026-10-15; the new movement motors retain its hold/reanchor functions.
+**`AURORA_DEMO_MOVELOCK=on|off|moving|seated|error|timeout|endpoint|halted`** — Aurora's bridge and position lock. The demo seeds the library object, runs the nested inventory creation/copy/attach/script-upload/save callbacks, opens the options and shows the requested activation immediately in the bottom toolbar (the bottom-left indicator is off by default; tick it in the options); provisioning remains a separate diagnostic. `moving` and `seated` change physical maintenance internally while the button, enabled label and indicator remain active; `error` simulates failed compilation; `timeout` withholds the first hello and reports the script-startup timeout after 60 seconds; `endpoint` supplies an untrusted address and must show a refused connection response without exposing its URL. `halted` stops the script once it is ready, as a Stack-Heap Collision does: every request then times out; about ten seconds later the viewer finds the script not running, says it is reinstalling the bridge, recompiles it and saves it again (detach/reattach), and Movelock returns without any action. After three automatic reinstalls in ten minutes it stops and leaves Repair to the user. The demo installs both scripts of the bridge (controller and read-only query service) and answers the discovery probe with both hellos. A real bridge also reports the controller's lowest free memory with each status: the log line `script memory low mark` shows the margin left in Mono's 64 KB. The normal fixture uses the current secondlife.io simulator domain. Click the lock icon or press Ctrl+Alt+P to toggle; its right-click menu opens the options. Settings are saved per avatar. The human must validate real LSL permissions, physical bump resistance, movement/sitting, relog and region changes. Confirm a single existing object is reused/moved into inventory root → `#Aurora` → `Aurora Bridge`, with `#Aurora` sorted above system folders. The stable object/script name remains `#Aurora Bridge v1.0`; the installed protocol is 1.8. The factory waits for the new script to respond before detaching, then five seconds after detachment before reattaching, without requiring an inventory asset UUID update. A lost hello is repeated until confirmed; a stopped script can be started once. Startup, movement permission, simulator connection, inventory save and rejected responses have distinct progress/timeout messages. HTTPS must use the same simulator TLS trust as the other capability requests; redirects remain disabled. on_rez must preserve the queued attach event. Readiness must follow the real TAKE_CONTROLS grant without a script-debug error. The visible enabled state follows the user selection even while physically moving, seated, being pushed, waiting for acknowledgements or encountering a connection error; diagnostics remain in the options. Physical convergence (within 0.35 m of the anchor and below 0.5 m/s) remains internal. The controller keeps no timer while it holds (bridge 1.45, as Firestorm's `movelockMe`): a bounded settle window reports the convergence and stops, and only the movement motors, an unpaired bridge and a URL retry keep a timer. Region changes keep activation enabled; the obsolete region-off option is ignored. Movelock has no timeout/keepalive: it must still resist pushes after a long gap without viewer HTTP, until explicitly disabled. LSL control events alone release/reanchor the hold; a sit or stand, which an attachment gets no event for, is sent by the viewer and confirmed against `AGENT_SITTING`. Movement always releases the hold through simulator control events and relocks at the new position on release; all movement/nudge keys remain available. Old hard-lock settings are ignored. Toggling from the toolbar, shortcut or options emits no dedicated Movelock sound. Detach it explicitly: Movelock turns off, enhanced movement pauses and the bridge stays detached for the current session until enabled, worn or repaired again. The internal installation save must still reattach after its delay. Check explicit unlock and cleanup at logout; no elapsed timer may disable Movelock. Demo validates lifecycle and UI; it does not execute simulator physics. The human validated Movelock on 2026-10-15; the new movement motors retain its hold/reanchor functions.
 
 **`AURORA_DEMO_MOVEMENT=surface|underwater|breaststroke|backstroke|crawl|independent|float-low|float-high|off|run-fall|run-ao|run-drop|passage-blocked|passage-reached|passage-pending|passage-refused`** — Enable the movement aids and raise synthetic water at frame 360; `underwater` raises it further, and the three named stroke modes show the contributed local poses. Ctrl+Alt+M opens the AO Movement tab: running and flight use x1..x5 factors, with native x1 as default. Passage requires its own switch and Ctrl plus the configured jump key. Native flight is disabled on swim entry and its previous state is restored on ordinary exit. Vertical controls reach LSL only after capture acknowledgement; fast-up stays absent during swimming/controlled exit. The ordinary AO owns swimming choices and broadcasts inventory animation assets; private local IDs must never be broadcast. The six bundled priority-4 loops remain available locally without upload. No pack uploader or automatic swim-state seeding remains. The ordinary AO uses inventory assets, while swimming assignments belong to Aurora’s own set.
 
@@ -6113,7 +6156,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_REZ_EFFECT=1\|loop\|styles\|cold` | The rez effect: objects and an avatar appearing, dressing and leaving in front of the camera; `styles`: its three looks side by side; `cold`: a cold arrival with slow textures |
 | `AURORA_REZ_EFFECT=0\|1` | The rez effect off or on, whatever the setting (Preferences › Aurora) |
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
-| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
+| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
@@ -6125,7 +6168,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
-| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
+| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
@@ -6138,6 +6181,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
+| `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
+| `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
@@ -6147,7 +6192,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
@@ -6318,7 +6363,9 @@ both open states and the selection count. Capture at frame 620.
   looks the same with every `AURORA_RIGGED_BLEND`. `<n>,layered,outer`:
   listed from the outside in: with `AURORA_RIGGED_BLEND=runs` the inner
   cards show over the outer ones (the hair turns dark blue, #935), by
-  default and with `copy` they stay behind them.
+  default and with `copy` they stay behind them. `<n>,long` (with
+  `layered` or not): they hang to the waist, in front of what the avatar
+  wears on its back.
   - To read in `perf summary`: `g_transparent` + `g_post` (see
     [Profiling](#profiling)), `blend`, `blend_tris_k`. `32` with
     `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS="129,134"` gives ~970
@@ -6494,6 +6541,76 @@ both open states and the selection count. Capture at frame 620.
   through it: a blended face, bake or not, lies over the opaque and masked
   faces under it (`rigged_layer_rank`). A dark strip means the blended
   bake ranks under the face it lies on again.
+- **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
+  a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
+  that "Repair poor levels of detail" (Preferences › Graphics,
+  "Mesh optimization") looks for:
+  **collapsed** (orange), whose medium, low and lowest levels are two
+  triangles a face, **heavy** (blue), whose four levels are the high one,
+  and **wrong shape** (green), whose medium, low and lowest levels are a
+  bumpy ball with a tenth of the triangles of the knot. Four rows stand at 6.5, 10, 36 and 71 m along the start view, where
+  the high, medium, low and lowest levels are drawn at a level of detail
+  factor of 2, a farther row higher in the view (`AURORA_DEMO_POS=100,100`
+  is clear of the plaza). In each row, from the left: collapsed as
+  uploaded, collapsed repaired, heavy as uploaded, heavy repaired, wrong
+  shape as uploaded, wrong shape repaired (labels over the first row). In
+  the three far rows the orange knot of the left is a flat sheet and the
+  one next to it keeps its shape; the two blue ones must look the same;
+  the green one of the left is a ball and the one next to it a knot. In
+  the near row the six knots must look the same: the second, the fourth
+  and the sixth are drawn from the lighter version of their high level
+  ("Lighten dense meshes seen from a distance"). The two settings are off
+  by default: the scenario draws with both on for its launch, whatever
+  Preferences say, and saves nothing; the switches of the test bar change
+  them for that launch, those of Preferences do nothing in it. The copies "as uploaded"
+  are meshes held in memory, which are never repaired nor lightened; with
+  the switches of `AURORA_LOD_REPAIR_BAR=1` off the
+  three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
+  frame 780 (capture frames 700 and 900), and the bar's buttons pressed at
+  frame 620 (the repaired objects: the flash is strongest around frame
+  692) and at frame 960 (the lightened ones: frame 1032).
+  The log gives the counts at frames 420, 700 and 900 (`demo lod repair:`
+  each setting, the objects drawn with a level it replaces, the levels
+  rebuilt, rebuilt for their shape, rebuilt for their texture, lightened
+  and kept, the triangles
+  uploaded and drawn, the time of the jobs, then the same for the lighter
+  high levels, and the objects drawn at the high level as uploaded and
+  from each of its lighter versions). Two more lines time the arrival of
+  the objects (frame 120): `every object drawn N ms after the 24 objects
+  arrived`, with how many of them draw the level as uploaded while their
+  generated one is not made and the meshes whose generated levels are held
+  back, then `every object draws the geometry it asked for N ms after`,
+  once the scene has been calm for two seconds: between the two, the far
+  rows of the repaired columns show the levels as uploaded (flat sheets,
+  balls), like the columns next to them. With `AURORA_LOD_AFTER_LOAD=off`
+  both lines come at the same frame, later than the first one: the
+  objects are drawn only once their generated levels are made.
+  `field` shows the lighter versions of a dense high level instead: one
+  mesh 1.5 m across, six in each of twelve rows from 2.5 to 14 m along the
+  start view, just under the eye, each row a little higher than the one
+  before. The nearest row draws the high level as uploaded, the next ones
+  its first lighter version (an object under about 1,500 pixels), then
+  each about 1.4 times farther the next one, the last rows the medium
+  level: the rows must all look the same as they would uploaded, with the
+  counts of the log moving to the lighter versions
+  (`[uploaded, first, second, third]`). A version that would keep more
+  than three quarters of the triangles is not made, and its rows draw the
+  next finer one. The mesh is the heavy knot, or the glTF or COLLADA file
+  `AURORA_DEMO_LOD_FILE` names (a file of the tester's, never one of the
+  repository nor of a capture), its models together as the file places
+  them and without their skin. With `AURORA_LOD_OBJECT_BANDS=2` the
+  objects have the two versions of before (under about 750 pixels), and
+  with `AURORA_LOD_HIGH_BANDS=1` as well, the single lighter version of
+  before that: the runs measure what the versions give
+  (`AURORA_PROFILE=1`; no other viewer running); `AURORA_LOD_HIGH_BANDS=0`
+  draws the high levels as uploaded.
+  `worn` dresses the avatars of `AURORA_DEMO_CROWD=<n>` instead (without
+  `AURORA_DEMO_ANIMESH`): each wears the knot rigged to its chest, a real
+  mesh asset with its skin, drawn from the versions of what an avatar
+  wears (from 2.5, 5 and 10 m). With `AURORA_DEMO_POS=135,134` the crowd
+  stands 3 to 18 m away: the knots must look the same with
+  `AURORA_LOD_HIGH_BANDS=0` and without, the counts of the log moving to
+  the lighter versions.
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -6724,7 +6841,21 @@ both open states and the selection count. Capture at frame 620.
   staging buffers of the journal's writes (`write_staging.rs`). The
   interface's blur and glass count as a texture of the window's size and
   are left out while refused (`interface blur` and `interface glass` in
-  the log). With
+  the log). The interface's textures (egui's font atlas and its images,
+  `ui_textures.rs`) count as their own size: one refused is drawn as
+  nothing (with the atlas refused, text and window backgrounds are
+  missing: egui draws its fills from it). Those refused wait together
+  and are tried again, smallest first until one is refused, after 2 s,
+  then twice as long each time up to 30 s; the log says once
+  `interface texture Managed(0) (<w>x<h>): out of video memory
+  (AURORA_GPU_OOM), drawn without it until memory frees up`, then
+  `interface texture Managed(0): made again`. A frame names at most three
+  refused textures and three made again, and counts the rest in one line
+  each (`<n> more interface textures refused in the same frame`): a full
+  memory refuses every image of a frame at once, hundreds with a window
+  of thumbnails. Before, egui-wgpu kept the
+  refused texture, invalid, and every frame after it was refused at
+  `Queue::submit` (#5550). With
   `AURORA_DEMO_GEOMETRY=700,60` and a value of 64,
   the vertex arena grows by smaller steps up to 63 MB, then the log says
   once `vertex arena could not grow past 63 MB (out of video memory
@@ -6741,8 +6872,12 @@ both open states and the selection count. Capture at frame 620.
   the uploads that waited for it`. Before, they stayed grey for the rest
   of the session. (The demo's stress textures hold no data to decode
   again: their texels come again, as a download would bring them. Its
-  own procedural textures, the plaza's, refused while full stay grey: the
-  grid has none.)
+  own procedural textures, the plaza's, refused while full show the
+  placeholder and are made again after a wait of their own, 2 s doubling
+  to 30 s: with `AURORA_DEMO=1 AURORA_GPU_OOM=0,15,1` on a first start,
+  the three panels come back once memory frees, the last line `textures:
+  3 of the demo's own sent again after video memory refused their page: 3
+  made, 0 refused again, 0 refused for good`.)
   World labels that cannot fit are omitted for that frame; a smaller frame
   resumes from the retained valid buffers. Excess particles wait while the
   portion that fits is uploaded and drawn. Hardware-limit regressions use
@@ -6888,6 +7023,29 @@ both open states and the selection count. Capture at frame 620.
   `slats`: the lamps' scene with bars
   3 cm thick, 15 cm apart, 3 m over the walk: a soft striped shade the
   avatar walks through, for the trails a moving limb leaves in the shade.
+  `ring`: twelve lamps and twelve bars in a ring about the avatar, which
+  stands still (no `AURORA_DEMO_RT_WALK`), and the view held close behind
+  its head, for the lamps' shadows on blended faces. With
+  `AURORA_DEMO_HAIR_CARDS=60,layered AURORA_DEMO_SHEER=skin
+  AURORA_LOCAL_LIGHTS=64 AURORA_CAPTURE_FRAMES=700`: the hair and the
+  shell around the torso are shaded smoothly, with no hard band nor patch
+  and no bright strand with a stepped edge (rt_lights.wgsl `layer_pick`,
+  common.wgsl `read_layer_direct`); `AURORA_RT_AB=strands,off` shows them.
+  The dark patches just under the hair are the moon's shadows of its
+  strands, the same on a solid shell (`skinsolid`).
+  `back` and `beam`: the same view, with one lamp (`beam`: one projector)
+  behind it, to the left, for the shadow of the hair on what hangs behind
+  it. With `AURORA_WINDOW_SIZE=1200,900
+  AURORA_DEMO_HAIR_CARDS=14,layered,long AURORA_DEMO_SHEER=skin
+  AURORA_CAPTURE_FRAMES=700`, in the sun alone
+  (`AURORA_DEMO_TOD=2 AURORA_DEMO_SUN=240,35 AURORA_LOCAL_LIGHTS=0`) and
+  under the projector (`AURORA_DEMO_TOD=1 AURORA_PROJECTOR_SHADOWS=1`,
+  `beam`): the strands' shadows
+  run unbroken down the blended shell, behind the strands as beside them,
+  as they do on a solid one (`AURORA_DEMO_SHEER=skinsolid`). With
+  `AURORA_RT_AB=strands,off` a strand wipes them off the shell behind it,
+  with `hair,off` the hair casts none. A point light (`back`) casts none
+  from the hair, as in the Second Life viewer.
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -7157,7 +7315,7 @@ both open states and the selection count. Capture at frame 620.
     shown again … s after the GPU recovery`; the objects show their
     checkers again instead of the loading look. After `,leave`, the
     released textures are not brought back.
-- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>]`**:
+- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]`**:
   an arrival in a busy region, to measure what the loading shows first.
   With `meshfail=`, the server answers 403 to every mesh request for that
   many seconds, then serves them: the meshes that failed four times are
@@ -7190,7 +7348,13 @@ both open states and the selection count. Capture at frame 620.
   are those of the `tex` (`.j2c`), `mesh` (`.mesh`, static ones only) and
   `anim` (`.anim`) subfolders of `<folder>`, only read, under ids proper
   to the run so that no disk cache holds them (the run's files are left
-  in `cache\demo`, named `dea221a0-…`). `turn` seconds after the first
+  in `cache\demo`, named `dea221a0-…`). With `run=<number>` the ids are those
+  of that number: a second launch given the same one finds in the demo's
+  disk cache what the first downloaded and made, the generated levels of
+  detail among them, as a place seen again (with the settings of "Mesh
+  optimization" on, the `mesh load:` line of the second launch counts the
+  lighter high levels taken from the disk cache while the scene loaded).
+  `turn` seconds after the first
   objects (3 by default) the avatar turns round: what was behind is now in
   front, and the loading must follow.
   - The log tells when half, nine tenths and all of what is in front after
@@ -7772,7 +7936,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
-| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else in the ring under the top bars |
+| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else as a spinner in the navigation bar |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
 | `AURORA_DEMO_OUTSIDE=still\|busy[,sync][,click]\|conversations\|build` | A test window of the interface outside the viewer's window (its cost, its pointer and its keyboard), or the Conversations or the Build window sent outside |
@@ -7829,6 +7993,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
 | `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
 | `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality is off" card on the login screen |
+| `AURORA_DEMO_VR_START_CRASH=1` | With `--vr`: a start that dies where the VR runtime opens the graphics card, then the next start without VR |
 | `AURORA_DEMO_CAMERA_LIMITS=1` | The "Camera limits are back on" card on the login screen |
 | `AURORA_DEMO_SOFTWARE_GPU=<case>` | As if a software renderer drew: its login card, Preferences › Graphics note and stall box (`failed`, `cannot-present`, `gone`, `none`, `chosen`) |
 | `AURORA_DEMO_UPDATE_MAINTENANCE=<mode>` | Announces a cache invalidation and/or a reset |
@@ -7838,7 +8003,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,zoom:<px>` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -7926,7 +8091,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
 | `AURORA_DEMO_SHARE=multi[:n=<count>]` | Dozens of Orion-like friends (default 80) for inventory Share multi-select (#3074) |
-| `AURORA_DEMO_GIVE=profile\|avatar\|texture[:over\|:drop]` | Inventory carried to a resident's profile window or to their avatar in the world: hint, outline, give confirmation (#991) |
+| `AURORA_DEMO_GIVE=profile\|avatar\|texture\|profile-picture[:over\|:drop]` | Inventory carried to a resident's profile window, to their avatar in the world, or onto our own profile picture: hint, outline, give confirmation, instant picture (#991, #6029) |
 | `AURORA_DEMO_FEED=<url>` | Profile "Feed" tab on this page |
 | `AURORA_DEMO_APPEARANCE=<mode>` | Appearance window and outfits |
 | `AURORA_DEMO_WEARABLE_FAVORITES=1\|evening\|recent\|custom\|create\|import\|import-done` | Favorite Wearables window on the Appearance demo's favorites |
@@ -7946,7 +8111,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
 | `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
-| `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures and menu access |
+| `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete\|voicelevel` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures, menu access and the voice level gestures |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens independent type windows |
 | `AURORA_DEMO_IMPORT_FILE=<path>` | Local asset to open in the demo flow |
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
@@ -7964,7 +8129,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LAND_MODERATION=menu\|none\|freeze\|eject\|eject-ban\|estate-menu\|estate-kick\|estate-home\|estate-ban` | "Freeze" and "Eject" of a resident on our land, and the estate's "Kick", "Teleport home" and "Ban" |
 | `AURORA_DEMO_GOD=1` | Admin status (Advanced › Request Admin Status) granted |
 | `AURORA_DEMO_PLACE=<place>` | "Places" on a place profile |
-| `AURORA_DEMO_PLACES=<tab>[:wide,open,classic,narrow,utc,local,links,import-menu]` or `history-big` / `history:n=<count>` | "Places" on a tab with demo fixtures; `history-big` seeds thousands of history rows (#2955) |
+| `AURORA_DEMO_PLACES=<tab>[:wide,open,classic,narrow,utc,local,links,import-menu]` or `history-big` / `history:n=<count>[,unmapped]` | "Places" on a tab with demo fixtures; `history-big` seeds thousands of history rows (#2955), `unmapped` puts them in regions the map does not know (#5746) |
 | `AURORA_DEMO_LANDMARK=<mode>` | "Create landmark" window, or the lit landmark star |
 | `AURORA_DEMO_PLACE_WINDOW=1` | Place profiles in separate windows |
 | `AURORA_DEMO_TP_CONFIRM=<origin>` | Teleport confirmation on screen |
@@ -7977,7 +8142,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
-| `AURORA_DEMO_BAN=1` | Ban lines |
+| `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight, and that parcel on the mini-map |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
 | `AURORA_DEMO_FREEZE=1` or `<seconds>` | The avatar frozen by an estate manager, then released |
 | `AURORA_DEMO_SIM_CONSOLE=1` or `open` | The region console of estate managers (Advanced › Region console) |
@@ -8242,14 +8407,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$ 500, the confirmation asked above the threshold (Preferences ›
   Payments). `sent`: the end of a payment, with its message. `group`: the
   Northern Wolves group as the payee (its insignia on the card), without a
-  message field. With Preferences › Aurora › Pay window › Contactless
-  payment (on by default) the Aurora look shows its terminal in every mode:
-  hold the click on the card until the four lights are on, or press Pay,
-  which holds it; let go sooner and nothing is paid. `hold`: the terminal
-  drawn most of the way through a hold (the card on the reader, three
-  lights on), for a capture. `button`: the Pay button alone for this run,
-  as with the setting off; `classic`: the Legacy look for this run (the
-  shared settings are not changed by either). An object's payment is
+  message field. With Preferences › Just for fun › Contactless payment
+  (off by default) the Aurora look shows its terminal in every mode: hold
+  the click on the card until the four lights are on, or press Pay, which
+  holds it; let go sooner and nothing is paid. `terminal`: the terminal for
+  this run, as with the setting on. `hold`: the terminal drawn most of the
+  way through a hold (the card on the reader, three lights on), for a
+  capture. `button`: the Pay button alone for this run, as with the setting
+  off; `classic`: the Legacy look for this run (the shared settings are not
+  changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
 - **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
@@ -9849,8 +10015,12 @@ failure. Grid validation and any paid upload are performed by the human.
   the renderer's workers compile its pipelines ("Compiling shader") or load
   them from the pipeline cache ("Loading shader"), stays up for the whole
   demo. With `AURORA_DEMO_OPTIONS=graphics` it is beside the page's title,
-  " - Compiling shader" and a spinner; without it, a ring with the two-line
-  text, on a round glass disc, is centred under the top bars. Without the variable, change the
+  " - Compiling shader" and a spinner; without it, a small spinner turns in
+  the navigation bar, in front of the parcel's rights (voice, fly, push…),
+  with the text in its tooltip: in the place island, in the Aurora look
+  and in the Legacy one (`AURORA_DEMO_BARS=legacy`); the location field of
+  the Legacy bar that is not composed has it too, and no demo shows that
+  one. Nothing else in the bar moves when it comes and goes. Without the variable, change the
   anti-aliasing between MSAA levels in Preferences › Graphics: the first time
   says "Compiling shader", going back to a level already made says "Loading
   shader" for a little under a second (the log's `pipelines for … ready in …
@@ -10055,7 +10225,7 @@ failure. Grid validation and any paid upload are performed by the human.
   onto an object you own with and without Ctrl, onto someone else's (a
   no-transfer item refuses the whole drop), and onto the Contents tab.
 
-- **`AURORA_DEMO_GIVE=profile|avatar|texture[:over|:drop]`**: with `AURORA_DEMO_INVENTORY=1`, seven of
+- **`AURORA_DEMO_GIVE=profile|avatar|texture|profile-picture[:over|:drop]`**: with `AURORA_DEMO_INVENTORY=1`, seven of
   its entries are carried from frame 700, without a press. `profile`, with
   `AURORA_DEMO_PROFILE=wolf` (or any other resident), leaves the pointer
   beside the profile window: the whole window fades behind the gift and
@@ -10072,7 +10242,11 @@ failure. Grid validation and any paid upload are performed by the human.
   `texture` does the same as `avatar` with the demo texture alone, the
   cargo of a texture row: the copy cursor and the outline, never the
   texture library's refusal, and `texture:drop` opens the confirmation for
-  that one texture.
+  that one texture. `profile-picture` carries that texture to our own
+  profile picture (`AURORA_DEMO_PROFILE=self`): the violet ring and the
+  copy cursor, and `profile-picture:drop` sets the picture at once, in the
+  round picture and the banner (#6029); capture at frame 760. Without
+  `:drop` it only highlights the picture, as a texture held over it.
   The demo crowd is drawn as a grid: compare with a capture without the
   variable to see the outline. Manually: drag an item, a folder or a
   selection onto another resident's profile (any tab, both styles), onto
@@ -10476,7 +10650,10 @@ failure. Grid validation and any paid upload are performed by the human.
   selected text on the theme's selection (violet, the text in its light
   colour), inverted in my own bubbles (light, violet text), nothing outside
   the selected characters; with the classic lines
-  (Preferences › Aurora › Conversations) as with the bubbles.
+  (Preferences › Aurora › Conversations) as with the bubbles. With `part`,
+  the time and name of each line after the first are painted selected too,
+  and Ctrl+C copies those lines as `[12:34] Name: text`; a drag started on a
+  message's first letter copies its text alone.
   For #1225, drag across several messages, copy with Ctrl+C, paste into the
   conversation field and send: the resulting message must retain separate
   paragraphs and author names. Repeat in a private IM and the nearby-chat bar,
@@ -10551,6 +10728,15 @@ failure. Grid validation and any paid upload are performed by the human.
   is not sent), Escape closes the list until the letters change. Typing the
   closing `:` of a known code (`:smile:`) turns it into its emoji; a time
   (`12:30:`), a word before the colon or a link stay as typed.
+  For #6122, start with `AURORA_DEMO_EMOJI_CODES=🔥:hea` and capture
+  the heart suggestion after the emoji. Press Tab or Enter to pick it;
+  type `:fire:` directly after it and check that the caret follows the
+  new emoji. Clear the field, type `:fire::fire::100:` and expect 🔥🔥💯;
+  type `:ribbon::heart::horse::christmas_tree:` and expect 🎀❤️🐴🎄.
+  Check the same behavior in the chat bar and both conversation styles.
+  On the grid, send the message and a pasted chain of literal shortcodes;
+  both should arrive converted. Unknown codes, words, times and URLs
+  (including URLs containing emoji) must remain unchanged.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
@@ -10655,13 +10841,18 @@ failure. Grid validation and any paid upload are performed by the human.
   is another process of the same executable (`--splash`), drawn on the
   CPU, and closes when the viewer's window shows its first frame. `0`:
   none; `1`: one even in an automated capture (`AURORA_CAPTURE` has none
-  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). Not
-  on macOS. The log says `startup splash: on screen <ms> after the start,
-  closed after <ms>`. To see a slow start: `AURORA_PIPELINE_CACHE=0` and
+  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). On
+  macOS it is a window of the viewer itself (`splash/mac.rs`; another
+  process would add an icon to the Dock), the same card, in the middle of
+  the screen the viewer's window opens on, and it fades over that window.
+  The log says `startup splash: on screen <ms> after the start, closed
+  after <ms>`. To see a slow start: `AURORA_PIPELINE_CACHE=0` and
   `__GL_SHADER_DISK_CACHE_PATH=<empty folder>` (NVIDIA, see
-  `AURORA_PIPELINE_CACHE`). An update shows the same window from the
-  updater's helper, from the old viewer's close until the new viewer's
-  splash is on screen (`Closing the previous version…`, `Installing the
+  `AURORA_PIPELINE_CACHE`); on macOS, a launch from an app bundle whose
+  Metal caches were removed (`com.apple.metal` and `com.apple.metalfe`
+  under `$(getconf DARWIN_USER_CACHE_DIR)<bundle id>`). An update shows the same window from the
+  updater's helper (not on macOS), from the old viewer's close until the
+  new viewer's splash is on screen (`Closing the previous version…`, `Installing the
   update…`, `Clearing the cache…` when the release asks for it,
   `Starting the new version…`, the new version under the title); `0`
   turns it off too. To see it: `scripts/test-update.ps1 -ClearCache`,
@@ -10670,11 +10861,13 @@ failure. Grid validation and any paid upload are performed by the human.
   and **`AURORA_DEMO_SPLASH_HOLD=<seconds>`**, with `AURORA_DEMO`: the
   splash shows that step whatever the start does, and stays open at
   least that many seconds after it opened (behind the viewer's window
-  once that shows). **`AURORA_SPLASH_CAPTURE=<file.png>`** writes its
+  once that shows; in front of it on macOS). **`AURORA_SPLASH_CAPTURE=<file.png>`** writes its
   last image as it closes. The splash alone, without a viewer behind:
   `AURORA_DEMO=1 AURORA_DEMO_SPLASH=shaders:23/61
   AURORA_DEMO_SPLASH_HOLD=2 AURORA_SPLASH_CAPTURE=splash-en.png
-  aurora-viewer --splash --language en < /dev/null` (Git Bash).
+  aurora-viewer --splash --language en < /dev/null` (Git Bash; on
+  macOS the splash has no process of its own: the same variables on a
+  demo launch).
 - **`AURORA_DEMO_BUG_REPORT=1|details|image|image-ui|direct`**: no effect
   while the built-in bug report form is disabled ("Report a bug" opens
   GitHub's issue chooser, see [BUG_REPORTING.md](BUG_REPORTING.md)); what
@@ -10880,7 +11073,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `| Crash | GPU device lost |`, `| GPU device lost | yes … |` and
   `| GPU work at the loss | last submission frame …, finished …, a fault …
   |` (a real loss tells a hang, the last frame not finished 0.5 s or more
-  after its submission, from a fault, within 0.1 s or after the frame ended,
+  after its submission or the card finishing nothing for 0.5 s or more
+  while a frame waited, from a fault, within 0.1 s of the submission with
+  the card not 0.1 s without finishing anything, or after the frame ended,
   or says "undecided" between the two; `AURORA_DEMO_GPU_HANG` shows the
   hang's wording, "… 1.101 s before, not finished, …, a hang (the driver
   reset the card while that frame ran)" on an RTX 5070 Ti), and the next
@@ -10895,7 +11090,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `GPU work at the later losses` the other two (`loss 2: … / loss 3: …`).
   The report's "Last state" table then shows the new device-lost fields
   (effects on, GPU frame times, session and region seconds,
-  `GPU loss: first seen by` = `demo`), and its first table the
+  `GPU loss: first seen by` = `demo`, the web page plugins running, `1/…`
+  with `AURORA_DEMO_WEB_BROWSER`, `0` without), and its first table the
   `Risk factors` (right under `Crash`), `GPU errors` (`none in the retained
   session log` in demo), `OS GPU reset records` and `Vulkan layers
   installed`: read it in the session's
@@ -11010,6 +11206,23 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   left by a failed session whose folder held `photo-quality` (written while
   the boost is on) and consumed at start, when Preferences › Graphics ›
   "Disable photo quality after a crash" is on (default).
+- **`AURORA_DEMO_VR_START_CRASH=1`**, with `AURORA_DEMO=1`, `--vr`,
+  `AURORA_DEMO_LOGIN=cards` (to see the card) and
+  `AURORA_DEMO_CRASH_DIR=<empty folder>`: the start ends (abort) just after the
+  session folder took its `vr-start` mark, where the renderer starts
+  opening the graphics card through the VR runtime (#6217: SteamVR's
+  `amdlvr64` crashed there at every start). Launch the same command again: the crash
+  root's `vr-start-crash` mark makes this start open without VR (the log
+  says "this start opens without VR"), and the login screen shows the
+  "Started without VR" card; the crash window of the first start may open
+  beside it. A demo run never turns "Set up VR at startup"
+  off and its "Set up VR at startup" button changes nothing; a real one turns
+  the setting off when it is on, and the button puts it back. Logged in to
+  the demo world, the VR button opens "Restart in VR?" at once (no headset
+  is looked for, no "OpenXR" line in the log). Windows and
+  Linux only: on macOS no start reads a crashed session's marks (no crash
+  watcher, and a start cannot tell a dead viewer from a running one), so the
+  second start ends too. `--vr` keeps the test away from the shared settings.
 - **Isolated real installation**: `scripts/test-update.ps1` prepares packages
   0.2.100 and 0.2.101 in `.scratch`, serves the second on loopback and
   launches the first.
@@ -11094,7 +11307,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   name, the picture and the links clickable, the world clickable around.
   `volumes` shows the same normal, whispered and shouted messages from us
   and an object in both the cards and Conversations, visible together to
-  compare their colours, whisper italics and shout weight. These demo cards
+  compare their colours, whisper italics and shout weight: each sender's
+  three lines share its colour, the object's whisper and shout in the
+  Objects colour of Preferences › Colours, never a fixed grey (#6040). These demo cards
   remain visible for an hour without changing the saved timeout. `stagger`
   (cards) and `legacy:stagger` (one-line look) say the same lines one at a
   time, every 2 s from 3 s after the arrival, so that each leaves on its
@@ -11354,6 +11569,64 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   open her custom marker colour. In the open RLVa console submit `@shownames=n`:
   the picker closes, the dot becomes neutral and its marker controls are
   unavailable. Submit `@shownames=y` to see her name and blue mark again.
+- **`AURORA_DEMO_MAP=mini,marks`**: the mini-map opens beside People › Near
+  you, with six residents within 20 m of the plaza's start point (do not
+  combine with `AURORA_DEMO_POS`), known by their coarse locations:
+  three friends of the demo's list (level with us, 14 m above, 14 m below)
+  and three other residents at the same heights. Expect gold for the
+  friends and green for the others (the default colours), a ringed dot for
+  the two level ones, a chevron pointing up for the two above and down for
+  the two below, each tooltip of a chevron naming the height under the
+  distance. Our own mark is a dot with a nose along the avatar's heading, at
+  the centre of the map, over the camera cone: turn the camera around the
+  avatar, the cone turns and the map stays still. Alt+click a far object or
+  the ground: the map glides to the camera, a camera icon marks it, and an
+  arrow on the border points back at us once we are out of the frame;
+  Escape brings the map back. With `AURORA_DEMO_CAMERA=close,1180,380,60`
+  and a capture at frame 720 (a 1600 by 900 window), the camera has left:
+  its icon is at the centre of both maps and our mark beside it. The scale
+  bar sits in the bottom left corner; with the pointer on the map, four
+  buttons show in the bottom right corner (zoom out, zoom in, north up,
+  world map). People's own map draws the same marks when its option is on
+  (People › Near you › options › "Show the mini-map"); the scenario does
+  not change that setting. With the word `voice` (`mini,marks,voice`), the
+  level friend and the level resident speak in turn, a few words then a
+  pause: the dot of who speaks gets a ring in the colour of the voice
+  outline of the name tags, wider and warmer as the voice gets louder, and
+  it fades when they stop. `AURORA_DEMO_VOICE=speaking` rings our own dot.
+- **`AURORA_DEMO_MAP=mini,prims`**: the mini-map opens over a small estate
+  around the plaza's start point (do not combine with `AURORA_DEMO_POS`).
+  Expect each prim as the ground it covers: north-west, someone's house
+  turned 18 degrees, its floor darker than its walls, the walls as light
+  lines with a door at the north-east corner and a partition, each with a
+  short shadow to the south-east, and its roof as a ghost (a faint fill and
+  a rim) since it is above our head; a long path, a round tower with the
+  longest shadow and two round trees; to the south a box and a disc of
+  ours in cyan and a box of our group in pink; west, a phantom shed, faint
+  and without a shadow; over it all the rim of a 60 m platform in the sky,
+  the map showing through. Turn the camera: the outlines turn with the
+  map and stay sharp; zoom in and out: their rim keeps its width. Map
+  menu › Show: "Scripted objects" adds an orange box south of us,
+  "Physical objects" a green ball north of us, at once; "Objects" hides
+  them all. Walk onto the house's roof (fly up): once we stand on it, it
+  is solid and hides the rooms. The plaza's own objects are ours, so they
+  are cyan. Further west, a cabin of 5 m: its floor and four walls, the
+  east one short for the door, are each too small for the maps alone and
+  are drawn because they are linked into an object that is large. Two
+  meshes are drawn as the ground they cover a moment after the scene
+  holds them (their box until then): south-east, a house around a
+  courtyard open to the south, a U with the map showing in its middle;
+  south-west, the fence of a garden turned 30 degrees, a thin square line
+  with the map showing inside. Zoom far out: the cabin's walls then the
+  fence leave the map, and the house is a box again once it is a few
+  points wide. Fly well above the estate (30 m and more): what is on the
+  ground steps back, greyer and fainter as we climb, and loses its shadow.
+- **`AURORA_DEMO_MAP=mini,zoom:<px>`** (with the other `mini` words, for
+  example `mini,prims,zoom:1024`): the mini-map and the map of People ›
+  Near you open at that many pixels per region (32 to 4096; 256 is one
+  point per metre) for this launch. The wheel, the buttons and the menu
+  still zoom; the saved zoom, which every viewer of the PC shares, is
+  never changed while the word is there.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:
@@ -11770,7 +12043,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   The system island: `systip` (its detailed tooltip shown, the network's
   last minute under its losses and bandwidth), `sysmenu` (its right click,
   under the island at its right end as the mockup draws it, from frame
-  300), `tplist` (four earlier places put in the session's history before
+  300; with `nobalance`, "Show the L$ balance" unchecked in it, after
+  "Network graph" in the islands, after the clock's entries in the
+  default bars, as on Firestorm's status bar menu, #5426), `tplist` (four earlier places put in the session's history before
   the arrival, the back arrow's list of them open at frame 300: the
   newest at the top with its arrival time, the place we are in lit; with
   `legacy`, under the full-width bar's arrow), `locations` (the place
@@ -11837,9 +12112,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   sets and nicknames), the detached Contacts window, or the resident
   picker of "Add…". `sheet` opens Friends in a Conversations window
   wide enough for the contact sheet (900 × 560), its collapse button at the
-  right of the sheet's head; `collapsed` opens the same window with the
-  sheet collapsed: the list takes the whole pane and the expand button ends
-  its toolbar, in the same place. `groups-sheet` and `groups-collapsed` do
+  right of the sheet's head, the list's head on two lines beside it (the
+  Friends and Groups pills with the sort, then the search and "Add");
+  `collapsed` opens the same window with the sheet collapsed: the list takes
+  the whole pane, its head on one line (pills, search, sort, "Add"), and the
+  expand button ends that line, in the same place. The contact sets are in
+  the sort's menu. `groups-sheet` and `groups-collapsed` do
   the same under the Groups pill, whose group sheet the same button
   collapses. Combine with `AURORA_DEMO_CONTACTS_FILTER=<query>` to prefill the groups filter when `AURORA_DEMO_CONTACTS=groups` (e.g. confirming that "None (no group tag)" stays visible while filtering groups; only the groups filter is filled). In Aurora's look of People, `groups` opens the Groups pill of the Contacts tab, and the filter fills its search. The detached window has the look of the tab it
   left (#961): People's friends tab in Aurora's look of People with the
@@ -11977,6 +12255,20 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     for `service`, and in the log `conversation-list accepted:` with
     `self=1`, then a `history response` for each of the three residents
     and none for the account itself.
+  - `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova
+    sends a live IM, shown as sent; then RLVa is turned on for the run and
+    a demo object issues the restriction, and 8 s after her first IM Nova
+    sends three more, 2 s apart, as the grid test sent them. The demo
+    service keeps every IM as the grid does, with its real text, and keeps
+    our busy reply to each (dialog 20). What to see in Nova's
+    conversation: her first sentence as sent, then three "*** IM blocked by
+    your viewer" lines, live, and still nothing else after the refresh 15 s
+    after the last one: none of the three sentences, the last one
+    included, nor "The Resident you messaged is currently prevented…" as a
+    grey history line, and her first sentence never turned into a blocked
+    line. History (the conversation's menu) shows the same. The masks are
+    kept in `chat_service_rlva_masks.txt` beside the archives; the folder
+    starts empty at each launch, as for `service`.
   - `restore` (#1683): write and read back the demo account's `open_ims.xml`
     with a resident, a typed group and an older untyped group entry. Both
     quiet groups must show their names and group controls without receiving
@@ -12601,6 +12893,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   of history rows (up to 50,000, most older than a month) so Places › History FPS (#2955)
   can be checked on a fast machine; open History and scroll with the FPS
   meter (`AURORA_PROFILE=1`).
+  `history:n=2385,unmapped` (or `unmapped=<regions>`, up to 50,000) puts
+  those rows in regions the map never gets, as visits to regions that left
+  the grid, and gives the map 4,000 regions elsewhere (or `<regions>`)
+  from the start: every row is then a map cell with no region, the lookup
+  that walked every region the map knows (#5746). With `AURORA_PROFILE=1`,
+  read `u_places` with History open, in Aurora's look and with `classic`
+  (`history:n=2385,unmapped,classic`), whose list looks up the region of
+  every row at every frame.
 - **`AURORA_DEMO_LANDMARK=create|favorite|landmark`**: once the avatar
   stands on its parcel, `create` opens World › Create landmark…: the
   landmark is created at once, named after the parcel; OK renames it,
@@ -12769,6 +13069,24 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (Preferences › Interface › Teleport "Ask before teleporting")
   is disabled; checking the box then "Teleport" disables it in the
   settings of the demo, separate from those of the connected viewer.
+- **`AURORA_DEMO_BAN`**: the south-east lot (x from 192 m, y under 64 m)
+  refuses the avatar and its wall stays shown: `1` banned (red, 5000 m
+  high), `group` not in its group (blue), `list` not on its access list
+  (amber), `pass` not on the list of a parcel that sells passes (green);
+  the last three are 50 m high. Start next to it with
+  `AURORA_DEMO_POS="189,30"`. `:<metres>` after the reason (`group:40`)
+  puts the avatar in flight that far above where it stands, at frame
+  240; the keys fly it up and down the wall too. Look for: the grid lit around the avatar,
+  fixed in the world, which follows the avatar when it flies up; the
+  ribbon at its waist with the reason's icon and words, in the
+  interface's language, read from left to right from both sides of the
+  wall; the line of light on the ground, alone between 7.5 m and 13 m
+  from the wall, then nothing; nothing of a 50 m wall once above it, and
+  its top edge as a bright line; with reduced motion, no pulse and words
+  that stay in place. On the mini-map and the People window's map: the
+  lot filled in the reason's colour, and the reason's icon on a disc of
+  that colour at its middle, under the avatars' marks; neither with
+  Show › Banned parcels or the property lines off.
 - **`AURORA_DEMO_RESTRICTED=1`**: red parcel icons, damage
   enabled, health at 72%. Voice is forbidden too: the microphone button
   is greyed and does not switch on (its arrow still opens the options);
@@ -13614,7 +13932,7 @@ rezzed object must disappear while its inventory original stays in place and
 no inventory deletion dialog opens. Capture at frames 710 and 780. Clicking
 an inventory row afterwards must give its ordinary shortcuts back to the list.
 
-**`AURORA_DEMO_GESTURES=manager|editor|numpad|chat-keys|play|replay|once|channel|channel-replace|completion|completion-send|list|communicate|communicate-open|delete`** — three synthetic gestures:
+**`AURORA_DEMO_GESTURES=manager|editor|numpad|chat-keys|play|replay|once|channel|channel-replace|completion|completion-send|list|communicate|communicate-open|delete|voicelevel`** — three synthetic gestures:
 chat with a replacement and F8 shortcut, an animated pose on F9, and an
 inactive chime on F10. `manager` opens the list; `editor` also opens the
 chat gesture's editor; `play` starts the chat and animation at frame 650.
@@ -13636,6 +13954,15 @@ Delete does for an active gesture (`get_is_item_worn`,
 `LLGestureBridge::removeItem`). The log writes `demo gesture delete:`
 lines: active at 600, `asked: Ok(())`, then inactive and in the Trash
 at 900, no wait left and no message.
+`voicelevel` (#3476) adds a head's three voice gestures, `/voicelevel1`,
+`/voicelevel2` and `/voicelevel3`, each saying "Voice level 1", 2 or 3 in
+nearby chat. With `AURORA_DEMO_VOICE=speaking` our synthetic voice level
+moves between the three steps: a line appears each time the step changes,
+none while it stays, read every 100 ms as in the Second Life viewer. Level 3
+(above 0.6) comes only in short bursts every few seconds, as the synthetic
+level peaks at about 0.61 (`loud`, exactly 0.6, stays on step 2);
+`AURORA_DEMO_VOICE=cycle` adds the silences (nothing
+said going quiet, the step said again when speaking resumes).
 `once` (#2931) adds an authored one-shot on `/once` (F6), plays it at frames 650 and 1010,
 and waits for its natural completion before writing the finished chat line;
 there is no Stop Animation step. At 60 FPS capture frames 680, 950 and 1310:
@@ -13838,6 +14165,16 @@ separate searches enabled and disabled; that preference controls only the text.
   `recent-date` shows the classic window with the rule builder open in
   the Filters floater, `aurora-recent-date` Aurora's narrow window with
   its chip bar.
+- `recent-date-cleared`, `aurora-recent-date-cleared`: the Recent tab
+  under the quick filter "Newer than 250 days" with "Item" typed in the
+  search field; at frame 900 the search is cleared the way the field's ×
+  clears it (#5494: the scenario calls the same function, it does not
+  click). The text goes and the date filter stays, as Firestorm keeps the
+  filters when a search is cleared: `recent-date-cleared` shows it in the
+  classic window's Filters floater, `aurora-recent-date-cleared` as the
+  chip of Aurora's wide window. Capture after frame 900 (1500). To try the
+  button itself, type a search and press ×: the filter stays; press × with
+  the field empty: the filters reset.
 - `aurora-worn`, `aurora-worn-medium`, `aurora-worn-wide`: Aurora's three
   widths on the clothing folder with no selection. Worn clothing names stay
   semi-bold and use the exact text colour of their Worn tag beside the
@@ -13991,15 +14328,27 @@ separate searches enabled and disabled; that preference controls only the text.
 - `big[:<items>]`: a long-time resident's inventory, 30,000 items by
   default in about a tenth as many folders, five levels deep (store
   brands, products, extras, fit packs) and a loose folder of 2,000 objects,
-  open with the first top folder, three of its brands and their products.
+  open with the first top folder, three of its brands and their products,
+  in the Legacy-style window (`aurora-big[:<items>]`: the same in Aurora's).
   Options after commas: `recent` (Recent tab), `search=<text>`,
   `toggle=<s>` (opens and closes the window every `s` seconds, to compare
   closed and open in one run; each change is logged as
   `demo inventory window open=…`), `churn=<ms>` (one item changes every
-  `ms` milliseconds, like the server's inventory updates), `replace`
+  `ms` milliseconds, like the server's inventory updates), `wear=<ms>`
+  (links an object into the Current Outfit, then unlinks it, each every
+  `ms` milliseconds, as the replies of a wear and a detach are applied;
+  each logs `demo inventory worn: … ms` or `taken off: … ms`: with
+  `big:300000` they must stay under about 10 ms, against 260 to 400 ms
+  when every folder was sorted again at each reply; with `AURORA_DEMO_PERF=full` the Performance window stays open, its frame time graph flat while the Inventory window is closed), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
-  from; the frame rate must stay that of the window closed) and `fetch`
+  from; the frame rate must stay that of the window closed), `menu` (holds
+  the item menu open on nine selected objects of the loose folder, from the
+  fourth second),
+  `appearance` (opens the Appearance window instead of the Inventory
+  window: with `big:300000`, `AURORA_DEMO_OUTFITS=2000` and `churn=1000`,
+  the outfits are not walked again at each change, `ui` stays near what it
+  is with the window closed) and `fetch`
   (load through a simulated AIS server instead of seeding the folders
   ready: the live inventory starts at 0 and the background walk loads it;
   every reply over 20,000 folders and items is refused like the server's
@@ -14997,7 +15346,7 @@ What the inventory must show with these scenarios:
 | `AURORA_WRITE_STAGING=0` or `alt` | The journal's buffer and texture writes made one by one through the queue, as before, instead of staging buffers of the viewer's own; `alt`: one second in three |
 | `AURORA_MOVING_ANCHORS=0` or `alt` | Objects that move by themselves (spin, velocity) and what is linked to them placed by the sync every frame, as before, instead of by the GPU from one anchor per object; `alt`: one second in three |
 | `AURORA_WORN_RANK=own` | Meshes worn by other avatars downloaded in the rank of their own size, not their avatar's, as before |
-| `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says |
+| `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says; development builds only |
 | `AURORA_DEMO_NET_ADAPTER=<description>` | This network adapter instead of the computer's, for the download connections (e.g. `Marvell AQtion 10Gbit Network Adapter`: always limited, "Follow the connection" greyed) |
 | `AURORA_AREA_SEARCH_360=0` | Area Search leaves the regions' interest list to the camera's view, as before, to compare the objects listed and the load |
 | `AURORA_WORN_COMPLETE=0` | The avatars left without what they wear are not completed, to compare |
@@ -15008,9 +15357,11 @@ What the inventory must show with these scenarios:
 | `AURORA_SYNC_SLOW=<ms>` | The steps of each frame whose scene sync is slower than `ms` |
 | `AURORA_MATERIAL_REBUILD=all` or `alt` | Every object using materials rebuilt at each material change, as before |
 | `AURORA_IMPOSTOR_POSES=every` or `alt` | Impostors posed at every frame, as before |
+| `AURORA_IMPOSTOR_AB=<seconds>`, `on` or `off` | Diagnosis: the impostors' pictures alternate between keeping the faint texels of blended faces (layered hair) and leaving them out, in one launch |
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
+| `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
@@ -15061,10 +15412,11 @@ What the inventory must show with these scenarios:
 | `AURORA_TEXTURE_SIZING=screen` | Textures sized by their object's diameter on screen times the repeats, as before the Legacy Viewer's sizing |
 | `AURORA_TEXTURE_SLOTS=<n>` | Size of the texture table, to test a full one |
 | `AURORA_BANDWIDTH_KBPS=<n>` | Bandwidth setting for this launch, without changing the Preferences |
-| `AURORA_THROTTLE_MAX_KBPS=<n>` | Most bandwidth asked from the simulator for this launch (6,000 by default, up to 50,000) |
+| `AURORA_THROTTLE_MAX_KBPS=<n>` | Most bandwidth asked from the simulator for this launch (6,000 by default, up to 50,000); development builds only |
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
+| `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
@@ -15109,8 +15461,11 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
+| `AURORA_RT_GI_GRID=quality` | The traced indirect light keeps its quality's grid at every world size, as before the grid followed the size |
 | `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
 | `AURORA_RT_SUN_MORE=<0 to 3072>` | The further rays the traced sun may send a frame at sharp shadows' edges, for each 1024 pixels of the view, in place of the ray tracing quality's (to measure them) |
+| `AURORA_RT_SUN_MORE_PASS=reuse`, `own` or `alt` | The pass that traces the traced sun's further rays, in place of the one chosen by what the rays meet: the reuse (as before), a pass of their own, or the two in turn (to compare them) |
+| `AURORA_RT_GLASS=along`, `apart`, `sun`, `lamps` or `alt` | How the traced sun's and lamps' rays trace the glass, in place of the way chosen by what the rays meet (to measure each; the picture is the same) |
 | `AURORA_RT_GI_DIAG=cycle`, `opaque`, `noposed`, `noshadows`, `novis`, `count` or `coarse` | Diagnosis only: the traced indirect light leaves out one part of its work (the image is wrong), to measure that part's cost; `count` logs the probes' reads, rays and candidate hits instead; `coarse` reads no probe of the finest cascade |
 | `AURORA_RT_GI_DIAG=views`, `shares`, `sky`, `light`, `skyframes`, `skyprobes`, `openprobes`, `skyalone`, `skyreference` or `skysplit` | Diagnosis only: a view of one part of the traced indirect light, or the sky's and the reflections' shares as the probes gave them, before their pooling or against a reference |
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
@@ -15125,6 +15480,8 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_SHADER_LOOPS=bounded` | Measure only, Metal: the compute passes' shaders keep the counter wgpu writes into every loop, as before (`compute_modules.rs`), to compare the frame time; the picture is the same |
+| `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
 | `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
@@ -15151,17 +15508,24 @@ What the inventory must show with these scenarios:
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
 | `AURORA_SHADER_PRUNE=off`, `paths`, `alt` or `alt:all` | The scene's shader modules given to the drivers with the code that cannot run, as before `shader_prune.rs`; or without the code of the compiled-out paths only, the folded sets of `AURORA_PIPELINE_FOLD` made from the generic module; or those sets with and without a fragment module of their own, five seconds each; or everything against nothing, the folded sets with their own module against the generic pipelines of the plain shaders: same image, to measure what the removal gives |
-| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE` and `AURORA_SHADER_PRUNE` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
+| `AURORA_ALT_SECONDS=<n>` | How long each half of the alternations of `AURORA_PIPELINE_FOLD`, `AURORA_PIPELINE_FOLD_MORE`, `AURORA_SHADER_PRUNE`, `AURORA_RT_SUN_MORE_PASS` and `AURORA_RT_GLASS` lasts (five seconds by default), to leave the seconds that follow a change out of a measure |
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
+| `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
+| `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
+| `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
+| `AURORA_LOD_AFTER_LOAD=off` or `<seconds>` | With "Repair poor levels of detail" or "Lighten dense meshes seen from a distance" on: `off` draws a mesh only once its generated level is made, as before, in place of as uploaded first; a number is the longest the generated levels wait while the scene loads (30 by default, 0: never) |
+| `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
+| `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 | `AURORA_MCP=1` | Starts the local Model Context Protocol (MCP) server; see [MCP.md](MCP.md) for `AURORA_MCP_*` options |
@@ -15249,6 +15613,15 @@ What the inventory must show with these scenarios:
     before: pale triangles with saw-toothed outlines in a body's own
     shade, where the wall of a crease was lit through the body (the same
     demo, the bare avatar).
+  - `strands`: the traced lamps' shadows on an avatar's blended hair and
+    clothes smoothed, and given to the strands behind the nearest
+    (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`),
+    and a blended top behind a strand shadowed for itself (object.wgsl
+    `fs_sky_layer`, `FAR_LAYER`), then as before: hard patches, and bright
+    ones with a comb's edge (the demo of `AURORA_DEMO_LAMP_WALK=ring`),
+    and no shadow on the top wherever a strand is seen before it (`back`).
+  - `hair`: the traced shadows that an avatar's blended hair and clothes
+    cast (rt_common.wgsl `strand_stops`), then none.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
@@ -15333,6 +15706,19 @@ What the inventory must show with these scenarios:
   `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
   waiting, the longest wait in frames and the budget (`a frame may pose …
   vertices`).
+  On a Mac the times behind it (`rt shadows: pose … ms, build … ms,
+  trace … ms`, and the other traced passes' lines) are those of one frame
+  in eight, read once the GPU has finished the frame (`rt_shadows.rs`
+  `Later`; `mean of 30 frames`): an Apple GPU's timestamps cost frame time
+  to read. Read every frame by the frame's own commands, as on a PC, they
+  cost a fifth of the frame rate with everything traced, and the pose and
+  build times came out as 0 ms and hours, which held the budget at the
+  least. The budget's measure counts the vertices of those frames alone,
+  kept with each frame's timestamps until they are accepted (`Weighed`):
+  with `AURORA_RT_POSE_EVERY` it is of the builds' frames that
+  were read, and stays as it was when none was. The line's main-thread
+  figures (`main thread … ms a frame`, `faces looked at`) are of every
+  frame.
 - **`AURORA_RT_POSE_EVERY=<frames>`** and **`AURORA_RT_LIFT=skin|late`**
   (`rt_shadows.rs` `pose_every`, `ray_late`; rt_view.wgsl `ray_origin`): a
   traced ray starts a fraction of a millimetre off the skin, which takes
@@ -15523,8 +15909,14 @@ What the inventory must show with these scenarios:
   driver on Windows, checked 2026-11-01: the folder fills, and the next
   launch with the same folder is warm). The log says `pipeline cache: … read
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
-  `pipelines at start: <n> made in <ms>` with the three slowest. Its file
+  `pipelines: <n> made on <n> threads in <ms>` for the scene's set (the
+  wait before the first window) and `pipelines at start: <n> made` with the
+  compile time of all the threads added up and the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
+  It is kept from one build to the next, and the first line then ends with
+  `written by <the other build>`: only the pipelines whose shaders changed
+  are compiled. `not used (Identity)` is another GPU or driver, `(Grown)`
+  another build's file past 96 MB.
   Intel's Windows driver (or an Intel driver that gives no name) never
   gets this cache, whatever the variable: it crashed handing the cache back
   to be saved (#4502), and the log says `pipeline cache: off on this
@@ -15533,12 +15925,15 @@ What the inventory must show with these scenarios:
   Network and cache for this launch, without changing the saved setting,
   from 100 to 10,000. A session first asks its simulator for one and a
   half times the setting, 6,000 kb/s at most in all
-  (`aurora-net/src/throttle.rs`): the default, 4,000, already asks for
-  that most, and 3,000 is Firestorm's default.
+  (`aurora-net/src/throttle.rs`): the default, 3,000 (the Second Life
+  viewer's), asks for 4,500, and 4,000, the top of the Preferences,
+  already asks for that most.
   `AURORA_THROTTLE_MAX_KBPS=<n>` (6,000 to 50,000) raises that most for
   the launch, to measure what a simulator sends when asked for more than
   the Legacy Viewer ever asks: 8,000 with a ceiling of 12,000 asks for
-  12,000. To compare what a simulator
+  12,000. Development builds only (`dev`, `ci`, `debugging`): a published
+  (`release`) build ignores it and never asks for more than 6,000, like
+  `AURORA_FETCH_SLOTS`, which it ignores too. To compare what a simulator
   sends under two settings: on an arrival in a region that is not in the
   cache, read `udp in … pkt/s … kb/s` in the `net summary` lines, the
   `objects=` of `perf summary`, the `avatar … shown after` lines, and the
@@ -15564,6 +15959,16 @@ What the inventory must show with these scenarios:
   scene is in front of a label. Scene: `AURORA_DEMO_TAGS=wall`; cost:
   `r_egui`, `gpu=` and `draws=` of `perf summary` in a crowd
   (`AURORA_DEMO_CROWD=40`, `AURORA_DEMO_POS="129,134"`).
+- **`AURORA_MAP_PRIMS=shapes`**: the outlines of the objects of the
+  mini-map and of the map of People › Near you go to egui as a shape, the
+  triangles in view copied at every frame, as before; by default the
+  renderer keeps them in buffers of its own and a frame carries where they
+  go (`aurora-render/src/ui_kept.rs`). The picture is the same. `alt`: the
+  old way one second in three, `xmode=old` / `xmode=new` at the end of the
+  `perf summary` lines. Compare `r_tessellate`, `r_egui`, `ui_vertices` and
+  the frame time with the map's objects shown, in a busy region seen whole
+  (a wide zoom): the old way copied 61 000 vertices twice a frame there,
+  0.37 ms of each. Scene in demo: `AURORA_DEMO_MAP=mini,prims`.
 - **`AURORA_TEXTURE_SIZING=screen`**: the textures of a face are loaded for
   the diameter of its object on screen times the face's repeats, as before
   the Legacy Viewer's sizing (`scene/texture_importance.rs`: the circle
@@ -16075,13 +16480,49 @@ What the inventory must show with these scenarios:
   `AURORA_RT_NOISE=1` (the sun's dots on a young history) in
   `AURORA_DEMO_THIN_SHADOWS=shade,turn`, where a sixth of the view asks,
   and in `bars,turn`, `turn` and `slit`, where few pixels do and the
-  quality's count leaves each its three. **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
+  quality's count leaves each its three.
+  **`AURORA_RT_SUN_MORE_PASS=reuse|own|alt`** forces the pass that traces
+  those further rays (rt_shadows.rs `SunMorePass`). Unset, the viewer
+  chooses: the reuse sends each pixel's rays in its own thread, and where
+  six tenths of the rays test alpha-masked faces (foliage, lace) they go
+  in a pass of their own, a ray a thread, until under four tenths do.
+  Both send the same rays: the image is the same. `reuse` keeps them in
+  the reuse, as before; `own` always lists them; `alt` keeps the reuse
+  while the clock's seconds, divided by `AURORA_ALT_SECONDS` (five by
+  default), are even and lets the viewer choose otherwise, for a
+  comparison within one session. The log says each change (`rt lights:
+  the sun's further rays now go in ...`); read the `rt lights:` line's
+  `reuse` under `AURORA_PROFILE=1`, which times the three passes
+  together. **`AURORA_RT_GLASS=along|apart|sun|lamps|alt`** forces how
+  the sun's and the lamps' rays trace the glass (rt_shadows.rs
+  `GlassRays`). Unset, the viewer chooses for the view's rays to the sun,
+  for the sun's further rays and for the lamps' rays, each from what its
+  rays meet in the tiles that count them (one in sixty-four, others each
+  frame): the panes ride along with the opaque faces in one traversal,
+  and from one pane weighed a ray that passes they get a traversal of
+  their own, traced where nothing stopped the ray, until under 0.4. Both
+  meet the same panes: the image is the same. `along` keeps the one
+  traversal, as before; `apart` always traces the glass apart; `sun` and
+  `lamps` do so for those rays alone; `alt` rides along while the clock's
+  seconds, divided by `AURORA_ALT_SECONDS`, are even and lets the viewer
+  choose otherwise. The log says each change (`rt shadows: the glass on
+  the ... rays now ...`) and, under a forced way, the counts every 300
+  frames (`rt shadows: glass counts`).
+  **`AURORA_RT_GI_QUALITY=low|medium|high`** sets the
   traced indirect light's quality for the launch (types.rs
   `GI_QUALITIES`): `high` traces one pixel of each 2 x 2 and updates 2,048
   probes a frame; `medium` one of each 3 x 3 and 1,024 probes; `low` one
   of each 4 x 4, 512 probes and one neighbour in the reuse. Every one keeps
   the light on: compare the walls' and the avatars' indirect light, and the
   `rt gi:` line's rays and times.
+  Past 1.4 times 2560 x 1440 world pixels (a 4K screen, also at 83 %),
+  the grid is one step coarser than the quality's, so that the indirect
+  light traces about the rays it traces at that size (rt_shadows.rs
+  `gi_grid_step_at`; the log says `indirect light traced on a grid of …`).
+  **`AURORA_RT_GI_GRID=quality`** keeps the quality's grid at every size,
+  to compare the two: at 3187 x 1704 in a dense forest with a crowd
+  (`AURORA_DEMO_PLANTS=dense AURORA_DEMO_CROWD=20,6`, Deluxe, RTX 5080
+  Laptop GPU) the `rt gi:` line's trace and reuse go from about 15 ms to 8.
   **`AURORA_RT_GI_DIAG`** is a diagnosis, never a setting: the image it
   gives is not the viewer's. Each value leaves one part of the traced
   indirect light's work out (rt_gi.wgsl `DIAG_*`): `opaque`, the view's
@@ -16270,6 +16711,43 @@ What the inventory must show with these scenarios:
   line thinner than a pixel across the sheets' shade: a test scene for
   such a line, which the traced shadows draw in dashes today (lit where it
   passes a pixel's centre, from which each pixel's sun ray starts).
+- **`AURORA_SHADER_LOOPS=bounded`** (Metal): wgpu writes a counter into
+  every loop of a shader, which ends a loop that would never end; on Metal
+  the compute passes' shaders are made without it (`compute_modules.rs`:
+  their loops are all seen to end, by a test), because Apple's compiler
+  pays for the counter at each pass of each loop. With `bounded` they keep
+  it, as before: the same picture, to compare the frame time of the two in
+  one build. Read the passes' own GPU times in a Metal System Trace
+  (`xcrun xctrace record --template 'Metal System Trace' --attach <pid>`):
+  contact shadows, ambient occlusion and the traced lamps' denoiser are
+  where it shows. A frame near the screen's refresh rate says little: its
+  time jumps between two values there with either setting. Elsewhere than
+  on Metal the variable does nothing, the counters are always there. They
+  are there too once a shader's text is read from the checkout (a shader
+  reload, `AURORA_DEMO_WATER_SHADERS=1`): the test read the shaders as the
+  viewer was built, not as they are edited.
+- **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
+  scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
+  `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
+  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
+  tracer's paths follow the settings; the pipelines are compiled without
+  the others once no frame has used them for 15 seconds (the screen-space
+  effects, reflection probes, a mirror, the water effects, Aurora
+  Weather's fog, the debug views). A start compiles only the paths its
+  settings draw with (every path on macOS, whose compiler refused sets
+  without some of them on an M5). A path needed again, or turned on by a
+  setting, is compiled back at once on the pipeline worker, and its
+  feature shows once it is there (a second or a few). On Apple GPUs the
+  paths a frame never takes still made the compiler spill the registers
+  of every object, terrain and sky fragment: a skybox drew at 85 FPS with
+  them, 300 without. `all` keeps every path, those the settings turn off
+  too (the shaders from before the paths), to compare the frame rate and
+  the picture with the same scene (the two must look the same); a number
+  of seconds (1 at least) changes the
+  hold, for a demo capture that must draw with the lean shaders (the log
+  says `compiling the scene's pipelines with the shader paths …` and
+  `pipelines … shader paths …, ready in … ms`).
 - **`AURORA_SOFT_SHADOWS=0|1|alt`**: the soft sun shadows (Preferences ›
   Graphics › Soft shadows, experimental; `soft_shadows.rs`) for this
   launch, without changing the saved setting: `0` off, `1` on, `alt` off and
@@ -16396,6 +16874,22 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_POS="100,100"` (the box's faces on the walls, the floor's
   top and the roof's underside): the shiny room must be clean; with
   `AURORA_PROBE_FACE=exact` its walls, floor and roof show the grain.
+- **`AURORA_PROBE_SPLIT=off|alt`**: by default, under a sky with a
+  probe ambiance, a reflection probe draws one pass a frame, as the
+  Legacy Viewer does (`doProbeUpdate`): its six irradiance faces, then
+  its six radiance faces (`CapturePass`, scene/probes.rs). Each pass
+  draws everything within 64 m of the probe; drawn together, a face
+  cost about 0.7 ms of GPU in a busy region (1.3 ms with the probe's
+  shadow map), a frame in three. The refresh stays at 60 captures a
+  second: 5 probes a second, the Legacy Viewer's at 60 fps. A probe's
+  first capture (arrival, teleport, a probe coming in on a walk) draws
+  both passes together, ready in six frames as before, and so does the
+  default probe (sky and terrain only).
+  - `off`: a face's two passes in the same frame, 60 faces a second,
+    as before.
+  - `alt`: `off` one second in two (chosen when a probe starts). With
+    `AURORA_PROFILE=1`, the `probe captures:` lines compare the
+    variants (Profiling).
 - **`AURORA_LIGHT_TILES=0|alt|check`**: by default, a lit fragment only
   walks the local lights that cover at once its screen column, its row and
   its depth slice (32 of each; sets computed each frame on the render
@@ -16713,6 +17207,81 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
+- **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`): with
+  one of the two settings of "Mesh optimization" on, a mesh is drawn as
+  uploaded first, from the block of its level alone as with the settings
+  off, and its generated levels (a repaired level, the lighter versions of
+  a dense high level) are made once the scene has loaded: no mesh
+  arriving, eight textures or fewer downloading or decoding, for two
+  seconds. Loading that starts again holds them back again, and the levels
+  of a mesh held for 30 seconds are made although the scene still loads,
+  each mesh after its own wait. What an earlier visit kept in the disk
+  cache does not wait: a repaired level is taken by the first geometry of
+  its level, and a lighter version of a high level as soon as it is asked
+  for (its job reads the cache alone; with nothing kept it makes nothing
+  and the version is held back like the others). `off` is the
+  order before, to compare both in one build: a level under the high one
+  is built generated first, after the block of the high level came, and an
+  object with nothing to draw waits for the generated geometry it asks
+  for. A number is the longest hold in seconds (`0`: the generated levels
+  never wait, the meshes are only drawn as uploaded first; `120` to see a
+  long arrival through). What to look at, on the grid with the test bar
+  (`AURORA_LOD_REPAIR_BAR=1`) or in `AURORA_DEMO_LOD_REPAIR`: on arrival
+  the meshes appear as fast as with the two settings off, some with the
+  poor levels their creators left (flat sheets far away), then the
+  repaired and lighter versions replace them once the loading calms down.
+  The log says when: `generated levels of detail: those of N meshes let
+  go after up to S s (the scene is calm)`. In an arrival longer than the
+  hold each mesh waits its own time, and the log tells of those let go
+  every 10 s: `… let go after S s each (held long enough, the scene still
+  loads)`. The `mesh load:` line ends with the lighter high levels tried
+  from the disk cache while the scene loaded, `N taken, M not kept`: in a
+  place seen before nearly all are taken, and the dense high levels are
+  drawn for a few frames only. The setting is read at start; the levels drawn in the
+  end, the counts of the `mesh load:` line and the disk cache are the
+  same either way.
+- **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`; the same bar as
+  Preferences › Graphics, "Mesh optimization": "Show the optimizations test
+  bar", for one launch and without touching the settings): on the grid or
+  in demo mode (with `AURORA_DEMO_LOD_REPAIR=1`), a bar above the bottom
+  bar. Its two switches are the settings "Repair poor levels of detail"
+  and "Lighten dense meshes seen from a distance" of Preferences ›
+  Graphics: what is drawn follows at once, so the two versions of a level
+  are compared with one click (the first switch builds the other version,
+  a few frames; the next ones are immediate). Next to each switch, a
+  button names the number of objects in the scene that the setting
+  changes and makes them flash for 2.4 s with the overlay of a selected
+  face: the objects drawn with a level the repair replaces, in either
+  mode, and the objects drawn now from the lighter version of their high
+  level (none while that setting is off, nor up close). Nothing in the bar
+  changes the level of detail factor of Preferences › Graphics: it stays
+  as the user set it. Under the two settings, a third row is for what avatars wear: the
+  switch "Avatars as uploaded closer than" and the distance in a field
+  (the settings "Keep what avatars wear as uploaded up close" and
+  "Close-up distance for avatars" of Preferences › Graphics; 2.5 m by
+  default, 0.5 to 20 m; greyed while "Lighten dense meshes" is off). With
+  the switch on, an avatar closer than the distance (as a zoom shows it)
+  is drawn with its meshes as uploaded, and from their lighter version
+  beyond; off, from the lighter version at any distance. What is drawn
+  follows at once: stand next to an avatar and flip the switch to compare
+  the two versions in a close-up. A change starts the means of the
+  combinations with the lighter high levels again. The switches, the
+  factor and the distance are saved like the settings they are: put the
+  factor back before leaving if the test changed it. The lines at
+  the top of the bar give the level of detail factor, the frame rate and
+  the triangles drawn for each combination of the two switches shown so
+  far, a mean of the last 240 frames shown that way (the 45 frames after a
+  switch or a change of factor are left out, and another factor starts the
+  mean of its combination again), and the time of the graphics card over
+  the same frames when it reports one (`GPU … ms`). Under them, a line
+  gives the processor time of the mesh jobs (repaired levels and lighter
+  versions) over the last 10 seconds, the levels they made, and the frames
+  longer than 50 ms then with the longest: what the jobs cost while a
+  region arrives, or the first time a switch builds the other versions.
+  The bar writes the same to the log every 10 seconds (`lod repair bar:`),
+  to read a test on the grid afterwards. The lines grow the bar upwards:
+  the controls under them do not move. With vertical sync the frame rate
+  is capped: compare the time of the graphics card and the triangles.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,
@@ -16822,6 +17391,38 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted|water|all`**: every folded set of
+  `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
+  point its module lacks, which any device refuses: on any PC, what a Mac
+  meets when Apple's compiler fails on a folded pipeline (wgpu calls that
+  an internal error). `refused`: each set is refused (the log says
+  `pipeline fold: a folded pipeline was refused (the scene)`) and not compiled again;
+  a second one, for other switches, turns the scene's folding off
+  (`pipeline fold: the scene's off for the rest of the session (a second
+  set was refused)`), and the water's sets still draw. The image stays as it is throughout. `accepted`: the set is drawn
+  anyway, as before the refusal caught Metal's failures: about 15 frames
+  after the switches settle the frame with the set is rejected (`wgpu
+  error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and
+  the device's error handler turns the scene's folding off (`off for the rest of
+  the session (a frame was rejected for a folded pipeline)`): one frame
+  lost, the generic pipelines draw from the next. Without the safety net
+  every frame after it was black. `water`: the water's sets alone
+  (`AURORA_PIPELINE_FOLD_WATER`) are made so, and refused: the log says
+  `pipeline fold: the water's off for the rest of the session`, and the
+  scene's sets still draw. `all`: the scene's and the water's are: each
+  turns its own folding off, the water's at the first refusal and the
+  scene's at the second.
+- **`AURORA_PIPELINE_FOLD_WATER=off|alt`**: the water's surface has folded
+  sets of its own, made like the scene's (`AURORA_PIPELINE_FOLD`) while a
+  frame draws water: the frame's switches, and two of the water's, the eye
+  over the water (no code of the view from under it) and no rain falling
+  (none of the rings'). With Enhanced water on, that code took about a
+  third of the frame's GPU time on a Mac (M2 Max) while nothing used it.
+  The log says `pipeline fold: a set made` for them too. `off`: the generic
+  pipeline, as before. `alt`: as `AURORA_PIPELINE_FOLD=alt`. Nothing may
+  change on screen, when the rain starts or stops and when the camera goes
+  under the water or comes out included: the generic pipeline draws until
+  the set for it is made.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
@@ -16879,8 +17480,9 @@ What the inventory must show with these scenarios:
   default), Aurora's pipeline cache and the driver's emptied before each.
 - **`AURORA_ALT_SECONDS=<n>`**: the length, in seconds, of each half of
   the alternations of `AURORA_PIPELINE_FOLD=alt`,
-  `AURORA_PIPELINE_FOLD_MORE=alt` and `AURORA_SHADER_PRUNE=alt` or
-  `alt:all` (a whole number from 1 to 3600; five without it): a half is
+  `AURORA_PIPELINE_FOLD_MORE=alt`, `AURORA_RT_SUN_MORE_PASS=alt`,
+  `AURORA_RT_GLASS=alt` and
+  `AURORA_SHADER_PRUNE=alt` or `alt:all` (a whole number from 1 to 3600; five without it): a half is
   the seconds of the clock, divided by that length, being even or odd.
   With `30`, a measure can leave out the ten seconds that follow each
   change and keep the twenty before the next, so that the change itself
@@ -17316,6 +17918,26 @@ What the inventory must show with these scenarios:
   `AURORA_ANCHOR_CENTRES=every`: with `AURORA_MATERIAL_REBUILD=alt` too,
   they are the sync of before this work, to tell whether a fault on the
   grid comes from it (it then shows one second in three only).
+- **`AURORA_IMPOSTOR_AB=<seconds>|on|off`** (`renderer.rs`
+  `impostor_ab_off`): a diagnosis for the grid, where real hair cannot be
+  seen twice the same way. An impostor's picture keeps the faint texels of
+  its blended faces (from 0.1 up to half opacity: layered hair, lace) in a
+  pass of its own; the launch alternates every `<seconds>` (5 when it is no
+  positive number) between that pass drawn, the first state, and left out,
+  so that the same avatars are seen as cards with and without it in one
+  session. `on` holds the first state for the whole launch and `off` the
+  second. It changes no setting, so it may be used in a viewer that logs
+  in, and it costs nothing without the variable. A picture is retaken
+  within a second (`scene/impostors.rs` `period`), so the cards follow a
+  switch within that time: halves of 5 seconds or more read best. The log
+  says `impostor ab: the pictures' faint texels, <seconds> s each half`
+  once, then `impostor ab: faint texels left out` or `kept` at each
+  switch, to match the `perf summary` lines (`gpu`) to each half. What to
+  look for: hair made of faint layers on the cards in the first state, bald
+  or thinned cards in the second; cards of avatars with solid hair must not
+  change. The second state is not `main` to the letter: the other blended
+  pass still leaves out the back of a single-sided face and a texel under
+  its mask's cutoff.
 - **`AURORA_ANCHOR_CENTRES=every`**: recomputes the centre of every object
   placed from an anchor at every frame, as before, instead of those whose
   anchor changed, and writes again the anchors of every wearer
@@ -17335,10 +17957,15 @@ What the inventory must show with these scenarios:
   or four frames for the screen (windows dragged behind the cursor, a slow
   camera, #1484). The wait is on only while the GPU's time covers the
   main and render threads' together (smoothed over about ten frames, 5 %
-  margins): with the three stages close, a busy region on a fast card or
-  two viewers on one card, waiting cost a quarter of the frame rate
-  (#1711), so the frames overlap there as without pacing. Without GPU
-  timestamps it stays off. `pace` (that wait, 0 while it is off) and
+  margins, and only once a change has lasted half a second): with the
+  three stages close, a busy region on a fast card or two viewers on one
+  card, waiting cost a quarter of the frame rate (#1711), so the frames
+  overlap there as without pacing. When it turns on, the frames queued
+  meanwhile drain over several frames: until a wait ends on the GPU's
+  news, a frame waits at most until its input is the frames' pace before
+  (GPU or vsync) and a quarter old, where the first wait used to take the
+  whole queue at once (21 to 27 ms at KB, a jump in the picture). Without
+  GPU timestamps it stays off. `pace` (that wait, 0 while it is off) and
   `input` (input to presentation) in the `perf summary` line; with `0`,
   `pace` stays at 0 (`aurora-render/src/pacing.rs`). `always` waits on
   every frame, whoever sets the pace, as 0.8.4 did: the "before" of a
@@ -17550,7 +18177,12 @@ What the inventory must show with these scenarios:
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
   one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame).
+  of each frame), and on a card with timestamps between passes one
+  `gpu outside` line per frame measured (see Profiling). A frame that
+  captured a reflection probe face ends its `gpu profile` line with
+  `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
+  `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
+  its parts (`p_shadow`, `p_radiance`, `p_irradiance`, `p_filter`).
 - **`AURORA_OWN_MOTION_TRACE=1`**: on a grid with Aurora's movement
   (Preferences › Aurora › Movement, "Instant"), the `demo link trace` line
   of `AURORA_DEMO_LINK=…,trace` for each frame where our avatar moves, is
@@ -17681,19 +18313,36 @@ parts, against the scene without weather. `--scenes` picks some,
 - `max:`: the steps whose longest time on a single frame reached 1 ms in
   that second, the longest first, including the renderer steps (`r_*`), the
   parts of the streaming and of the sync (`s_*`), of the frame parameters
-  (`p_*`) and of the interface (`u_*`) and the `thread` fields, or `-` if
+  (`p_*`), of the extras (`e_*`) and of the interface (`u_*`) and the
+  `thread` fields, or `-` if
   there are none. A periodic slow frame appears there with the step that
   caused it, for example `max: media=6.10 render=2.31`, while its average
   stays tiny.
 - `off_cpu:`: on the same principle, the steps of both threads that spent
   at least 1 ms **off the processor** in a frame (elapsed time minus the
-  thread's CPU time, Windows and Linux), the longest first. A slow step
+  thread's CPU time, Windows, Linux and macOS), the longest first. A slow step
   listed there waited instead of working: a lock (the heap while the
   background tasks allocate, for example), or a core taken by another
   thread when the machine is loaded. The steps that hand work to the pool
   (`sync`, `lists`, `poses`, `r_finish`) wait there for their threads by
   construction; those that wait by nature (`render`, `limiter`,
   `r_acquire`, `r_present`) are not listed there.
+- `slow step: <name> took <ms> ms` (its own line, not in the summary): a
+  call of the `u_inventory` lap (the inventory, Appearance, shape,
+  wearable and AO windows) or a network event (`world event …` for the
+  world's part, `app event …` for the viewer's) that took 20 ms or more
+  in one frame, named, so that a stall in `max:` points to its call.
+- `gpu wait: <ms> ms for frame <n> (gpu <ms> ms a frame); frame <n>: …`
+  (its own line, at most 10 a second): the frame pacing waited 10 ms or
+  more for the GPU to finish frame `n`, and at least twice the GPU's time
+  for a frame's passes. It lists what the last three frames handed over
+  carried besides their passes (the `w_*` work below, `nothing` when none)
+  and the size of their write journal. The frame waited for is the oldest
+  but one of them; the GPU's side of the same frames is in the
+  `gpu outside` lines of `AURORA_PROFILE_FRAMES=1`
+  (`gpu outside: frame=<n> between=<ms> copies=<ms> interface=<ms>`, `-`
+  for a time it could not measure; the three times are those of
+  `g_between`, `g_copies` and `g_interface` below).
 - `thread=on|off`, then where the two threads meet:
   - `packet` (main thread, in `render`): the closing of the frame — the
     modified ranges of the scene tables in the frame's write journal, a
@@ -17737,7 +18386,10 @@ parts, against the scene without weather. `--scenes` picks some,
     `diag`;
   - the parts of the scene sync (in `sync`): `sync_list` removed and
     modified objects and the frame's list, `sync_plan` their placement,
-    `sync_apply` moves and full syncs that fit in the frame's time budget,
+    `sync_masks` the bake slots shown by what the avatars synced in full
+    wear, looked at again where something they wear changed (on the
+    helper threads), `sync_apply` moves and full syncs that fit in the
+    frame's time budget, of which `sync_avatars` the avatars' full syncs,
     `sync_anchors` anchors of the skeletons and of the attachment points
     (writing, sending with the posed palettes, centre of the anchored
     objects), `sync_flexibles` the flexible prims (physics, and the meshes
@@ -17753,6 +18405,12 @@ parts, against the scene without weather. `--scenes` picks some,
     nearest (`particles` gives their number) —, `lights` nearest local
     lights and `probes` reflection probes (search for the candidates by
     slices, slots, face to capture);
+  - the parts of the extras (`e_*`, in `extras`): `loading` avatars still
+    loading (their clouds and progress bars, what they wear counted again
+    each frame until they show), `rez` the rez effect, `lod_fades` smooth
+    changes of level of detail, `clouds` the loading clouds' particles and
+    the rez effect's clouds dropped, `lost_textures` textures the GPU lost
+    sent again, `lines` ban lines, portals and the other animated markers;
   - the parts of the interface (`u_*`, in `ui`): `bars` top and bottom
     bars, `tags` avatar name tags and floating texts, `overlays` beacon,
     HUD texts, build tools, debug and chat bubbles, `chat` conversations
@@ -17767,7 +18425,13 @@ parts, against the scene without weather. `--scenes` picks some,
     frame, and `ui_vertices_max`, the largest number of vertices of a frame
     of the second: a peak of `r_tessellate` without a peak of vertices is
     not extra work;
-  - the GPU time per element (`g_*`). The marks placed inside a pass do not
+  - the GPU time per element (`g_*`). On a Mac, Apple GPUs time only the
+    boundaries of a pass: the elements are timed pass by pass (a mark
+    between passes is the end of the pass before it, with the
+    `Aurora-Viewer/wgpu` fork's Metal backend), and those inside a pass go
+    whole to one element: the terrain and sky of the scene pass to
+    `g_objects`, its water surface, glow and wet ground to
+    `g_transparent`. The marks placed inside a pass do not
     wait for the end of the work of the draws that precede them: when the
     transparent faces are heavy, part of their lighting is counted in
     `g_post` (measured in demo: a share that changes from one second to the
@@ -17819,6 +18483,20 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
+  - `g_probe_shadow`, `g_probe_radiance`, `g_probe_irradiance`,
+    `g_probe_filter`: `g_probe` in parts: the probe's shadow map (with
+    the first capture of a probe, under a sky with a probe ambiance),
+    the radiance face, the irradiance face (the same sky), the
+    filtering (after the last capture); `probe_draws`, `probe_tris_k`,
+    `probe_shadow_draws`: what each pass of a capture of a probe other
+    than the default one draws, on average (draws, thousands of
+    triangles; a capture drawing both passes draws them twice), and its
+    shadow map's draws. Every 1,200 frames measured,
+    a `probe captures:` line per variant of `AURORA_PROBE_SPLIT`
+    (`split=1`: one pass a frame) gives its frames, the probe captures'
+    GPU time per frame (`per_frame`, the default probe's included), the
+    other probes' captures (`captures`, their `median`, `p95` and
+    `max`, in ms) and the median of each part where it is drawn;
   - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
     `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
     with the shadows while it rains or snows, or the ground is still wet),
@@ -17833,6 +18511,18 @@ parts, against the scene without weather. `--scenes` picks some,
     copies for sl-ngx's presenter (on Windows only what the viewer submits:
     Streamline generates at the present); 0 while it is off, or on a card
     without timestamps between passes;
+  - `g_between`, `g_copies`, `g_interface`, each with its longest frame
+    (`_max`): the GPU's time outside the passes, **not** counted in `gpu`,
+    from two timestamps written first and last in each frame's submit.
+    `g_copies` runs from the frame's first command to its first pass (the
+    streamed textures and meshes, the compaction of the texture pages);
+    `g_interface` from the end of the post passes to its last command (the
+    interface, its glass, frame generation); `g_between` from the last
+    command of the frame before to this frame's first (the presentation,
+    the write journal's own submits, what the driver runs on the queue,
+    and the GPU's idle time when it is not the limit). A `pace` far longer
+    than `gpu` is in one of them. 0 on a card without timestamps between
+    passes, and on macOS;
   - the draws and draw commands, the objects synced / rebuilt (`synced`,
     `rebuilt`: averages **per frame**; `rebuilt=0.2` at 175 fps is 35
     rebuilds per second, `AURORA_STILL_CHECK=1` tells which ones), the worn
@@ -17849,6 +18539,15 @@ parts, against the scene without weather. `--scenes` picks some,
     pages and their allocated memory), the geometry memory, and the objects
     whose full sync is waiting for a frame that has time (`sync_backlog`:
     new objects waiting for their first sync included);
+  - the video memory work of the second besides the passes, **totals**
+    (`w_*`): the bytes the streamed uploads copied (`w_staged_mb`), the
+    texture bytes moved from page to page by the compaction and the
+    reductions (`w_moved_mb`), the texture pages that entered the table
+    (`w_pages_new`, `w_pages_new_mb`: fresh video memory) and those handed
+    over to be destroyed (`w_pages_freed`, `w_pages_freed_mb`), the frames
+    that made the textures' bind group again (`w_rebuilds`), the buffers
+    made larger (`w_grown_mb`: geometry and draw records, the new buffers
+    whole) and the interface's own textures written (`w_ui_tex_kb`);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
@@ -18011,8 +18710,11 @@ tens of thousands of objects), the threads listed by a thread of their own.
   the geometry arena and `geometry_used_mb` what is used of it. On Linux
   `working_set` is the resident memory (`VmRSS`), `peak` its high-water
   mark (`VmHWM`) and `private` the anonymous memory, resident or swapped
-  out (`RssAnon` + `VmSwap`).
-- `cpu summary` (Windows and Linux), written by the `aurora-probe` thread:
+  out (`RssAnon` + `VmSwap`). On macOS `working_set` is the resident
+  memory, `peak` its high-water mark and `private` the physical footprint
+  (`phys_footprint`, Activity Monitor's Memory column: resident or
+  compressed).
+- `cpu summary` (Windows, Linux and macOS), written by the `aurora-probe` thread:
   the process's CPU time as a share of one core and of all the cores,
   `machine=` how busy all the cores were (every process: another program
   loading the PC shows there), then each group of threads as a share of
@@ -18041,10 +18743,11 @@ their grid coordinates (`1000,1003`).
   new region's circuit (`UseCircuitCode sent`, or `already open for … s` when
   it was a neighbour, whether it was acknowledged, then `UseCircuitCode sent
   again … TeleportFinish`), `circuit … up`
-  (UseCircuitCode acknowledged), the seed capability asked and its reply
-  (number of capabilities and time, or the error), `event queue … started`
-  and its first event, EstablishAgentCommunication, CompleteAgentMovement
-  sent, AgentMovementComplete received, the viewer applying the arrival
+  (UseCircuitCode acknowledged), CompleteAgentMovement sent, the seed
+  capability asked once that message has gone and its reply (number of
+  capabilities and time, or the error), `event queue … started` and its
+  first event, EstablishAgentCommunication, AgentMovementComplete received,
+  the viewer applying the arrival
   (seated or not, objects worn), RegionHandshake and its reply, the first
   object update of the region, the first update of our avatar after the
   arrival (and how far it was from where it was drawn), the previous region
@@ -18073,6 +18776,26 @@ their grid coordinates (`1000,1003`).
   queues.
 - The demo's remote teleport (`AURORA_DEMO_TP=remote`) writes a timeline
   with its simulated steps only (no simulator: no messages).
+
+### Prims of the mini-map
+
+With `AURORA_PROFILE=1`, one `map prims:` line every 10 s for each map
+that draws its objects (the mini-map, the map of People › Near you):
+the prims outlined around the frame, how many times their outlines were
+redone since the last line, and the longest of those in ms: what it took
+on the frame (the copy of the prims to outline) and away from it (the
+outlines themselves, made by a background job while the map keeps
+drawing the last ones) (`ui/minimap/prims.rs`). Standing still with the
+zoom left alone, expect 0 in a place where nothing large moves: an
+update that changes neither where a prim is, how it is turned, its size
+nor its kind redoes nothing. A prim that moves redoes them at most four
+times a second (40 per line), a zoom or a flight at most ten times a
+second; the footprint of a mesh that has just been made redoes them
+once. The cost of the maps per frame is `u_maps` in `perf summary`: the
+part on the frame must stay well under a millisecond in a busy region.
+The outlines themselves cost the frame nothing: the renderer keeps them
+(`AURORA_MAP_PRIMS` above gives the way before, for a comparison), so
+`ui_vertices` must not grow with the number of prims outlined.
 
 ### Object under the cursor
 
@@ -18148,11 +18871,41 @@ line gives:
   screen yet (out of view, or just arrived): they leave at the lowest
   rank and for the smallest range.
 
-While meshes download, a `mesh load:` line (`scene/meshes.rs`) gives every
-10 s the requests sent and the megabytes of mesh assets downloaded since
+While meshes download or generated levels of detail are made (those made
+once the scene has loaded come after the last download), a `mesh load:` line
+(`scene/meshes.rs`) gives every 10 s the requests sent and the megabytes of mesh assets downloaded since
 the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
-meshes.
+meshes. It ends with the levels of detail that "Repair poor levels of
+detail" rebuilt for their few triangles, rebuilt for their shape (a level
+with enough triangles that stands away from the high level), rebuilt for
+their texture (the right shape under texture coordinates that point
+elsewhere), lightened and
+kept as uploaded among those it looked at, their triangles as uploaded and
+as drawn, and the time of the jobs that made them, the comparisons with
+the high level included (summed over the background tasks); then the same
+for the high levels that "Lighten dense meshes seen from a distance" gave
+a lighter version, or kept as uploaded for want of triangles to lose;
+then, among all of these, the generated levels of the meshes worn by
+avatars, with their triangles as uploaded and as drawn.
+
+What the simplifier behind it costs, and how far its levels are from the
+source, is measured outside the viewer, on generated meshes or on a folder
+of mesh assets, next to the meshoptimizer library at the same triangle
+counts:
+
+```powershell
+cargo run --release -p aurora-assets --example lod_bench
+```
+
+Options: `--runs <n>` (best of 5 by default), `--samples <n>` (points of
+the distance measure), `--only <name>`, `--uv <weight>`,
+`--border <weight>`, `--normal <weight>` (0: the normals do not count),
+`--detail <width>` (the width the normals are averaged over, a fraction
+of the mesh's size), then a folder. Per mesh and per level (1/4, 1/16 and
+1/64 of the triangles): the triangles reached, the time of the whole
+chain, and the distance between the two surfaces (root mean square and
+largest, as a fraction of the mesh's largest dimension).
 
 The cost of decoding alone is measured outside the viewer on a folder of
 cached textures (read-only), per size class, on one thread then on as many
@@ -18296,11 +19049,11 @@ The enhanced-water master is disabled by default (2026-10-19), including missing
 
 Experimental water defaults validation (2026-10-19): final `scripts/check.ps1` green, 3,576 passed, zero failures, 26 ignored; scripts/formatting/Clippy clean. Regressions cover fresh/missing/partial defaults, disabled render flags, saved choices, all graphics presets, Aurora section reset and explicit bulk opt-in. Built the default dev viewer and inspected `.scratch/ao-water-spacing-final-fr.png`, `ao-water-spacing-final-en.png` (1024x768), `water-experimental-off-fr.png` and `water-experimental-on-en.png`, compared with `ao-optional-water-controls-fr.png` and `water-experimental-before-fr.png`. The two gesture gaps are wider and scrolling remains available. Water preferences show exactly one warning on global activation, with ordinary individual controls and readable disabled choices. Both water modes are explicit offline fixtures; they do not verify a real user's saved preference. Last-five disabled-water preferences before/after medians: 60 FPS, UI 0.83/0.80 ms and GPU 1.95/1.59 ms; baseline compilation and desktop load vary, so no isolated performance gain is claimed. Preferences captures have zero warnings/errors/panics; AO captures have no errors/panics and only the baseline synthetic missing-outfit warning. Human acceptance remains required before PR.
 
-Modes `off`, `low`, `medium`, `high`, `ultra` explicitly select the demo's initial master/quality, overriding the normal disabled default; `medium:underwater` (or another quality with `:underwater`) starts the camera below the surface. The `cycle` mode (also `cycle:window` for the underwater camera) switches the master and each individual effect, cycling all four qualities every 60 frames; its log records each transition. Camera suffixes `:shore` and `:close` inspect grazing reflections/shore breakers and detailed hull/foot contacts; `:foam` inspects close shoreline coverage and reflected highlights, and `:avatar` inspects wading droplets (`:avatar:run` raises horizontal speed to exercise running) (also test with `AURORA_DEMO_TOD=3` for sunset lighting); `:underwater` inspects refracted caustics and bubble lighting. `:caustics` looks down at the lagoon's bed 2 to 4 m under the water, from under it: with `AURORA_DEMO_TOD=5` (midday) the caustics must show no repeating grid, their lines broken up without a period, with faint red and blue fringes. `:glint` looks down 56 degrees at the lagoon from 12 m above it, toward the sun of `AURORA_DEMO_TOD=5` (`:glint-<heading>`: another heading, in degrees from east, 45 by default): the sun's glint on the ripples and the caustics on the bed must be scattered, never set out in rows. `:puddles` looks at the plaza's floor and the ground beside it: with `AURORA_RAIN=1` (after 30 s or so, as the puddles fill) the puddles' ripples must show no grid, and a downpour greys them a little with its splash mist; with `AURORA_SNOW_AFTER` their ice (the weather details). `:rain-sea` looks across the lagoon from 2.5 m above it: with `AURORA_RAIN=1` the downpour roughens and greys the water, its reflections softened; at `AURORA_RAIN=0.3` rings on a clear surface. `:deep-lights` looks down at a floor 48 m under the water line, a warm point light just above it and a pale blue one over a slab 30 m under: the lamps light the floor around them in their own colour (seen through the water's fog, which stays), where before the fix the depth dimmed them as the sunlight and only a faint blue glow was left. `:surface` follows a horizontal swimmer; `:window` looks up through the water at a colored above-water crossbar, and `:window-grazing` inspects internal reflection at shallow angles. `:alpha` (#1678) adds three semi-transparent boxes, green under the water, yellow across its surface and magenta above it: from above (`off:shore:alpha`, `medium:shore:alpha`), the green one and the lower half of the yellow one must be refracted and fogged by the water like the ground around them, never drawn crisp over the surface, while the upper half and the magenta one look as before; from below (`:underwater:alpha`) nothing changes. `:alpha-layers` adds, with its own camera, blended layers stacked under the water, as the animated surfaces of a pond lying in region water: a blue and a yellow sheet tilted opposite ways, crossing along a line, and a red tile under both. From above (`off:alpha-layers`, `medium:alpha-layers`, also with `AURORA_AA=3` for the MSAA path), both sheets must tint the whole area they cover and the red tile must show through them, on both sides of the crossing; before the fix the first sheet drawn cut the other out along the crossing line and hid the tile. The water must still fog and refract them like the ground around. `:alpha-cross` adds, with the same camera, one faint white sheet crossing the water plane, half just under the water and half just above it: the water must keep its fog and its reflection on both sides of the crossing line. Use a dense fog to see it (`AURORA_DEMO_SKY=midday AURORA_DEMO_WATER_EEP=0.5,0.4,0.04,2,0.25,0.648,0.953,32`, without `AURORA_DEMO_TOD`; `off:alpha-cross`, `medium:alpha-cross`, also with `AURORA_AA=3`): before the fix the half under the water was a dark hole in the blue, the bed seen without any fog, cut along the sheet's edge; with `off:alpha-layers` and the same fog, the stacked sheets were such a hole too. Only demo mode reads it. The inspection view stays fixed across frames unless free camera is active; action scenarios retain their own framing. Preferences remain editable. Combine with `AURORA_DEMO_OPTIONS=graphics/3:cogs` for Preferences › Graphics › Reflections and water (Aurora water); `AURORA_AO=gtao:2` for the GTAO integration; `AURORA_PROFILE=1` for CPU/GPU timings. Capture several settled frames: shoreline and pillar foam should persist, the moving hull should leave an expanding wake, immersed avatar motion should emit bubbles, and droplets should fall back into the water. From above, submerged particles enter the refracted scene; below, they are seen directly through water fog. Switch each effect independently, change quality, and disable/enable the master switch: saved choices remain intact, physics and motion do not change. Also test MSAA 4×, SMAA, TAA, a night sky, a region crossing, and a teleport (no stale trails). Grid validation requires the human: boats, scripted objects, attachments, animated/custom avatars and region water at different heights. These effects target native region water, not arbitrary mesh pools.
+Modes `off`, `low`, `medium`, `high`, `ultra` explicitly select the demo's initial master/quality, overriding the normal disabled default; `medium:underwater` (or another quality with `:underwater`) starts the camera below the surface. The `cycle` mode (also `cycle:window` for the underwater camera) switches the master and each individual effect, cycling all four qualities every 60 frames; its log records each transition. Camera suffixes `:shore` and `:close` inspect grazing reflections/shore breakers and detailed hull/foot contacts; `:foam` inspects close shoreline coverage and reflected highlights, and `:avatar` inspects wading droplets (`:avatar:run` raises horizontal speed to exercise running) (also test with `AURORA_DEMO_TOD=3` for sunset lighting); `:underwater` inspects refracted caustics and bubble lighting. `:caustics` looks down at the lagoon's bed 2 to 4 m under the water, from under it: with `AURORA_DEMO_TOD=5` (midday) the caustics must show no repeating grid, their lines broken up without a period, with faint red and blue fringes. `:glint` looks down 56 degrees at the lagoon from 12 m above it, toward the sun of `AURORA_DEMO_TOD=5` (`:glint-<heading>`: another heading, in degrees from east, 45 by default): the sun's glint on the ripples and the caustics on the bed must be scattered, never set out in rows. `:puddles` looks at the plaza's floor and the ground beside it: with `AURORA_RAIN=1` (after 30 s or so, as the puddles fill) the puddles' ripples must show no grid, and a downpour greys them a little with its splash mist; with `AURORA_SNOW_AFTER` their ice (the weather details). `:rain-sea` looks across the lagoon from 2.5 m above it: with `AURORA_RAIN=1` the downpour roughens and greys the water, its reflections softened; at `AURORA_RAIN=0.3` rings on a clear surface. `:deck` looks down from 5 m at a low deck over the lagoon, its top 0.15 m above the water, so the swell's crests rise over it (#4565): with `AURORA_RAIN=1` (or the ice of `AURORA_RAIN=1 AURORA_SNOW=0.3 AURORA_SNOW_AFTER=35`, captured after 50 s or so) a crest crossing it must show the deck as wet as around it under the crest's glints, never a dry disc sweeping over it with each wave; also with `AURORA_AA=3`. `:deep-lights` looks down at a floor 48 m under the water line, a warm point light just above it and a pale blue one over a slab 30 m under: the lamps light the floor around them in their own colour (seen through the water's fog, which stays), where before the fix the depth dimmed them as the sunlight and only a faint blue glow was left. `:surface` follows a horizontal swimmer; `:window` looks up through the water at a colored above-water crossbar, and `:window-grazing` inspects internal reflection at shallow angles. `:alpha` (#1678) adds three semi-transparent boxes, green under the water, yellow across its surface and magenta above it: from above (`off:shore:alpha`, `medium:shore:alpha`), the green one and the lower half of the yellow one must be refracted and fogged by the water like the ground around them, never drawn crisp over the surface, while the upper half and the magenta one look as before; from below (`:underwater:alpha`) nothing changes. `:alpha-layers` adds, with its own camera, blended layers stacked under the water, as the animated surfaces of a pond lying in region water: a blue and a yellow sheet tilted opposite ways, crossing along a line, and a red tile under both. From above (`off:alpha-layers`, `medium:alpha-layers`, also with `AURORA_AA=3` for the MSAA path), both sheets must tint the whole area they cover and the red tile must show through them, on both sides of the crossing; before the fix the first sheet drawn cut the other out along the crossing line and hid the tile. The water must still fog and refract them like the ground around. `:alpha-cross` adds, with the same camera, one faint white sheet crossing the water plane, half just under the water and half just above it: the water must keep its fog and its reflection on both sides of the crossing line. Use a dense fog to see it (`AURORA_DEMO_SKY=midday AURORA_DEMO_WATER_EEP=0.5,0.4,0.04,2,0.25,0.648,0.953,32`, without `AURORA_DEMO_TOD`; `off:alpha-cross`, `medium:alpha-cross`, also with `AURORA_AA=3`): before the fix the half under the water was a dark hole in the blue, the bed seen without any fog, cut along the sheet's edge; with `off:alpha-layers` and the same fog, the stacked sheets were such a hole too. Only demo mode reads it. The inspection view stays fixed across frames unless free camera is active; action scenarios retain their own framing. Preferences remain editable. Combine with `AURORA_DEMO_OPTIONS=graphics/3:cogs` for Preferences › Graphics › Reflections and water (Aurora water); `AURORA_AO=gtao:2` for the GTAO integration; `AURORA_PROFILE=1` for CPU/GPU timings. Capture several settled frames: shoreline and pillar foam should persist, the moving hull should leave an expanding wake, immersed avatar motion should emit bubbles, and droplets should fall back into the water. From above, submerged particles enter the refracted scene; below, they are seen directly through water fog. Switch each effect independently, change quality, and disable/enable the master switch: saved choices remain intact, physics and motion do not change. Also test MSAA 4×, SMAA, TAA, a night sky, a region crossing, and a teleport (no stale trails). Grid validation requires the human: boats, scripted objects, attachments, animated/custom avatars and region water at different heights. These effects target native region water, not arbitrary mesh pools.
 
 Wet avatars (`:wet`, best with `AURORA_DEMO_TOD=5`): five bathers side by side stand chest deep in the lagoon for 15 s, walk up the beach for 10 s and stand on the sand, every 90 s; the camera looks at them on the beach from the sunny side. Each wears another outfit at the pelvis: none (the plain body, no material), a sealed glossy suit (PBR, roughness 0.2), a dark cloth, a white cloth and see-through fur; `:wet-close` frames the sealed suit. Check: what soaks water up (the cloths) comes out much darker with only a faint sheen, the white cloth grey; the plain body, which has no material, is taken as in between (darker, a light sheen, a few beads); the sealed suit darkens less, shines, and carries beads of water (domes catching the sky, drawn out into short trickles while fresh), fewer as it dries; the fur darkens with a soft sheen and no beads; the dry hair and head stay as they were; everything dries in patches, unevenly, over a minute or so, the lowest parts last; under the water line the body is wet at once, the line following the waves (scene/avatar_wet.rs). `:no-wet` (or "Wet avatars" off in Preferences › Graphics, enhanced water) draws it dry, to compare. The waders of the other water modes are wet up to where they stand. Grid validation by the human: mesh bodies and rigged clothes, worn prims (a hat dipped), a sitting avatar in a hot tub (wet up to the water on its pose), an arm dipped from a pier. The Sea page's "Wet avatars" card sets how much darker and shinier wet things get, how fast they dry, the beads, the drips, and whether others get wet; the Enhanced water card's "Water line" draws a thin bright line where the water meets a bather, moving with the waves, and round what stands in the water (the boat and the pier's posts of `:sea-boat`); to test the look without water, Debug Settings' `water_effects.wet_test_level` puts your own avatar in still water up to that share of its height (0 for none; it is a saved setting, set it back to 0 after).
 
-Wind-driven sea (`:sea`): the camera looks from the dunes over the lagoon, and a "Sea wind (demo)" panel sets the wind's speed (0-25 m/s) and where it comes from; it shows the sea it makes (Beaufort force, roughness, swell length and height). `:sea-low` puts the camera at the waterline along the beach, for the breakers. `:sea-crash` looks at the breakwater's seaward face from the open water: as each crest of the swell arrives it crashes on the face, throwing up sheets of water fanned out from where it hit, clear at their foot and white where they tear, that rise, spread and bend out to sea, then tear apart from their rims down and fall, with fine streaked droplets torn off their rims (each stretch of the face hit its own way: harder or softer, a moment early or late; the swell in front of the face hides the spray's foot); then white water streams back down the face and a lace of foam spreads on the sea at its foot (`scene/water_crash.rs`: static prims standing through the water and steep shores of the ground, when they face the incoming swell, within 70 m); the dock's pilings throw a little too. `:sea-spray` looks low beside the dock's seaward pilings at the spray thrown up on them and off the crests round the camera (best in a gale, `AURORA_DEMO_SEA_WIND=16`): white billows lit from the sun's side, their thin wisps glowing against a low sun (`AURORA_DEMO_SUN=60,15`), with clear drops round them that catch the light; far off the drops fade to soft points, never a pepper of dark specks. Nothing goes through what stands overhead: under the house's floor (less than 0.6 m above the water) its stilts throw nothing, and under a higher deck the spray flattens against its underside. `:sea-roof` shows it side by side: four short walls in the open sea facing the swell, the first under open sky, the others under decks 3 m, 1.5 m and 0.4 m above the water (nothing thrown under that one). A wave on a gentle beach never crashes. `:sea-reef` looks down onto a reef in the open sea west of the breakwater, a mesh standing through the water whose shape is a thin wall running corner to corner across its 14 m box: the sea is calm along the wall and in its lee, and open over the rest of its box (its meshes are seen by their shape on the sea grid's shore map, `aurora-render/src/water_shore.rs`; the log says `water sea grid: baking with the shore map` a few frames after a grid is due). With `AURORA_WATER_SHORE_MAP=0` the meshes shelter as their boxes, the core of the box calm: compare the two. On the grid, check that mesh docks, rocks and hulls standing in the sea calm it where they stand and hold the crests under their decks, and that nothing pops as the camera moves.`:sea-beach` looks down onto the lagoon's beach: each wave's swash runs up the sand as one sheet (timed from where the swell meets the shoreline, not point by point) and drains back. `:sea-sweep` drives the speed itself, for recordings: calm for 10 s, up to a breeze (6 m/s) held 15 s, up to a gale (20 m/s) held 25 s, then back to calm over 25 s, every two minutes (the direction stays the panel's). Check: calm is glassy (only the region's normal maps move), the swell lengthens, rises and turns with the wind without snapping or racing, crest foam grows with the wind and its patches and streaks run along it, and near the beach the waves shorten, steepen and break in a foam line instead of fading out. With `:surface` or `:avatar` (`medium:sea:surface`), the swimmer and the waders ride the same waves, with their camera. The `:sea` modes also build a dock on pilings off the beach, a house on stilts in the lagoon and a breakwater (west of the lagoon), all static: the sea calms around the pilings and stilts and in the breakwater's lee (downwind, east with the default wind), and stays under the deck and the house's floor (sheltered water, `scene/water_shelter.rs`); the wind still ruffles sheltered water, only the swell is held back. A thin floor laid at the water (`:sea-floor` frames one) holds the sea under its top: no wave, chop or wake ripple shows through it, even in a gale. Meshes over 64 m (a sim surround) and prims over 128 m in two directions shelter nothing: their box is nothing like their shape. A physical boat (a hull and a linked cabin) and three physical buoys float in it: they rise, pitch and roll with the waves under them, eased, the cabin with the hull; `:sea-boat` frames the boat and a buoy; someone stands on the boat's deck and is drawn riding with it. A floating object eases back to flat when it leaves the water (dragged up and out, or sunk) and while it is selected in Edit, so the edit tools stay on it; it rides again, eased, once back in the water and unselected. In a gale nothing static should be swamped, and the boat should never pass through the waves it rides. Shores: waves turn to face every sloping beach and break by its steepness (spilling with broad foam on a gentle beach, plunging on a steeper one, crashing white on rocks and walls), and the swash runs up the sand and slides back: as it falls, a glossy sheet of water drains down the sand behind its front with a lace of foam dragged seaward, and the sand stays wet as far as each wave reached, drying behind it (drawn on the terrain, not the water's mesh); over flat shallows (a sandbar) the wind's waves cross lower and break white, never bulging up as a block. Shores up to about 250 m away have their waves, and nothing should pop as the camera moves. The sea modes add a small island to the lagoon (`:sea-island` frames it): the swell refracts, its crests turning to face each shore and wrapping round the island, and dims downwave of it (the island shadow). Try the wind from several sides (`AURORA_DEMO_SEA_WIND=14,0` along the beach, `14,225` oblique, `14,270` onto it): near the shore there is one sea, never the open swell crossing a second set of shore waves. `:sea-turn` turns the wind 3° a second, as the region's wind often does on the grid: the wind chop turns with it within some 20 s while the long swell keeps its way and turns over about four minutes, and nothing ever jumps (when the swell has turned enough for the sea grid to be baked again, the refraction is kept as its offset from the open sea's plane wave and the new grid fades in over 3 s). On the grid, the log's `water sea:` line gives the wind's way and the swell's. The sea modes also hollow out an inland lake east of the plaza (`:sea-lake` frames it): no ocean swell reaches it, and over its short fetch the wind raises a lake's own chop instead of the open sea's waves (`aurora_render::water_fft::LAKE`): short, steep waves some 2 to 4.5 m long, a few decimetres high and whitecapped in a gale (`AURORA_DEMO_SEA_WIND=20`), small ripples in a breeze, with wind ripples in drifting gust patches; wakes stand out more on calm water. Its shores get the lake's own waves (`Sea::main`): as the water shoals the chop lines up into a train running downwind, which breaks and runs up the downwind (east) shore as swash, wetting the sand, as high as the chop (none up the upwind shore, and no surf in a breeze); `:sea-lakeshore` looks onto that shore. `:sea-high` looks down from 150 m: the crests' foam must not alias into combs of stripes. On the grid, the log writes the sea's state every 10 s (`water sea: wind … roughness … swell …`). The other water fixtures keep a 5 m/s breeze, the sea they were made under. Outside the demo, the wind is Aurora Weather's while its wind blows, else the region's at the camera, unless the Sea panel says otherwise. The wind's chop is a spectrum (`aurora_render::water_fft`): an irregular sea of many waves, with no lattice of crossing trains; whitecaps grow with the wind, a dense core on each folding crest in a torn veil. `:sea-panel` opens the Aurora Weather window on its Sea page (the window shows the Weather or the Sea page, chosen at its top) (in cards as the Weather page's: "Sea now", the sea drawn now seen from the side, moving, with its Beaufort force, swell and chop in words, and the height limit as a dashed amber line; Wind: Waves from, Sea state, Wind from; Preset, and Save as; Shape: style, swell, chop, fetch, crests; Foam and spray; Limits: the height limit, Extreme waves); with `AURORA_DEMO_SEA_PRESET=storm` (or `calm`, `breeze`, `swell`, `stylized`; any `:sea` mode takes it, the window open or not) the panel sets the sea itself, that preset chosen, and the demo's wind panel no longer applies. The other water runs reset the Sea panel to its defaults (the demo keeps its settings from one run to the next). Check: each preset changes the sea at once (eased over a few seconds), Stylized brings back the clean crossing waves, a lower Height limit in the Sea panel flattens a storm (and with Limits › Extreme waves on, the sliders go far past nature's), and a saved preset comes back with its name.
+Wind-driven sea (`:sea`): the camera looks from the dunes over the lagoon, and a "Sea wind (demo)" panel sets the wind's speed (0-25 m/s) and where it comes from; it shows the sea it makes (Beaufort force, roughness, swell length and height). `:sea-low` puts the camera at the waterline along the beach, for the breakers. `:sea-crash` looks at the breakwater's seaward face from the open water: as each crest of the swell arrives it crashes on the face, throwing up sheets of water fanned out from where it hit, clear at their foot and white where they tear, that rise, spread and bend out to sea, then tear apart from their rims down and fall, with fine streaked droplets torn off their rims (each stretch of the face hit its own way: harder or softer, a moment early or late; the swell in front of the face hides the spray's foot); then white water streams back down the face and a lace of foam spreads on the sea at its foot (`scene/water_crash.rs`: static prims standing through the water and steep shores of the ground, when they face the incoming swell, within 70 m); the dock's pilings throw a little too. `:sea-spray` looks low beside the dock's seaward pilings at the spray thrown up on them and off the crests round the camera (best in a gale, `AURORA_DEMO_SEA_WIND=16`): white billows lit from the sun's side, their thin wisps glowing against a low sun (`AURORA_DEMO_SUN=60,15`), with clear drops round them that catch the light; far off the drops fade to soft points, never a pepper of dark specks. Nothing goes through what stands overhead: under the house's floor (less than 0.6 m above the water) its stilts throw nothing, and under a higher deck the spray flattens against its underside. `:sea-roof` shows it side by side: four short walls in the open sea facing the swell, the first under open sky, the others under decks 3 m, 1.5 m and 0.4 m above the water (nothing thrown under that one). A wave on a gentle beach never crashes. `:sea-reef` looks down onto a reef in the open sea west of the breakwater, a mesh standing through the water whose shape is a thin wall running corner to corner across its 14 m box: the sea is calm along the wall and in its lee, and open over the rest of its box (its meshes are seen by their shape on the sea grid's shore map, `aurora-render/src/water_shore.rs`; the log says `water sea grid: baking with the shore map` a few frames after a grid is due). With `AURORA_WATER_SHORE_MAP=0` the meshes shelter as their boxes, the core of the box calm: compare the two. On the grid, check that mesh docks, rocks and hulls standing in the sea calm it where they stand and hold the crests under their decks, and that nothing pops as the camera moves.`:sea-beach` looks down onto the lagoon's beach: each wave's swash runs up the sand as one sheet (timed from where the swell meets the shoreline, not point by point) and drains back. `:sea-sweep` drives the speed itself, for recordings: calm for 10 s, up to a breeze (6 m/s) held 15 s, up to a gale (20 m/s) held 25 s, then back to calm over 25 s, every two minutes (the direction stays the panel's). Check: calm is glassy (only the region's normal maps move), the swell lengthens, rises and turns with the wind without snapping or racing, crest foam grows with the wind and its patches and streaks run along it, and near the beach the waves shorten, steepen and break in a foam line instead of fading out. With `:surface` or `:avatar` (`medium:sea:surface`), the swimmer and the waders ride the same waves, with their camera. The `:sea` modes also build a dock on pilings off the beach, a house on stilts in the lagoon and a breakwater (west of the lagoon), all static: the sea calms around the pilings and stilts and in the breakwater's lee (downwind, east with the default wind), and stays under the deck and the house's floor (sheltered water, `scene/water_shelter.rs`); the wind still ruffles sheltered water, only the swell is held back. A thin floor laid at the water (`:sea-floor` frames one) holds the sea under its top: no wave, chop or wake ripple shows through it, even in a gale. Meshes over 64 m (a sim surround) and prims over 128 m in two directions shelter nothing: their box is nothing like their shape. A physical boat (a hull, a linked cabin and a 5.5 m mast) and three physical buoys float in it: they rise, pitch and roll with the waves under them, the cabin and the mast with the hull; `:sea-boat` frames the boat and a buoy. Each rides as heavy as it is big (movement/water_ride.rs): the sea is read over its whole hull, and it answers with a natural period by its size (the buoys bob in a second or two, the boat rolls over some 3 s), so a long swell lifts and tilts it as it is while a gale's short chop (`AURORA_DEMO_SEA_PRESET=storm`) rocks the boat far less than the buoys and never flips it quickly from side to side. It is sized by its hull (the prims that reach down to the water; a sailboat's boom, sails and bowsprit stand clear of it) and turns about its waterline: as the demo's boat rolls, its hull at the water stays where it is and the mast's top swings, never the hull sideways under the mast; someone stands on the boat's deck and is drawn riding with it. A floating object eases back to flat when it leaves the water (dragged up and out, or sunk) and while it is selected in Edit, so the edit tools stay on it; it rides again, eased, once back in the water and unselected. In a gale nothing static should be swamped, and the boat should never pass through the waves it rides. Shores: waves turn to face every sloping beach and break by its steepness (spilling with broad foam on a gentle beach, plunging on a steeper one, crashing white on rocks and walls), and the swash runs up the sand and slides back: as it falls, a glossy sheet of water drains down the sand behind its front with a lace of foam dragged seaward, and the sand stays wet as far as each wave reached, drying behind it (drawn on the terrain, not the water's mesh); over flat shallows (a sandbar) the wind's waves cross lower and break white, never bulging up as a block. Shores up to about 250 m away have their waves, and nothing should pop as the camera moves. The sea modes add a small island to the lagoon (`:sea-island` frames it): the swell refracts, its crests turning to face each shore and wrapping round the island, and dims downwave of it (the island shadow). Try the wind from several sides (`AURORA_DEMO_SEA_WIND=14,0` along the beach, `14,225` oblique, `14,270` onto it): near the shore there is one sea, never the open swell crossing a second set of shore waves. `:sea-turn` turns the wind 3° a second, as the region's wind often does on the grid: the wind chop turns with it within some 20 s while the long swell keeps its way and turns over about four minutes, and nothing ever jumps (when the swell has turned enough for the sea grid to be baked again, the refraction is kept as its offset from the open sea's plane wave and the new grid fades in over 3 s). On the grid, the log's `water sea:` line gives the wind's way and the swell's. The sea modes also hollow out an inland lake east of the plaza (`:sea-lake` frames it): no ocean swell reaches it, and over its short fetch the wind raises a lake's own chop instead of the open sea's waves (`aurora_render::water_fft::LAKE`): short, steep waves some 2 to 4.5 m long, a few decimetres high and whitecapped in a gale (`AURORA_DEMO_SEA_WIND=20`), small ripples in a breeze, with wind ripples in drifting gust patches; wakes stand out more on calm water. Its shores get the lake's own waves (`Sea::main`): as the water shoals the chop lines up into a train running downwind, which breaks and runs up the downwind (east) shore as swash, wetting the sand, as high as the chop (none up the upwind shore, and no surf in a breeze); `:sea-lakeshore` looks onto that shore. `:sea-high` looks down from 150 m: the crests' foam must not alias into combs of stripes. In a gale (`AURORA_DEMO_SEA_PRESET=storm`), the far sea's shape must not shimmer or vibrate as the waves run: the water's mesh takes each wave only where its cells can show it (common.wgsl `water_fx_ocean_shape`), the light keeps every wave. (The demo's storm water by the coast is shallow, which holds its chop down: the spikes on a storm's near crests that this fixed showed on the grid's open sea, not here.) On the grid, the log writes the sea's state every 10 s (`water sea: wind … roughness … swell …`). The other water fixtures keep a 5 m/s breeze, the sea they were made under. Outside the demo, the wind is Aurora Weather's while its wind blows, else the region's at the camera, unless the Sea panel says otherwise. The wind's chop is a spectrum (`aurora_render::water_fft`): an irregular sea of many waves, with no lattice of crossing trains; whitecaps grow with the wind, a dense core on each folding crest in a torn veil. `:sea-panel` opens the Aurora Weather window on its Sea page (the window shows the Weather or the Sea page, chosen at its top) (in cards as the Weather page's: "Sea now", the sea drawn now seen from the side, moving, with its Beaufort force, swell and chop in words, and the height limit as a dashed amber line; Wind: Waves from, Sea state, Wind from; Preset, and Save as; Shape: style, swell, chop, fetch, crests; Foam and spray; Limits: the height limit, Extreme waves); with `AURORA_DEMO_SEA_PRESET=storm` (or `calm`, `breeze`, `swell`, `stylized`; any `:sea` mode takes it, the window open or not) the panel sets the sea itself, that preset chosen, and the demo's wind panel no longer applies. The other water runs reset the Sea panel to its defaults (the demo keeps its settings from one run to the next). Check: each preset changes the sea at once (eased over a few seconds), Stylized brings back the clean crossing waves, a lower Height limit in the Sea panel flattens a storm (and with Limits › Extreme waves on, the sliders go far past nature's), and a saved preset comes back with its name.
 
 `:sea-kelp` looks along a bed of kelp on the lagoon's floor from under the water: 25 flexible blades some 4.7 m down, half with the wind sensitivity at 0 (the Legacy Viewer's default). Under the water a flexible prim takes the water's motion instead of the air's wind (`scene/flexible.rs` `FlexiWater`): the swell's surge, back and forth under each crest and trough, fading with the depth as the swell's orbital motion does (all the way to the bed in the shallows), with a little buoyancy so the blades stand up rather than droop; all of them sway, whatever their wind sensitivity. Compare with `AURORA_FLEXI_WATER=0`: the blades droop and stand still (no wind) or lean with the air's wind. On the grid, check kelp, seaweed and hair under the water, and a flexible prim half out of the water (its part above keeps the air's wind).
 

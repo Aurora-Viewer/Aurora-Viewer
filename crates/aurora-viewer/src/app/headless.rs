@@ -17,6 +17,7 @@ pub(super) fn headless_frame_input(dt: f32, aspect: f32, now: Instant, draw_dist
         build_mode: false,
         edit_tracking: None,
         eye_offset: None,
+        eye_midpoint: None,
         follow_joint_offset: None,
         head_offset: None,
         draw_distance,

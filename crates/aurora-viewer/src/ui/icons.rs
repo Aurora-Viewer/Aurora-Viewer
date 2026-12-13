@@ -854,6 +854,13 @@ pub(crate) fn embedded(name: &str) -> bool {
         || generated_folder(name).is_some()
 }
 
+/// The drawing of an embedded Tabler icon, by its name here (`ban`,
+/// `lock-filled`): for what draws one outside the interface, as the label
+/// of the ban walls does.
+pub(crate) fn svg(name: &str) -> Option<&'static [u8]> {
+    OUTLINE.iter().chain(FILLED).find(|(n, _)| *n == name).map(|(_, svg)| *svg)
+}
+
 /// The embedded icon an alias stands for: the Legacy Viewer's names of `ALIASES`,
 /// the inventory's item icons by category and the clothing icons' stand-ins.
 pub(crate) fn alias_target(name: &str) -> Option<&'static str> {
@@ -932,6 +939,13 @@ enum Source {
 
 fn rasterize_svg(bytes: &[u8], px: u32) -> Option<egui::ColorImage> {
     rasterize_mask(bytes, px, false)
+}
+
+/// An embedded Tabler icon drawn `px` pixels wide, a white mask like the
+/// set's: for an icon shown far smaller than `RASTER_PX`, which the UI
+/// renderer would shrink without mipmaps (the mini-map's marks).
+pub(crate) fn raster(name: &str, px: u32) -> Option<egui::ColorImage> {
+    rasterize_svg(svg(name)?, px)
 }
 
 fn rasterize_mask(bytes: &[u8], px: u32, shortcut: bool) -> Option<egui::ColorImage> {

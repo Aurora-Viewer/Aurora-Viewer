@@ -512,6 +512,48 @@ struct Stats {
     sleep_ms: f32,
 }
 
+impl Stats {
+    /// A frame presented at `now`, drawn or generated. Nothing is kept of
+    /// it unless the statistics are `logged`: only `log` empties the
+    /// samples, and without it they grew for as long as frame generation
+    /// stayed on.
+    fn presented(&mut self, now: Instant, generated: bool, logged: bool) {
+        if !logged {
+            return;
+        }
+        if let Some((at, was_generated)) = self.last {
+            let gap = (now - at).as_secs_f32() * 1000.0;
+            match (was_generated, generated) {
+                (true, false) => self.gen_to_real.push(gap),
+                (false, true) => self.real_to_gen.push(gap),
+                _ => {}
+            }
+        }
+        self.last = Some((now, generated));
+        if generated {
+            self.generated += 1;
+        } else {
+            self.real += 1;
+        }
+    }
+
+    /// A real frame's copy finished `ms` after its aim.
+    fn late(&mut self, ms: f32, logged: bool) {
+        if logged {
+            self.late.push(ms);
+        }
+    }
+}
+
+/// Whether the pacing's statistics are written to the log: in frame
+/// generation's test modes and under `AURORA_PROFILE` only (the setting
+/// does not fill the log).
+fn stats_logged() -> bool {
+    static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let profile = *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"));
+    crate::frame_gen::mode().is_some() || profile
+}
+
 /// How long the pacing thread waits for a swapchain image. With vsync the
 /// wait is how presents are paced, up to a refresh or two; without it an
 /// image is free at once, and a longer wait (the compositor holding them
@@ -702,21 +744,10 @@ impl Pacer {
 
     fn note(&mut self, generated: bool) {
         let now = Instant::now();
-        let s = &mut self.stats;
-        if let Some((at, was_generated)) = s.last {
-            let gap = (now - at).as_secs_f32() * 1000.0;
-            match (was_generated, generated) {
-                (true, false) => s.gen_to_real.push(gap),
-                (false, true) => s.real_to_gen.push(gap),
-                _ => {}
-            }
-        }
-        s.last = Some((now, generated));
+        self.stats.presented(now, generated, stats_logged());
         if generated {
-            s.generated += 1;
             self.rate_counts.1 += 1;
         } else {
-            s.real += 1;
             self.rate_counts.0 += 1;
         }
         let el = now.saturating_duration_since(self.rate_since).as_secs_f32();
@@ -824,7 +855,7 @@ impl Pacer {
                     let delay = started.elapsed().as_secs_f32() * 1000.0;
                     self.late_ms = self.late_ms * 0.8 + delay * 0.2;
                     if stats {
-                        self.stats.late.push(delay - self.late_ms.min(delay));
+                        self.stats.late(delay - self.late_ms.min(delay), stats_logged());
                     }
                 }
             }
@@ -885,7 +916,7 @@ impl Pacer {
                     // it (the test modes' statistics; one queue keeps the
                     // copies in order without a wait)
                     if let Some(shown) = self.wait(&index) {
-                        self.stats.late.push((shown - aim).as_secs_f32() * 1000.0);
+                        self.stats.late((shown - aim).as_secs_f32() * 1000.0, stats_logged());
                     }
                 }
             } else {
@@ -904,11 +935,7 @@ impl Pacer {
     }
 
     fn log(&mut self) {
-        // (the test modes and AURORA_PROFILE only: the setting does not
-        // fill the log)
-        static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let profile = *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"));
-        if crate::frame_gen::mode().is_none() && !profile {
+        if !stats_logged() {
             return;
         }
         let s = &mut self.stats;
@@ -1363,6 +1390,36 @@ mod raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_statistics_keep_no_sample_the_log_will_not_take() {
+        let start = Instant::now();
+        let frames = |logged: bool| {
+            let mut stats = Stats::default();
+            for i in 0..1000u32 {
+                stats.presented(start + Duration::from_millis(u64::from(i) * 8), i % 2 == 1, logged);
+                stats.late(0.5, logged);
+            }
+            stats
+        };
+        // (nothing empties them then: `log` writes nothing)
+        let unlogged = frames(false);
+        assert!(unlogged.real_to_gen.is_empty() && unlogged.gen_to_real.is_empty() && unlogged.late.is_empty());
+        assert_eq!((unlogged.real, unlogged.generated), (0, 0));
+        let logged = frames(true);
+        assert_eq!(
+            (logged.real_to_gen.len(), logged.gen_to_real.len(), logged.late.len()),
+            (500, 499, 1000)
+        );
+        assert_eq!((logged.real, logged.generated), (500, 500));
+        assert!(
+            logged
+                .real_to_gen
+                .iter()
+                .chain(&logged.gen_to_real)
+                .all(|gap| (gap - 8.0).abs() < 0.01)
+        );
+    }
 
     #[test]
     fn only_vsync_waits_long_for_an_image() {

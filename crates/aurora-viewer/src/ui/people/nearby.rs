@@ -20,8 +20,9 @@
 //! "Near you" in Aurora's look (the People mock-up, radar A): the avatars
 //! as rows with their picture, status, badges and range, grouped by the
 //! ranges of the chat (whisper, say, shout, beyond); a compact density of
-//! one line each for a crowd; sort pills; and the sheet of the person
-//! held, at the right (`sheet.rs`). The data, rules, options and menus
+//! one line each for a crowd; the counts and the sort's menu on one line
+//! above the rows; and the sheet of the person held, at the right
+//! (`sheet.rs`). The data, rules, options and menus
 //! are those of Firestorm's radar table (`radar.rs`: FSRadar,
 //! fspanelradar.cpp, menu_fs_radar_options.xml), which Preferences › Aurora
 //! › People brings back.
@@ -56,6 +57,13 @@ const AGE_W: f32 = 52.0;
 const AGE_ICON_GAP: f32 = 3.0;
 /// Height of the toolbar (search, density, options).
 const TOOLBAR_H: f32 = 30.0;
+/// Height of the list's head (the counts and the sort's button), the least
+/// room between the two, the gap between two counts, and the room before
+/// the first one (the rows' names start further in).
+const HEAD_H: f32 = 22.0;
+const HEAD_GAP: f32 = 10.0;
+const COUNTS_GAP: f32 = 12.0;
+const COUNTS_INDENT: f32 = 2.0;
 /// Width of the sheet, and the width the list keeps beside it: a window
 /// narrower than both grows by what is missing when a sheet opens.
 pub(super) const SHEET_W: f32 = 330.0;
@@ -275,7 +283,7 @@ fn second_line(world: &World, id: &Uuid, format: u8) -> String {
     }
 }
 
-/// The sort pills: the columns of Firestorm's radar that a row shows.
+/// The sorts of the list: the columns of Firestorm's radar that a row shows.
 const SORTS: [(Column, &str); 4] = [
     (Column::Range, "common-distance"),
     (Column::Name, "common-name"),
@@ -427,7 +435,8 @@ pub(super) fn list_ui(ui: &mut egui::Ui, rect: Rect, salt: &str, clip: bool) -> 
     child
 }
 
-/// The list side: toolbar, sort pills, counts, then the rows.
+/// The list side: toolbar, mini-map, the head (counts and sort), then the
+/// rows.
 #[allow(clippy::too_many_arguments)]
 fn list_part(
     ui: &mut egui::Ui,
@@ -453,31 +462,27 @@ fn list_part(
         ui.vertical_centered(|ui| map(ui, Vec2::new(ui.available_width().min(320.0), 150.0)));
         ui.add_space(6.0);
     }
-    if !compact {
-        sort_pills(ui, p, data);
-        ui.add_space(7.0);
-    }
     // the demo's row "under the pointer" lasts until the real pointer moves
     if st.demo_hover.is_some() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
         st.demo_hover = None;
     }
     let filter = st.filter.trim().to_lowercase();
-    let list = radar::rows(world, data, &filter);
+    let mut list = radar::rows(world, data, &filter);
     // the rules of the radar's table under @shownames (`radar::names_hidden`):
     // no menu, no friendship offer, and none of the row's own shortcuts
     // to the resident behind an anonymous name
     let anonymous = radar::names_hidden(world);
-    summary(
-        ui,
-        p,
-        (!radar::nearby_hidden(world)).then(|| {
-            [
-                data.radar.total,
-                list.iter().filter(|r| r.range.is_some_and(|d| d <= chat_ranges().say)).count(),
-                list.iter().filter(|r| r.friend).count(),
-            ]
-        }),
-    );
+    let counts = (!radar::nearby_hidden(world)).then(|| {
+        [
+            data.radar.total,
+            list.iter().filter(|r| r.range.is_some_and(|d| d <= chat_ranges().say)).count(),
+            list.iter().filter(|r| r.friend).count(),
+        ]
+    });
+    if list_head(ui, p, data, counts) {
+        // the sort chosen in the head's menu orders this frame's rows
+        list = radar::rows(world, data, &filter);
+    }
     ui.add_space(if compact { 4.0 } else { 3.0 });
     let order: Vec<Uuid> = list.iter().map(|r| r.id).collect();
     let by_range = Column::ALL.get(data.settings.sort as usize) == Some(&Column::Range);
@@ -632,60 +637,58 @@ fn density(ui: &mut egui::Ui, p: &Palette, compact: &mut bool) {
     }
 }
 
-/// "Sort" and the four pills; the lit one sorts the other way when clicked
-/// again.
-fn sort_pills(ui: &mut egui::Ui, p: &Palette, data: &mut RadarData) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.label(egui::RichText::new(aurora_i18n::tr!("people-sort")).size(11.0).color(p.muted_dim));
-        let width = SORTS
-            .iter()
-            .map(|(column, key)| {
-                widgets::filter_pill_width(
-                    ui,
-                    if data.settings.sort == column.sort_index() {
-                        "arrows-sort"
-                    } else {
-                        ""
-                    },
-                    aurora_i18n::text(key),
-                )
-            })
-            .sum::<f32>()
-            + 15.0;
-        if width > ui.available_width() {
-            let (_, key) = SORTS
-                .iter()
-                .find(|(column, _)| data.settings.sort == column.sort_index())
-                .unwrap_or(&SORTS[0]);
-            let sort = widgets::filter_pill(ui, p, "chevron-down", aurora_i18n::text(key), true);
-            menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                for (column, key) in SORTS {
-                    if menu::check(
-                        ui,
-                        p,
-                        column.icon(),
-                        aurora_i18n::text(key),
-                        data.settings.sort == column.sort_index(),
-                        true,
-                    ) {
-                        choose_sort(data, column);
-                    }
-                }
-            });
+/// The head of the list, on one line in both densities: the counts at its
+/// left, the sort in use at its right, in the button that opens the menu of
+/// the four (the sort button of Destinations and Places). Where the two do
+/// not fit, the button keeps its icon alone, the sort's name in its tooltip,
+/// and the counts wrap in the room it leaves. Returns whether the sort
+/// changed.
+fn list_head(ui: &mut egui::Ui, p: &Palette, data: &mut RadarData, counts: Option<[usize; 3]>) -> bool {
+    let texts = count_texts(ui, p, counts);
+    let texts_width = COUNTS_INDENT + texts.iter().map(|g| g.size().x).sum::<f32>() + COUNTS_GAP * texts.len().saturating_sub(1) as f32;
+    let (_, key) = SORTS
+        .iter()
+        .find(|(column, _)| data.settings.sort == column.sort_index())
+        .unwrap_or(&SORTS[0]);
+    let name = aurora_i18n::text(key);
+    // two points to spare: each count is laid out on whole pixels
+    let named = texts_width + 2.0 + HEAD_GAP + widgets::action_menu_button_width(ui, name) <= ui.available_width();
+    let mut changed = false;
+    let line = Vec2::new(ui.available_width(), HEAD_H);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = HEAD_GAP;
+        let sort = if named {
+            widgets::action_menu_button(ui, p, "arrows-sort", name, false, HEAD_H)
         } else {
+            widgets::action_menu_button(ui, p, "arrows-sort", "", false, HEAD_H).on_hover_text(name)
+        };
+        menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for (column, key) in SORTS {
-                let index = column.sort_index();
-                let on = data.settings.sort == index;
-                let icon = if on { "arrows-sort" } else { "" };
-                if widgets::filter_pill(ui, p, icon, aurora_i18n::text(key), on).clicked() {
+                if menu::check(
+                    ui,
+                    p,
+                    column.icon(),
+                    aurora_i18n::text(key),
+                    data.settings.sort == column.sort_index(),
+                    true,
+                ) {
                     choose_sort(data, column);
+                    changed = true;
                 }
             }
-        }
+        });
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(COUNTS_GAP, 0.0);
+            ui.add_space(COUNTS_INDENT);
+            for text in texts {
+                ui.label(text);
+            }
+        });
     });
+    changed
 }
 
+/// The sort of `column`; chosen again, it sorts the other way.
 fn choose_sort(data: &mut RadarData, column: Column) {
     if data.settings.sort == column.sort_index() {
         data.settings.sort_descending = !data.settings.sort_descending;
@@ -695,28 +698,25 @@ fn choose_sort(data: &mut RadarData, column: Column) {
     }
 }
 
-/// "16 near you · 7 within earshot · 2 friends": the figures in the ink,
+/// "16 near you", "7 within earshot", "2 friends": the figures in the ink,
 /// their words in the muted color.
-fn summary(ui: &mut egui::Ui, p: &Palette, counts: Option<[usize; 3]>) {
-    // a line of text, not of buttons
-    ui.spacing_mut().interact_size.y = 16.0;
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(2.0);
-        ui.spacing_mut().item_spacing.x = 12.0;
-        // the words of no avatar and a dash for each figure under @shownearby
-        let [total, chat, friends] = counts.unwrap_or_default();
-        for (n, words) in [
-            (total, aurora_i18n::tr!("people-sum-nearby", count = total as i64)),
-            (chat, aurora_i18n::tr!("people-sum-earshot", count = chat as i64)),
-            (friends, aurora_i18n::tr!("people-sum-friends", count = friends as i64)),
-        ] {
-            let mut job = egui::text::LayoutJob::default();
-            let figure = counts.map_or_else(|| "-".to_owned(), |_| aurora_i18n::integer(n as i64));
-            job.append(&figure, 0.0, semibold(ui, 12.0, p.ink));
-            job.append(&words, 4.0, egui::TextFormat::simple(FontId::proportional(12.0), p.muted));
-            ui.label(job);
-        }
-    });
+fn count_texts(ui: &egui::Ui, p: &Palette, counts: Option<[usize; 3]>) -> Vec<std::sync::Arc<egui::Galley>> {
+    // the words of no avatar and a dash for each figure under @shownearby
+    let [total, chat, friends] = counts.unwrap_or_default();
+    [
+        (total, aurora_i18n::tr!("people-sum-nearby", count = total as i64)),
+        (chat, aurora_i18n::tr!("people-sum-earshot", count = chat as i64)),
+        (friends, aurora_i18n::tr!("people-sum-friends", count = friends as i64)),
+    ]
+    .into_iter()
+    .map(|(n, words)| {
+        let mut job = egui::text::LayoutJob::default();
+        let figure = counts.map_or_else(|| "-".to_owned(), |_| aurora_i18n::integer(n as i64));
+        job.append(&figure, 0.0, semibold(ui, 12.0, p.ink));
+        job.append(&words, 4.0, egui::TextFormat::simple(FontId::proportional(12.0), p.muted));
+        ui.painter().layout_job(job)
+    })
+    .collect()
 }
 
 /// The header of a range: its name in small capitals, then a faint line.
@@ -1218,6 +1218,54 @@ fn hover_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The head of the list is one line as tall as its button, with the
+    /// sort's name in the button; a list too narrow for the counts and the
+    /// named button keeps the button's icon alone and wraps the counts.
+    #[test]
+    fn list_head_holds_the_counts_and_the_sort_on_one_line() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let radar = crate::world::radar::Radar::default();
+        let mut settings = super::super::RadarSettings::default();
+        let (voice, pics) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        let mut data = RadarData {
+            radar: &radar,
+            settings: &mut settings,
+            voice: &voice,
+            draw_distance: 96.0,
+            second_life: true,
+            now: 0.0,
+            pics: &pics,
+        };
+        let (_, key) = SORTS
+            .iter()
+            .find(|(column, _)| data.settings.sort == column.sort_index())
+            .unwrap_or(&SORTS[0]);
+        let sort = aurora_i18n::text(key);
+        for (width, named) in [(LIST_W, true), (LIST_MIN - 10.0, false)] {
+            let mut height = 0.0;
+            let texts = frames.run(Vec::new(), |ui| {
+                let room = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(width, 200.0));
+                let mut list = list_ui(ui, room, "head", false);
+                list.spacing_mut().item_spacing.y = 0.0;
+                list_head(&mut list, &p, &mut data, Some([16, 6, 2]));
+                height = list.min_rect().height();
+            });
+            assert_eq!(
+                texts.iter().any(|t| t.source == sort),
+                named,
+                "the sort's name in its button at {width}"
+            );
+            if named {
+                assert!((height - HEAD_H).abs() < 0.5, "one line at {width}: {height}");
+            } else {
+                assert!(height > HEAD_H + 8.0, "the counts wrap at {width}: {height}");
+            }
+        }
+    }
 
     #[test]
     fn every_nearby_action_stays_visible_and_details_opens_the_sheet() {

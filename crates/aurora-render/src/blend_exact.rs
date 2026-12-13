@@ -97,7 +97,7 @@ pub(crate) fn scene_source(source: String, features: wgpu::Features) -> String {
 /// pixel, without those that read the world's materials: for the previews
 /// (preview_blend.rs), whose see-through faces are sorted the same way.
 pub(crate) fn order_source() -> String {
-    let source = include_str!("shaders/object.wgsl");
+    let source = crate::object_wgsl();
     let part = |from: &str, to: &str| {
         let start = source.find(from)?;
         let end = start + source[start..].find(to)?;
@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn the_early_test_leaves_the_shader_where_the_device_lacks_it() {
-        let source = include_str!("shaders/object.wgsl");
+        let source = crate::object_wgsl();
         assert_eq!(
             source.matches("@early_depth_test(force)").count(),
             1,
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(crate::object_shader_source(EARLY_TEST), source);
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // env.wgsl's: deep snow's surface alone
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert_eq!(
             env.matches("@early_depth_test(less_equal)").count(),
             3,
@@ -644,7 +644,7 @@ mod tests {
             assert_eq!(source.matches(&format!("fn {function}")).count(), 1, "{function}");
         }
         assert!(!source.contains("@fragment") && !source.contains("records["));
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains("const HDR_MAX: f32 = 65504.0;"));
     }
 
@@ -690,13 +690,13 @@ mod tests {
         use crate::BlendPrecision::{Balanced, Fast, Full, High};
         let faint: Vec<u32> = [Full, High, Balanced, Fast].into_iter().map(crate::BlendPrecision::faint).collect();
         assert!(faint.windows(2).all(|pair| pair[0] < pair[1]), "{faint:?}");
-        let source = include_str!("shaders/object.wgsl");
+        let source = crate::object_wgsl();
         assert!(source.contains(&format!("const BLEND_FAINT: u32 = {}u;", Full.faint())));
     }
 
     #[test]
     fn the_shader_agrees_on_the_fronts() {
-        let source = include_str!("shaders/object.wgsl");
+        let source = crate::object_wgsl();
         let at = source.find("struct BlendOrderInfo").expect("the struct");
         let body = &source[at..at + source[at..].find("};").expect("its end")];
         let fields: Vec<_> = body.lines().filter_map(|line| line.trim().strip_suffix(": u32,")).collect();

@@ -1250,6 +1250,7 @@ impl Scene {
                 super::GeomKey::Mesh {
                     id: crate::demo::water::SEA_REEF_MESH,
                     lod,
+                    alt: 0,
                 },
                 super::jobs::PreparedGeom::new(faces, min, max, true, None),
             );
