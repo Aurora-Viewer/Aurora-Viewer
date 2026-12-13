@@ -270,12 +270,21 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
     let jar = Jar::default();
     let (mut url, mut referer) = (first, None::<Url>);
     let mut chain = Vec::new();
+    // One deadline for the whole chain, as CURLOPT_TIMEOUT bounds a
+    // transfer and its redirects together: a slow chain never holds the
+    // post longer than one request would.
+    let deadline = std::time::Instant::now() + TIMEOUT;
     for _ in 0..=MAX_REDIRECTS {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            log::warn!("photo: web profile: timed out after {}", chain.join(" -> "));
+            return Err(Error::Network);
+        }
         let mut r = http
             .get(url.clone())
             .header("Accept", "*/*")
             .header("User-Agent", web.user_agent.as_str())
-            .timeout(TIMEOUT);
+            .timeout(left);
         let trusted = web.trusted_step(&url);
         if trusted {
             r = r.header(COOKIE, web.openid.as_str());
