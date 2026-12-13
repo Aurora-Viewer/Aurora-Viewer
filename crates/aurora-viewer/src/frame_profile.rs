@@ -552,6 +552,8 @@ struct Period {
     outside_draws: u64,
     outside_ms: f32,
     outside_ms_max: f32,
+    /// The named steps of the main thread (`step`), totals.
+    steps: Vec<(&'static str, f32)>,
 }
 
 /// The windows outside in a summary, when one was drawn: draws per frame
@@ -616,6 +618,11 @@ impl Default for FrameProfile {
 
 impl FrameProfile {
     pub fn new(enabled: bool) -> Self {
+        // the named steps follow the summaries; a profile turned off and on
+        // again (Dev Toolbox P6) starts without the steps of the frames in
+        // between
+        COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+        STEPS.with_borrow_mut(Vec::clear);
         FrameProfile {
             enabled,
             live: false,
@@ -766,6 +773,11 @@ impl FrameProfile {
         }
         let p = &mut self.period;
         p.frames += 1;
+        STEPS.with_borrow_mut(|frame| {
+            for (name, ms) in frame.drain(..) {
+                add_step(&mut p.steps, name, ms);
+            }
+        });
         p.frame_ms.push(frame.iter().sum());
         add(&mut p.laps, &frame);
         add(&mut p.phases, &render.cpu_phases);
@@ -1273,6 +1285,29 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[10]),
     );
     out.push_str(&memory_text(&p.memory, p.rebuilds));
+    out.push_str(&steps_text(&p.steps, n));
+    out
+}
+
+/// Named steps shown in a summary.
+const STEPS_SHOWN: usize = 24;
+
+/// The costliest named steps of the period (`step`), per frame, longest
+/// first: ` | steps: name=ms …`, `-` when none took 0.01 ms a frame.
+fn steps_text(steps: &[(&str, f32)], frames: f32) -> String {
+    let mut top: Vec<(&str, f32)> = steps
+        .iter()
+        .map(|(name, ms)| (*name, ms / frames))
+        .filter(|(_, ms)| *ms >= 0.01)
+        .collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out = String::from(" | steps:");
+    if top.is_empty() {
+        out.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(out, " {name}={ms:.2}");
+    }
     out
 }
 
@@ -1294,6 +1329,68 @@ fn memory_text(m: &MemoryWork, rebuilds: u32) -> String {
     )
 }
 
+/// AURORA_PROFILE is set.
+fn profiling() -> bool {
+    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
+}
+
+/// Whether the named steps are collected (`step`): while a frame profile
+/// logs its summaries, from AURORA_PROFILE or turned on later (Dev
+/// Toolbox P6), so that a summary's `steps:` is never empty for want of
+/// collecting them.
+static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn collecting() -> bool {
+    COLLECTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The named steps of the frame so far (`step`).
+    static STEPS: std::cell::RefCell<Vec<(&'static str, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Add the time since `started` to the step `name` of this frame, while
+/// profiling: the summary lists the costliest steps of the main thread
+/// (`steps:`), finer than its parts (the windows' `timed!` calls, the
+/// pieces of the bars and of the name tags). Returns now, the start of
+/// the next step.
+pub fn step(name: &'static str, started: Instant) -> Instant {
+    // (nothing to read while not collecting: `started` stands for now)
+    if !collecting() {
+        return started;
+    }
+    let now = Instant::now();
+    let ms = (now - started).as_secs_f32() * 1000.0;
+    STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
+    now
+}
+
+/// A step timed until the end of its scope, while profiling: each turn of
+/// a loop adds to its step, whichever way it leaves the turn.
+pub struct Scope(Option<(&'static str, Instant)>);
+
+impl Scope {
+    pub fn new(name: &'static str) -> Self {
+        Scope(collecting().then(|| (name, Instant::now())))
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some((name, started)) = self.0 {
+            step(name, started);
+        }
+    }
+}
+
+fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
+    match steps.iter_mut().find(|(n, _)| *n == name) {
+        Some((_, total)) => *total += ms,
+        None => steps.push((name, ms)),
+    }
+}
+
 /// A step of the frame that takes this long is named in the log while
 /// profiling (AURORA_PROFILE): the laps say which part of the frame
 /// stalled, this line says which call.
@@ -1302,8 +1399,7 @@ pub const SLOW_STEP: Duration = Duration::from_millis(20);
 /// Log `name` when the step started at `started` took [`SLOW_STEP`] or
 /// more, while profiling.
 pub fn slow_step(name: &str, started: Instant) {
-    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some()) {
+    if !profiling() {
         return;
     }
     let took = started.elapsed();
@@ -1713,5 +1809,26 @@ mod tests {
         p.end_frame(&RenderStats::default(), &SceneCounts::default(), &Parts::default());
         assert!(p.last.is_none());
         assert_eq!(p.period.frames, 0);
+    }
+
+    #[test]
+    fn a_new_profile_starts_without_the_steps_of_earlier_frames() {
+        STEPS.with_borrow_mut(|steps| add_step(steps, "before", 1.0));
+        let _profile = FrameProfile::new(true);
+        assert!(STEPS.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn the_summary_lists_the_costliest_steps_per_frame() {
+        let mut steps = Vec::new();
+        for (name, ms) in [("a", 0.5), ("b", 2.0), ("a", 0.5), ("tiny", 0.01)] {
+            add_step(&mut steps, name, ms);
+        }
+        assert_eq!(steps, [("a", 1.0), ("b", 2.0), ("tiny", 0.01)]);
+        // over 2 frames, longest first, under 0.01 ms a frame left out
+        assert_eq!(steps_text(&steps, 2.0), " | steps: b=1.00 a=0.50");
+        assert_eq!(steps_text(&[], 2.0), " | steps: -");
+        let many: Vec<(&str, f32)> = ["s"; STEPS_SHOWN + 6].iter().map(|n| (*n, 1.0)).collect();
+        assert_eq!(steps_text(&many, 1.0).matches("s=").count(), STEPS_SHOWN);
     }
 }
