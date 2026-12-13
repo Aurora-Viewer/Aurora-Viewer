@@ -1,6 +1,7 @@
 //! Local visual water only. The simulator remains authoritative for motion.
 //! A world-anchored height/velocity/foam field runs on the GPU; no readback.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::water_sea::{Sea, SeaPoint, SwellPoint};
 use bytemuck::{Pod, Zeroable};
@@ -916,7 +917,7 @@ impl WaterShaders {
         output: &wgpu::TextureView,
         ground_view: &wgpu::TextureView,
     ) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("water simulation"),
             source: wgpu::ShaderSource::Wgsl(sim_source()),
         });

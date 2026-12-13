@@ -321,6 +321,8 @@ pub struct Renderer {
     /// The device can draw the GPU lists (and AURORA_CPU_CULL is not set).
     gpu_cull: bool,
     size: (u32, u32),
+    /// The window is 0 x 0 (minimised): `size` keeps the last real size.
+    minimised: bool,
     vsync: bool,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
@@ -771,6 +773,8 @@ impl Renderer {
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             let text = error_text(&e);
+            // (a submit rejected is no news of the GPU's work, device_lost.rs)
+            crate::device_lost::note_gpu_error();
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
@@ -804,14 +808,17 @@ impl Renderer {
             _ => {
                 on_lost.note_reason(reason, &message);
                 on_lost.set_by("callback");
+                // hang or fault, for the crash report (device_lost.rs): read
+                // before the log writes, since a submit another thread makes
+                // after the loss still adds its submission to the record
+                let work = on_lost.work_at_loss();
                 // a replaced renderer's device lost late leaves the running
                 // renderer's cache in use
                 if on_lost.is_current() {
                     crate::pipeline_cache::device_lost();
                 }
                 log::error!("GPU device lost ({reason:?}): {message}");
-                // hang or fault, for the crash report (device_lost.rs)
-                log::error!("GPU work at the loss: {}", on_lost.work_at_loss());
+                log::error!("GPU work at the loss: {work}");
             }
         });
         let info = GpuInfo {
@@ -1005,6 +1012,7 @@ impl Renderer {
             bind_generation: 0,
             gpu_cull,
             size: (width.max(1), height.max(1)),
+            minimised: width == 0 || height == 0,
             vsync,
             fg_allowed: true,
             settings: RenderSettings::default(),
@@ -1394,12 +1402,10 @@ impl Renderer {
     }
 
     /// The window was resized: the swapchain and the render targets follow
-    /// with the next frame.
+    /// with the next frame. Minimised (0 x 0), the last real size stays and
+    /// the frames stop asking the swapchain for an image until it is back.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.size = (width, height);
+        (self.size, self.minimised) = follow_window(self.size, width, height);
     }
 
     /// The draw lists can be culled on the GPU (`DrawLists::gpu`).
@@ -2149,6 +2155,7 @@ impl Renderer {
                 height: self.size.1,
                 vsync: self.vsync,
                 fg_allowed: self.fg_allowed,
+                minimised: self.minimised,
             },
             settings: self.settings,
             hover: self.hover_request.take(),
@@ -3051,6 +3058,16 @@ fn texture_page_limit(limits: &wgpu::Limits, descriptors_in_all_pools: Option<u3
     }
 }
 
+/// The size to draw at and whether the window is minimised, for a window
+/// now `width` x `height`: 0 x 0 (minimised) keeps the last real size.
+fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool) {
+    if width == 0 || height == 0 {
+        (size, true)
+    } else {
+        ((width, height), false)
+    }
+}
+
 fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
     if validation {
         wgpu::InstanceFlags::debugging()
@@ -3065,6 +3082,18 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Minimised (0 x 0), the window keeps its last real size and is marked
+    /// minimised, so frames stop asking for a swapchain image; restored, it
+    /// takes its size back and the mark goes.
+    #[test]
+    fn a_minimised_window_keeps_its_size_and_is_marked() {
+        let size = (1920, 1009);
+        assert_eq!(follow_window(size, 0, 0), (size, true));
+        assert_eq!(follow_window(size, 0, 600), (size, true));
+        assert_eq!(follow_window(size, 1920, 1009), (size, false));
+        assert_eq!(follow_window(size, 1280, 720), ((1280, 720), false));
+    }
 
     /// A wait is named when it is long, and long for this GPU.
     #[test]
