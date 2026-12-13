@@ -160,7 +160,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
             patch(CHILD, 43, 44, 9, 10);
             patch(8, 43, 44, 9, 10); // farther selected prim submitted last
         }
-        outline.encode(&queue, &mut encoder, &target, scale, None);
+        outline.encode(&queue, &mut encoder, &target, false, scale, None);
         let bytes = read(encoder);
         let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
         assert_eq!(pixel(12, 22), background, "no seam between material faces");
@@ -191,7 +191,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
         pass.set_scissor_rect(25, 24, 12, 9);
         pass.draw(0..3, 1..2);
     }
-    outline.encode(&queue, &mut encoder, &target, 1.0, None);
+    outline.encode(&queue, &mut encoder, &target, false, 1.0, None);
     {
         let mut pass = glass.begin_transparent(&mut encoder, &source_depth, true);
         let mut patch = |channel: usize, id: u32, x, y, w, h| {
@@ -208,7 +208,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
         patch(2, 7, 10, 54, 14, 5); // behind the opaque scene at reverse depth 0.35
         patch(1, 2, 58, 6, 4, 8); // outside the composition region
     }
-    glass.encode_region(&queue, &mut encoder, &target, 1.0, None, [4, 4, 52, 56]);
+    glass.encode_region(&queue, &mut encoder, &target, false, 1.0, None, [4, 4, 52, 56]);
     let bytes = read(encoder);
     let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
     assert!(
@@ -240,7 +240,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
             pass.set_pipeline(&channels[1]);
             pass.draw(0..3, 0x8000_0003..0x8000_0004); // child, in front of the root
         }
-        glass.encode(&queue, &mut encoder, &target, 1.0, None);
+        glass.encode(&queue, &mut encoder, &target, false, 1.0, None);
         let bytes = read(encoder);
         let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
         assert_eq!(root(pixel(16, 25)), !occlusion, "selection behind an opaque wall");
@@ -304,7 +304,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
                 overlay
             };
             if let Some(o) = overlay {
-                o.encode(&queue, &mut encoder, &target, 1.0, None);
+                o.encode(&queue, &mut encoder, &target, false, 1.0, None);
             }
             let pixels = read(encoder);
             let edges = pixels.as_chunks::<4>().0.iter().filter(|pixel| root(pixel.as_slice())).count();
@@ -399,7 +399,7 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
             pass.set_pipeline(pipe);
             pass.draw(0..3, 11..12);
         }
-        overlay.encode_region(&queue, &mut encoder, &target, 1.0, None, [7, 7, 16, 16]);
+        overlay.encode_region(&queue, &mut encoder, &target, false, 1.0, None, [7, 7, 16, 16]);
         let bytes = read(encoder);
         let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
         for y in 17..43 {
@@ -409,6 +409,29 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
             );
             for x in 17..43 {
                 assert_eq!(pixel(x, y), background, "slanted surface interior at ({x}, {y})");
+            }
+        }
+        // An image nothing covers yet (alpha 0, as the tone mapping leaves a
+        // frame that takes the light of HDR screen output): the lines leave
+        // their cover in it when asked, the surface between them none; not
+        // asked (a cut-out photo's alpha is its subject's), it stays.
+        let bare = [background[0], background[1], background[2], 0].repeat(64 * 64);
+        for covers in [false, true] {
+            queue.write_texture(output.as_image_copy(), &bare, layout, size);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            overlay.encode_region(&queue, &mut encoder, &target, covers, 1.0, None, [7, 7, 16, 16]);
+            let bytes = read(encoder);
+            let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
+            for y in 17..43 {
+                assert!(root(pixel(15, y)) && root(pixel(44, y)), "the edges are drawn either way");
+                for x in [15, 44] {
+                    if covers {
+                        assert!(pixel(x, y)[3] > 150, "an edge's cover at ({x}, {y}): {:?}", pixel(x, y));
+                    } else {
+                        assert_eq!(pixel(x, y)[3], 0, "no cover asked at ({x}, {y})");
+                    }
+                }
+                assert_eq!(pixel(30, y)[3], 0, "no cover off the lines at row {y}");
             }
         }
     }
@@ -443,11 +466,6 @@ fn halo_preserves_material_and_tracks_holes_and_disconnected_islands() {
             view_formats: &[],
         })
     };
-    let mask = texture(
-        "test coverage",
-        wgpu::TextureFormat::R8Unorm,
-        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-    );
     let mut coverage = vec![0u8; 64 * 64];
     for y in 0..64i32 {
         for x in 0..64i32 {
@@ -460,42 +478,7 @@ fn halo_preserves_material_and_tracks_holes_and_disconnected_islands() {
         }
     }
     coverage[33 * 64 + 60] = 255;
-    queue.write_texture(
-        mask.as_image_copy(),
-        &coverage,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(64),
-            rows_per_image: Some(64),
-        },
-        wgpu::Extent3d {
-            width: 64,
-            height: 64,
-            depth_or_array_layers: 1,
-        },
-    );
-    overlay.mask = mask.create_view(&Default::default());
-    let layout = overlay.spread.get_bind_group_layout(0);
-    for (i, second) in [&overlay.mask, &overlay.horizontal].into_iter().enumerate() {
-        overlay.groups[i] = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("test selection"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&overlay.mask),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(second),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: overlay.buffer.as_entire_binding(),
-                },
-            ],
-        });
-    }
+    set_coverage(&device, &queue, &mut overlay, 64, &coverage);
     let output = texture(
         "test material",
         wgpu::TextureFormat::Rgba8Unorm,
@@ -535,7 +518,7 @@ fn halo_preserves_material_and_tracks_holes_and_disconnected_islands() {
                 multiview_mask: None,
             });
         }
-        overlay.encode(&mut encoder, &view, None);
+        overlay.encode(&mut encoder, &view, false, None);
         encoder.copy_texture_to_buffer(
             output.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -574,6 +557,136 @@ fn halo_preserves_material_and_tracks_holes_and_disconnected_islands() {
                     assert_ne!(&bytes[i * 4..i * 4 + 4], original, "pulse {i}");
                 }
             }
+        }
+        drop(bytes);
+        readback.unmap();
+    }
+}
+
+/// Give `overlay` a coverage of the test's own, `side` pixels square, in
+/// place of the mesh pass that draws it.
+fn set_coverage(device: &wgpu::Device, queue: &wgpu::Queue, overlay: &mut Overlay, side: u32, coverage: &[u8]) {
+    let extent = wgpu::Extent3d {
+        width: side,
+        height: side,
+        depth_or_array_layers: 1,
+    };
+    let mask = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test coverage"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        mask.as_image_copy(),
+        coverage,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(side),
+            rows_per_image: Some(side),
+        },
+        extent,
+    );
+    overlay.mask = mask.create_view(&Default::default());
+    let layout = overlay.spread.get_bind_group_layout(0);
+    for (i, second) in [&overlay.mask, &overlay.horizontal].into_iter().enumerate() {
+        overlay.groups[i] = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("test selection"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&overlay.mask),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(second),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: overlay.buffer.as_entire_binding(),
+                },
+            ],
+        });
+    }
+}
+
+/// A selection the colour of what is under it, white on a white image whose
+/// alpha is a quarter: the tint and the halo leave their cover in that alpha
+/// when asked (a frame that takes the light of HDR screen output hides a
+/// highlight by it, edr.rs), composed as the colour is; not asked, the alpha
+/// stays the image's own, as a cut-out photo needs.
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_selection_leaves_its_cover_in_the_images_alpha_only_when_asked() {
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: crate::BACKENDS,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+    let mut overlay = Overlay::new(&device, wgpu::TextureFormat::Rgba8Unorm, [64, 64]);
+    // selected: the left eight columns
+    let coverage: Vec<u8> = (0..64 * 64).map(|i| if i % 64 < 8 { 255 } else { 0 }).collect();
+    set_coverage(&device, &queue, &mut overlay, 64, &coverage);
+    let extent = wgpu::Extent3d {
+        width: 64,
+        height: 64,
+        depth_or_array_layers: 1,
+    };
+    let output = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test image"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = output.create_view(&Default::default());
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(256),
+        rows_per_image: Some(64),
+    };
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: crate::readback::readback_size(64 * 64 * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let image = [255u8, 255, 255, 64].repeat(64 * 64);
+    overlay.update(&queue, [1.0, 1.0, 1.0, 1.0], 0.5, 1.0);
+    for covers in [false, true] {
+        queue.write_texture(output.as_image_copy(), &image, layout, extent);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        overlay.encode(&mut encoder, &view, covers, None);
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout },
+            extent,
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+        let bytes = readback.get_mapped_range(..).expect("mapped pixels");
+        let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
+        // the tint, white over white: nothing its colour can show
+        assert_eq!(pixel(3, 32)[..3], [255, 255, 255]);
+        assert_eq!(pixel(60, 32), [255, 255, 255, 64], "far from the selection: untouched");
+        if covers {
+            // half over a quarter: 0.5 + 0.25 * 0.5
+            assert!((158..=161).contains(&pixel(3, 32)[3]), "the tint's cover: {:?}", pixel(3, 32));
+            assert!(pixel(8, 32)[3] > 200, "the halo's cover beside the selection: {:?}", pixel(8, 32));
+        } else {
+            assert_eq!(pixel(3, 32)[3], 64, "the tint leaves the alpha");
+            assert_eq!(pixel(8, 32)[3], 64, "the halo leaves the alpha");
         }
         drop(bytes);
         readback.unmap();

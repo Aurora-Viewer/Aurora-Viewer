@@ -8,8 +8,9 @@ pub(crate) struct PrimOutlines {
     ids: wgpu::TextureView,
     depth: Option<wgpu::TextureView>,
     parameters: wgpu::Buffer,
-    group: wgpu::BindGroup,
-    composite: wgpu::RenderPipeline,
+    /// Over the image as it is, and leaving its cover there
+    /// (`super::over_image`), each with the group of its own layout.
+    composite: [(wgpu::RenderPipeline, wgpu::BindGroup); 2],
     child_color: [f32; 3],
 }
 
@@ -67,44 +68,43 @@ impl PrimOutlines {
             label: Some("selected prim outlines"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/prim_outlines.wgsl").into()),
         });
-        let composite = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("selected prim outlines"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_fullscreen"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(if transparent { "fs_transparent_outlines" } else { "fs_outline" }),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("selected prim outlines"),
-            layout: &composite.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&ids),
+        let composite = [false, true].map(|covers| {
+            let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+                label: Some("selected prim outlines"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_fullscreen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: parameters.as_entire_binding(),
-                },
-            ],
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(if transparent { "fs_transparent_outlines" } else { "fs_outline" }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(super::over_image(format, covers))],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("selected prim outlines"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&ids),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: parameters.as_entire_binding(),
+                    },
+                ],
+            });
+            (pipeline, group)
         });
         // Match SilhouetteChildColor (SL-MidBlue).
         let srgb = [0.3_f32, 0.6, 0.9];
@@ -118,7 +118,6 @@ impl PrimOutlines {
             ids,
             depth,
             parameters,
-            group,
             composite,
             child_color,
         }
@@ -181,10 +180,19 @@ impl PrimOutlines {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        covers: bool,
         scale: f32,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        self.encode_region(queue, encoder, target, scale, timestamps, [0, 0, self.size[0], self.size[1]]);
+        self.encode_region(
+            queue,
+            encoder,
+            target,
+            covers,
+            scale,
+            timestamps,
+            [0, 0, self.size[0], self.size[1]],
+        );
     }
 
     pub fn encode_region(
@@ -192,12 +200,13 @@ impl PrimOutlines {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        covers: bool,
         scale: f32,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
         scissor: [u32; 4],
     ) {
         self.update(queue, scale, target);
-        self.composite(encoder, target, timestamps, scissor);
+        self.composite(encoder, target, covers, timestamps, scissor);
     }
 
     pub fn update(&self, queue: &wgpu::Queue, scale: f32, target: &wgpu::TextureView) {
@@ -215,6 +224,7 @@ impl PrimOutlines {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        covers: bool,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
         scissor: [u32; 4],
     ) {
@@ -234,10 +244,11 @@ impl PrimOutlines {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.composite);
+        let (pipeline, group) = &self.composite[usize::from(covers)];
+        pass.set_pipeline(pipeline);
         let [x, y, w, h] = display_scissor(scissor, self.size, [target.texture().width(), target.texture().height()]);
         pass.set_scissor_rect(x, y, w, h);
-        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
     }
 }

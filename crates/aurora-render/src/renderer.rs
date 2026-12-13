@@ -3665,6 +3665,23 @@ fn object_highlight_desc(base: PipeDesc<'_>, kind: ObjectHighlight) -> PipeDesc<
     }
 }
 
+/// A mark drawn over the finished HUD image, in the frame itself (the
+/// selection's wire, a selected face's pattern): blended as the HUD's own
+/// faces are, its cover into the frame's alpha with theirs. HDR screen output
+/// reads that cover to hide a highlight under what is drawn over the world's
+/// image (edr.rs): a mark on a see-through HUD face would otherwise hide it
+/// by its colour alone.
+fn over_hud(desc: PipeDesc<'_>) -> PipeDesc<'_> {
+    PipeDesc {
+        blend: desc.blend.map(|blend| wgpu::BlendState {
+            alpha: wgpu::BlendState::ALPHA_BLENDING.alpha,
+            ..blend
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+        ..desc
+    }
+}
+
 /// Feed synthetic vertices to the real object highlight pipeline states.
 #[cfg(test)]
 pub(crate) fn object_highlight_test_pipeline(
@@ -8637,7 +8654,7 @@ impl Backend {
                 true,
             )
         });
-        let selection_wire = |format, samples| {
+        let selection_wire = |format, samples, hud: bool| {
             [
                 (line_mode, ObjectHighlight::Wire, "fs_debug_flat"),
                 (barycentric_wire, ObjectHighlight::BarycentricWire, "fs_selection_wire"),
@@ -8655,7 +8672,7 @@ impl Backend {
                         ),
                     ]
                     .map(|(label, constants)| {
-                        pipe(object_highlight_desc(
+                        let desc = object_highlight_desc(
                             PipeDesc {
                                 format: Some(format),
                                 samples,
@@ -8664,13 +8681,14 @@ impl Backend {
                                 ..base(label, "vs_main", fragment)
                             },
                             kind,
-                        ))
+                        );
+                        pipe(if hud { over_hud(desc) } else { desc })
                     })
                 })
             })
         };
-        let select_wire = selection_wire(HDR_FORMAT, samples);
-        let hud_select_wire = selection_wire(surface_format, 1);
+        let select_wire = selection_wire(HDR_FORMAT, samples, false);
+        let hud_select_wire = selection_wire(surface_format, 1, true);
         // Coverage of the selected material faces, including closed and
         // disconnected surfaces, drawn with the same posed vertices as depth.
         let selection_mask = pipe(PipeDesc {
@@ -8744,7 +8762,7 @@ impl Backend {
         // The HUDs' pattern: blended over the finished HUD image in the
         // surface format (LL draws the HUDs after renderFinalize), with the
         // coverage pass's depth state.
-        let selection_pattern = pipe(PipeDesc {
+        let selection_pattern = pipe(over_hud(PipeDesc {
             cull: None,
             samples: 1,
             format: Some(surface_format),
@@ -8757,7 +8775,7 @@ impl Backend {
             },
             constants: &hud_constants,
             ..base("selected HUD face pattern", "vs_main", "fs_selection_pattern")
-        });
+        }));
         // The poser's hovered part: the subject's skinned faces kept where
         // their weights are the part's joints (`vs_part_mask`)
         let part_mask = pipe(overlay_depth_desc(
@@ -20285,10 +20303,13 @@ impl Backend {
             // (no photo look, no RLVa reduced scene or spheres, no modal's
             // blur, which all redraw it), kept here as it is now: what is
             // drawn over it from here on hides the highlight under it, by
-            // the cover it leaves in the frame's alpha (the interface, the
-            // name tags, the HUD attachments) or by the colour it changes
-            // (the outlines and halos, which write no alpha). Not on a
-            // cut-out view (no world behind) nor a debug view.
+            // the cover it leaves in the frame's alpha: the selection's
+            // outlines, halo and tints and the Fit lab's map (`edr_cover`,
+            // selection.rs `over_image`), the interface, the name tags, the
+            // HUD attachments and the marks on them (`over_hud`). The
+            // colour it changes is the second sign, for a developer's view
+            // that leaves no cover (rt_lights_debug.rs). Not on a cut-out
+            // view (no world behind) nor a debug view.
             if let (Some(held), Some(edr)) = (&edr_held, &self.edr) {
                 let direct = looks.is_none() && self.rlva_scaled.is_none() && f.rlva_spheres.is_empty() && self.ui_blur.is_none();
                 let light = (direct && edr_mapped && !debug_view && !f.cutout).then(|| {
@@ -20379,7 +20400,7 @@ impl Backend {
             draw(&mut pass, &self.pipelines.prim_outline_child, child);
             drop(pass);
             let timestamps = final_timestamp(last);
-            outlines.encode(&self.queue, encoder, target, f.selection_scale, timestamps);
+            outlines.encode(&self.queue, encoder, target, edr_cover, f.selection_scale, timestamps);
             calls.set(calls.get() + 1);
         };
         let draw_transparent_outlines = |encoder: &mut wgpu::CommandEncoder,
@@ -20410,6 +20431,7 @@ impl Backend {
                 outlines.composite(
                     encoder,
                     target,
+                    edr_cover,
                     final_timestamp(last && chunks.peek().is_none()),
                     [left, top, right - left, bottom - top],
                 );
@@ -20460,7 +20482,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            selection.encode(&mut encoder, scene_target, timestamps);
+            selection.encode(&mut encoder, scene_target, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
 
@@ -20529,7 +20551,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            part.encode(&mut encoder, scene_target, timestamps);
+            part.encode(&mut encoder, scene_target, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
 
@@ -20551,7 +20573,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            fit.encode(&self.device, &mut encoder, scene_target, post_depth, timestamps);
+            fit.encode(&self.device, &mut encoder, scene_target, edr_cover, post_depth, timestamps);
             calls.set(calls.get() + 3);
         }
 
@@ -21054,7 +21076,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            selection.encode(&mut encoder, &surface_view, timestamps);
+            selection.encode(&mut encoder, &surface_view, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
@@ -23169,6 +23191,58 @@ mod tests {
         assert_eq!(BlendAo::from_env(Some("alt")).now(at(10)), BlendAo::None);
         assert_eq!(BlendAo::from_env(Some("alt")).now(at(11)), BlendAo::New);
         assert_eq!(BlendAo::Old.now(at(10)), BlendAo::Old);
+    }
+
+    #[test]
+    fn a_mark_over_the_hud_leaves_its_cover_as_the_huds_faces_do() {
+        // the selection wire's description: the scene's, which keeps the
+        // alpha of what it is drawn into
+        let wire = PipeDesc {
+            label: "wire",
+            vs: "vs_main",
+            fs: Some("fs_debug_flat"),
+            vb: Vb::None,
+            cull: None,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+            write_mask: wgpu::ColorWrites::COLOR,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Bgra8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: Some(DEPTH_FORMAT),
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        };
+        let over = over_hud(wire);
+        // the colour as before, the cover composed over what is there
+        assert_eq!(over.write_mask, wgpu::ColorWrites::ALL);
+        let blend = over.blend.expect("blended");
+        assert_eq!(Some(blend.color), wire.blend.map(|b| b.color));
+        assert_eq!(
+            blend.alpha,
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            }
+        );
+        assert_eq!(
+            (over.label, over.format, over.depth_compare),
+            (wire.label, wire.format, wire.depth_compare)
+        );
     }
 
     #[test]

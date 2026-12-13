@@ -665,10 +665,11 @@ fn fs_edr(in: Out) -> @location(0) vec4<f32> {
     // whatever was drawn over the world's image hides the highlight under
     // it: a window, a name tag, an outline, a HUD attachment. Two signs of
     // it, the stronger one taken: the frame's alpha, 0 where the tone
-    // mapping drew (`PostParams::cutout` -1) and the cover of what the
-    // interface's passes blended over it since, which hides a highlight
-    // under a pixel of its own colour too; and the colour's change, for the
-    // passes that write no alpha (the outlines, a selection's halo)
+    // mapping drew (`PostParams::cutout` -1) and the cover of what was
+    // blended over it since (the selection's marks, the interface, the
+    // HUDs), which hides a highlight under a pixel of its own colour too;
+    // and the colour's change, for a pass that leaves no cover (a
+    // developer's view)
     let same = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);
     let keep = min(1.0 - frame.a, same);
     var over = vec3<f32>(0.0);

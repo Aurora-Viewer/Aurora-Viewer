@@ -948,7 +948,7 @@ mod tests {
         // white (the tone mapped light), white, a mid grey, white, white;
         // the frame: the same, but a dark window drawn over the second
         // pixel (its alpha: what covers the world), a faint veil (2 steps)
-        // by a pass that writes no alpha over the fourth, and a white
+        // by a pass that leaves no cover over the fourth, and a white
         // window, the highlight's own colour, over the fifth
         let world: [u8; 20] = [
             255, 255, 255, 0, 255, 255, 255, 0, 128, 128, 128, 0, 255, 255, 255, 0, 255, 255, 255, 0,
