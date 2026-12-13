@@ -306,6 +306,7 @@ function Get-GpuLossKind($Report) {
 function Get-ShutdownKind($Report) {
     $end = [string]$Report.EndOfSession
     if ($end.Contains('started again right after')) { return 'system restarted' }
+    if ($end.Contains('out-of-memory killer')) { return 'out-of-memory kill' }
     if ($end.Contains('stopped together')) { return 'viewer and watcher stopped together' }
     if ($Report.ExitCode -eq '0x00000001') { return 'ended from outside' }
     if ($Report.ExitCode) { return "exit code $($Report.ExitCode)" }
@@ -321,11 +322,21 @@ function Get-WindowKind($Report) {
 }
 
 <#
+    A session the kernel's out-of-memory killer ended (Linux) whose window
+    or GPU had stopped answering first: the system thrashing for memory
+    before the kill. Its stack is where the viewer waited, not the cause,
+    so it groups with the unexpected shutdowns the killer ended.
+#>
+function Test-OomKilled($Report) {
+    @('Unexpected shutdown', 'Freeze', 'GPU not responding') -contains $Report.Kind -and ([string]$Report.EndOfSession).Contains('out-of-memory killer')
+}
+
+<#
     The keys of a GPU loss or an unexpected shutdown: the family of the
     card, how it ended and the system.
 #>
 function Get-GroupKeys($Report) {
-    if ($Report.Kind -eq 'Unexpected shutdown') {
+    if ($Report.Kind -eq 'Unexpected shutdown' -or (Test-OomKilled $Report)) {
         return @('unexpected shutdown', (Get-GpuFamily $Report.Gpu), (Get-ShutdownKind $Report), (Get-WindowKind $Report), (Get-OsFamily $Report.System))
     }
     @('GPU device lost', (Get-GpuFamily $Report.Gpu), (Get-GpuLossKind $Report), (Get-OsFamily $Report.System))
@@ -398,7 +409,7 @@ function Get-CrashSignature($Report, $Frames) {
     shutdown (Get-GroupKeys), by its stack otherwise (Get-CrashSignature).
 #>
 function Get-ReportSignature($Report, $Frames) {
-    if ($GroupedKinds -contains $Report.Kind) {
+    if ($GroupedKinds -contains $Report.Kind -or (Test-OomKilled $Report)) {
         $keys = @(Get-GroupKeys $Report)
         $sha = [Security.Cryptography.SHA256]::Create()
         $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("grouped|$($keys -join '|')"))

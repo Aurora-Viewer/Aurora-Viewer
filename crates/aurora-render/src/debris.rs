@@ -16,6 +16,7 @@
 //! (`DebrisLook::stream`). Off (`FrameParams::debris` None), nothing is made
 //! or run.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DebrisKind, DebrisLook};
 use bytemuck::{Pod, Zeroable};
@@ -128,7 +129,7 @@ pub struct Debris {
 
 impl Debris {
     pub fn new(device: &wgpu::Device, quality: u32) -> Debris {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("debris"),
             source: wgpu::ShaderSource::Wgsl(
                 format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/debris_sim.wgsl")).into(),

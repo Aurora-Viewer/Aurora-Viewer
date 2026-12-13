@@ -42,6 +42,7 @@
 //! the same image with the light on or off. `AURORA_SSIL=0|1|alt`
 //! overrides the setting (`alt`: on every other second).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::AoMethod;
 use bytemuck::{Pod, Zeroable};
@@ -725,7 +726,7 @@ pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba1
 
 impl Gtao {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gtao"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/gtao.wgsl").into()),
         });

@@ -37,6 +37,9 @@ pub struct FrameParts {
     pub gpu_by_pass: bool,
     /// The render thread's time per frame (ms); None without one.
     pub render_thread: Option<f32>,
+    /// The rate the frame limit or the vertical sync holds the loop to
+    /// (frames a second); 0 when neither holds it.
+    pub held_fps: f32,
 }
 
 /// The texture streamer (scene/textures.rs).
