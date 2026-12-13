@@ -3,6 +3,7 @@
 //! the process to end, happen on threads of their own: nothing here blocks
 //! the viewer's window, whatever the game does.
 
+use crate::moving::Moving;
 use crate::wire::{self, Command, FromGame, Picture, Status};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -27,6 +28,8 @@ pub enum End {
 struct Shared {
     /// The last picture, until the viewer takes it.
     picture: Option<Picture>,
+    /// What moves in the level, until the viewer takes it.
+    moving: Option<Option<Moving>>,
     status: Status,
     end: Option<End>,
 }
@@ -113,6 +116,10 @@ impl Game {
                         changed();
                     }
                     Ok(FromGame::Sound(samples)) => sound(&samples),
+                    Ok(FromGame::Moving(moving)) => {
+                        lock(&state).moving = Some(moving);
+                        changed();
+                    }
                     Err(_) => break,
                 }
             }
@@ -138,6 +145,12 @@ impl Game {
     /// The picture drawn since the last call.
     pub fn take_picture(&self) -> Option<Picture> {
         lock(&self.shared).picture.take()
+    }
+
+    /// What moved since the last call, after `Command::Table(true)`:
+    /// `Some(None)` outside a level.
+    pub fn take_moving(&self) -> Option<Option<Moving>> {
+        lock(&self.shared).moving.take()
     }
 
     pub fn status(&self) -> Status {

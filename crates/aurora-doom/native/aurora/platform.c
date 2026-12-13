@@ -25,7 +25,9 @@
 #include "i_video.h"
 #include "m_argv.h"
 #include "m_misc.h"
+#include "p_local.h"
 #include "p_saveg.h"
+#include "r_state.h"
 #include "tables.h"
 #include "v_video.h"
 #include "w_wad.h"
@@ -46,6 +48,8 @@ void M_ClearMenus(void);
 void G_DoSaveGame(void);
 extern boolean sendsave;
 extern boolean advancedemo;
+extern int numflats;
+extern int numtextures;
 
 // ---------------------------------------------------------------- messages
 
@@ -315,3 +319,142 @@ void I_PlaySong(void *handle, boolean looping) { (void) handle; (void) looping; 
 void I_StopSong(void) {}
 boolean I_MusicIsPlaying(void) { return false; }
 void I_BindSoundVariables(void) {}
+
+// ---------------------------------------------------------------- tabletop
+
+// What moves in the level, as numbers, for the viewer's model of it
+// (src/table.rs reads the level itself from the game file, and names each of
+// these numbers). Nothing is written past `max`; the length is returned.
+
+typedef struct
+{
+    int *out;
+    int max;
+    int length;
+} numbers_t;
+
+static void Put(numbers_t *to, int number)
+{
+    if (to->length < to->max)
+    {
+        to->out[to->length] = number;
+    }
+    ++to->length;
+}
+
+static int SpriteName(spritenum_t sprite)
+{
+    const char *name = sprnames[sprite];
+    int packed = 0;
+    int i;
+
+    for (i = 0; i < 4 && name[i] != '\0'; ++i)
+    {
+        packed |= (int) ((unsigned int) (byte) name[i] << (8 * i));
+    }
+    return packed;
+}
+
+static boolean IsDrawn(const thinker_t *thinker)
+{
+    return thinker->function.acp1 == (actionf_p1) P_MobjThinker
+        && (((const mobj_t *) thinker)->flags & MF_NOSECTOR) == 0;
+}
+
+int aurora_doom_table(int *out, int max)
+{
+    numbers_t to = { out, max, 0 };
+    const player_t *player = &players[consoleplayer];
+    const boolean level = gamestate == GS_LEVEL && player->mo != NULL;
+    const thinker_t *thinker;
+    int moved_textures = 0;
+    int moved_flats = 0;
+    int things = 0;
+    int i;
+
+    Put(&to, level);
+    if (!level)
+    {
+        return to.length;
+    }
+    for (i = 0; i < numtextures; ++i)
+    {
+        moved_textures += texturetranslation[i] != i;
+    }
+    for (i = 0; i < numflats; ++i)
+    {
+        moved_flats += flattranslation[i] != i;
+    }
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        things += IsDrawn(thinker);
+    }
+    Put(&to, gameepisode);
+    Put(&to, gamemap);
+    Put(&to, skyflatnum);
+    Put(&to, player->mo->x);
+    Put(&to, player->mo->y);
+    Put(&to, player->mo->z);
+    Put(&to, (int) player->mo->angle);
+    Put(&to, player->extralight);
+    Put(&to, numsectors);
+    Put(&to, numsides);
+    Put(&to, moved_textures);
+    Put(&to, moved_flats);
+    Put(&to, things);
+    for (i = 0; i < numsectors; ++i)
+    {
+        Put(&to, sectors[i].floorheight);
+        Put(&to, sectors[i].ceilingheight);
+        Put(&to, sectors[i].floorpic);
+        Put(&to, sectors[i].ceilingpic);
+        Put(&to, sectors[i].lightlevel);
+    }
+    for (i = 0; i < numsides; ++i)
+    {
+        Put(&to, sides[i].textureoffset);
+        Put(&to, sides[i].rowoffset);
+        Put(&to, sides[i].toptexture);
+        Put(&to, sides[i].midtexture);
+        Put(&to, sides[i].bottomtexture);
+    }
+    for (i = 0; i < numtextures; ++i)
+    {
+        if (texturetranslation[i] != i)
+        {
+            Put(&to, i);
+            Put(&to, texturetranslation[i]);
+        }
+    }
+    for (i = 0; i < numflats; ++i)
+    {
+        if (flattranslation[i] != i)
+        {
+            Put(&to, i);
+            Put(&to, flattranslation[i]);
+        }
+    }
+    for (thinker = thinkercap.next; thinker != &thinkercap; thinker = thinker->next)
+    {
+        const mobj_t *thing = (const mobj_t *) thinker;
+
+        if (!IsDrawn(thinker))
+        {
+            continue;
+        }
+        // the place in memory tells a thing from another while it lives
+        Put(&to, (int) (((size_t) thing >> 4) ^ ((size_t) thing->type << 24)));
+        Put(&to, thing->x);
+        Put(&to, thing->y);
+        Put(&to, thing->z);
+        Put(&to, (int) thing->angle);
+        Put(&to, SpriteName(thing->sprite));
+        Put(&to, thing->frame & FF_FRAMEMASK);
+        Put(&to, ((thing->flags & MF_SHADOW) != 0)
+            | ((thing->frame & FF_FULLBRIGHT) != 0) << 1
+            | (thing->player == player) << 2
+            | (thing->z <= thing->floorz) << 3
+            | (int) (thing->subsector->sector - sectors) << 8);
+    }
+    return to.length;
+}

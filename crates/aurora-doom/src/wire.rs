@@ -3,6 +3,7 @@
 //! endian) and their bytes. Nothing outside the PC ever reads it, but the two
 //! ends check what they receive: the other one may have crashed half-way.
 
+use crate::moving::{self, Moving};
 use std::io::{self, Read, Write};
 
 /// The game's own picture.
@@ -14,12 +15,13 @@ const STATUS: usize = 8 * 4;
 /// The sound the game sends: stereo, at the rate of the viewer's output.
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Longest message either end accepts.
-const MAX_MESSAGE: usize = 256 * 1024;
+const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 /// Longest name of a saved game (the game keeps 24 bytes, with the zero).
 const MAX_NAME: usize = 23;
 
 const PICTURE: u8 = 1;
 const SOUND: u8 = 2;
+const MOVING: u8 = 3;
 
 /// Keys of the game (doomkeys.h). A key that types a character is that
 /// character, in lower case.
@@ -101,6 +103,8 @@ pub(crate) enum FromGame {
     Picture(Picture),
     /// Stereo samples, interleaved.
     Sound(Vec<f32>),
+    /// What moves in the level; `None` outside a level.
+    Moving(Option<Moving>),
 }
 
 /// What the viewer asks of the game.
@@ -133,6 +137,9 @@ pub enum Command {
     Load {
         slot: u8,
     },
+    /// The viewer wants, or no longer, what moves in the level with each
+    /// picture. Answered at once, also while the game is paused.
+    Table(bool),
     /// Saves the settings of the game and ends its process.
     Quit,
 }
@@ -147,6 +154,7 @@ impl Command {
             Self::Save { slot, name } => message(out, 5, &[&[*slot], name.as_bytes()]),
             Self::Load { slot } => message(out, 6, &[&[*slot]]),
             Self::Quit => message(out, 7, &[]),
+            Self::Table(on) => message(out, 8, &[&[u8::from(*on)]]),
         }
     }
 
@@ -170,6 +178,7 @@ impl Command {
             },
             (6, &[slot]) => Self::Load { slot },
             (7, &[]) => Self::Quit,
+            (8, &[on]) => Self::Table(on != 0),
             _ => return Err(invalid("unknown command")),
         })
     }
@@ -200,6 +209,11 @@ pub(crate) fn write_sound(out: &mut impl Write, samples: &[i16]) -> io::Result<(
     message(out, SOUND, &[&bytes])
 }
 
+pub(crate) fn write_moving(out: &mut impl Write, numbers: &[i32]) -> io::Result<()> {
+    let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
+    message(out, MOVING, &[&bytes])
+}
+
 pub(crate) fn read_from_game(from: &mut impl Read) -> io::Result<FromGame> {
     let (tag, body) = read_message(from)?;
     match tag {
@@ -221,6 +235,10 @@ pub(crate) fn read_from_game(from: &mut impl Read) -> io::Result<FromGame> {
                 .map(|s| f32::from(i16::from_le_bytes(*s)) / 32768.0)
                 .collect(),
         )),
+        MOVING => {
+            let numbers: Vec<i32> = body.as_chunks::<4>().0.iter().map(|n| i32::from_le_bytes(*n)).collect();
+            Ok(FromGame::Moving(moving::read(&numbers)))
+        }
         _ => Err(invalid("unknown message")),
     }
 }
@@ -279,6 +297,7 @@ mod tests {
                 name: "BEFORE THE DOOR".into(),
             },
             Command::Load { slot: 0 },
+            Command::Table(true),
             Command::Quit,
         ];
         let mut pipe = Vec::new();

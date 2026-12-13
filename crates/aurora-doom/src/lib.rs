@@ -10,14 +10,22 @@
 //!   keys.
 //! * `wire`: what travels between the two, over the process's standard input
 //!   and output.
+//! * `moving`: what moves in the level, for the viewer's model of it on a
+//!   table. `wad`, `level` and `art` read the rest from the game file, and
+//!   `model` makes the shapes of both.
 //! * `mixer`: the sounds of the game, mixed for the viewer's audio output.
 //!
 //! The game file (a WAD) is never part of the viewer: see `doom/` in
 //! `aurora-viewer`.
 
+pub mod art;
 mod engine;
 mod host;
+pub mod level;
 mod mixer;
+pub mod model;
+pub mod moving;
+pub mod wad;
 pub mod wire;
 
 pub use engine::run_if_asked;

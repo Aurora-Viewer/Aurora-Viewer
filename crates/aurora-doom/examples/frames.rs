@@ -44,11 +44,16 @@ fn main() {
     });
     game.send(Command::Pause(false));
     let started = Instant::now();
+    game.send(Command::Table(true));
+    let mut things = 0;
     let (mut pictures, mut step) = (0, 0);
     while wait.recv_timeout(Duration::from_secs(10)).is_ok() {
         if let Some(end) = game.end() {
             println!("ended: {end:?}");
             break;
+        }
+        if let Some(Some(moving)) = game.take_moving() {
+            things = things.max(moving.things.len());
         }
         let Some(picture) = game.take_picture() else { continue };
         pictures += 1;
@@ -78,7 +83,7 @@ fn main() {
         }
     }
     println!(
-        "{pictures} pictures, loudest sound {:.2}",
+        "{pictures} pictures, loudest sound {:.2}, {things} things in the level",
         peak.load(Ordering::Relaxed) as f32 / 1000.0
     );
 }

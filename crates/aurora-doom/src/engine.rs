@@ -17,6 +17,7 @@ unsafe extern "C" {
     fn aurora_doom_new_game(skill: c_int, episode: c_int, map: c_int);
     fn aurora_doom_save_game(slot: c_int, description: *mut c_char) -> c_int;
     fn aurora_doom_load_game(slot: c_int);
+    fn aurora_doom_table(out: *mut c_int, max: c_int) -> c_int;
     fn doomgeneric_Tick();
     fn I_Quit();
 }
@@ -48,6 +49,10 @@ struct Engine {
     clock: Clock,
     mixer: Mixer,
     sound_sent: u64,
+    /// The viewer shows the level as a model.
+    table: bool,
+    /// What moves, as it was sent last, and the room for the next.
+    numbers: [Vec<c_int>; 2],
 }
 
 thread_local! {
@@ -102,6 +107,33 @@ impl Engine {
             sent(wire::write_sound(&mut self.out, &samples));
         }
     }
+
+    /// What moves in the level, for the viewer's model of it.
+    fn table(&mut self) {
+        if !self.table {
+            return;
+        }
+        loop {
+            let [last, next] = &mut self.numbers;
+            next.resize(next.capacity(), 0);
+            let room = c_int::try_from(next.len()).unwrap_or(c_int::MAX);
+            // SAFETY: the engine writes at most `room` numbers there, and
+            // reads its level, which only its thread, this one, changes.
+            let length = unsafe { aurora_doom_table(next.as_mut_ptr(), room) };
+            let length = usize::try_from(length).unwrap_or(0);
+            if length > next.len() {
+                next.reserve(length - next.len());
+                continue;
+            }
+            next.truncate(length);
+            // (several pictures show the same moment)
+            if next != last {
+                sent(wire::write_moving(&mut self.out, next));
+                self.numbers.swap(0, 1);
+            }
+            return;
+        }
+    }
 }
 
 /// The viewer no longer listens: it is gone, and the game with it.
@@ -153,6 +185,8 @@ fn run(file: &str) {
             },
             mixer: Mixer::default(),
             sound_sent: 0,
+            table: false,
+            numbers: Default::default(),
         });
     });
 
@@ -208,6 +242,15 @@ fn control(command: Command) {
         Command::Load { slot } => unsafe { aurora_doom_load_game(slot.min(5).into()) },
         // SAFETY: as above.
         Command::Quit => unsafe { I_Quit() },
+        Command::Table(on) => {
+            with(|e| {
+                e.table = on;
+                e.numbers[0].clear();
+                e.table();
+                // (paused, no picture follows to push it out)
+                sent(e.out.flush());
+            });
+        }
         Command::Pause(_) | Command::Key { .. } | Command::Mouse { .. } => {}
     }
 }
@@ -260,6 +303,7 @@ unsafe extern "C" fn aurora_doom_frame(pixels: *const u8, palette: *const u8, st
     with(|e| {
         e.sound();
         sent(wire::write_picture(&mut e.out, status, palette, pixels));
+        e.table();
         sent(e.out.flush());
     });
 }
