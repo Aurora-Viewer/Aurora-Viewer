@@ -37,7 +37,8 @@ pub fn key(code: KeyCode, logical: &Key) -> Option<(u8, u8)> {
         KeyCode::AltLeft | KeyCode::AltRight => ALT,
         KeyCode::Enter | KeyCode::NumpadEnter => game::ENTER,
         KeyCode::Backspace => game::BACKSPACE,
-        KeyCode::Tab => TAB,
+        // the map (Tab changes the view: app/doom.rs)
+        KeyCode::KeyM => TAB,
         // the weapons: the digits' row, also where it types letters (AZERTY),
         // and those digits in the cheat codes too
         KeyCode::Digit1 => return Some((b'1', b'1')),
@@ -92,6 +93,11 @@ mod tests {
         assert_eq!(key(KeyCode::KeyY, &typed("y")), Some((b'y', b'y')), "its yes or no questions");
         assert_eq!(key(KeyCode::Space, &Key::Named(NamedKey::Space)), Some((game::USE, b' ')));
         assert_eq!(key(KeyCode::F10, &Key::Named(NamedKey::F10)), Some((0x80 + 0x44, 0)));
+        assert_eq!(
+            key(KeyCode::KeyM, &typed("m")),
+            Some((TAB, b'm')),
+            "the map, and the M of a cheat code"
+        );
         assert_eq!(key(KeyCode::CapsLock, &Key::Named(NamedKey::CapsLock)), None);
         assert_eq!(key(KeyCode::KeyK, &typed("к")), None, "no letter the game knows");
     }

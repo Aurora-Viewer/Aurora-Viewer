@@ -12342,6 +12342,7 @@ impl App {
             self.capture_360.shift(shift);
             self.director.d.track.shift(shift);
             self.director.extra.shift(shift);
+            self.doom.table.shift(shift);
             if let Some(session) = &mut self.studio_photo_session {
                 session.camera.shift(shift);
             }
@@ -12723,6 +12724,7 @@ impl App {
         self.studio_photo_frame(&mut gfx.renderer);
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
+        self.doom_table_view(dt);
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
@@ -13785,6 +13787,7 @@ impl App {
                 !self.settings.reduce_motion,
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
+            self.doom_table_frame(&mut gfx.renderer);
             self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
@@ -13841,6 +13844,7 @@ impl App {
                 self.scene.creation_preview.update(&mut gfx.renderer, preview);
                 self.scene.creation_preview.append(&mut self.scene.lists);
                 self.scene.spinning_cat.append(&mut self.scene.lists);
+                self.scene.doom_table.append(&mut self.scene.lists);
                 // the build tools' holograms: where Place on surface would put
                 // the selection, or a move's (scene/build_hologram.rs)
                 {
@@ -24338,7 +24342,7 @@ impl App {
             self.oiia.stop();
         }
         // DOOM: its picture while it plays, its window, its button's menu
-        ui::doom::picture(&ctx, &p, &self.doom);
+        ui::doom::picture(&ctx, &p, &self.doom, self.doom_above());
         let asked = ui::doom::window(&ctx, &p, &mut self.doom);
         if let Some(choice) = self.toolbar_ui.doom_choice.take().or(asked) {
             self.doom_choice(choice);

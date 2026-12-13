@@ -8,10 +8,14 @@
 //! gives them back (`app/doom.rs`); the game waits meanwhile. Its picture,
 //! its window and its button's menu are in `ui/doom.rs`.
 //!
+//! The level can also stand on the ground as a model (`table`,
+//! `scene/doom_table.rs`), where the game is played from above.
+//!
 //! Aurora's own: the Legacy Viewer has no such game.
 
 pub mod files;
 pub mod keys;
+pub mod table;
 
 use aurora_doom::{Command, End, Game, Status};
 use files::Files;
@@ -44,6 +48,11 @@ pub struct Doom {
     slots_due: Option<Instant>,
     /// The scenario of AURORA_DEMO_DOOM has begun.
     pub demo_started: bool,
+    pub table: table::Table,
+    /// The game file that plays.
+    file: std::path::PathBuf,
+    /// The game was asked what moves in its level.
+    told: bool,
 }
 
 impl Doom {
@@ -62,6 +71,9 @@ impl Doom {
             failure: None,
             slots_due: None,
             demo_started: false,
+            table: Default::default(),
+            file: Default::default(),
+            told: false,
         }
     }
 
@@ -81,6 +93,17 @@ impl Doom {
 
     pub fn status(&self) -> Status {
         self.game.as_ref().map(Game::status).unwrap_or_default()
+    }
+
+    /// The level on the table: the game file it comes from and its name there.
+    pub fn table_level(&self) -> Option<(&std::path::Path, String)> {
+        let (now, ..) = self.table.moments()?;
+        let status = Status {
+            episode: now.episode,
+            map: now.map,
+            ..self.status()
+        };
+        Some((&self.file, level_name(&status)))
     }
 
     /// Starts the chosen game file, paused; `false` when there is none, or
@@ -107,6 +130,8 @@ impl Doom {
                 log::info!("doom: {file} started");
                 game.send(Command::Pause(true));
                 self.game = Some(game);
+                self.file = folder.join(&file);
+                self.told = false;
                 self.failure = None;
                 self.slots = self.files.saved_games();
                 true
@@ -154,6 +179,8 @@ impl Doom {
         self.pause();
         self.game = None;
         self.picture = None;
+        self.table.stop_placing(true);
+        self.table.tell(None);
     }
 
     pub fn new_game(&self, skill: u8) {
@@ -238,6 +265,16 @@ impl Doom {
             self.slots = self.files.saved_games();
         }
         let game = self.game.as_ref()?;
+        let wanted = self.table.place.is_some();
+        if wanted != self.told {
+            self.told = wanted;
+            game.send(Command::Table(wanted));
+        }
+        if let Some(moving) = game.take_moving()
+            && wanted
+        {
+            self.table.tell(moving);
+        }
         if let Some(picture) = game.take_picture() {
             let size = [aurora_doom::WIDTH, aurora_doom::HEIGHT];
             let image = egui::ColorImage::from_rgba_unmultiplied(size, &picture.rgba());

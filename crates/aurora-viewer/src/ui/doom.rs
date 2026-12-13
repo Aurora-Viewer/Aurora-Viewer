@@ -15,11 +15,16 @@ use std::time::Duration;
 pub const WINDOW: &str = "doom";
 /// The picture is 320 × 200, meant for a screen of 4 by 3.
 const ASPECT: f32 = 4.0 / 3.0;
+/// The rows of the picture, and those of the marine's health, weapons and
+/// face at its bottom.
+const PICTURE_ROWS: f32 = 200.0;
+const BAR_ROWS: f32 = 32.0;
+const BAR_WIDTH: f32 = 640.0;
 /// How long the keys are shown when the game takes the controls.
 const HINT: Duration = Duration::from_secs(8);
 
 /// What its menu or its window asks (`app/doom.rs`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
     /// The controls to the game, started first if it has to be.
     Play,
@@ -34,6 +39,16 @@ pub enum Choice {
     PlayFile(String),
     Download,
     ChooseFile,
+    /// Played from above the table, or through the marine's eyes.
+    View {
+        above: bool,
+    },
+    /// The table ahead of the avatar, or where a click says.
+    PutTable,
+    PlaceTable,
+    /// The longest side of the level (m).
+    TableSize(f32),
+    RemoveTable,
 }
 
 /// What the button's menu needs of the game, given by the app each frame.
@@ -43,6 +58,12 @@ pub struct MenuState {
     pub running: bool,
     pub has_file: bool,
     pub can_save: bool,
+    /// The game is in a level, which a table can show.
+    pub in_level: bool,
+    /// Played from above.
+    pub above: bool,
+    /// The size of the table, when there is one.
+    pub table: Option<f32>,
     pub slots: [Option<String>; SLOTS],
 }
 
@@ -53,6 +74,9 @@ impl MenuState {
             running: doom.running(),
             has_file: doom.files.chosen().is_some(),
             can_save: doom.status().can_save(),
+            in_level: doom.status().level,
+            above: doom.table.above,
+            table: doom.table.place.map(|p| p.size),
             slots: doom.slots.clone(),
         }
     }
@@ -68,18 +92,33 @@ fn picture_rect(room: Rect) -> Rect {
     Rect::from_center_size(room.center(), size)
 }
 
+/// Where the last rows of the picture go when the game is played from above.
+fn bar_rect(room: Rect) -> Rect {
+    let width = room.width().min(BAR_WIDTH);
+    let size = Vec2::new(width, width / ASPECT * BAR_ROWS / PICTURE_ROWS);
+    Rect::from_min_size(pos2(room.center().x - size.x * 0.5, room.bottom() - size.y - 8.0), size)
+}
+
 /// The game's picture between the bars, under the windows, while it has the
-/// controls; with its keys for the first seconds.
-pub fn picture(ctx: &egui::Context, p: &Palette, doom: &Doom) {
+/// controls; with its keys for the first seconds. Played from above, the
+/// world is seen and only the bar of the marine's health is the game's.
+pub fn picture(ctx: &egui::Context, p: &Palette, doom: &Doom, above: bool) {
     let Some(since) = doom.playing_for() else { return };
     let room = layout::work_area(ctx);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::unique("doom_picture")));
-    // theme-guard: content — the black around the game's picture
-    painter.rect_filled(room, 0.0, Color32::BLACK);
+    if !above {
+        // theme-guard: content — the black around the game's picture
+        painter.rect_filled(room, 0.0, Color32::BLACK);
+    }
     if let Some(texture) = &doom.picture {
-        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let (rect, top) = if above {
+            (bar_rect(room), 1.0 - BAR_ROWS / PICTURE_ROWS)
+        } else {
+            (picture_rect(room), 0.0)
+        };
+        let part = Rect::from_min_max(pos2(0.0, top), pos2(1.0, 1.0));
         // theme-guard: content — the game's own colours
-        painter.image(texture.id(), picture_rect(room), whole, Color32::WHITE);
+        painter.image(texture.id(), rect, part, Color32::WHITE);
     }
     if since > HINT {
         return;
@@ -117,6 +156,28 @@ pub fn button_menu(ui: &mut egui::Ui, p: &Palette, state: &MenuState) -> Option<
                 if menu::item(ui, p, "", label) {
                     choice = Some(Choice::NewGame(skill));
                 }
+            }
+        });
+        if menu::check_keys(ui, p, "eye-filled", tr!("doom-view-above"), state.above, true, "Tab") {
+            choice = Some(Choice::View { above: !state.above });
+        }
+        menu::submenu(ui, p, "cube", tr!("doom-table"), state.in_level, |ui| {
+            if menu::item(ui, p, "map-pin-filled", tr!("doom-table-here")) {
+                choice = Some(Choice::PutTable);
+            }
+            if menu::item_tip(ui, p, "arrows-move", tr!("doom-table-place"), true, tr!("doom-table-place-tip")) {
+                choice = Some(Choice::PlaceTable);
+            }
+            menu::submenu(ui, p, "ruler-2", tr!("doom-table-size"), state.table.is_some(), |ui| {
+                for size in crate::doom::table::SIZES {
+                    let label = tr!("doom-table-metres", size = aurora_i18n::number_text(&format!("{size:.0}")));
+                    if menu::check(ui, p, "", &label, state.table == Some(size), true) {
+                        choice = Some(Choice::TableSize(size));
+                    }
+                }
+            });
+            if menu::item_if(ui, p, "trash-filled", tr!("doom-table-remove"), state.table.is_some()) {
+                choice = Some(Choice::RemoveTable);
             }
         });
         menu::submenu(ui, p, "device-floppy-filled", tr!("doom-save"), state.can_save, |ui| {
@@ -267,6 +328,20 @@ fn note(ui: &mut egui::Ui, text: &str, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_keeps_the_shape_of_its_rows() {
+        let room = Rect::from_min_size(pos2(0.0, 30.0), Vec2::new(1920.0, 1000.0));
+        let bar = bar_rect(room);
+        assert_eq!(bar.width(), BAR_WIDTH);
+        // 320 by 32 texels, each a fifth taller than it is wide
+        assert!((bar.width() / bar.height() - 320.0 / (32.0 * 1.2)).abs() < 1e-3);
+        assert!(room.contains_rect(bar));
+        assert_eq!(
+            bar_rect(Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(400.0, 900.0))).width(),
+            400.0
+        );
+    }
 
     #[test]
     fn the_picture_is_four_by_three_whatever_the_window() {
