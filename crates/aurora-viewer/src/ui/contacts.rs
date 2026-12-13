@@ -34,7 +34,7 @@
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, group pinning and teleport offer
 //     rejection)
-//   newview/skins/default/xui/en/notifications.xml
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
