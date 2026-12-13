@@ -145,12 +145,17 @@ impl Stage {
         self.serial
     }
 
-    /// Forget everything (the window closed): the model is freed off the
-    /// main thread.
+    /// Forget everything (the window closed or its view hidden): the models
+    /// are freed off the main thread.
     pub fn clear(&mut self, scene: &Scene) {
         if let Some(model) = self.model.take() {
             scene.jobs.discard(model);
         }
+        // Nothing reads the channel until the view shows again: a model under
+        // way or not taken yet would stay there, so it goes with the channel.
+        let (tx, rx) = mpsc::channel();
+        self.tx = tx;
+        scene.jobs.discard(std::mem::replace(&mut self.rx, rx));
         self.key = 0;
         self.asked = None;
         self.looked = None;
