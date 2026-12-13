@@ -344,6 +344,7 @@ $cases = @(
     @{ Name = 'the Run box and a hash check'; Days = 70; Expect = $pass; Body = 'Win+R, type cmd, then certutil -hashfile aurora.zip SHA256 and compare it with the release page.' }
     @{ Name = 'rustup''s command in a sentence'; Days = 70; Expect = $pass; Body = 'Run `curl --proto ''=https'' --tlsv1.2 -sSf https://sh.rustup.rs | sh` first, then cargo build.' }
     @{ Name = 'a reply piped into a JSON formatter'; Days = 70; Expect = $pass; Body = 'curl -s https://example.org/api/status | python3 -m json.tool' }
+    @{ Name = 'a reply piped into a local script, quoted'; Days = 70; Expect = $pass; Body = 'curl -s https://example.org/api/status | python3 "format.py"' }
     @{ Name = 'curl in the Run box to show an answer'; Days = 70; Expect = $pass; Body = 'Win+R, type cmd, then type curl -v https://login.example.org and paste the output here.' }
     @{ Name = 'a long log that names curl on every line'; Days = 70; Expect = $pass; Body = ((1..250 | ForEach-Object { "[INFO] curl: (28) timed out after 30000 ms, retry $_" }) -join "`n") }
     @{ Name = 'a table of versions'; Days = 70; Expect = $pass; Body = "| curl | python |`n|---|---|`n| curl 8.5.0 | sh 5.2 | ok |`nPackages: curl 8.5 | perl 5.38 | mesa 25.1" }

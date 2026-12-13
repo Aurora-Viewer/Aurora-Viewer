@@ -423,9 +423,10 @@ $LureMaxCommandWords = 2000
 # "| curl 8.5 | sh 5.2 |" in a table of versions is not one (nor a shell
 # followed by a version, or by the last cell divider of its line: "| curl
 # 8.5 (libcurl.so) | bash |"; a shell piped on again, "| bash | tee log",
-# still runs what it reads), and an interpreter given a module or a script
-# ("| python3 -m json.tool") does not run what it reads.
-$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?:\.exe)?(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)(?![ \t]{1,5}v?\d{1,3}\.\d|[ \t]{0,5}\|[ \t]{0,5}(?:[\r\n]|\z))'
+# still runs what it reads), and an interpreter given a module or a script,
+# quoted or not ("| python3 -m json.tool", '| python3 "format.py"'), does
+# not run what it reads.
+$lureShell = '(?:(?:sudo|doas)\s{1,5}(?:-[^\s|]{1,20}(?:\s{1,5}[^\s|-][^\s|]{0,30})?\s{1,5}){0,4})?(?:(?:[a-z]:)?(?:[/\\][\w.-]{1,40}){0,6}[/\\])?(?:(?:(?:ba|z|k|da|fi|c|tc|a)?sh|cmd|pwsh|powershell|iex|invoke-expression)|(?:python[0-9.]{0,4}|perl|ruby|node|php)(?:\.exe)?(?![\w.-])(?!\s{1,5}(?:-m(?![\w-])|["'']?[\w./\\-]{1,80}\.(?:py|pl|rb|m?js|php)(?![\w-]))))(?:\.exe)?(?![\w-]|\.\w)(?![ \t]{1,5}v?\d{1,3}\.\d|[ \t]{0,5}\|[ \t]{0,5}(?:[\r\n]|\z))'
 $lureDownloader = '(?<![\w-])(?:curl|wget|irm|iwr|invoke-restmethod|invoke-webrequest)(?![\w-])'
 $lureTarget = '(?:[a-z][a-z0-9+.-]{1,10}://|\$|(?<![\w.-])(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}(?![\w-])|(?<![\w.])\d{1,3}(?:\.\d{1,3}){3})'
 $lureBase64 = '(?<![\w-])base64(?:\.exe)?(?:\s{1,5}-{1,2}[a-z]{1,10})*?\s{1,5}(?:-d|-D|--decode)(?![\w-])'
