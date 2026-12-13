@@ -3977,7 +3977,7 @@ mod tests {
     /// The page thread on the GPU: a streamed upload waits for the first
     /// page of its size, the next page is ready before the first is full
     /// while uploads wait behind, and a spare page nothing took is
-    /// destroyed. `cargo test -p aurora-render page_thread -- --ignored`.
+    /// destroyed. `cargo test --workspace pages_come_from_the_page_thread -- --ignored`.
     #[test]
     #[ignore]
     fn pages_come_from_the_page_thread() {
@@ -3999,9 +3999,10 @@ mod tests {
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let mut uploads = UploadQueue::new(&device, true);
-        // (the page of the reserved slots was created here)
+        // The one-texel defaults share a page. The terrain ramp needs its own.
+        const RESERVED_PAGES: u32 = 2;
         let inline = table.pages_made().inline;
-        assert_eq!((table.pages(), table.pages_made().threaded), (1, 0));
+        assert_eq!((table.pages(), table.pages_made().threaded), (RESERVED_PAGES, 0));
         // 64² with its mips is 21 KB: pages of 96 layers at first
         const COUNT: u32 = 100;
         let key = PageKey::of_chain(TexelFormat::Rgba8, 64, 64, 7);
@@ -4017,7 +4018,7 @@ mod tests {
         };
         // no page of that size yet: the page thread makes it, the upload waits
         assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), COUNT - 1));
-        assert_eq!((table.pages(), table.store.free_layers(key)), (1, 0));
+        assert_eq!((table.pages(), table.store.free_layers(key)), (RESERVED_PAGES, 0));
         for (i, &slot) in slots.iter().enumerate() {
             // (the second page was asked with the first upload: 99 waited
             // behind it for the 95 layers left)
@@ -4037,7 +4038,7 @@ mod tests {
             assert!(table.prepare_page(slot, (TexelFormat::Rgba8, 64, 64, 7), 1000));
         }
         let made = table.pages_made();
-        assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, 3));
+        assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, RESERVED_PAGES + 2));
         assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * 96 - COUNT, 0));
         table.maintain(&device, &mut writes, &mut uploads, false);
         writes.replay(&mut QueueSink(&queue));
@@ -4054,10 +4055,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
             table.maintain(&device, &mut writes, &mut uploads, false);
         }
-        assert_eq!((table.pages_made().threaded, table.pages()), (3, 3));
+        assert_eq!((table.pages_made().threaded, table.pages()), (3, RESERVED_PAGES + 2));
         std::thread::sleep(SPARE_TTL);
         table.maintain(&device, &mut writes, &mut uploads, false);
-        assert_eq!((table.store.spare_layers(unused), table.pages()), (0, 3));
+        assert_eq!((table.store.spare_layers(unused), table.pages()), (0, RESERVED_PAGES + 2));
         assert_eq!(table.pages_made().unused, 1);
         // asked again when an upload does come
         assert!(!table.prepare_page(extra, (TexelFormat::Rgba8, 32, 32, 6), 0));
