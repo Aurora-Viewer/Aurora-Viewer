@@ -15428,6 +15428,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FSR_MIP_BIAS=0` | FSR's smaller modes without the textures' mip bias |
 | `AURORA_FSR_FG=0\|1` | FSR Frame Generation (Preferences › Graphics › Image, FSR's group) off or on for this launch |
 | `AURORA_METALFX_FG=<1/0>` | macOS: MetalFX frame interpolation (Preferences › Graphics › Frame generation) on or off for this launch, whatever the setting |
+| `AURORA_METALFX_FG_BLEND_MOTION=0` | macOS: MetalFX frame interpolation without the depth and motion of the blended faces under SMAA, FXAA, MSAA or no anti-aliasing, as before |
 | `AURORA_FG_PROTO=mid\|live\|present` | Frame generation's test modes: interpolated frames written to files, or (`present`) shown between the real ones, whatever the settings |
 | `AURORA_FG_PROTO_DIR=<folder>`, `AURORA_FG_PROTO_FRAMES=<first>-<last>` | Where the test modes write their frames, and which |
 | `AURORA_FG_PROTO_FLOW=0` | Frame generation without its optical flow |
@@ -16292,6 +16293,25 @@ What the inventory must show with these scenarios:
   - Its frames can be written to files as the test modes' are:
     `AURORA_FG_PROTO_DIR` and `AURORA_FG_PROTO_FRAMES=<first>-<last>` write
     `real_<n>` and `live_<n>` (the frame between `n - 1` and `n`).
+  - Under an anti-aliasing that keeps no history (SMAA, FXAA, MSAA, none)
+    the alpha-blended faces covered from 10 % give it their own depth and
+    motion, and the impostor cards their depth, as they do for TAA
+    (`fsr_blend_normal`, renderer.rs `BlendMotionReader::FrameGen`): drawn
+    over the occlusion's depth, or over a copy of the prepass made while it
+    generates frames where the targets have none (the occlusion and ray
+    tracing off). Under TAA or FSR it reads what they read
+    (`AURORA_TAA_BLEND_MOTION`, `AURORA_FSR_BLEND_MOTION`).
+    `AURORA_METALFX_FG_BLEND_MOTION=0` leaves them out, as before: a blended
+    pixel then moves with the surface behind it. With `AURORA_AA=6` (or
+    `3`, `1`, `0`), `AURORA_DEMO_HAIR=3`,
+    `AURORA_DEMO_HAIR_CARDS=24,layered`, `AURORA_DEMO_POS=133,129`,
+    `AURORA_DEMO_CAMERA=alt,1925,1150` (the orbit around our avatar from
+    frame 601 to 660, in a window of 3840 x 1884 pixels) and
+    `AURORA_FG_PROTO_FRAMES=638-645`, the strands that hang beside the head,
+    over the background that turns behind them, are whole in `live_642` as
+    in `real_641` and `real_642`; with `0` they are torn and shifted
+    there. Off, frame interpolation costs and draws nothing more than
+    before: no pass, and no depth copy.
   - `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
     viewer runs (without `AURORA_METALFX_FG`, which holds it either way):
     off, the pacing thread ends and wgpu presents again;

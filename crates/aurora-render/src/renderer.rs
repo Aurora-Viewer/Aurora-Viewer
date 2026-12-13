@@ -1086,6 +1086,88 @@ fn taa_blend_motion() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_TAA_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
 }
 
+/// `AURORA_METALFX_FG_BLEND_MOTION=0`: the blended faces give MetalFX's
+/// frame interpolation no depth and no motion of their own under an
+/// anti-aliasing that keeps no history, as before (read once). Under TAA
+/// or FSR it reads what they read, by their switches.
+fn fg_blend_motion() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_METALFX_FG_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The `AURORA_*_BLEND_MOTION` switches, each on unless its variable is 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BlendMotionSwitches {
+    taa: bool,
+    fsr: bool,
+    frame_gen: bool,
+}
+
+impl BlendMotionSwitches {
+    fn from_env() -> Self {
+        BlendMotionSwitches {
+            taa: taa_blend_motion(),
+            fsr: fsr_blend_motion(),
+            frame_gen: fg_blend_motion(),
+        }
+    }
+}
+
+/// What the blended faces' own depth and motion are drawn for this frame
+/// (`fsr_blend_normal`), each reader by its switch. Frame generation reads
+/// them beside TAA or FSR; alone, MetalFX's has them drawn for itself:
+/// without them it moved a blended pixel as the surface behind it, and
+/// moving hair or glass smeared in the frames it made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlendMotionReader {
+    /// The TAA pass.
+    Taa,
+    /// FSR, or DLSS or the MetalFX upscaler in its place.
+    Fsr,
+    /// MetalFX's frame interpolation alone, under an anti-aliasing that
+    /// keeps no history (SMAA, FXAA, MSAA, none).
+    FrameGen,
+}
+
+impl BlendMotionReader {
+    /// `taa`: the anti-aliasing keeps a history (`Backend::taa`), `fsr`:
+    /// with FSR in the place of the TAA pass; `frame_gen`: MetalFX's frame
+    /// interpolation takes this frame (`FrameGen::wants_motion`). With a
+    /// history, its switch alone decides: what TAA and FSR read is the
+    /// same with frame generation on.
+    fn this_frame(taa: bool, fsr: bool, frame_gen: bool, on: BlendMotionSwitches) -> Option<Self> {
+        match (taa, fsr) {
+            (true, false) => on.taa.then_some(BlendMotionReader::Taa),
+            (true, true) => on.fsr.then_some(BlendMotionReader::Fsr),
+            (false, _) => (frame_gen && on.frame_gen).then_some(BlendMotionReader::FrameGen),
+        }
+    }
+
+    /// The impostor cards' depth is drawn before the blended faces: they
+    /// have no prepass, and a blended face behind one would give the
+    /// card's pixel its motion. Not for FSR, which reads that depth as it
+    /// is.
+    fn cards_depth(self) -> bool {
+        self != BlendMotionReader::Fsr
+    }
+
+    /// The pass draws over a depth of the reader's own, a copy of the
+    /// prepass (`Backend::fg_depth`): frame generation's, where the
+    /// targets have no occlusion depth to draw over (`Targets::ao_depth`,
+    /// `occlusion_depth`: made for the occlusion, the traced light, FSR
+    /// and TAA only).
+    fn own_depth(self, occlusion_depth: bool) -> bool {
+        self == BlendMotionReader::FrameGen && !occlusion_depth
+    }
+}
+
+/// The depth frame generation reads: the one the blended faces' motion was
+/// drawn over this frame, a copy of its own or the occlusion's, else the
+/// prepass.
+fn frame_gen_depth<'a, T>(own: Option<&'a T>, occlusion: Option<&'a T>, prepass: &'a T) -> &'a T {
+    own.or(occlusion).unwrap_or(prepass)
+}
+
 /// The replay of a frame's write journal is logged over this (ms).
 const SLOW_WRITES_MS: f32 = 4.0;
 
@@ -2910,6 +2992,12 @@ pub(crate) struct Backend {
     /// The normals and motion target while traced lighting or motion blur reads
     /// it and neither GTAO nor TAA has one (`motion_view`); its size.
     prepass_motion: Option<((u32, u32), wgpu::TextureView)>,
+    /// The depth MetalFX's frame interpolation reads while the targets have
+    /// no occlusion depth and the anti-aliasing keeps no history
+    /// (`BlendMotionReader::own_depth`): a copy of the prepass the impostor
+    /// cards and the blended faces are drawn over, with their motion
+    /// (`fsr_blend_normal`); its size.
+    fg_depth: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
     /// This frame draws the motion blur (`motion_blur_wanted`).
     blur_now: bool,
     /// The sun's and the moon's shafts, made the first time they are on.
@@ -7172,6 +7260,7 @@ impl Backend {
             dof: None,
             motion_blur: None,
             prepass_motion: None,
+            fg_depth: None,
             blur_now: false,
             sun_shafts: None,
             looks: None,
@@ -10656,6 +10745,36 @@ impl Backend {
         });
     }
 
+    /// Frame generation's own depth while `wanted`
+    /// (`BlendMotionReader::own_depth`), at the world's size; let go
+    /// otherwise, so nothing is kept with frame generation off. Refused by
+    /// a full video memory, frame generation reads the prepass and the
+    /// blended faces move as what is behind them, as before.
+    fn ensure_fg_depth(&mut self, wanted: bool) {
+        if !wanted {
+            self.fg_depth = None;
+            return;
+        }
+        let size = self.scene_size();
+        if self.fg_depth.as_ref().is_some_and(|(s, _, _)| *s == size) {
+            return;
+        }
+        self.fg_depth = None;
+        let lost = self.lost.get();
+        self.fg_depth = extra(&mut self.oom, &self.device, lost, "frame generation depth", |device| {
+            let (texture, view) = make_view(
+                device,
+                "frame generation depth",
+                size.0,
+                size.1,
+                DEPTH_FORMAT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            );
+            (size, texture, view)
+        });
+    }
+
     /// The targets made on first use, let go: each is made again, checked,
     /// when next needed.
     fn drop_first_use_targets(&mut self) {
@@ -10680,6 +10799,7 @@ impl Backend {
             blur.release();
         }
         self.prepass_motion = None;
+        self.fg_depth = None;
         if let Some(accum) = &mut self.shutter {
             accum.release();
         }
@@ -14595,6 +14715,16 @@ impl Backend {
         let fg_motion = self.frame_gen.as_ref().is_some_and(|fg| fg.wants_motion());
         self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now || rt_normals || fg_motion;
         self.ensure_prepass_motion();
+        // the blended faces' own depth and motion, for TAA or FSR, or for
+        // MetalFX's frame interpolation alone in the frames it takes (not
+        // a photo, nor another output: `FrameGen::encode` below)
+        let blend_motion = BlendMotionReader::this_frame(
+            self.taa.is_some(),
+            self.taa.as_ref().is_some_and(|t| t.fsr.is_some()),
+            fg_motion && snapshot.is_none() && !external_output,
+            BlendMotionSwitches::from_env(),
+        );
+        self.ensure_fg_depth(blend_motion.is_some_and(|reader| reader.own_depth(self.targets.ao_depth.is_some())));
         // nothing kept the matrices while nothing read the motion: the
         // first frame that reads it again starts the history again
         self.motion_cut |= self.motion_now && !self.motion_kept;
@@ -17505,11 +17635,27 @@ impl Backend {
         // a moving prepass surface behind one, or with the occlusion or ray
         // tracing on a blended face from `SCREEN_BLEND_ALPHA`, still gives
         // that pixel its motion)
-        if let (Some((_, view)), true, true) = (
-            &self.targets.ao_depth,
-            n_sprites > 0 && taa_blend_motion(),
-            self.taa.as_ref().is_some_and(|t| t.fsr.is_none()),
-        ) {
+        // MetalFX's frame interpolation alone reads the same surface as
+        // TAA (`BlendMotionReader`): the cards, then the blended faces.
+        // Where the targets have no occlusion depth, over a copy of the
+        // prepass of its own, made when one of the two passes draws
+        let cards_depth = n_sprites > 0 && blend_motion.is_some_and(BlendMotionReader::cards_depth);
+        let blend_faces = normals.is_some() && n_blend > 0 && blend_motion.is_some();
+        let motion_depth = match (&self.targets.ao_depth, &self.fg_depth) {
+            (Some((_, view)), _) => Some(view),
+            (None, Some((_, tex, view))) if cards_depth || blend_faces => {
+                encoder.copy_texture_to_texture(
+                    self.targets.depth_ss_tex.as_image_copy(),
+                    tex.as_image_copy(),
+                    self.targets.depth_ss_tex.size(),
+                );
+                Some(view)
+            }
+            _ => None,
+        };
+        // (which frame generation then reads, `frame_gen_depth`)
+        let fg_depth_drawn = self.targets.ao_depth.is_none() && motion_depth.is_some();
+        if let (Some(view), true) = (motion_depth, cards_depth) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("taa impostor cards depth"),
                 color_attachments: &[],
@@ -17539,15 +17685,14 @@ impl Backend {
         // the head while the camera turned (#5681). Under DLSS too: its display
         // depth is FSR's (`encode_depth`), which DOF and the other passes
         // at the display size read; Ray Reconstruction's depth, motion and
-        // guides are its own copies, taken before (`RrInputs`)
-        if let (pipe, Some((_, view)), true, true) = (
-            &self.pipelines.fsr_blend_normal,
-            &self.targets.ao_depth,
-            normals.is_some() && n_blend > 0,
-            self.taa
-                .as_ref()
-                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() }),
-        ) {
+        // guides are its own copies, taken before (`RrInputs`). And for
+        // MetalFX's frame interpolation without TAA or FSR (SMAA, FXAA,
+        // MSAA, whose prepass, depth and motion are single-sampled too, or
+        // none): it gave a blended pixel the motion of what is behind it,
+        // and moving hair or glass smeared in the frames it made. Nothing
+        // else reads that depth after this point then; the motion blur and
+        // the traced reflections read the motion as they do under TAA
+        if let (pipe, Some(view), true) = (&self.pipelines.fsr_blend_normal, motion_depth, blend_faces) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fsr blended faces motion"),
                 color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
@@ -20278,7 +20423,11 @@ impl Backend {
                 crate::frame_gen::FrameInputs {
                     index,
                     scene: scene_tex,
-                    depth: self.targets.ao_depth.as_ref().map_or(&self.targets.depth_ss, |(_, view)| view),
+                    depth: frame_gen_depth(
+                        self.fg_depth.as_ref().filter(|_| fg_depth_drawn).map(|(_, _, view)| view),
+                        self.targets.ao_depth.as_ref().map(|(_, view)| view),
+                        &self.targets.depth_ss,
+                    ),
                     motion: motion_view(
                         self.motion_now,
                         &self.targets,
@@ -22472,6 +22621,105 @@ mod tests {
         assert_eq!(cut[3], (4, KIND_PREPASS));
         assert_eq!(cut[8], (6, KIND_NONE));
         assert_eq!(cut[9], (7, KIND_TESTED));
+    }
+
+    /// Every anti-aliasing mode as `BlendMotionReader::this_frame` takes
+    /// it: whether it keeps a history (`Backend::taa`), and with FSR in the
+    /// place of the TAA pass (DLSS and the MetalFX upscaler draw in FSR's).
+    const AA_MODES: [(&str, bool, bool); 9] = [
+        ("TAA", true, false),
+        ("FSR", true, true),
+        ("DLSS", true, true),
+        ("MetalFX upscaler", true, true),
+        ("SMAA", false, false),
+        ("FXAA", false, false),
+        ("MSAA 2x", false, false),
+        ("MSAA 4x", false, false),
+        ("none", false, false),
+    ];
+
+    const BLEND_MOTION_ON: BlendMotionSwitches = BlendMotionSwitches {
+        taa: true,
+        fsr: true,
+        frame_gen: true,
+    };
+
+    #[test]
+    fn taa_and_fsr_draw_the_blended_faces_motion_whatever_frame_interpolation_does() {
+        for (name, taa, fsr) in AA_MODES.into_iter().filter(|mode| mode.1) {
+            let reader = if fsr { BlendMotionReader::Fsr } else { BlendMotionReader::Taa };
+            for frame_gen in [false, true] {
+                let drawn = |on| BlendMotionReader::this_frame(taa, fsr, frame_gen, on);
+                assert_eq!(drawn(BLEND_MOTION_ON), Some(reader), "{name}, frame interpolation {frame_gen}");
+                // each by its own switch, and no other's: frame
+                // interpolation reads what they read
+                let off = BlendMotionSwitches {
+                    taa: fsr,
+                    fsr: !fsr,
+                    frame_gen: true,
+                };
+                assert_eq!(drawn(off), None, "{name} switched off, frame interpolation {frame_gen}");
+                let others_off = BlendMotionSwitches {
+                    taa: !fsr,
+                    fsr,
+                    frame_gen: false,
+                };
+                assert_eq!(drawn(others_off), Some(reader), "{name}, the other switches off");
+            }
+        }
+    }
+
+    #[test]
+    fn frame_interpolation_alone_draws_the_blended_faces_motion() {
+        for (name, taa, fsr) in AA_MODES.into_iter().filter(|mode| !mode.1) {
+            let drawn = |frame_gen, on| BlendMotionReader::this_frame(taa, fsr, frame_gen, on);
+            assert_eq!(drawn(true, BLEND_MOTION_ON), Some(BlendMotionReader::FrameGen), "{name}");
+            // off, nothing is drawn that was not before
+            assert_eq!(drawn(false, BLEND_MOTION_ON), None, "{name} without frame interpolation");
+            let off = BlendMotionSwitches {
+                frame_gen: false,
+                ..BLEND_MOTION_ON
+            };
+            assert_eq!(drawn(true, off), None, "{name}, AURORA_METALFX_FG_BLEND_MOTION=0");
+            // (TAA's and FSR's switches are theirs)
+            let others_off = BlendMotionSwitches {
+                taa: false,
+                fsr: false,
+                frame_gen: true,
+            };
+            assert_eq!(
+                drawn(true, others_off),
+                Some(BlendMotionReader::FrameGen),
+                "{name}, the other switches off"
+            );
+        }
+    }
+
+    #[test]
+    fn the_cards_depth_is_drawn_for_taa_and_for_frame_interpolation_alone() {
+        assert!(BlendMotionReader::Taa.cards_depth());
+        assert!(BlendMotionReader::FrameGen.cards_depth());
+        // FSR reads the occlusion's depth without the cards, as before
+        assert!(!BlendMotionReader::Fsr.cards_depth());
+    }
+
+    #[test]
+    fn frame_interpolation_alone_copies_the_prepass_only_without_the_occlusion_depth() {
+        assert!(BlendMotionReader::FrameGen.own_depth(false));
+        assert!(!BlendMotionReader::FrameGen.own_depth(true));
+        // TAA's and FSR's targets hold the depth they read
+        for reader in [BlendMotionReader::Taa, BlendMotionReader::Fsr] {
+            assert!(!reader.own_depth(false), "{reader:?}");
+            assert!(!reader.own_depth(true), "{reader:?}");
+        }
+    }
+
+    #[test]
+    fn frame_generation_reads_the_depth_the_blended_faces_were_drawn_over() {
+        let (own, occlusion, prepass) = ("own", "occlusion", "prepass");
+        assert_eq!(*frame_gen_depth(Some(&own), None, &prepass), "own");
+        assert_eq!(*frame_gen_depth(None, Some(&occlusion), &prepass), "occlusion");
+        assert_eq!(*frame_gen_depth(None, None, &prepass), "prepass");
     }
 
     #[test]

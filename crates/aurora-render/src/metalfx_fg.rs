@@ -11,7 +11,9 @@
 //!
 //! It runs with any anti-aliasing: it needs no temporal scaler (the
 //! descriptor's `scaler` is left empty), only the prepass's motion vectors,
-//! which the renderer writes while it is on.
+//! which the renderer writes while it is on, and the blended faces' own
+//! depth and motion, which it draws for it where neither TAA nor FSR asks
+//! for them (renderer.rs `BlendMotionReader::FrameGen`).
 //!
 //! Its inputs are its own copies, drawn in the frame's encoder at the point
 //! frame generation takes the scene (`fs_depth_motion`, dlss_motion.wgsl:

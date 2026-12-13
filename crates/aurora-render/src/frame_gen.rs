@@ -1274,7 +1274,8 @@ impl FrameGen {
     }
 
     /// MetalFX interpolates: the prepass writes the motion vectors for it
-    /// while frames are generated, whatever the anti-aliasing.
+    /// while frames are generated, whatever the anti-aliasing, and the
+    /// blended faces theirs (renderer.rs `BlendMotionReader`).
     pub(crate) fn wants_motion(&self) -> bool {
         self.enabled && self.metalfx.is_some()
     }
