@@ -25558,6 +25558,7 @@ impl ApplicationHandler for App {
             if let Some(scenario) = crate::demo::land::scenario() {
                 self.land_ui.set_tab(&scenario.tab);
                 self.land_ui.demo_view_as(scenario.view_as.as_deref());
+                self.land_ui.demo_changes(scenario.changes.as_deref());
                 // always one of the two layouts' sizes (`aurora::SIZE` and
                 // `MIN_SIZE`), whatever size the window was left at
                 let size = match scenario.size.as_deref() {

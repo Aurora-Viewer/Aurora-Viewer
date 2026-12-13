@@ -71,6 +71,9 @@ pub struct Scenario {
     pub view_as: Option<String>,
     /// The window's size: `compact` (else the wide one).
     pub size: Option<String>,
+    /// Manage with two changes waiting (`changed`), or with the sheet that
+    /// saves them open (`review`).
+    pub changes: Option<String>,
 }
 
 /// `<tab>[:role][:classic]`, the role and `classic` in any order.
@@ -83,6 +86,7 @@ fn parse(v: &str) -> Scenario {
         classic: false,
         view_as: None,
         size: None,
+        changes: None,
     };
     for part in parts {
         match part.trim() {
@@ -94,6 +98,7 @@ fn parse(v: &str) -> Scenario {
             "as-officer" => s.view_as = Some("officer".into()),
             "as-visitor" => s.view_as = Some("visitor".into()),
             "compact" => s.size = Some(part.trim().into()),
+            "changed" | "review" => s.changes = Some(part.trim().into()),
             _ => {}
         }
     }
@@ -898,8 +903,10 @@ mod tests {
                 classic: false,
                 view_as: None,
                 size: None,
+                changes: None,
             }
         );
+        assert_eq!(parse("access:owner:review").changes.as_deref(), Some("review"));
         assert_eq!(parse("general:owner").role, Role::Owner);
         let s = parse("overview:classic:visitor");
         assert_eq!((s.tab.as_str(), s.role, s.classic), ("overview", Role::Visitor, true));

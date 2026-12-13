@@ -245,47 +245,6 @@ impl Setting {
         }
     }
 
-    pub(super) fn icon(self) -> &'static str {
-        use Setting::*;
-        match self {
-            Name => "pencil-filled",
-            Description | MediaDesc => "file-text-filled",
-            Category => "layout-grid-filled",
-            Picture | MediaTexture => "photo-filled",
-            Group | AllowDeed => "users-group",
-            InSearch => "search-filled",
-            Rating => "star-filled",
-            Access => "door-enter",
-            Age => "id-filled",
-            Payment => "credit-card-filled",
-            Passes => "ticket-filled",
-            Routing => "route",
-            LandingPoint => "map-pin-filled",
-            SeeAvatars => "eye-filled",
-            Fly => "plane-tilt-filled",
-            Build => "box",
-            ObjectEntry => "package-import",
-            Scripts => "code",
-            Terrain => "mountain-filled",
-            Safe => "heart-filled",
-            Push => "hand-stop",
-            AutoReturn => "clock-filled",
-            Voice => "microphone-filled",
-            SoundLocal => "volume",
-            AvatarSounds => "users",
-            Music => "music",
-            MediaUrl => "world-filled",
-            MediaType => "movie",
-            MediaScale | MediaSize => "arrows-maximize",
-            MediaLoop => "repeat",
-            Moap => "eye-off",
-            Experiences => "flask-filled",
-            DayCycle => "sun-filled",
-            Contribute => "coin-filled",
-            Sale => "tag-filled",
-        }
-    }
-
     /// The name, in the Second Life viewer's terms where it has one.
     pub(super) fn name(self) -> &'static str {
         use Setting::*;
@@ -329,25 +288,6 @@ impl Setting {
             AllowDeed => aurora_i18n::tr!("ui-land-general-allow-deeding-to-group"),
             Contribute => aurora_i18n::tr!("ui-land-general-owner-contributes-when-deeding-land"),
             Sale => aurora_i18n::tr!("ui-land-m-for-sale"),
-        }
-    }
-
-    /// More words a search finds it by, beyond its name and section.
-    fn keywords(self) -> &'static str {
-        use Setting::*;
-        match self {
-            Access | Age | Payment => aurora_i18n::tr!("ui-land-m-find-access"),
-            Passes => aurora_i18n::tr!("ui-land-m-find-passes"),
-            Routing | LandingPoint => aurora_i18n::tr!("ui-land-m-find-teleport"),
-            Build | ObjectEntry | AutoReturn => aurora_i18n::tr!("ui-land-m-find-objects"),
-            Safe | Push => aurora_i18n::tr!("ui-land-m-find-damage"),
-            InSearch | Category | Rating => aurora_i18n::tr!("ui-land-m-find-search"),
-            Music | Voice | SoundLocal | AvatarSounds => aurora_i18n::tr!("ui-land-m-find-sound"),
-            MediaUrl | MediaDesc | MediaType | MediaTexture | MediaScale | MediaSize | MediaLoop | Moap => {
-                aurora_i18n::tr!("ui-land-m-find-media")
-            }
-            Sale | AllowDeed | Contribute => aurora_i18n::tr!("ui-land-m-find-sale"),
-            _ => "",
         }
     }
 
@@ -569,80 +509,6 @@ impl Setting {
             _ => None,
         }
     }
-
-    /// Whether `query` finds it: the start of a word of its name, its
-    /// section or its other words.
-    pub(super) fn matches(self, query: &str) -> bool {
-        let q = query.trim().to_lowercase();
-        if q.is_empty() {
-            return false;
-        }
-        let words = format!("{} {} {}", self.name(), self.section().label(), self.keywords()).to_lowercase();
-        q.split_whitespace()
-            .all(|part| words.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(part)))
-    }
-}
-
-/// How many of the five abilities everyone has (the Options line).
-pub(super) fn open_to_everyone(p: &ParcelInfo) -> usize {
-    [
-        pf::ALLOW_FLY,
-        pf::CREATE_OBJECTS,
-        pf::ALLOW_ALL_OBJECT_ENTRY,
-        pf::ALLOW_OTHER_SCRIPTS,
-        pf::ALLOW_TERRAFORM,
-    ]
-    .iter()
-    .filter(|b| flag(p, **b))
-    .count()
-}
-
-/// The section's state line under its name in the sidebar.
-pub(super) fn state_line(sec: Section, p: &ParcelInfo, c: &Context, has_day: bool) -> String {
-    match sec {
-        Section::General => {
-            if flag(p, pf::SHOW_DIRECTORY) {
-                aurora_i18n::tr!("ui-land-m-state-in-search", category = Setting::Category.words(p, c))
-            } else {
-                aurora_i18n::tr!("ui-land-m-state-not-in-search").to_owned()
-            }
-        }
-        Section::Access => Setting::Access.words(p, c),
-        Section::Options => aurora_i18n::tr!("ui-land-m-state-options", n = open_to_everyone(p) as i64),
-        Section::Objects => {
-            if c.clean_time > 0 {
-                aurora_i18n::tr!("ui-land-m-state-auto-return", time = minutes_words(c.clean_time))
-            } else {
-                aurora_i18n::tr!("ui-land-m-state-auto-return-off").to_owned()
-            }
-        }
-        Section::Media => {
-            let voice = if voice_choice(p) == 2 {
-                aurora_i18n::tr!("ui-land-m-state-voice-off")
-            } else {
-                aurora_i18n::tr!("ui-land-m-state-voice-on")
-            };
-            if p.music_url.trim().is_empty() {
-                voice.to_owned()
-            } else {
-                format!("{voice} · {}", aurora_i18n::tr!("ui-land-m-state-music"))
-            }
-        }
-        Section::Experiences => Setting::Experiences.words(p, c),
-        Section::Environment => if has_day {
-            aurora_i18n::tr!("ui-land-m-state-own-day")
-        } else {
-            aurora_i18n::tr!("ui-land-manage-env-region")
-        }
-        .to_owned(),
-        Section::Ownership => {
-            if flag(p, pf::FOR_SALE) {
-                aurora_i18n::tr!("ui-land-m-state-for-sale", price = super::money(p.sale_price))
-            } else {
-                aurora_i18n::tr!("ui-land-general-not-for-sale").to_owned()
-            }
-        }
-    }
 }
 
 /// A fix "Worth a look" offers.
@@ -704,7 +570,6 @@ mod tests {
         let mut bits = 0u32;
         for s in Setting::ALL {
             assert!(!s.name().is_empty(), "{s:?}");
-            assert!(!s.icon().is_empty(), "{s:?}");
             let (f, b) = s.covers();
             assert_eq!(fields & f, 0, "{s:?} shares a field");
             assert_eq!(bits & b, 0, "{s:?} shares a bit");
@@ -748,16 +613,6 @@ mod tests {
         assert_eq!(minutes_words(120), aurora_i18n::tr!("ui-land-m-hours", n = 2));
         assert_eq!(minutes_words(1440), aurora_i18n::tr!("ui-land-m-days", n = 1));
         assert_eq!(minutes_words(45), aurora_i18n::tr!("ui-land-m-minutes", n = 45));
-    }
-
-    /// The search finds a setting by the start of a word of its name, its
-    /// section or its other words.
-    #[test]
-    fn the_search_matches_word_starts() {
-        assert!(Setting::Fly.matches(&aurora_i18n::tr!("ui-land-overview-fly").to_lowercase()[..2]));
-        assert!(Setting::Passes.matches(&aurora_i18n::tr!("ui-land-m-sell-passes")[..4]));
-        assert!(!Setting::Fly.matches(""));
-        assert!(!Setting::Fly.matches("zzzz"));
     }
 
     #[test]

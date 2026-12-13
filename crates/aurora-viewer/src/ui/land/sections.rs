@@ -24,7 +24,7 @@
 use super::access::AccessState;
 use super::aurora::{Pictures, caps_galley, cover_uv, semibold};
 use super::dialogs::{Confirm, SellForm};
-use super::manage::{Env, Line, Rows, Section, button, choice, group, heading, heading_caption, missing_power, switch, tile};
+use super::manage::{Env, Line, Rows, Section, button, choice, group, heading, heading_caption, missing_power, switch};
 use super::options::{self, Shown};
 use super::settings::{self, Setting};
 use super::{Dialog, LandUi};
@@ -67,166 +67,6 @@ pub(super) fn show(
     false
 }
 
-/// Join words as a sentence's list: "a, b and c".
-fn listed(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!(
-            "{}{}{last}",
-            rest.join(aurora_i18n::tr!("ui-land-m-list-sep")),
-            aurora_i18n::tr!("ui-land-m-list-and")
-        ),
-    }
-}
-
-/// The sentence under a section's title: what its settings mean now.
-pub(super) fn lede(sec: Section, e: &Env, world: &World) -> String {
-    let p = e.parcel;
-    let flag = |b: u32| p.flags & b != 0;
-    match sec {
-        Section::General => {
-            if flag(pf::SHOW_DIRECTORY) {
-                aurora_i18n::tr!(
-                    "ui-land-m-lede-general",
-                    name = p.name.trim().to_owned(),
-                    category = Setting::Category.words(p, &e.now),
-                    rating = Setting::Rating.words(p, &e.now)
-                )
-            } else {
-                aurora_i18n::tr!("ui-land-m-lede-general-hidden", name = p.name.trim().to_owned())
-            }
-        }
-        Section::Access => {
-            let allowed = world.land.sel.as_ref().map_or(0, |s| s.access.len()) as i64;
-            let who = match settings::access_choice(p) {
-                0 => aurora_i18n::tr!("ui-land-m-lede-access-all").to_owned(),
-                1 => aurora_i18n::tr!("ui-land-m-lede-access-group", group = e.group.to_owned(), n = allowed),
-                _ => aurora_i18n::tr!("ui-land-m-lede-access-list", n = allowed),
-            };
-            let arrive = match settings::routing_choice(p) {
-                0 => aurora_i18n::tr!("ui-land-m-lede-arrive-point"),
-                1 => aurora_i18n::tr!("ui-land-m-lede-arrive-anywhere"),
-                _ => aurora_i18n::tr!("ui-land-m-lede-arrive-blocked"),
-            };
-            format!("{who} {arrive}")
-        }
-        Section::Options => {
-            let abilities = [
-                (
-                    aurora_i18n::tr!("ui-land-m-verb-fly"),
-                    if flag(pf::ALLOW_FLY) {
-                        settings::Who::Everyone
-                    } else {
-                        settings::Who::OnlyYou
-                    },
-                ),
-                (
-                    aurora_i18n::tr!("ui-land-m-verb-build"),
-                    settings::who(p, pf::CREATE_OBJECTS, pf::CREATE_GROUP_OBJECTS),
-                ),
-                (
-                    aurora_i18n::tr!("ui-land-m-verb-entry"),
-                    settings::who(p, pf::ALLOW_ALL_OBJECT_ENTRY, pf::ALLOW_GROUP_OBJECT_ENTRY),
-                ),
-                (
-                    aurora_i18n::tr!("ui-land-m-verb-scripts"),
-                    settings::who(p, pf::ALLOW_OTHER_SCRIPTS, pf::ALLOW_GROUP_SCRIPTS),
-                ),
-                (
-                    aurora_i18n::tr!("ui-land-m-verb-terrain"),
-                    if flag(pf::ALLOW_TERRAFORM) {
-                        settings::Who::Everyone
-                    } else {
-                        settings::Who::OnlyYou
-                    },
-                ),
-            ];
-            let of = |w: settings::Who| -> Vec<&str> { abilities.iter().filter(|a| a.1 == w).map(|a| a.0).collect() };
-            let mut out = Vec::new();
-            let all = of(settings::Who::Everyone);
-            if !all.is_empty() {
-                out.push(aurora_i18n::tr!("ui-land-m-lede-everyone-can", list = listed(&all)));
-            }
-            let grp = of(settings::Who::Group);
-            if !grp.is_empty() {
-                let g = if e.group.is_empty() {
-                    aurora_i18n::tr!("common-group").to_owned()
-                } else {
-                    e.group.to_owned()
-                };
-                out.push(aurora_i18n::tr!("ui-land-m-lede-group-can", group = g, list = listed(&grp)));
-            }
-            let mine = of(settings::Who::OnlyYou);
-            if !mine.is_empty() {
-                out.push(aurora_i18n::tr!("ui-land-m-lede-only-you-can", list = listed(&mine)));
-            }
-            out.push(
-                match (!flag(pf::ALLOW_DAMAGE), flag(pf::RESTRICT_PUSHOBJECT)) {
-                    (true, true) => aurora_i18n::tr!("ui-land-m-lede-safe-no-push"),
-                    (true, false) => aurora_i18n::tr!("ui-land-m-lede-safe"),
-                    (false, true) => aurora_i18n::tr!("ui-land-m-lede-damage-no-push"),
-                    (false, false) => aurora_i18n::tr!("ui-land-m-lede-damage"),
-                }
-                .to_owned(),
-            );
-            out.join(" ")
-        }
-        Section::Objects => {
-            let region_max = e.v.region.as_ref().map_or(0, |r| r.max_tasks);
-            let capacity = super::manage::parcel_capacity(p, region_max);
-            let back = if e.clean_time > 0 {
-                aurora_i18n::tr!("ui-land-m-lede-return-after", time = settings::minutes_words(e.clean_time))
-            } else {
-                aurora_i18n::tr!("ui-land-m-lede-return-never").to_owned()
-            };
-            let used = aurora_i18n::tr!(
-                "ui-land-m-lede-impact",
-                used = aurora_i18n::integer(i64::from(p.total_prims)),
-                capacity = aurora_i18n::integer(i64::from(capacity))
-            );
-            format!("{back} {used}")
-        }
-        Section::Media => {
-            let voice = match settings::voice_choice(p) {
-                0 => aurora_i18n::tr!("ui-land-m-lede-voice-on"),
-                1 => aurora_i18n::tr!("ui-land-m-lede-voice-parcel"),
-                _ => aurora_i18n::tr!("ui-land-m-lede-voice-off"),
-            };
-            let music = if p.music_url.trim().is_empty() {
-                aurora_i18n::tr!("ui-land-m-lede-no-music")
-            } else {
-                aurora_i18n::tr!("ui-land-m-lede-music")
-            };
-            format!("{voice} {music}")
-        }
-        Section::Experiences => aurora_i18n::tr!(
-            "ui-land-m-lede-experiences",
-            allowed = e.now.experiences.0 as i64,
-            blocked = e.now.experiences.1 as i64
-        ),
-        Section::Environment => {
-            let own = world
-                .land
-                .sel
-                .as_ref()
-                .is_some_and(|s| matches!(&s.env, EnvState::Ready(env) if env.has_day));
-            if own {
-                aurora_i18n::tr!("ui-land-m-lede-env-own", name = p.name.trim().to_owned())
-            } else {
-                aurora_i18n::tr!("ui-land-m-lede-env-region", name = p.name.trim().to_owned())
-            }
-        }
-        Section::Ownership => {
-            if flag(pf::FOR_SALE) {
-                Setting::Sale.words(p, &e.now)
-            } else {
-                aurora_i18n::tr!("ui-land-m-lede-not-for-sale").to_owned()
-            }
-        }
-    }
-}
-
 /// The picture of the parcel (or its media texture) in `rect`.
 fn thumb(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut LandUi, pics: &Pictures, id: Uuid, rect: Rect) {
     let radius = ui.visuals().widgets.inactive.corner_radius;
@@ -262,44 +102,11 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
     let (search_on, search_tip) = options::search_state(v, parcel, before.directory);
     let search_on = search_on && !e.lock;
 
-    // how it looks in Search
-    let width = ui.available_width();
-    let top = ui.cursor().min;
-    let rect = Rect::from_min_size(top, vec2(width, 72.0));
-    ui.painter().add(super::overview::card_shape(ui, p, rect, false));
-    let pic = Rect::from_min_size(rect.min + vec2(14.0, 10.0), vec2(80.0, 52.0));
-    thumb(ui, p, s, pics, parcel.snapshot_id, pic);
-    let x = pic.right() + 14.0;
-    let cap = caps_galley(ui, aurora_i18n::tr!("ui-land-m-search-preview"), 10.0, p.muted);
-    ui.painter().galley(pos2(x, rect.top() + 12.0), cap, p.muted);
-    let name = ui.painter().layout_job(semibold(ui, &parcel.name, 14.0, p.ink));
-    ui.painter().galley(pos2(x, rect.top() + 27.0), name, p.ink);
-    let region = e.v.region.as_ref().map(|r| r.name.clone()).unwrap_or_default();
-    let meta = [
-        Setting::Category.words(parcel, &e.now),
-        Setting::Rating.words(parcel, &e.now),
-        region,
-    ]
-    .into_iter()
-    .filter(|t| !t.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
-    widgets::paint_elided(
-        ui,
-        &meta,
-        pos2(x, rect.top() + 54.0),
-        rect.right() - x - 14.0,
-        egui::FontId::proportional(12.0),
-        p.violet_light,
-    );
-    ui.allocate_rect(rect, Sense::hover());
-    ui.add_space(super::overview::GAP);
-
     let mut extra: options::Extra = None;
     group(ui, p, |rows| {
         let says = aurora_i18n::tr!("ui-land-m-count-of", n = s.name.text.chars().count() as i64, max = 63);
         rows.row(e, Line::of(Setting::Name, &says), |ui| {
-            let w = if e.compact() { ui.available_width() } else { e.control_w };
+            let w = e.control_w;
             let r = editable(ui, can_identity, |ui| super::parcel_name_field(ui, true, &mut s.name, w));
             let pending = s.name.after(&r);
             s.apply_name(world, pending);
@@ -307,7 +114,7 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
         s.desc.sync(&parcel.desc);
         let says = aurora_i18n::tr!("ui-land-m-count-of", n = s.desc.text.chars().count() as i64, max = 255);
         rows.row(e, Line::of(Setting::Description, &says).tall(), |ui| {
-            let w = if e.compact() { ui.available_width() } else { e.control_w };
+            let w = e.control_w;
             let r = editable(ui, can_identity, |ui| {
                 widgets::text_edit(
                     ui,
@@ -377,7 +184,7 @@ fn general(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
                     (aurora_i18n::tr!("common-general"), None),
                     (aurora_i18n::tr!("common-moderate"), None),
                 ];
-                let w = if e.compact() { 260.0 } else { e.control_w };
+                let w = e.control_w;
                 let changed = e.changed.contains(&Setting::Rating);
                 if let Some(i) = choice(ui, p, w, &opts, usize::from(now.mature), can_identity, changed) {
                     now.mature = i == 1;
@@ -402,73 +209,32 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let before = now;
     let (allowed, banned) = world.land.sel.as_ref().map_or((0, 0), |s| (s.access.len(), s.bans.len()));
 
-    // who comes in: three tiles
+    // who comes in, what they need, the passes and the two lists
     let changed = e.changed.contains(&Setting::Access);
     let current = super::manage::access_choice(&now);
-    let group_title = if group_known {
-        aurora_i18n::tr!("ui-land-m-access-group", group = e.group.to_owned())
-    } else {
-        aurora_i18n::tr!("ui-land-m-access-group-none").to_owned()
-    };
-    let tiles = [
-        (
-            "world-filled",
-            aurora_i18n::tr!("ui-land-m-access-all").to_owned(),
-            aurora_i18n::tr!("ui-land-m-access-all-sub").to_owned(),
-            true,
-        ),
-        (
-            "users-group",
-            group_title,
-            aurora_i18n::tr!("ui-land-m-access-group-sub", n = allowed as i64),
-            group_known,
-        ),
-        (
-            "user-plus",
-            aurora_i18n::tr!("ui-land-m-access-list").to_owned(),
-            aurora_i18n::tr!("ui-land-m-people", n = allowed as i64),
-            true,
-        ),
+    let no_group = (!group_known).then_some(aurora_i18n::tr!("ui-land-m-no-group-set"));
+    let who = [
+        (aurora_i18n::tr!("common-everyone"), None),
+        (aurora_i18n::tr!("common-group"), no_group),
+        (aurora_i18n::tr!("ui-land-m-access-allowed-only"), None),
     ];
-    let width = ui.available_width();
-    let stacked = e.compact();
-    let tile_w = if stacked { width } else { (width - 2.0 * 10.0) / 3.0 };
-    let tile_h = tiles
-        .iter()
-        .map(|(_, title, sub, _)| super::manage::tile_height(ui, p, tile_w, title, sub, stacked))
-        .fold(0.0, f32::max);
-    let top = ui.cursor().min;
-    for (i, (icon, title, sub, ok)) in tiles.iter().enumerate() {
-        let rect = if stacked {
-            Rect::from_min_size(top + vec2(0.0, i as f32 * (tile_h + 8.0)), vec2(tile_w, tile_h))
-        } else {
-            Rect::from_min_size(top + vec2(i as f32 * (tile_w + 10.0), 0.0), vec2(tile_w, tile_h))
-        };
-        if tile(
-            ui,
-            p,
-            rect,
-            icon,
-            title,
-            sub,
-            current == i,
-            can && *ok,
-            changed && current == i,
-            stacked,
-        ) {
-            now = super::manage::with_access_choice(now, i, group_known);
-        }
-    }
-    let h = if stacked { 3.0 * tile_h + 16.0 } else { tile_h };
-    ui.allocate_rect(Rect::from_min_size(top, vec2(width, h)), Sense::hover());
-    ui.add_space(super::overview::GAP);
+    let who_says = match current {
+        0 => aurora_i18n::tr!("ui-land-m-access-all-sub").to_owned(),
+        1 => aurora_i18n::tr!("ui-land-m-access-group-sub", n = allowed as i64),
+        _ => aurora_i18n::tr!("ui-land-m-people", n = allowed as i64),
+    };
     let see = aurora_i18n::tr!("ui-land-manage-see-in-region");
     if !override_ok && crate::ui::sheet::lock_line_link(ui, p, aurora_i18n::tr!("ui-land-manage-access-estate"), see) {
         crate::ui::region::request_open(ui.ctx());
     }
-    if now.public {
-        heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-who-may"));
-        group(ui, p, |rows| {
+    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-visitors"));
+    group(ui, p, |rows| {
+        rows.row(e, Line::of(Setting::Access, &who_says), |ui| {
+            if let Some(i) = choice(ui, p, e.control_w, &who, current, can, changed) {
+                now = super::manage::with_access_choice(now, i, group_known);
+            }
+        });
+        if now.public {
             let estate = aurora_i18n::tr!("ui-land-manage-set-by-estate");
             let says = if parcel.region_deny_age_unverified {
                 estate
@@ -486,133 +252,23 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             rows.row(e, Line::of(Setting::Payment, says), |ui| {
                 switch(ui, p, &mut now.payment, can && !parcel.region_deny_anonymous);
             });
-        });
-    }
-
-    // the two lists, managed on People
-    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-lists"));
-    let width = ui.available_width();
-    let top = ui.cursor().min;
-    let card_h = 62.0;
-    let (card_w, stacked) = if e.compact() {
-        (width, true)
-    } else {
-        ((width - 10.0) / 2.0, false)
-    };
-    let lists = [
-        (
-            "user-plus",
-            p.teal,
-            aurora_i18n::tr!("ui-land-m-list-allow"),
-            aurora_i18n::tr!("ui-land-m-list-allow-sub"),
-            allowed,
-        ),
-        (
-            "user-x",
-            p.danger,
-            aurora_i18n::tr!("ui-land-m-list-ban"),
-            aurora_i18n::tr!("ui-land-m-list-ban-sub"),
-            banned,
-        ),
-    ];
-    for (i, (icon, tint, name, sub, n)) in lists.into_iter().enumerate() {
-        let rect = if stacked {
-            Rect::from_min_size(top + vec2(0.0, i as f32 * (card_h + 8.0)), vec2(card_w, card_h))
         } else {
-            Rect::from_min_size(top + vec2(i as f32 * (card_w + 10.0), 0.0), vec2(card_w, card_h))
-        };
-        ui.painter().add(super::overview::card_shape(ui, p, rect, false));
-        let tile = Rect::from_center_size(pos2(rect.left() + 32.0, rect.center().y), Vec2::splat(36.0));
-        ui.painter()
-            .rect_filled(tile, ui.visuals().window_corner_radius, tint.gamma_multiply(0.18));
-        icon_at(ui, icon, tile.center(), 17.0, tint);
-        // Manage at the right, then the words in the room left
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(14.0, 0.0)))
-                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-        );
-        if widgets::action_button(
-            &mut child,
-            p,
-            "arrow-right",
-            aurora_i18n::tr!("ui-land-m-manage"),
-            widgets::ActionKind::Flat,
-            vec2(0.0, 30.0),
-        )
-        .clicked()
-        {
-            s.page = super::Page::People;
+            passes(rows, e, &mut now, can, group_known);
         }
-        let text_left = tile.right() + 12.0;
-        let room = (child.min_rect().left() - 12.0 - text_left).max(20.0);
-        let count = format!("{n} / {}", aurora_net::land::PARCEL_MAX_ACCESS_LIST);
-        let c = ui.painter().layout_no_wrap(count, egui::FontId::proportional(12.5), p.muted);
-        let mut job = semibold(ui, name, 14.0, p.ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((room - c.size().x - 8.0).max(20.0));
-        let t = ui.painter().layout_job(job);
-        let mut job = egui::text::LayoutJob::simple_singleline(sub.to_owned(), egui::FontId::proportional(12.0), p.muted);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        let sg = ui.painter().layout_job(job);
-        let (th, tw) = (t.size().y, t.size().x);
-        let top_y = rect.center().y - (th + 2.0 + sg.size().y) / 2.0;
-        ui.painter().galley(pos2(text_left, top_y), t, p.ink);
-        ui.painter()
-            .galley(pos2(text_left + tw + 8.0, top_y + th - c.size().y - 1.0), c, p.muted);
-        ui.painter().galley(pos2(text_left, top_y + th + 2.0), sg, p.muted);
-    }
-    let h = if stacked { card_h * 2.0 + 8.0 } else { card_h };
-    ui.allocate_rect(Rect::from_min_size(top, vec2(width, h)), Sense::hover());
-    ui.add_space(super::overview::GAP);
+        // the two lists, edited on People
+        let counts = aurora_i18n::tr!("ui-land-m-people-counts", allowed = allowed as i64, banned = banned as i64);
+        rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-people-row"), ""), |ui| {
+            if button(ui, p, "", aurora_i18n::tr!("common-edit"), true).clicked() {
+                s.page = super::Page::People;
+            }
+            ui.label(RichText::new(&counts).size(12.5).color(p.ink));
+        });
+    });
 
-    // at the border: passes, teleports, who sees in from next door
-    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-border"));
+    // arrival: teleports, the landing point, who sees in from next door
+    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-arrival"));
     let can_landing = !e.lock && v.can(powers::LAND_SET_LANDING_POINT);
     group(ui, p, |rows| {
-        if !now.public {
-            let says = if now.pass {
-                aurora_i18n::tr!("ui-land-m-passes-on")
-            } else {
-                aurora_i18n::tr!("ui-land-m-passes-off")
-            };
-            rows.row(e, Line::of(Setting::Passes, says), |ui| {
-                switch(ui, p, &mut now.pass, can);
-            });
-            if now.pass {
-                rows.below(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        editable(ui, can, |ui| {
-                            ui.label(RichText::new(aurora_i18n::tr!("ui-land-m-pass-price")).size(12.5).color(p.muted));
-                            // staged: nothing goes out while a value is dragged
-                            ui.add(
-                                egui::DragValue::new(&mut now.price)
-                                    .custom_parser(aurora_i18n::parse_number)
-                                    .range(0..=500)
-                                    .suffix(format!(" {}", aurora_i18n::currency())),
-                            );
-                            ui.label(RichText::new(aurora_i18n::tr!("ui-land-m-pass-for")).size(12.5).color(p.muted));
-                            ui.add(
-                                egui::DragValue::new(&mut now.hours)
-                                    .custom_parser(aurora_i18n::parse_number)
-                                    .range(0.0..=24.0)
-                                    .speed(0.1)
-                                    .fixed_decimals(2)
-                                    .suffix(" h"),
-                            );
-                            ui.label(RichText::new(aurora_i18n::tr!("ui-land-m-pass-to")).size(12.5).color(p.muted));
-                            let mut to = usize::from(now.pass_group);
-                            let opts = [
-                                (aurora_i18n::tr!("common-everyone"), true),
-                                (aurora_i18n::tr!("common-group"), group_known),
-                            ];
-                            if widgets::segmented(ui, p, &mut to, &opts) {
-                                now.pass_group = to == 1;
-                            }
-                        });
-                    });
-                });
-            }
-        }
         let routing = [
             (aurora_i18n::tr!("ui-land-overview-arrival-fixed"), None),
             (aurora_i18n::tr!("ui-land-overview-arrival-anywhere"), None),
@@ -624,7 +280,7 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             _ => aurora_i18n::tr!("ui-land-m-routing-blocked"),
         };
         rows.row(e, Line::of(Setting::Routing, says), |ui| {
-            let w = if e.compact() { ui.available_width() } else { e.control_w };
+            let w = e.control_w;
             let changed = e.changed.contains(&Setting::Routing);
             if let Some(i) = choice(ui, p, w, &routing, settings::routing_choice(parcel), can_landing, changed) {
                 // LLParcel::ELandingType: 0 blocked, 1 landing point, 2 anywhere
@@ -651,6 +307,57 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     if !e.lock && can && !can_landing {
         lock_line(ui, p, &missing_power(v, powers::LAND_SET_LANDING_POINT).unwrap_or_default());
     }
+}
+
+/// Passes, on a parcel not open to everyone: "Sell passes", and while it
+/// is on its price, how long one lasts and who may buy it, a row each
+/// (LLPanelLandAccess: PassCheck, PriceSpin, HoursSpin, OnlyAllowed).
+fn passes(rows: &mut Rows, e: &Env, now: &mut AccessState, can: bool, group_known: bool) {
+    let p = e.p;
+    let says = if now.pass {
+        aurora_i18n::tr!("ui-land-m-passes-on")
+    } else {
+        aurora_i18n::tr!("ui-land-m-passes-off")
+    };
+    rows.row(e, Line::of(Setting::Passes, says), |ui| {
+        switch(ui, p, &mut now.pass, can);
+    });
+    if !now.pass {
+        return;
+    }
+    // staged: nothing goes out while a value is dragged
+    rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-price"), ""), |ui| {
+        editable(ui, can, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut now.price)
+                    .custom_parser(aurora_i18n::parse_number)
+                    .range(0..=500)
+                    .suffix(format!(" {}", aurora_i18n::currency())),
+            );
+        });
+    });
+    rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-hours"), ""), |ui| {
+        editable(ui, can, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut now.hours)
+                    .custom_parser(aurora_i18n::parse_number)
+                    .range(0.0..=24.0)
+                    .speed(0.1)
+                    .fixed_decimals(2)
+                    .suffix(" h"),
+            );
+        });
+    });
+    rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-pass-to"), ""), |ui| {
+        let no_group = (!group_known).then_some(aurora_i18n::tr!("ui-land-m-no-group-set"));
+        let to = [
+            (aurora_i18n::tr!("common-everyone"), None),
+            (aurora_i18n::tr!("common-group"), no_group),
+        ];
+        if let Some(i) = choice(ui, p, e.control_w, &to, usize::from(now.pass_group), can, false) {
+            now.pass_group = i == 1;
+        }
+    });
 }
 
 /// The landing point under the routing: where it is, "Set" to where the
@@ -773,7 +480,7 @@ fn abilities(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         ]
     };
     let group_na = (parcel.group_id.is_nil()).then_some(aurora_i18n::tr!("ui-land-m-no-group-set"));
-    let w = |ui: &egui::Ui| if e.compact() { ui.available_width() } else { e.control_w };
+    let w = |_: &egui::Ui| e.control_w;
     heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-allow"));
     group(ui, p, |rows| {
         let fly_says = if before.fly {
@@ -1055,7 +762,7 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
             ),
         ] {
             let says = aurora_i18n::tr!("ui-land-m-impact-n", n = aurora_i18n::integer(i64::from(count)));
-            rows.row(e, Line::plain("box", name, &says), |ui| {
+            rows.row(e, Line::plain(name, &says), |ui| {
                 if widgets::action_button_if(
                     ui,
                     p,
@@ -1085,7 +792,6 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
             rows.row(
                 e,
                 Line::plain(
-                    "code",
                     aurora_i18n::tr!("ui-land-m-scripts-here"),
                     aurora_i18n::tr!("ui-land-m-scripts-here-says"),
                 ),
@@ -1137,7 +843,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
         s.last_music_url = None;
     }
     let voice_region = v.region_flag(rf::ALLOW_VOICE);
-    let w = |ui: &egui::Ui| if e.compact() { ui.available_width() } else { e.control_w };
+    let w = |_: &egui::Ui| e.control_w;
     group(ui, p, |rows| {
         let says = if voice_region {
             match settings::voice_choice(parcel) {
@@ -1221,7 +927,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
             ) {
                 ui.ctx().copy_text(current.clone());
             }
-            let fw = (if e.compact() { ui.available_width() } else { e.control_w } - 40.0).max(120.0);
+            let fw = (e.control_w - 40.0).max(120.0);
             let r = editable(ui, can_media, |ui| {
                 widgets::text_field(ui, true, &mut s.music_url.text, |b, _| {
                     egui::TextEdit::singleline(b).desired_width(fw).hint_text("http://")
@@ -1325,7 +1031,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                 aurora_i18n::tr!("ui-land-media-text-displayed-beside-the-play-load-button"),
             ),
             |ui| {
-                let fw = if e.compact() { ui.available_width() } else { e.control_w };
+                let fw = e.control_w;
                 let r = editable(ui, can_media, |ui| {
                     widgets::text_field(ui, true, &mut s.media_desc.text, |b, _| {
                         egui::TextEdit::singleline(b).desired_width(fw)
@@ -1491,7 +1197,7 @@ fn experiences(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                 value0 = list.len().to_string(),
                 PARCEL_MAX_EXPERIENCE_LIST = aurora_net::land::PARCEL_MAX_EXPERIENCE_LIST.to_string()
             );
-            rows.row(e, Line::plain("flask-filled", &count, help), |ui| {
+            rows.row(e, Line::plain(&count, help), |ui| {
                 if button(ui, p, "plus", add, super::experiences::can_add(can, list.len())).clicked() {
                     // LLPanelExperienceListEditor::onAdd: the experience picker
                     super::experiences::open_picker(s, world, kind);
@@ -1502,7 +1208,7 @@ fn experiences(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                     .land
                     .experience_name(id)
                     .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
-                rows.row(e, Line::plain("flask-filled", &name, ""), |ui| {
+                rows.row(e, Line::plain(&name, ""), |ui| {
                     if button(ui, p, "", aurora_i18n::tr!("ui-land-m-remove"), can).clicked() {
                         remove = Some(*id);
                     }
@@ -1534,54 +1240,31 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     let can_enable = can_edit && summary.as_ref().is_some_and(|e| e.has_day);
     let loading = matches!(env, EnvState::Loading);
     let current = super::manage::environment_choice(&env);
-    let tiles = [
-        (
-            "world-filled",
-            aurora_i18n::tr!("ui-land-manage-env-region"),
-            aurora_i18n::tr!("ui-land-m-env-region-sub"),
-        ),
-        (
-            "sun-filled",
-            aurora_i18n::tr!("ui-land-manage-env-inventory"),
-            aurora_i18n::tr!("ui-land-m-env-inventory-sub"),
-        ),
-        (
-            "pencil-filled",
-            aurora_i18n::tr!("ui-land-manage-env-custom"),
-            aurora_i18n::tr!("ui-land-m-env-custom-sub"),
-        ),
+    let uses = [
+        (aurora_i18n::tr!("ui-land-manage-env-region"), None),
+        (aurora_i18n::tr!("ui-land-manage-env-inventory"), None),
+        (aurora_i18n::tr!("ui-land-manage-env-custom"), None),
     ];
-    let width = ui.available_width();
-    let stacked = e.compact();
-    let tile_w = if stacked { width } else { (width - 20.0) / 3.0 };
-    let tile_h = tiles
-        .iter()
-        .map(|(_, title, sub)| super::manage::tile_height(ui, p, tile_w, title, sub, stacked))
-        .fold(0.0, f32::max);
-    let top = ui.cursor().min;
-    for (i, (icon, title, sub)) in tiles.iter().enumerate() {
-        let rect = if stacked {
-            Rect::from_min_size(top + vec2(0.0, i as f32 * (tile_h + 8.0)), vec2(tile_w, tile_h))
-        } else {
-            Rect::from_min_size(top + vec2(i as f32 * (tile_w + 10.0), 0.0), vec2(tile_w, tile_h))
-        };
-        if tile(
-            ui,
-            p,
-            rect,
-            icon,
-            title,
-            sub,
-            current == i && i < 2,
-            can_edit && !loading,
-            false,
-            stacked,
-        ) {
-            match i {
+    let says = match current {
+        0 => aurora_i18n::tr!("ui-land-m-env-region-sub"),
+        1 => aurora_i18n::tr!("ui-land-m-env-inventory-sub"),
+        _ => aurora_i18n::tr!("ui-land-m-env-custom-sub"),
+    };
+    group(ui, p, |rows| {
+        rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-m-env-source"), says), |ui| {
+            // another day from the inventory, once one is in use
+            if current == 1 && button(ui, p, "", aurora_i18n::tr!("common-choose"), can_edit && !loading).clicked() {
+                s.dialog = Some(Dialog::EnvironmentPicker(super::dialogs::EnvironmentPicker {
+                    track: None,
+                    filter: String::new(),
+                    selected: None,
+                }));
+            }
+            match choice(ui, p, e.control_w, &uses, current, can_edit && !loading, false) {
                 // onBtnDefault: "Use region settings" = resetParcel, confirmed
-                0 if current != 0 && can_enable => s.dialog = Some(Dialog::Confirm(Confirm::ResetEnvironment)),
+                Some(0) if can_enable => s.dialog = Some(Dialog::Confirm(Confirm::ResetEnvironment)),
                 // onBtnSelect: the settings picker for the whole day
-                1 => {
+                Some(1) => {
                     s.dialog = Some(Dialog::EnvironmentPicker(super::dialogs::EnvironmentPicker {
                         track: None,
                         filter: String::new(),
@@ -1589,14 +1272,11 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
                     }));
                 }
                 // onBtnEdit: the day cycle editor on the parcel's day
-                2 => s.custom_day = true,
+                Some(2) => s.custom_day = true,
                 _ => {}
             }
-        }
-    }
-    let h = if stacked { 3.0 * tile_h + 16.0 } else { tile_h };
-    ui.allocate_rect(Rect::from_min_size(top, vec2(width, h)), Sense::hover());
-    ui.add_space(10.0);
+        });
+    });
     ui.horizontal_wrapped(|ui| {
         widgets::glyph(ui, "info-circle-filled", p.muted, 13.0);
         let text = match unavailable {
@@ -1660,13 +1340,9 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         // udpateApparentTimeOfDay
         if let Some((h, m, pct)) = shown.apparent_time(v.now) {
             let text = format!("{h}:{m:02} ({pct}%)");
-            rows.row(
-                e,
-                Line::plain("clock-filled", aurora_i18n::tr!("ui-land-manage-apparent-time"), ""),
-                |ui| {
-                    ui.label(semibold(ui, &text, 13.0, p.ink));
-                },
-            );
+            rows.row(e, Line::plain(aurora_i18n::tr!("ui-land-manage-apparent-time"), ""), |ui| {
+                ui.label(semibold(ui, &text, 13.0, p.ink));
+            });
         }
         // the tracks: skies 4 to 2 at their altitude, the ground and the
         // water; each takes a settings item (onPickerCommitted, at once)
@@ -1689,7 +1365,7 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             ])
         {
             let says = summary.track_name(track);
-            rows.row(e, Line::plain("droplet-filled", &label, &says), |ui| {
+            rows.row(e, Line::plain(&label, &says), |ui| {
                 if button(ui, p, "", aurora_i18n::tr!("ui-land-manage-choose"), can_edit && !loading).clicked() {
                     s.dialog = Some(Dialog::EnvironmentPicker(super::dialogs::EnvironmentPicker {
                         track: Some(track),
@@ -1830,7 +1506,6 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             rows.row(
                 e,
                 Line::plain(
-                    "users-group",
                     aurora_i18n::tr!("ui-land-general-buy-for-group"),
                     aurora_i18n::tr!("ui-land-m-buy-group-says"),
                 ),
@@ -1846,7 +1521,6 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             rows.row(
                 e,
                 Line::plain(
-                    "arrow-back-up",
                     aurora_i18n::tr!("ui-land-general-reclaim-land"),
                     aurora_i18n::tr!("ui-land-m-reclaim-says"),
                 ),
@@ -1898,7 +1572,6 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     child.spacing_mut().item_spacing.y = 0.0;
     let mut rows = super::manage::rows(&mut child);
     let line = Line {
-        icon: "alert-triangle-filled",
         name: aurora_i18n::tr!("ui-land-m-deed-abandon"),
         says: aurora_i18n::tr!("ui-land-m-deed-abandon-says"),
         setting: None,
@@ -1955,15 +1628,6 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lists_read_as_a_sentence() {
-        let and = aurora_i18n::tr!("ui-land-m-list-and");
-        let sep = aurora_i18n::tr!("ui-land-m-list-sep");
-        assert_eq!(listed(&["fly"]), "fly");
-        assert_eq!(listed(&["fly", "build"]), format!("fly{and}build"));
-        assert_eq!(listed(&["a", "b", "c"]), format!("a{sep}b{and}c"));
-    }
 
     #[test]
     fn the_recommended_auto_return_is_a_quick_pick() {

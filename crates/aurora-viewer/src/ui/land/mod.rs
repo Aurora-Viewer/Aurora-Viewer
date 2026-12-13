@@ -314,10 +314,12 @@ pub struct LandUi {
     /// The Aurora window's page; on "Manage" the section in view, the one
     /// to scroll to and the folded parts that are open.
     page: Page,
-    /// Manage: the section shown, the search over every setting, and the
-    /// setting a search result went to (it glows for a moment).
+    /// Manage: the section shown, and the setting a "Worth a look" fix
+    /// changed (it glows for a moment).
     manage_sec: manage::Section,
-    manage_find: String,
+    /// The demo's changes to stage once the parcel is known (1), and its
+    /// review to open (2).
+    demo_changes: u8,
     manage_flash: Option<(settings::Setting, f64)>,
     /// Manage's changes, kept until "Review and save" (`world::land_stage`).
     /// While Manage draws it is lent to `world.land.capture`.
@@ -577,6 +579,17 @@ impl LandUi {
     /// holds it, or a page by its key (`Page::key`).
     /// AURORA_DEMO_LAND=…:as-officer|as-visitor: "View as" at the start
     /// (dropped by the window when the agent may not preview so).
+    /// AURORA_DEMO_LAND=…:changed|review: Manage with two changes waiting
+    /// (the teleports blocked, building open to everyone), and with
+    /// `review` the sheet that saves them open.
+    pub fn demo_changes(&mut self, changes: Option<&str>) {
+        self.demo_changes = match changes {
+            Some("changed") => 1,
+            Some("review") => 2,
+            _ => 0,
+        };
+    }
+
     pub fn demo_view_as(&mut self, view_as: Option<&str>) {
         self.view_as = match view_as {
             Some("officer") => Some(aurora::Preview::Officer),
@@ -743,6 +756,12 @@ impl LandUi {
         let staging = !classic && self.page == Page::Manage && self.view_as.is_none();
         if staging {
             world.land.lend_stage(std::mem::take(&mut self.stage));
+            if self.demo_changes > 0 && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
+                world.land.update(|u| u.landing_type = 0);
+                world.land.update(|u| u.flags |= aurora_net::parcel_flags::CREATE_OBJECTS);
+                self.review = self.demo_changes == 2;
+                self.demo_changes = 0;
+            }
         }
         let mut view = self.view(world);
         if let Some(stage) = world.land.capture.as_ref()

@@ -16,18 +16,18 @@
 
 //! "Manage" of the Aurora About Land (`aurora.rs`): every setting of
 //! Firestorm's General, Options, Objects, Media, Sound, Access, Experiences
-//! and Environment tabs, in eight sections a sidebar lists with their state
-//! and their changes; one section at a time, each setting one row of the
-//! same shape (what it is, a sentence, its control). The rules and the
+//! and Environment tabs, in eight sections a list at the left names with
+//! their changes; one section at a time, each setting one row of the same
+//! shape (its name and a line, its control at the right). The rules and the
 //! messages are the panels' (LLPanelLandGeneral, LLPanelLandOptions,
 //! LLPanelLandObjects, LLPanelLandMedia, LLPanelLandAudio, LLPanelLandAccess,
 //! LLPanelLandExperiences, LLPanelLandEnvironment): the same state and
 //! commit code as the classic panes (`options::Shown`, `access::AccessState`…).
 //!
 //! Unlike the reference viewers, nothing is sent while a control moves: the
-//! changes wait in a stage (`world/land_stage.rs`) until "Review and save",
-//! which lists them with what they put at risk, then sends one update; an
-//! undo stays offered for a few seconds. The pages are `sections.rs`, what
+//! changes wait in a stage (`world/land_stage.rs`) until Save, whose sheet
+//! lists them with what they put at risk, then sends one update; an undo
+//! stays offered for a few seconds. The pages are `sections.rs`, what
 //! each setting covers and says is `settings.rs`.
 
 use super::access::AccessState;
@@ -43,7 +43,7 @@ use crate::world::land::{EnvState, powers};
 use crate::world::land_stage::Stage;
 use aurora_net::ParcelInfo;
 use aurora_net::land::{OS_LEASED, ParcelUpdate};
-use egui::{CornerRadius, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, Sense, Shape, Vec2, pos2, vec2};
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 
@@ -52,7 +52,7 @@ pub(super) use crate::ui::sheet::{card_begin, card_end, lock_bar};
 
 /// How long "Undo" stays offered after a save (s).
 const UNDO_FOR: f64 = 10.0;
-/// How long a setting found by the search glows (s).
+/// How long a setting a "Worth a look" fix changed glows (s).
 const FLASH_FOR: f64 = 1.6;
 
 /// The sections of Manage, in the sidebar's order.
@@ -98,12 +98,26 @@ impl Section {
         match self {
             Section::General => aurora_i18n::tr!("ui-land-m-sec-general"),
             Section::Access => aurora_i18n::tr!("ui-land-m-sec-access"),
-            Section::Options => aurora_i18n::tr!("ui-land-m-sec-options"),
+            Section::Options => aurora_i18n::tr!("ui-land-m-sec-rules"),
             Section::Objects => aurora_i18n::tr!("ui-land-m-sec-objects"),
             Section::Media => aurora_i18n::tr!("ui-land-m-sec-media"),
             Section::Experiences => aurora_i18n::tr!("ui-land-manage-experiences"),
             Section::Environment => aurora_i18n::tr!("ui-land-m-sec-environment"),
             Section::Ownership => aurora_i18n::tr!("ui-land-m-sec-ownership"),
+        }
+    }
+
+    /// What the section holds, under its name.
+    pub(super) fn lede(self) -> &'static str {
+        match self {
+            Section::General => aurora_i18n::tr!("ui-land-m-holds-general"),
+            Section::Access => aurora_i18n::tr!("ui-land-m-holds-access"),
+            Section::Options => aurora_i18n::tr!("ui-land-m-holds-rules"),
+            Section::Objects => aurora_i18n::tr!("ui-land-m-holds-objects"),
+            Section::Media => aurora_i18n::tr!("ui-land-m-holds-media"),
+            Section::Experiences => aurora_i18n::tr!("ui-land-m-holds-experiences"),
+            Section::Environment => aurora_i18n::tr!("ui-land-m-holds-environment"),
+            Section::Ownership => aurora_i18n::tr!("ui-land-m-holds-ownership"),
         }
     }
 
@@ -342,9 +356,15 @@ pub(super) struct Rows<'u> {
     n: usize,
 }
 
-const PAD_X: f32 = 16.0;
-const PAD_Y: f32 = 12.0;
-const TEXT_X: f32 = 46.0;
+const PAD_X: f32 = 12.0;
+const PAD_Y: f32 = 8.0;
+/// A row's least height: one line of words beside a control.
+const ROW_H: f32 = 42.0;
+/// Between a row's words and its control.
+const CTRL_GAP: f32 = 14.0;
+/// The least room a row's words keep beside the control; less puts the
+/// control under them.
+const TEXT_MIN: f32 = 110.0;
 
 /// Rows without a card around them (the red card draws its own).
 pub(super) fn rows(ui: &mut egui::Ui) -> Rows<'_> {
@@ -382,7 +402,6 @@ pub(super) fn heading_caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 /// What a row of Manage shows besides its control.
 pub(super) struct Line<'a> {
-    pub icon: &'a str,
     pub name: &'a str,
     pub says: &'a str,
     /// The setting the row changes: its "was …", "Put back" and risk.
@@ -396,7 +415,6 @@ pub(super) struct Line<'a> {
 impl<'a> Line<'a> {
     pub(super) fn of(setting: Setting, says: &'a str) -> Line<'a> {
         Line {
-            icon: setting.icon(),
             name: setting.name(),
             says,
             setting: Some(setting),
@@ -405,9 +423,8 @@ impl<'a> Line<'a> {
         }
     }
 
-    pub(super) fn plain(icon: &'a str, name: &'a str, says: &'a str) -> Line<'a> {
+    pub(super) fn plain(name: &'a str, says: &'a str) -> Line<'a> {
         Line {
-            icon,
             name,
             says,
             setting: None,
@@ -432,91 +449,103 @@ impl Rows<'_> {
         self.n += 1;
     }
 
-    /// The row of a setting: its icon, name and sentence, "was …" and the
-    /// "Put back" arrow when it is changed, its risk under it, the control
-    /// at the right (under the text in a compact window).
+    /// The row of a setting, on one line as round 23 draws it: its name,
+    /// its sentence cut to one line, "Was …" with "Put back" when it is
+    /// changed and its risk under them; the control at the right, under
+    /// the words only when the row leaves them less than `TEXT_MIN`.
     pub(super) fn row(&mut self, e: &Env, line: Line, control: impl FnOnce(&mut egui::Ui)) {
         let p = e.p;
         self.divider(p);
         let ui = &mut *self.ui;
         let width = ui.available_width();
         let origin = ui.cursor().min;
-        let compact = e.compact();
         let changed = line.setting.is_some_and(|set| e.changed.contains(&set));
-        let text_w = if compact {
-            width - TEXT_X - PAD_X
-        } else {
-            width - TEXT_X - PAD_X * 2.0 - e.control_w
-        }
-        .max(80.0);
+        // the control's size as last drawn: the words take the room it leaves
+        let size_id = ui.scope_id().with(("row-control", line.name));
+        let ctrl_size = ui.data(|d| d.get_temp::<Vec2>(size_id)).unwrap_or(vec2(120.0, 26.0));
+        let inner_w = width - PAD_X * 2.0;
+        let under = ctrl_size.x > inner_w - CTRL_GAP - TEXT_MIN;
+        let text_w = if under { inner_w } else { inner_w - CTRL_GAP - ctrl_size.x }.max(60.0);
+        let one_line = |ui: &egui::Ui, text: String, size: f32, ink: Color32, w: f32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, egui::FontId::proportional(size), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+            ui.painter().layout_job(job)
+        };
         let name_ink = if line.danger { p.danger } else { p.ink };
-        let mut job = semibold(ui, line.name, 14.0, name_ink);
-        job.wrap.max_width = text_w;
-        let name_g = ui.painter().layout_job(job);
-        let was = line
-            .setting
-            .filter(|_| changed)
-            .map(|set| aurora_i18n::tr!("ui-land-m-was", value = set.words(e.was, &e.before)));
-        let was_g = was.as_ref().map(|w| {
-            ui.painter()
-                .layout(w.clone(), egui::FontId::proportional(12.0), p.violet_light, text_w)
-        });
-        let says_g = (!line.says.is_empty()).then(|| {
-            let ink = if line.danger { p.danger.gamma_multiply(0.8) } else { p.muted };
-            ui.painter()
-                .layout(line.says.to_owned(), egui::FontId::proportional(12.5), ink, text_w)
+        let name_g = ui
+            .painter()
+            .layout(line.name.to_owned(), egui::FontId::proportional(12.5), name_ink, text_w);
+        let says_ink = if line.danger { p.danger.gamma_multiply(0.8) } else { p.muted };
+        let says_g = (!line.says.is_empty()).then(|| one_line(ui, line.says.to_owned(), 11.0, says_ink, text_w));
+        let back_w = 16.0;
+        let was_g = line.setting.filter(|_| changed).map(|set| {
+            let was = aurora_i18n::tr!("ui-land-m-was", value = set.words(e.was, &e.before));
+            one_line(ui, was, 11.0, p.violet_light, text_w - back_w - 4.0)
         });
         let risk = line.setting.filter(|_| changed).and_then(|set| set.risk(e.parcel, e.was, &e.now));
-        let risk_g = risk.as_ref().map(|r| {
-            ui.painter()
-                .layout(r.clone(), egui::FontId::proportional(12.0), p.amber, text_w - 18.0)
-        });
-        // the text block: the name with "was …" after it when it fits
-        let back_w = 18.0;
-        let inline = was_g
-            .as_ref()
-            .is_some_and(|w| name_g.size().x + 8.0 + w.size().x + back_w <= text_w && name_g.rows.len() == 1);
-        let mut th = name_g.size().y;
-        if let Some(w) = &was_g
-            && !inline
-        {
-            th += 2.0 + w.size().y;
-        }
-        if let Some(g) = &says_g {
-            th += 3.0 + g.size().y;
+        let risk_g = risk.map(|r| ui.painter().layout(r, egui::FontId::proportional(11.5), p.amber, text_w - 18.0));
+        let mut text_h = name_g.size().y;
+        for g in [&says_g, &was_g].into_iter().flatten() {
+            text_h += 1.0 + g.size().y;
         }
         if let Some(g) = &risk_g {
-            th += 6.0 + g.size().y;
+            text_h += 4.0 + g.size().y;
         }
-        let text_top = origin.y + PAD_Y;
-        let text_left = origin.x + TEXT_X;
-        // the control
-        let ctrl_rect = if compact {
-            Rect::from_min_size(pos2(text_left, text_top + th + 8.0), vec2(width - TEXT_X - PAD_X, 30.0))
+        let body_h = if under {
+            text_h + 6.0 + ctrl_size.y
         } else {
-            Rect::from_min_size(
-                pos2(origin.x + width - PAD_X - e.control_w, text_top),
-                vec2(e.control_w, th.max(30.0)),
+            text_h.max(ctrl_size.y)
+        };
+        let row_h = (body_h + PAD_Y * 2.0).max(ROW_H);
+        let row = Rect::from_min_size(origin, vec2(width, row_h));
+        let text_top = if under || line.tall {
+            origin.y + PAD_Y
+        } else {
+            row.center().y - text_h / 2.0
+        };
+        let text_left = origin.x + PAD_X;
+        // the control, in the room it took last frame: a layout's frames
+        // span its whole cross axis, so only the main axis is measured
+        // exactly (the height only grows)
+        let ctrl_h = ctrl_size.y.max(26.0);
+        let right = row.right() - PAD_X;
+        // fields fill what they are given: give them up to `control_w`
+        let room = e
+            .control_w
+            .max(ctrl_size.x)
+            .min(inner_w - CTRL_GAP - TEXT_MIN)
+            .max(ctrl_size.x.min(inner_w));
+        let (ctrl_rect, layout) = if under {
+            (
+                Rect::from_min_size(pos2(text_left, text_top + text_h + 6.0), vec2(inner_w, ctrl_h)),
+                egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            )
+        } else if line.tall {
+            (
+                Rect::from_min_max(pos2(right - room, origin.y + PAD_Y), pos2(right, origin.y + PAD_Y + ctrl_h)),
+                egui::Layout::top_down(egui::Align::Max),
+            )
+        } else {
+            let mid = row.center().y;
+            (
+                Rect::from_min_max(pos2(right - room, mid - ctrl_h / 2.0), pos2(right, mid + ctrl_h / 2.0)),
+                egui::Layout::right_to_left(egui::Align::Center),
             )
         };
-        let layout = if compact {
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)
-        } else if line.tall {
-            egui::Layout::top_down(egui::Align::Max)
-        } else {
-            egui::Layout::right_to_left(egui::Align::Center)
-        };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ctrl_rect).layout(layout));
-        child.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        child.spacing_mut().item_spacing = vec2(6.0, 6.0);
         control(&mut child);
-        let ctrl_used = child.min_rect();
-        let bottom = if compact {
-            ctrl_used.bottom().max(text_top + th)
-        } else {
-            (text_top + th).max(ctrl_used.bottom())
-        };
-        let row = Rect::from_min_max(origin, pos2(origin.x + width, bottom + PAD_Y));
-        // the glow of a setting just found, under everything
+        let mut used = child.min_rect().size();
+        if under {
+            // a wrapped control's width is the row's: keep the one measured
+            // beside the words, so a narrower window can put it back there
+            used.x = ctrl_size.x;
+        }
+        if (used - ctrl_size).abs().max_elem() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(size_id, used));
+            ui.ctx().request_discard("About Land row: its control's size changed");
+        }
+        // the glow of a setting just fixed, under everything
         if let Some((set, a)) = e.flash
             && line.setting == Some(set)
         {
@@ -526,34 +555,29 @@ impl Rows<'_> {
                 ui.scroll_to_rect(row, Some(egui::Align::Center));
             }
         }
-        if changed {
-            let bar = Rect::from_min_size(row.min, vec2(3.0, row.height()));
-            ui.painter().rect_filled(bar, CornerRadius::ZERO, p.violet);
-        }
-        // the icon, its first line centred on the name's
-        let icon_ink = if line.danger { p.danger } else { p.violet_light };
-        let first_h = name_g.rows.first().map_or(16.0, |r| r.size.y);
-        icon_at(
-            ui,
-            line.icon,
-            pos2(origin.x + PAD_X + 8.0, text_top + first_h / 2.0),
-            16.0,
-            icon_ink,
-        );
         let mut y = text_top;
-        let name_size = name_g.size();
+        let name_h = name_g.size().y;
         ui.painter().galley(pos2(text_left, y), name_g, name_ink);
+        y += name_h;
+        if let Some(g) = says_g {
+            y += 1.0;
+            let h = g.size().y;
+            // the whole sentence when it is cut
+            if g.elided {
+                let r = Rect::from_min_size(pos2(text_left, y), g.size());
+                ui.interact(r, ui.scope_id().with(("row-says", line.name)), Sense::hover())
+                    .on_hover_text(line.says);
+            }
+            ui.painter().galley(pos2(text_left, y), g, says_ink);
+            y += h;
+        }
         if let Some(w) = was_g {
-            let at = if inline {
-                pos2(text_left + name_size.x + 8.0, y + (first_h - w.size().y) / 2.0 + 1.0)
-            } else {
-                pos2(text_left, y + name_size.y + 2.0)
-            };
+            y += 1.0;
             let w_size = w.size();
-            ui.painter().galley(at, w, p.violet_light);
-            // "Put back": the arrow after "was …"
+            ui.painter().galley(pos2(text_left, y), w, p.violet_light);
+            // "Put back": the arrow after "Was …"
             let back = Rect::from_center_size(
-                pos2(at.x + w_size.x + 4.0 + back_w / 2.0, at.y + w_size.y / 2.0),
+                pos2(text_left + w_size.x + 4.0 + back_w / 2.0, y + w_size.y / 2.0),
                 Vec2::splat(back_w),
             );
             let id = ui.scope_id().with(("put-back", line.name));
@@ -562,38 +586,29 @@ impl Rows<'_> {
                 .on_hover_text(aurora_i18n::tr!("ui-land-m-put-back"))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let tint = if r.hovered() { p.ink } else { p.violet_light };
-            icon_at(ui, "arrow-back-up", back.center(), 13.0, tint);
+            icon_at(ui, "arrow-back-up", back.center(), 12.0, tint);
             if r.clicked()
                 && let Some(set) = line.setting
             {
                 e.put_back.borrow_mut().push(set);
             }
-            if !inline {
-                y += w_size.y + 2.0;
-            }
-        }
-        y += name_size.y;
-        if let Some(g) = says_g {
-            y += 3.0;
-            let h = g.size().y;
-            ui.painter().galley(pos2(text_left, y), g, p.muted);
-            y += h;
+            y += w_size.y;
         }
         if let Some(g) = risk_g {
-            y += 6.0;
-            icon_at(ui, "alert-triangle-filled", pos2(text_left + 6.0, y + 8.0), 12.0, p.amber);
+            y += 4.0;
+            icon_at(ui, "alert-triangle-filled", pos2(text_left + 6.0, y + 7.5), 12.0, p.amber);
             ui.painter().galley(pos2(text_left + 18.0, y), g, p.amber);
         }
         ui.allocate_rect(row, Sense::hover());
     }
 
-    /// Free content under the last row, at the text's indent (a landing
-    /// point under the routing, the saved streams under the music).
+    /// Free content under the last row (a landing point under the routing,
+    /// the saved streams under the music).
     pub(super) fn below(&mut self, body: impl FnOnce(&mut egui::Ui)) {
         let ui = &mut *self.ui;
         let width = ui.available_width();
         let origin = ui.cursor().min;
-        let rect = Rect::from_min_size(pos2(origin.x + TEXT_X, origin.y), vec2(width - TEXT_X - PAD_X, 100_000.0));
+        let rect = Rect::from_min_size(pos2(origin.x + PAD_X, origin.y), vec2(width - PAD_X * 2.0, 100_000.0));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -630,9 +645,11 @@ impl Rows<'_> {
     }
 }
 
-/// A choice in cells of equal width, the chosen one lit with a check:
-/// `options` are (label, why not) — a cell with a reason is "—", out of
-/// reach. Some(i) when another cell is clicked.
+/// A choice as round 23's segmented control: each option as wide as its
+/// word, the chosen one lit (violet once changed). `options` are (label,
+/// why not): a cell with a reason is "—", out of reach. Under a row's words
+/// it is at most `width` or the line wide. Some(i) when another cell is
+/// clicked.
 pub(super) fn choice(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -642,161 +659,68 @@ pub(super) fn choice(
     enabled: bool,
     changed: bool,
 ) -> Option<usize> {
-    let h = 34.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    const H: f32 = 26.0;
+    const INSET: f32 = 2.0;
+    let font = egui::FontId::proportional(12.0);
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|(label, na)| {
+            let text = if na.is_some() { "—" } else { label };
+            ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .collect();
+    let gaps = INSET * 2.0 + INSET * (options.len().saturating_sub(1)) as f32;
+    let natural: f32 = galleys.iter().map(|g| g.size().x + 16.0).sum::<f32>() + gaps;
+    // beside a row's words it keeps its words whole (the row puts it under
+    // them when there is no room); under them, in a wrapping layout, it
+    // shrinks to the line
+    let limit = if ui.layout().main_wrap {
+        width.max(ui.available_width())
+    } else {
+        natural
+    };
+    let fit = (limit / natural).min(1.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(natural * fit, H), Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    ui.painter().rect_filled(rect, radius, p.field.gamma_multiply(0.9));
-    let n = options.len().max(1) as f32;
-    let cell_w = (rect.width() - 6.0) / n;
+    ui.painter().rect_filled(rect, radius, p.field);
+    let mut x = rect.left() + INSET;
     let mut out = None;
-    for (i, (label, na)) in options.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(rect.left() + 3.0 + cell_w * i as f32, rect.top() + 3.0), vec2(cell_w, h - 6.0));
+    for (i, ((_, na), g)) in options.iter().zip(galleys).enumerate() {
+        let cell_w = (g.size().x + 16.0) * fit;
+        let cell = Rect::from_min_size(pos2(x, rect.top() + INSET), vec2(cell_w, H - INSET * 2.0));
+        x += cell_w + INSET;
         let lit = i == selected;
         let id = ui.scope_id().with(("choice", i, rect.min.x as i32, rect.min.y as i32));
-        let sense = if enabled && na.is_none() && !lit {
-            Sense::click()
-        } else {
-            Sense::hover()
-        };
-        let r = ui.interact(cell, id, sense);
+        let clickable = enabled && na.is_none() && !lit;
+        let r = ui.interact(cell, id, if clickable { Sense::click() } else { Sense::hover() });
         if lit {
-            let face = if changed { p.violet.gamma_multiply(0.45) } else { p.raised };
+            let face = if changed { p.violet } else { p.raised };
             ui.painter().rect_filled(cell, radius, face);
-            if changed {
-                ui.painter()
-                    .rect_stroke(cell, radius, Stroke::new(1.0, p.violet_light), StrokeKind::Inside);
-            }
-        } else if r.hovered() && sense == Sense::click() {
-            ui.painter().rect_filled(cell, radius, p.raised.gamma_multiply(0.5));
         }
-        let ink = if na.is_some() || !enabled {
+        let ink = if lit && changed {
+            p.on_accent
+        } else if na.is_some() || !enabled {
             p.muted_dim
-        } else if lit {
+        } else if lit || (clickable && r.hovered()) {
             p.ink
         } else {
             p.muted
         };
-        let text = if na.is_some() { "—" } else { label };
-        let galley = if lit {
-            ui.painter().layout_job(semibold(ui, text, 12.5, ink))
-        } else {
-            ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.5), ink)
-        };
-        let check = if lit && na.is_none() { 18.0 } else { 0.0 };
-        let total = galley.size().x + check;
-        let x = cell.center().x - total / 2.0;
-        if check > 0.0 {
-            icon_at(ui, "check", pos2(x + 6.0, cell.center().y), 13.0, ink);
-        }
-        ui.painter()
-            .galley(pos2(x + check, cell.center().y - galley.size().y / 2.0), galley, ink);
+        ui.painter().galley(cell.center() - g.size() / 2.0, g, ink);
         if let Some(why) = na {
             r.on_hover_text(*why);
-        } else if r.clicked() {
+        } else if r
+            .on_hover_cursor(if clickable {
+                egui::CursorIcon::PointingHand
+            } else {
+                egui::CursorIcon::Default
+            })
+            .clicked()
+        {
             out = Some(i);
         }
     }
     out
-}
-
-/// The room a tile's words take: the title and its line wrapped to the
-/// tile's width, beside the icon in a `stacked` (compact) tile, under it in
-/// a row of three.
-fn tile_text(
-    ui: &egui::Ui,
-    p: &Palette,
-    w: f32,
-    title: &str,
-    sub: &str,
-    stacked: bool,
-) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
-    let text_w = if stacked { w - TILE_TEXT_X - 44.0 } else { w - 28.0 }.max(40.0);
-    let mut job = semibold(ui, title, 14.0, p.ink);
-    job.wrap.max_width = text_w;
-    let t = ui.painter().layout_job(job);
-    let s = ui
-        .painter()
-        .layout(sub.to_owned(), egui::FontId::proportional(12.5), p.muted, text_w);
-    (t, s)
-}
-
-/// Where a compact tile's words start.
-const TILE_TEXT_X: f32 = 46.0;
-
-/// The height a tile needs for its words; a row of tiles takes the tallest.
-pub(super) fn tile_height(ui: &egui::Ui, p: &Palette, w: f32, title: &str, sub: &str, stacked: bool) -> f32 {
-    let (t, s) = tile_text(ui, p, w, title, sub, stacked);
-    let words = t.size().y + 2.0 + s.size().y;
-    if stacked {
-        (words + 28.0).max(62.0)
-    } else {
-        (40.0 + words + 14.0).max(86.0)
-    }
-}
-
-/// A choice tile (Access, Environment): icon, title, a line, and a round
-/// mark lit with a check; in a `stacked` (compact) tile the words sit
-/// beside the icon. True when clicked.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn tile(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    rect: Rect,
-    icon: &str,
-    title: &str,
-    sub: &str,
-    on: bool,
-    enabled: bool,
-    changed: bool,
-    stacked: bool,
-) -> bool {
-    let id = ui.scope_id().with(("tile", title));
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let r = ui.interact(rect, id, sense);
-    let radius = ui.visuals().window_corner_radius;
-    let face = if on {
-        p.raised.gamma_multiply(0.9)
-    } else if r.hovered() && enabled {
-        p.field
-    } else {
-        p.field.gamma_multiply(0.8)
-    };
-    ui.painter().rect_filled(rect, radius, face);
-    let edge = if on && changed {
-        Stroke::new(1.5, p.violet_light)
-    } else if on {
-        Stroke::new(1.0, p.ink.gamma_multiply(0.55))
-    } else {
-        Stroke::new(1.0, p.ink.gamma_multiply(0.07))
-    };
-    ui.painter().rect_stroke(rect, radius, edge, StrokeKind::Inside);
-    let ink = if enabled { p.ink } else { p.muted };
-    // the round mark: top right, or centred at the right of a compact tile
-    let mark = if stacked {
-        pos2(rect.right() - 22.0, rect.center().y)
-    } else {
-        rect.right_top() + vec2(-22.0, 22.0)
-    };
-    if on {
-        ui.painter().circle_filled(mark, 9.0, p.ink);
-        icon_at(ui, "check", mark, 12.0, p.navy);
-    } else {
-        ui.painter().circle_stroke(mark, 8.5, Stroke::new(1.2, p.muted));
-    }
-    let (t, s) = tile_text(ui, p, rect.width(), title, sub, stacked);
-    let th = t.size().y;
-    if stacked {
-        icon_at(ui, icon, pos2(rect.left() + 23.0, rect.center().y), 16.0, p.violet_light);
-        let top = rect.center().y - (th + 2.0 + s.size().y) / 2.0;
-        ui.painter().galley(pos2(rect.left() + TILE_TEXT_X, top), t, ink);
-        ui.painter().galley(pos2(rect.left() + TILE_TEXT_X, top + th + 2.0), s, p.muted);
-    } else {
-        icon_at(ui, icon, rect.min + vec2(22.0, 22.0), 16.0, p.violet_light);
-        ui.painter().galley(pos2(rect.left() + 14.0, rect.top() + 40.0), t, ink);
-        ui.painter()
-            .galley(pos2(rect.left() + 14.0, rect.top() + 40.0 + th + 2.0), s, p.muted);
-    }
-    r.clicked()
 }
 
 /// A switch with its word before it ("On" / "Off"), as the mockup's rows.
@@ -922,14 +846,15 @@ pub(super) fn show(
     let body = Rect::from_min_max(avail.min, pos2(avail.right(), (foot.top() - GAP).max(avail.top())));
     ui.allocate_rect(avail, Sense::hover());
     let side_w = match size {
-        Size::Wide => 200.0,
-        Size::Compact => 52.0,
+        Size::Wide => 184.0,
+        Size::Compact => 40.0,
     };
     let side = Rect::from_min_size(body.min, vec2(side_w, body.height()));
-    let pane = Rect::from_min_max(pos2(side.right() + 24.0, body.top()), body.max);
+    let pane = Rect::from_min_max(pos2(side.right() + 16.0, body.top()), body.max);
+    // the widest a field or a choice of a row goes
     let control_w = match size {
-        Size::Wide => 340.0,
-        Size::Compact => 0.0,
+        Size::Wide => 280.0,
+        Size::Compact => 190.0,
     };
 
     let sections: Vec<Section> = Section::ALL
@@ -961,7 +886,7 @@ pub(super) fn show(
         clean_time: clean_now,
         put_back: std::cell::RefCell::new(Vec::new()),
     };
-    sidebar(ui, &e, s, side, &sections, &worth, summary.as_ref().is_some_and(|d| d.has_day));
+    sidebar(ui, &e, s, side, &sections, &worth);
 
     // the pane
     let mut child = ui.new_child(
@@ -977,14 +902,6 @@ pub(super) fn show(
         .show(&mut child, |ui| {
             ui.set_width(ui.available_width() - 10.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            if size == Size::Compact {
-                find_field(ui, p, s, ui.available_width());
-                ui.add_space(10.0);
-                if !s.manage_find.trim().is_empty() {
-                    results(ui, p, s, &sections, time);
-                    return;
-                }
-            }
             if let Some(text) = &banner {
                 lock_bar(ui, p, text);
             }
@@ -999,7 +916,7 @@ pub(super) fn show(
                 ui.add_space(8.0);
             }
             let sec = s.manage_sec;
-            title(ui, &e, s, sec, world);
+            title(ui, p, sec);
             for w in worth.iter().filter(|w| w.sections.contains(&sec)) {
                 worth_card(ui, p, s, world, &parcel, w);
             }
@@ -1012,9 +929,9 @@ pub(super) fn show(
         });
 
     // the bottom bar, the review, what the rows asked
-    footer(ui, &e, s, foot, pane, preview, time);
+    footer(ui, &e, s, foot, preview, time);
     if s.review {
-        review(ui.ctx(), &e, s, &stage, &parcel);
+        review(ui.ctx(), &e, s, &stage);
     }
     let mut put_back = std::mem::take(&mut s.put_back);
     put_back.extend(e.put_back.take());
@@ -1039,40 +956,29 @@ pub(super) fn show(
     streams_changed
 }
 
-/// The section's title, its sentence, and "Put back all" when it has
-/// changes.
-fn title(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, sec: Section, world: &World) {
-    let p = e.p;
-    ui.horizontal(|ui| {
-        ui.label(semibold(ui, sec.label(), 28.0, p.ink));
-        let mine: Vec<Setting> = Setting::ALL
-            .into_iter()
-            .filter(|set| set.section() == sec && e.changed.contains(set))
-            .collect();
-        if !mine.is_empty() {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::action_button(
-                    ui,
-                    p,
-                    "arrow-back-up",
-                    aurora_i18n::tr!("ui-land-m-put-back-all"),
-                    widgets::ActionKind::Flat,
-                    vec2(0.0, 28.0),
-                )
-                .clicked()
-                {
-                    s.put_back.extend(mine);
-                }
-            });
-        }
-    });
-    ui.add_space(4.0);
-    let lede = super::sections::lede(sec, e, world);
-    let width = ui.available_width().min(780.0);
-    let g = ui.painter().layout(lede, egui::FontId::proportional(14.0), p.muted, width);
-    let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-    ui.painter().galley(rect.min, g, p.muted);
-    ui.add_space(14.0);
+/// The section's head: its icon on a violet tile, its name and what it
+/// holds.
+fn title(ui: &mut egui::Ui, p: &Palette, sec: Section) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    let tile = Rect::from_min_size(pos2(rect.left(), rect.center().y - 15.0), Vec2::splat(30.0));
+    ui.painter()
+        .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
+    icon_at(ui, sec.icon(), tile.center(), 16.0, p.violet_light);
+    let x = tile.right() + 10.0;
+    let name = ui.painter().layout_job(semibold(ui, sec.label(), 15.0, p.ink));
+    let name_h = name.size().y;
+    let lede_h = 16.0;
+    let top = rect.center().y - (name_h + lede_h) / 2.0;
+    ui.painter().galley(pos2(x, top), name, p.ink);
+    widgets::paint_elided(
+        ui,
+        sec.lede(),
+        pos2(x, top + name_h + lede_h / 2.0),
+        rect.right() - x,
+        egui::FontId::proportional(12.0),
+        p.muted,
+    );
+    ui.add_space(12.0);
 }
 
 /// "Worth a look": an amber card with the fix it offers.
@@ -1144,57 +1050,10 @@ fn worth_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World,
     ui.add_space(GAP);
 }
 
-/// The search of the settings, Ctrl+F.
-fn find_field(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-    crate::ui::board::search(ui, p, rect, &mut s.manage_find, aurora_i18n::tr!("ui-land-m-find-hint"));
-}
-
-/// What the search finds: each setting with its section; a click opens
-/// its section and makes it glow.
-fn results(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, sections: &[Section], time: f64) {
-    let found: Vec<Setting> = Setting::ALL
-        .into_iter()
-        .filter(|set| sections.contains(&set.section()) && set.matches(&s.manage_find))
-        .collect();
-    if found.is_empty() {
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(aurora_i18n::tr!("ui-land-m-find-none"))
-                .size(12.5)
-                .color(p.muted),
-        );
-        return;
-    }
-    let width = ui.available_width();
-    for set in found {
-        let (rect, r) = ui.allocate_exact_size(vec2(width, 42.0), Sense::click());
-        if r.hovered() {
-            ui.painter()
-                .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.raised.gamma_multiply(0.6));
-        }
-        icon_at(ui, set.icon(), pos2(rect.left() + 18.0, rect.center().y), 15.0, p.violet_light);
-        let name = ui.painter().layout_job(semibold(ui, set.name(), 13.0, p.ink));
-        let sec = ui
-            .painter()
-            .layout_no_wrap(set.section().label().to_owned(), egui::FontId::proportional(11.5), p.muted);
-        let name_h = name.size().y;
-        ui.painter().galley(pos2(rect.left() + 36.0, rect.top() + 5.0), name, p.ink);
-        ui.painter()
-            .galley(pos2(rect.left() + 36.0, rect.top() + 7.0 + name_h), sec, p.muted);
-        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            s.manage_sec = set.section();
-            s.manage_flash = Some((set, time));
-            s.manage_find.clear();
-        }
-    }
-}
-
-/// The sidebar: the search, then each section with its icon, its state,
-/// its changes counted on the icon and an amber dot when something there
-/// is worth a look. In a compact window, the icons only.
-#[allow(clippy::too_many_arguments)]
-fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[Section], worth: &[super::settings::Worth], has_day: bool) {
+/// The sections down the left: each with its icon and name, its changes
+/// counted in a violet badge and an amber dot when something there is
+/// worth a look. In a compact window, the icons only.
+fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[Section], worth: &[super::settings::Worth]) {
     let p = e.p;
     let compact = e.compact();
     let mut child = ui.new_child(
@@ -1203,21 +1062,8 @@ fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[S
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     let ui = &mut child;
-    ui.spacing_mut().item_spacing.y = 4.0;
-    if !compact {
-        find_field(ui, p, s, side.width());
-        ui.add_space(10.0);
-        if !s.manage_find.trim().is_empty() {
-            let time = ui.input(|i| i.time);
-            egui::ScrollArea::vertical()
-                .id_salt("about_land_manage_found")
-                .auto_shrink([false, false])
-                .show(ui, |ui| results(ui, p, s, sections, time));
-            return;
-        }
-    }
-    let radius = ui.visuals().window_corner_radius;
-    let button_radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let radius = ui.visuals().widgets.inactive.corner_radius;
     for sec in sections {
         let count = Setting::ALL
             .iter()
@@ -1225,58 +1071,36 @@ fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[S
             .count();
         let worth_here = worth.iter().any(|w| w.sections.contains(sec));
         let lit = s.manage_sec == *sec;
-        let h = if compact { 46.0 } else { 50.0 };
+        let h = if compact { 34.0 } else { 30.0 };
         let (rect, r) = ui.allocate_exact_size(vec2(side.width(), h), Sense::click());
         if lit {
-            ui.painter().rect_filled(rect, button_radius, p.raised.gamma_multiply(0.75));
+            ui.painter().rect_filled(rect, radius, p.raised);
         } else if r.hovered() {
-            ui.painter().rect_filled(rect, button_radius, p.raised.gamma_multiply(0.35));
+            ui.painter().rect_filled(rect, radius, p.raised.gamma_multiply(0.45));
         }
-        let tile = Rect::from_center_size(
-            pos2(rect.left() + if compact { side.width() / 2.0 } else { 26.0 }, rect.center().y),
-            Vec2::splat(32.0),
-        );
-        let tile_face = if lit { p.violet.gamma_multiply(0.35) } else { p.field };
-        ui.painter().rect_filled(tile, radius, tile_face);
-        icon_at(ui, sec.icon(), tile.center(), 16.0, if lit { p.ink } else { p.violet_light });
-        if count > 0 {
-            let at = tile.right_top() + vec2(-1.0, 1.0);
-            ui.painter().circle_filled(at, 8.0, p.violet);
-            let g = ui
-                .painter()
-                .layout_no_wrap(count.to_string(), egui::FontId::proportional(10.5), p.on_accent);
-            ui.painter().galley(at - g.size() / 2.0, g, p.on_accent);
-        }
-        if worth_here {
-            let at = tile.right_bottom() + vec2(-1.0, -1.0);
-            ui.painter().circle_filled(at, 4.5, p.amber);
-            ui.painter().circle_stroke(at, 4.5, Stroke::new(1.5, p.navy));
-        }
-        if !compact {
-            let x = tile.right() + 12.0;
-            let w = rect.right() - x - 6.0;
-            let name = ui.painter().layout_job(semibold(
-                ui,
-                sec.label(),
-                14.0,
-                if lit { p.ink } else { p.ink.gamma_multiply(0.82) },
-            ));
-            let (state, ink) = if worth_here {
-                (aurora_i18n::tr!("ui-land-m-worth-a-look-short").to_owned(), p.amber)
-            } else {
-                (super::settings::state_line(*sec, e.parcel, &e.now, has_day), p.muted)
-            };
-            let state_h = 15.0;
-            let total = name.size().y + 1.0 + state_h;
-            let y = rect.center().y - total / 2.0;
-            let name_h = name.size().y;
-            ui.painter().galley(pos2(x, y), name, p.ink);
+        let ink = if lit || r.hovered() { p.ink } else { p.muted };
+        if compact {
+            icon_at(ui, sec.icon(), rect.center(), 15.0, ink);
+            if count > 0 {
+                badge(ui, p, count, rect.right_top() + vec2(-2.0, 6.0));
+            }
+            if worth_here {
+                dot(ui, p, rect.right_bottom() + vec2(-8.0, -8.0));
+            }
+        } else {
+            icon_at(ui, sec.icon(), pos2(rect.left() + 17.0, rect.center().y), 14.0, ink);
+            if count > 0 {
+                badge(ui, p, count, pos2(rect.right() - 8.0, rect.center().y));
+            } else if worth_here {
+                dot(ui, p, pos2(rect.right() - 12.0, rect.center().y));
+            }
+            let x = rect.left() + 34.0;
             widgets::paint_elided(
                 ui,
-                &state,
-                pos2(x, y + name_h + 1.0 + state_h / 2.0),
-                w,
-                egui::FontId::proportional(12.0),
+                sec.label(),
+                pos2(x, rect.center().y),
+                (rect.right() - 30.0 - x).max(20.0),
+                egui::FontId::proportional(12.5),
                 ink,
             );
         }
@@ -1287,7 +1111,22 @@ fn sidebar(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, side: Rect, sections: &[S
     }
 }
 
-/// The bottom bar: nothing waiting, the changes waiting with Discard and
+/// The count of a section's changes: a violet badge, its right edge and
+/// middle at `at`.
+fn badge(ui: &egui::Ui, p: &Palette, count: usize, at: egui::Pos2) {
+    let font = egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx()));
+    let g = ui.painter().layout_no_wrap(count.to_string(), font, p.on_accent);
+    let w = (g.size().x + 8.0).max(16.0);
+    let rect = Rect::from_min_size(pos2(at.x - w, at.y - 8.0), vec2(w, 16.0));
+    ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.violet);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, p.on_accent);
+}
+
+/// "Worth a look" beside a section: a small amber dot.
+fn dot(ui: &egui::Ui, p: &Palette, at: egui::Pos2) {
+    ui.painter().circle_filled(at, 3.5, p.amber);
+}
+
 /// The size of a 32 px text button that shows all of `label`: a sized
 /// button cuts its text to the width it is given, and a width of 0 left
 /// only "…". Measured in the wider of the fonts the buttons may use (the
@@ -1305,12 +1144,13 @@ fn fit(ui: &egui::Ui, label: &str) -> Vec2 {
     vec2((text + 2.0 * pad + 4.0).ceil().max(64.0), 32.0)
 }
 
-/// "Review and save", or the undo of the last save.
-#[allow(clippy::too_many_arguments)]
-fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, pane: Rect, preview: Option<Preview>, time: f64) {
+/// The bottom bar: how the changes stand at the left ("Changes apply when
+/// you save.", how many wait, or "Saved" with its undo), Discard and Save
+/// at the right, greyed while nothing waits. Save opens the review.
+fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Option<Preview>, time: f64) {
     let p = e.p;
     foot_face(ui, p, foot);
-    let inner = Rect::from_min_max(pos2(pane.left(), foot.top()), pos2(pane.right() - 8.0, foot.bottom()));
+    let inner = foot.shrink2(vec2(14.0, 0.0));
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(inner)
@@ -1324,81 +1164,55 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, pane: Rect, pr
     if s.undo.is_some() && !saved {
         s.undo = None;
     }
+    let words = |ui: &mut egui::Ui, text: &str, ink: Color32| {
+        ui.label(egui::RichText::new(text).size(12.5).color(ink));
+    };
     if preview.is_some() || e.lock {
-        widgets::glyph(ui, "eye-filled", p.muted, 15.0);
-        ui.label(
-            egui::RichText::new(aurora_i18n::tr!("ui-land-m-foot-locked"))
-                .size(12.5)
-                .color(p.muted),
-        );
-    } else if count > 0 {
-        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 4.0, p.violet_light);
-        ui.label(semibold(
+        widgets::glyph(ui, "eye-filled", p.muted, 14.0);
+        words(ui, aurora_i18n::tr!("ui-land-m-foot-locked"), p.muted);
+        return;
+    }
+    if count > 0 {
+        words(ui, &aurora_i18n::tr!("ui-land-m-foot-changes", n = count as i64), p.ink);
+    } else if saved {
+        widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
+        words(ui, aurora_i18n::tr!("ui-land-m-foot-saved"), p.ink);
+        if widgets::action_button(
             ui,
-            &aurora_i18n::tr!("ui-land-m-foot-changes", n = count as i64),
-            13.0,
-            p.ink,
-        ));
-        if e.size != Size::Compact {
-            let mut where_: Vec<&str> = Vec::new();
-            for set in Setting::ALL {
-                if e.changed.contains(&set) && !where_.contains(&set.section().label()) {
-                    where_.push(set.section().label());
-                }
-            }
-            ui.label(egui::RichText::new(where_.join(", ")).size(12.0).color(p.muted));
+            p,
+            "arrow-back-up",
+            aurora_i18n::tr!("ui-land-m-undo"),
+            widgets::ActionKind::Flat,
+            vec2(0.0, 28.0),
+        )
+        .clicked()
+        {
+            s.undo_now = true;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = aurora_i18n::tr!("ui-land-m-review-and-save");
-            if widgets::primary_button_sized(ui, p, label, fit(ui, label))
-                .on_hover_text(aurora_i18n::tr!("ui-land-m-review-tip"))
-                .clicked()
-            {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    } else {
+        words(ui, aurora_i18n::tr!("ui-land-m-foot-quiet"), p.muted);
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let any = count > 0;
+        let save = aurora_i18n::tr!("common-save");
+        crate::ui::sheet::editable(ui, any, |ui| {
+            if widgets::primary_button_sized(ui, p, save, fit(ui, save)).clicked() {
                 s.review = true;
             }
-            if widgets::flat_button_sized(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-land-m-discard"),
-                fit(ui, aurora_i18n::tr!("ui-land-m-discard")),
-            )
-            .clicked()
-            {
+        });
+        let discard = aurora_i18n::tr!("ui-land-m-discard");
+        crate::ui::sheet::editable(ui, any, |ui| {
+            if widgets::flat_button_sized(ui, p, discard, fit(ui, discard)).clicked() {
                 s.discard_now = true;
             }
         });
-    } else if saved {
-        widgets::glyph(ui, "circle-check-filled", p.teal, 15.0);
-        ui.label(semibold(ui, aurora_i18n::tr!("ui-land-m-foot-saved"), 13.0, p.ink));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::action_button(
-                ui,
-                p,
-                "arrow-back-up",
-                aurora_i18n::tr!("ui-land-m-undo"),
-                widgets::ActionKind::Flat,
-                vec2(0.0, 32.0),
-            )
-            .clicked()
-            {
-                s.undo_now = true;
-            }
-        });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-    } else {
-        widgets::glyph(ui, "circle-check-filled", p.teal, 15.0);
-        ui.label(
-            egui::RichText::new(aurora_i18n::tr!("ui-land-m-foot-quiet"))
-                .size(12.5)
-                .color(p.muted),
-        );
-    }
+    });
 }
 
-/// The review before saving: each change with what it was and its risk,
-/// "Keep old" to drop one; Save sends them all.
-fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &ParcelInfo) {
+/// "Save N changes?": each change with what it was and what it becomes,
+/// its risk, and Revert to drop it; Save sends them all.
+fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage) {
     let p = e.p;
     let list = changed_settings(stage);
     if list.is_empty() {
@@ -1409,73 +1223,62 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &
         }
         return;
     }
-    let mut keep_editing = false;
+    let mut cancel = false;
     widgets::Modal::new(egui::Id::unique("about_land_review")).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let g = caps_galley(ui, aurora_i18n::tr!("ui-land-m-review-caption"), 10.5, p.muted);
-        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-        ui.painter().galley(r.min, g, p.muted);
+        ui.set_width(440.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
         ui.label(semibold(
             ui,
-            &aurora_i18n::tr!("ui-land-m-review-title", n = list.len() as i64, name = parcel.name.clone()),
-            20.0,
+            &aurora_i18n::tr!("ui-land-m-review-save", n = list.len() as i64),
+            16.0,
             p.ink,
         ));
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-            for set in &list {
-                let width = ui.available_width();
-                let top = ui.cursor().min;
-                let face = ui.painter().add(Shape::Noop);
-                let inner = Rect::from_min_size(top + vec2(40.0, 10.0), vec2(width - 40.0 - 12.0, 200.0));
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                );
-                child.spacing_mut().item_spacing.y = 2.0;
-                let keep_w = 90.0;
-                let text_w = inner.width() - keep_w;
-                let now = format!("{}: {}", set.name(), set.words(e.parcel, &e.now));
-                let mut job = semibold(&child, &now, 13.5, p.ink);
-                job.wrap.max_width = text_w;
-                child.label(job);
-                child.add(
-                    egui::Label::new(
-                        egui::RichText::new(aurora_i18n::tr!("ui-land-m-review-was", value = set.words(e.was, &e.before)))
-                            .size(12.0)
-                            .color(p.muted),
-                    )
-                    .wrap(),
-                );
-                if let Some(risk) = set.risk(e.parcel, e.was, &e.now) {
-                    child.add_space(4.0);
-                    child.horizontal_wrapped(|ui| {
-                        ui.set_max_width(text_w);
-                        widgets::glyph(ui, "alert-triangle-filled", p.amber, 12.0);
-                        ui.label(egui::RichText::new(risk).size(12.0).color(p.amber));
+            for (i, set) in list.iter().enumerate() {
+                if i > 0 {
+                    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(line, CornerRadius::ZERO, p.ink.gamma_multiply(0.05));
+                }
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let revert = aurora_i18n::tr!("ui-land-m-keep-old");
+                    let revert_w = fit(ui, revert).x;
+                    let text_w = (ui.available_width() - revert_w - 10.0).max(120.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(semibold(ui, set.name(), 12.5, p.ink));
+                        let mut job = egui::text::LayoutJob::default();
+                        let font = egui::FontId::proportional(12.5);
+                        let fmt = |color| egui::TextFormat::simple(font.clone(), color);
+                        job.append(&set.words(e.was, &e.before), 0.0, fmt(p.muted));
+                        job.append(" → ", 0.0, fmt(p.muted));
+                        job.append(&set.words(e.parcel, &e.now), 0.0, fmt(p.ink));
+                        job.wrap.max_width = text_w;
+                        ui.label(job);
+                        if let Some(risk) = set.risk(e.parcel, e.was, &e.now) {
+                            ui.add_space(2.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.set_max_width(text_w);
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                widgets::glyph(ui, "alert-triangle-filled", p.amber, 12.0);
+                                ui.label(egui::RichText::new(risk).size(11.5).color(p.amber));
+                            });
+                        }
                     });
-                }
-                let h = child.min_rect().height() + 20.0;
-                let rect = Rect::from_min_size(top, vec2(width, h));
-                ui.painter().set(face, card_shape(ui, p, rect, false));
-                icon_at(ui, set.icon(), pos2(rect.left() + 20.0, rect.top() + 19.0), 15.0, p.violet_light);
-                let keep = Rect::from_min_size(pos2(rect.right() - keep_w - 8.0, rect.top() + 8.0), vec2(keep_w, 28.0));
-                let mut b = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(keep)
-                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                );
-                if widgets::flat_button(&mut b, p, aurora_i18n::tr!("ui-land-m-keep-old")).clicked() {
-                    s.put_back.push(*set);
-                }
-                ui.allocate_rect(rect, Sense::hover());
-                ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        if widgets::flat_button_sized(ui, p, revert, vec2(fit(ui, revert).x, 26.0)).clicked() {
+                            s.put_back.push(*set);
+                        }
+                    });
+                });
+                ui.add_space(8.0);
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             if s.closing
                 && widgets::action_button(
                     ui,
@@ -1493,8 +1296,8 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &
                 s.close_now = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let save = aurora_i18n::tr!("ui-land-m-save-n", n = list.len() as i64);
-                if widgets::primary_button_sized(ui, p, &save, fit(ui, &save)).clicked() {
+                let save = aurora_i18n::tr!("common-save");
+                if widgets::primary_button_sized(ui, p, save, fit(ui, save)).clicked() {
                     s.save_now = true;
                     s.review = false;
                     if s.closing {
@@ -1502,20 +1305,14 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage, parcel: &
                         s.close_now = true;
                     }
                 }
-                if widgets::flat_button_sized(
-                    ui,
-                    p,
-                    aurora_i18n::tr!("ui-land-m-keep-editing"),
-                    fit(ui, aurora_i18n::tr!("ui-land-m-keep-editing")),
-                )
-                .clicked()
-                {
-                    keep_editing = true;
+                let back = aurora_i18n::tr!("common-cancel");
+                if widgets::flat_button_sized(ui, p, back, fit(ui, back)).clicked() {
+                    cancel = true;
                 }
             });
         });
     });
-    if keep_editing || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         s.review = false;
         s.closing = false;
     }
