@@ -1021,7 +1021,14 @@ pub fn reply(cmd: &NetCommand) -> Option<Vec<NetEvent>> {
                 list = first_bans();
             }
             match action {
-                Some(a) if *a == aurora_net::groups::ban::CREATE => list.extend(ids.iter().map(|id| (*id, 1_790_000_000.0))),
+                // once per resident, as the server keeps its list
+                Some(a) if *a == aurora_net::groups::ban::CREATE => {
+                    for id in ids {
+                        if !list.iter().any(|(b, _)| b == id) {
+                            list.push((*id, 1_790_000_000.0));
+                        }
+                    }
+                }
                 Some(a) if *a == aurora_net::groups::ban::DELETE => list.retain(|(id, _)| !ids.contains(id)),
                 _ => {}
             }

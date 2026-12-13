@@ -137,14 +137,14 @@ pub enum BanSort {
 /// works on the Resident column (`setFilterColumn(0)`, FIRE-31653,
 /// llpanelgrouproles.cpp), sorted by name, or by the date banned with the
 /// latest first; `reversed` turns the order round, as a second click on a
-/// heading does in both viewers. `names` gives the name shown, `complete`
-/// the display and account names together, which the filter also reads:
-/// the column of both viewers shows the complete name (`short_names`
-/// false on `ban_list`), so an account name is found there.
+/// heading does in both viewers. `names` gives the name shown, `search`
+/// the names the filter also reads (`ban_search_text`): the column of both
+/// viewers shows the complete name (`short_names` false on `ban_list`), so
+/// an account name is found there.
 pub(super) fn ban_rows(
     list: &[(Uuid, f64)],
     names: &dyn Fn(&Uuid) -> String,
-    complete: &dyn Fn(&Uuid) -> String,
+    search: &dyn Fn(&Uuid) -> String,
     filter: &str,
     sort: BanSort,
     reversed: bool,
@@ -152,7 +152,7 @@ pub(super) fn ban_rows(
     let filter = filter.trim().to_lowercase();
     let mut rows: Vec<(Uuid, f64, String)> = list
         .iter()
-        .filter(|(id, _)| filter.is_empty() || names(id).to_lowercase().contains(&filter) || complete(id).to_lowercase().contains(&filter))
+        .filter(|(id, _)| filter.is_empty() || names(id).to_lowercase().contains(&filter) || search(id).to_lowercase().contains(&filter))
         .map(|(id, date)| (*id, *date, names(id)))
         .collect();
     rows.sort_by(|(a, ad, an), (b, bd, bn)| {
@@ -164,6 +164,15 @@ pub(super) fn ban_rows(
         if reversed { order.reverse() } else { order }
     });
     rows
+}
+
+/// The names a filter of the ban list finds a resident by: the display
+/// name, the account name ("jane.doe") and the legacy name ("Jane Doe"),
+/// as the server gave them, whatever the name options show (the complete
+/// name drops the account name, or writes it as the legacy name, under some
+/// of them). One per line, so that a filter never matches across two.
+pub(super) fn ban_search_text(name: &crate::world::names::AvatarName) -> String {
+    format!("{}\n{}\n{}", name.display_name, name.username, name.legacy_name())
 }
 
 /// The height of a row of the ban list.
@@ -1345,7 +1354,10 @@ fn bans(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, d: &Grou
         st.admin.bans_rows = ban_rows(
             list,
             &|id| world.social.display_name_in(NameScope::Roster, id),
-            &|id| world.social.name_in(NameScope::Roster, id),
+            &|id| match world.social.avatar_names.get_in(NameScope::Roster, id) {
+                Some(n) => ban_search_text(n),
+                None => world.social.name_in(NameScope::Roster, id),
+            },
             &st.admin.bans_filter,
             st.admin.bans_sort,
             st.admin.bans_reversed,

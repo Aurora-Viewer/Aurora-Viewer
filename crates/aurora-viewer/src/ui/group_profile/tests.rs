@@ -944,8 +944,14 @@ fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
         }
         .to_owned()
     };
-    // the account names, as the complete name gives them
-    let complete = |i: &Uuid| format!("{} ({})", names(i), if i.as_u128() == 1 { "wren.vale" } else { "x" });
+    // the names the filter reads, as the name cache gives them
+    let complete = |i: &Uuid| {
+        administration::ban_search_text(&crate::world::names::AvatarName {
+            username: if i.as_u128() == 1 { "wren.vale".into() } else { "x".into() },
+            display_name: names(i),
+            ..Default::default()
+        })
+    };
     let order = |filter: &str, sort, reversed| -> Vec<u128> {
         ban_rows(&list, &names, &complete, filter, sort, reversed)
             .iter()
@@ -965,6 +971,34 @@ fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
     assert!(order("zz", BanSort::Name, false).is_empty());
     // an account name finds its resident, whose display name differs
     assert_eq!(order("wren.vale", BanSort::Name, false), vec![1]);
+}
+
+#[test]
+fn the_ban_filter_reads_the_names_whatever_the_name_options() {
+    use crate::world::names::{AvatarName, NameOptions};
+    let name = AvatarName {
+        username: "different.account".into(),
+        display_name: "Wren".into(),
+        legacy_first: "Different".into(),
+        legacy_last: "Account".into(),
+        ..Default::default()
+    };
+    let text = administration::ban_search_text(&name).to_lowercase();
+    // the default options write the account as its legacy name in the
+    // complete name, and no display name at all once display names are off
+    let legacy = NameOptions::default();
+    assert!(!name.complete(&legacy).contains("different.account"));
+    let no_display = NameOptions {
+        use_display_names: false,
+        ..legacy
+    };
+    assert!(!name.complete(&no_display).contains("Wren"));
+    // the filter finds all three
+    for want in ["different.account", "wren", "different account"] {
+        assert!(text.contains(want), "{want} in {text:?}");
+    }
+    // never across two names
+    assert!(!text.contains("wren different"));
 }
 
 #[test]
