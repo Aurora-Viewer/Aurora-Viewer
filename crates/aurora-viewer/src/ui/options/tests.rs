@@ -2951,3 +2951,96 @@ fn the_chat_page_leads_to_the_conversations_style() {
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
 }
+
+/// The catalogue key of every row's label, with its page.
+fn label_keys() -> Vec<(Page, &'static str)> {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut s = Settings::default();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    let mut out = Vec::new();
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+        for page in Page::ALL {
+            run_page(&mut cx, page, None);
+        }
+        out = std::mem::take(&mut cx.label_keys);
+    });
+    out
+}
+
+/// The search's counts for `query`, typos forgiven as the window does.
+fn search_counts(query: &str) -> Counts {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut s = Settings::default();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    let mut counts = Counts::default();
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Count, query);
+        for page in Page::ALL {
+            run_page(&mut cx, page, None);
+        }
+        counts = std::mem::take(&mut cx.counts);
+    });
+    counts.forgive_typos();
+    counts
+}
+
+/// Every `prefs-keywords-<key>` of the English catalogue names the label
+/// of a Preferences row: a key renamed, a typo or a label the row builds
+/// itself (out of `key_of`'s reach) would leave its words unused.
+#[test]
+fn preferences_search_keywords_name_preferences_rows() {
+    let rows: std::collections::HashSet<&str> = label_keys().into_iter().map(|(_, key)| key).collect();
+    let english = aurora_i18n::SOURCES
+        .iter()
+        .find(|(code, _)| *code == "en")
+        .map(|(_, source)| *source)
+        .expect("English catalogue");
+    let keys: Vec<&str> = english
+        .lines()
+        .filter_map(|line| line.strip_prefix("prefs-keywords-"))
+        .filter_map(|line| line.split(" = ").next())
+        .collect();
+    assert!(keys.len() > 100, "{}", keys.len());
+    let unknown: Vec<&&str> = keys.iter().filter(|key| !rows.contains(**key)).collect();
+    assert!(unknown.is_empty(), "keywords for no Preferences row: {unknown:?}");
+}
+
+/// Each query is in no label or hint of English: only its row's keywords
+/// can find it.
+#[test]
+fn preferences_search_finds_a_setting_by_its_other_names() {
+    for (query, page) in [
+        ("view distance", Page::Graphics),
+        ("jelly dolls", Page::Graphics),
+        ("vsync", Page::Graphics),
+        ("timestamps", Page::Chat),
+        ("voice key", Page::Sound),
+        ("colorblind", Page::Accessibility),
+    ] {
+        let counts = search_counts(query);
+        assert!(counts.hits(page) > 0, "{query}: {:?}", counts.hits);
+        assert!(!counts.typos, "{query}");
+    }
+}
+
+#[test]
+fn preferences_search_forgives_a_typo_only_when_nothing_is_found() {
+    // as typed: no row, so the rows a letter off are the hits
+    let typo = search_counts("shadwos");
+    assert!(typo.typos);
+    assert!(typo.hits(Page::Graphics) > 0, "{:?}", typo.hits);
+    // found as typed: a near word adds nothing
+    let exact = search_counts("shadows");
+    assert!(!exact.typos);
+    assert!(exact.hits(Page::Graphics) > 0);
+    // two letters off, nothing
+    let far = search_counts("shdwaos");
+    assert!(far.hits.is_empty(), "{:?}", far.hits);
+}

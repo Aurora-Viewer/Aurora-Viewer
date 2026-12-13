@@ -477,6 +477,11 @@ pub fn lookup(key: &str) -> Option<&'static str> {
     plain_message(current(), key).map(wrap)
 }
 
+/// [`lookup`] in an explicit locale (English for a key it lacks).
+pub fn lookup_in(language: &str, key: &str) -> Option<&'static str> {
+    plain_message(catalog_for(language), key).map(wrap)
+}
+
 /// Recover the key of a borrowed plain label for command metadata. Exact string
 /// addresses disambiguate equal translations belonging to different messages.
 /// Index each catalog lazily as its labels are needed.
