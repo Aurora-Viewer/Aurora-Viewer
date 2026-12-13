@@ -43,6 +43,7 @@ mod blend_tests;
 mod bloom;
 mod clouds;
 pub mod clouds_noise;
+mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
@@ -125,6 +126,7 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_outside;
 mod gtao;
 mod helpers;
 mod histogram;
@@ -203,6 +205,7 @@ mod ui_blur;
 mod ui_frame;
 mod ui_glass;
 pub mod ui_kept;
+mod ui_textures;
 mod ui_world;
 pub mod upload;
 mod vr_control;
@@ -466,6 +469,7 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
             }
         }
     }
+    crate::compute_modules::from_the_checkout();
     source.into()
 }
 

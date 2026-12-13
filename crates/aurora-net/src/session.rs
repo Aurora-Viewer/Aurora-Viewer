@@ -57,8 +57,9 @@
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
-//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
-//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
+//   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
+//   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
+//   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llviewerregion.cpp
@@ -487,6 +488,9 @@ struct Session<'a> {
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
+    /// LLAgentLanguage::update for this session: a post has left and has not
+    /// failed. Shared with the post's task, which clears it on a failure.
+    language_posted: Arc<std::sync::atomic::AtomicBool>,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -764,6 +768,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         interest_list: InterestListMode::Default,
         interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
+        language_posted: Arc::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -1080,7 +1085,6 @@ impl Session<'_> {
             }
             // capabilities of a neighbour we already know: no new caps event
             if self.sims.get(&addr).is_some_and(|s| !s.caps.is_empty()) {
-                self.update_agent_language();
                 self.request_environment(None);
             }
         }
@@ -1398,7 +1402,7 @@ impl Session<'_> {
             self.post_interest_list(addr);
         }
         if self.main == Some(addr) {
-            self.update_agent_language();
+            self.post_agent_language_once();
             // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
             // until one post has succeeded this session
             if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
@@ -2142,7 +2146,10 @@ impl Session<'_> {
             return;
         }
         match c {
-            NetCommand::UpdateAgentLanguage => self.update_agent_language(),
+            NetCommand::UpdateAgentLanguage => {
+                self.language_posted.store(false, Ordering::Relaxed);
+                self.post_agent_language_once();
+            }
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
             NetCommand::SetDefaultObjectPerms { masks, initial } => {
                 self.default_perms.masks = Some(masks);
@@ -2177,6 +2184,7 @@ impl Session<'_> {
                 log::warn!("no AgentMovementComplete in time: agent updates resume, session kept");
                 self.agent_moved = true;
                 self.cam_requested_at = None;
+                self.post_agent_language_once();
             }
             NetCommand::Chat {
                 message,
@@ -4114,16 +4122,39 @@ impl Session<'_> {
         });
     }
 
-    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp).
-    /// Repeat after entering a region and after language/privacy changes.
-    fn update_agent_language(&self) {
+    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp): the
+    /// interface language and whether scripts may read it, to the agent
+    /// region's UpdateAgentLanguage. The Second Life viewer posts it once a
+    /// session, at login once the region has confirmed the arrival
+    /// (llstartup.cpp, STATE_INVENTORY_SEND), and at no region change: the
+    /// simulator hands it to the next region. Firestorm posts it again when
+    /// LanguageIsPublic changes (LLAgentLanguage::init); here a language or
+    /// privacy change does (`NetCommand::UpdateAgentLanguage`), the language
+    /// changing without a restart.
+    ///
+    /// Called when the arrival is confirmed and when the agent region's
+    /// capabilities come, whichever is last; a change made during a region
+    /// change waits for the arrival the same way. Posted at CrossedRegion or
+    /// TeleportFinish, before AgentMovementComplete, it was refused about
+    /// once in two (grid reading of 2026-12-11: 5 refusals in 12 region
+    /// changes, HTTP 4xx). One difference on purpose: a post that failed is
+    /// tried again at the next arrival, where the Second Life viewer leaves
+    /// the session without a language.
+    fn post_agent_language_once(&self) {
+        if !self.agent_moved || self.language_posted.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(url) = self.main_cap("UpdateAgentLanguage") else { return };
+        self.language_posted.store(true, Ordering::Relaxed);
         let (language, public) = self.sh.agent_language.lock().clone();
         let body = caps::agent_language_body(&language, public);
         let http = self.sh.caps_http.clone();
+        let posted = self.language_posted.clone();
         tokio::spawn(async move {
-            if caps::post_llsd(&http, &url, &body).await.is_err() {
-                log::warn!("Could not update agent language");
+            // (the error never holds the capability URL)
+            if let Err(e) = caps::post_llsd(&http, &url, &body).await {
+                posted.store(false, Ordering::Relaxed);
+                log::warn!("Could not update agent language: {e}");
             }
         });
     }
@@ -4370,17 +4401,27 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let success = if let (Some(url), Some(body)) = (url, body) {
-                tokio::time::timeout(std::time::Duration::from_secs(20), caps::post_llsd(&http, &url, &body))
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-            } else {
-                false
+            // (neither reason holds the capability URL)
+            let result = match (url, body) {
+                (Some(url), Some(body)) => {
+                    let post = caps::post_llsd(&http, &url, &body);
+                    match tokio::time::timeout(Duration::from_secs(20), post).await {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("timeout".to_owned()),
+                    }
+                }
+                (None, _) => Err("the agent's region changed, or it has no AgentPreferences capability".to_owned()),
+                (_, None) => Err("not a number".to_owned()),
             };
-            if !success {
-                log::warn!("Could not update avatar hover height");
+            if let Err(reason) = &result {
+                log::warn!("Could not update avatar hover height: {reason}");
             }
-            let _ = events.send(NetEvent::HoverHeightUpdated { region, request, success });
+            let _ = events.send(NetEvent::HoverHeightUpdated {
+                region,
+                request,
+                success: result.is_ok(),
+            });
         });
     }
 
@@ -5760,6 +5801,7 @@ impl Session<'_> {
             if first_arrival {
                 self.send_login_requests(from);
             }
+            self.post_agent_language_once();
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -7937,6 +7979,7 @@ mod event_queue_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -8324,6 +8367,109 @@ mod event_queue_tests {
         assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
         let sim = &session.sims[&main_addr];
         assert!(sim.caps_requested && !sim.seed_after_cam);
+    }
+
+    /// LLAgentLanguage::update: the language goes to the region once a
+    /// session, when the arrival is confirmed and the capabilities are known
+    /// (llstartup.cpp, STATE_INVENTORY_SEND). A region change posts nothing.
+    /// A language or privacy change posts again, after the arrival when it
+    /// is made during a region change, and a post the region refused is
+    /// tried again at the next arrival.
+    #[tokio::test]
+    async fn the_agent_language_is_posted_at_login_and_on_a_change_not_at_each_region() {
+        /// The next post to the language capability, answered with `status`.
+        async fn language_post(server: &tokio::net::TcpListener, status: &str) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("a language post")
+                .expect("connection");
+            let mut request = vec![0; 4096];
+            let size = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
+                .await
+                .expect("request")
+                .expect("request read");
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("POST /language "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .expect("answer");
+            crate::test_http::finish(stream);
+        }
+        async fn no_post(server: &tokio::net::TcpListener, why: &str) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err(),
+                "{why}"
+            );
+        }
+        /// AgentMovementComplete from `from`.
+        fn arrival(session: &mut Session<'_>, from: SocketAddr, sequence: u32) {
+            let mut complete = AgentMovementComplete::default();
+            complete.data.region_handle = session.sims[&from].handle;
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&complete, sequence, true, false, &[], &mut bytes);
+            session.dispatch(from, &parse_packet(&bytes).expect("packet")).expect("dispatch");
+        }
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main, neighbour);
+        sock.writable().await.expect("socket ready");
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let caps = HashMap::from([(
+            "UpdateAgentLanguage".to_owned(),
+            format!("http://{}/language", server.local_addr().expect("server address")),
+        )]);
+        // (the seed of `region_change`'s events: the regions keep their capabilities)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let posted = session.language_posted.clone();
+
+        // login: the capabilities first, nothing before the arrival is confirmed
+        session.set_seed(main, seed.clone());
+        session.on_caps(main, &seed, Ok(caps.clone()));
+        no_post(&server, "not before AgentMovementComplete").await;
+        assert!(!posted.load(Ordering::Relaxed));
+        arrival(&mut session, main, 1);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+
+        // a crossing into a neighbour whose capabilities are known: nothing
+        session.set_seed(neighbour, seed.clone());
+        session.on_caps(neighbour, &seed, Ok(caps.clone()));
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        assert_eq!(session.main, Some(neighbour));
+        session.tick();
+        arrival(&mut session, neighbour, 2);
+        no_post(&server, "the simulator hands the language to the next region").await;
+
+        // changed during a teleport: posted once the arrival is confirmed
+        session.on_eq_event(region_change(neighbour, "TeleportFinish", "Info", main, 10));
+        assert_eq!(session.main, Some(main));
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        no_post(&server, "not before AgentMovementComplete").await;
+        session.tick();
+        arrival(&mut session, main, 3);
+        // refused: the next arrival tries again
+        language_post(&server, "403 Forbidden").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while posted.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refusal is taken");
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        session.tick();
+        arrival(&mut session, neighbour, 4);
+        language_post(&server, "200 OK").await;
+
+        // a change with the agent in its region: posted at once
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
     }
 
     /// #5740: on Second Life a region entered while it still answers its
@@ -8961,6 +9107,7 @@ mod script_dialog_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,

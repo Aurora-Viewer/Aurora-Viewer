@@ -1661,6 +1661,14 @@ struct GpuTimer {
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
+    /// Whether each readback slot's frame drew its probe captures one pass
+    /// a frame (`ProbeFrame::split`), and the probe face it captured.
+    slot_probe: [std::cell::Cell<(bool, Option<ProbeFaceTag>)>; 3],
+    /// The last measured frame's probe face and its times.
+    last_probe: Option<ProbeFaceTimes>,
+    /// The probe captures' times, logged by variant of
+    /// `AURORA_PROBE_SPLIT`.
+    probe_faces: crate::probes::FaceProfile,
     compare: PrepassCompare,
     /// DLSS frame generation's GPU work, after the frame's last timestamp
     /// (its copies, the generation, the interface mix and the copies for
@@ -1674,6 +1682,10 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// AURORA_PROFILE: two timestamps around each frame's whole submit,
+    /// for the GPU time outside its passes (gpu_outside.rs); with the
+    /// marks, off Metal (its timestamps are read per slot, later).
+    span: Option<crate::gpu_outside::SpanTimer>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1733,7 +1745,10 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 47;
+const GPU_MARKS: u32 = 50;
+/// Where a frame's span timestamps (gpu_outside.rs) are in its readback
+/// buffer: after the frame's timestamps and frame generation's two.
+const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1858,6 +1873,13 @@ const MARK_FAR_BEGIN: u32 = 46;
 /// scene pass A; written every frame.
 const MARK_SNOW_DEPTH_BEGIN: u32 = 47;
 const MARK_SNOW_END: u32 = 48;
+/// Inside the reflection probe's range (`MARK_WATER_AIR_END` to
+/// `MARK_REFL_END`): after the probe's shadow map, after the radiance
+/// face, after the irradiance face (the filtering follows); written every
+/// frame, empty spans when the frame captures no face.
+const MARK_PROBE_SHADOW_END: u32 = 49;
+const MARK_PROBE_RADIANCE_END: u32 = 50;
+const MARK_PROBE_IRRADIANCE_END: u32 = 51;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1868,6 +1890,14 @@ const GPU_EFFECT_PARTS: [&[(u32, u32)]; 4] = [
     &[(MARK_WATER_AIR_END, MARK_REFL_END)],
     &[(MARK_SNOW_END, MARK_COPY_END)],
     &[(MARK_COPY_END, MARK_WET_BEGIN)],
+];
+/// The reflection probe's range in parts (`RenderStats::gpu_probe`): its
+/// shadow map, the radiance face, the irradiance face, the filtering.
+const GPU_PROBE_PARTS: [(u32, u32); 4] = [
+    (MARK_WATER_AIR_END, MARK_PROBE_SHADOW_END),
+    (MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END),
+    (MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END),
+    (MARK_PROBE_IRRADIANCE_END, MARK_REFL_END),
 ];
 /// What `GpuElement::Weather` is made of (`RenderStats::gpu_weather`): the
 /// shelter map, the wetness and footprints memories, the wet ground (with
@@ -1916,6 +1946,9 @@ const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
     MARK_SOFT_END,
     MARK_WATER_AIR_BEGIN,
     MARK_WATER_AIR_END,
+    MARK_PROBE_SHADOW_END,
+    MARK_PROBE_RADIANCE_END,
+    MARK_PROBE_IRRADIANCE_END,
     MARK_REFL_END,
     MARK_SCENE_BEGIN,
     MARK_WATER_INTERFACE_END,
@@ -2051,7 +2084,7 @@ impl GpuTimer {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
+                        size: crate::readback::readback_size(SPAN_AT + crate::gpu_outside::SPAN_BYTES),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -2092,6 +2125,9 @@ impl GpuTimer {
             st_n: 0,
             last_st: None,
             slot_st: Default::default(),
+            slot_probe: Default::default(),
+            last_probe: None,
+            probe_faces: Default::default(),
             last_effects: None,
             last_weather: None,
             slot_prepass: Default::default(),
@@ -2100,6 +2136,7 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
@@ -2111,6 +2148,13 @@ impl GpuTimer {
                     let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
                     if self.marks && !self.pass_marks {
                         fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+                    if let Some(span) = &mut self.span
+                        && let Some(frame) = span.slot_frame[slot].get()
+                        && ts[1] > ts[0]
+                    {
+                        let at = SPAN_AT as usize;
+                        span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
                     }
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
@@ -2175,6 +2219,16 @@ impl GpuTimer {
                                 }
                             }
                             self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
+                            let (split, tag) = self.slot_probe[slot].get();
+                            self.last_probe = tag.map(|tag| ProbeFaceTimes {
+                                tag,
+                                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
+                            });
+                            // (the timer runs without AURORA_PROFILE too, for the
+                            // performance window)
+                            if profile() {
+                                self.probe_faces.add_frame(split, self.last_probe);
+                            }
                             self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
                             if msaa_prepass() == MsaaPrepass::Alternate {
                                 let mut times = [0.0; COMPARE_KEYS.len()];
@@ -2190,6 +2244,9 @@ impl GpuTimer {
                 *pending = false;
                 ready.store(false, Ordering::Release);
             }
+        }
+        if let Some(span) = &mut self.span {
+            span.finish_harvest(self.period_ns, profile_frames());
         }
     }
 
@@ -2676,6 +2733,9 @@ pub(crate) struct Backend {
     water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
+    /// egui's textures video memory refused, kept to be made again
+    /// (ui_textures.rs); moved with `egui`.
+    ui_textures: crate::ui_textures::UiTextures,
     ui_blur: Option<crate::ui_blur::Blur>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
@@ -2841,6 +2901,8 @@ pub(crate) struct Backend {
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
+    /// `CullCounts::seq` of the last counts read for the probe's statistics.
+    probe_counts_seq: u64,
     groups: FrameGroups,
     gbuf_group: Option<wgpu::BindGroup>,
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
@@ -5352,6 +5414,8 @@ struct Impostors {
     sprites: wgpu::Buffer,
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
+    /// The blended faces' fainter texels, blended over the picture.
+    capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
@@ -5360,9 +5424,81 @@ struct Impostors {
     sprite_still: Option<wgpu::RenderPipeline>,
 }
 
-/// The impostors' capture (opaque, blended) and card (colour, depth alone,
-/// still) pipelines.
+/// `AURORA_IMPOSTOR_AB`'s value read (docs/TESTING.md): the seconds of each
+/// half of its alternation, 5 when they are no positive number; infinite for
+/// `on` (the first state for the whole launch), negative infinite for `off`
+/// (the second).
+fn impostor_ab_seconds(asked: &str) -> f32 {
+    match asked.trim() {
+        "on" => f32::INFINITY,
+        "off" => f32::NEG_INFINITY,
+        given => given.parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(5.0),
+    }
+}
+
+/// Whether `elapsed` seconds into an alternation of `seconds` each half are
+/// in its second half, where an impostor's picture leaves the faint texels
+/// of its blended faces out.
+fn impostor_ab_faint_off(seconds: f32, elapsed: f32) -> bool {
+    seconds == f32::NEG_INFINITY || (elapsed / seconds) as u64 % 2 == 1
+}
+
+/// `AURORA_IMPOSTOR_AB=<seconds>|on|off` (docs/TESTING.md), a diagnosis: the
+/// launch alternates the impostors' pictures between keeping the faint
+/// texels of their blended faces and leaving them out, so that real hair is
+/// seen with and without them in one session. Whether they are out now;
+/// false without the variable, which is read once and writes no setting.
+fn impostor_ab_off() -> bool {
+    static AB: std::sync::OnceLock<Option<(f32, Instant)>> = std::sync::OnceLock::new();
+    static OFF: AtomicBool = AtomicBool::new(false);
+    let Some((seconds, since)) = *AB.get_or_init(|| {
+        let seconds = impostor_ab_seconds(&std::env::var("AURORA_IMPOSTOR_AB").ok()?);
+        log::info!("impostor ab: the pictures' faint texels, {seconds} s each half");
+        Some((seconds, Instant::now()))
+    }) else {
+        return false;
+    };
+    let off = impostor_ab_faint_off(seconds, since.elapsed().as_secs_f32());
+    if OFF.swap(off, Ordering::Relaxed) != off {
+        log::info!("impostor ab: faint texels {}", if off { "left out" } else { "kept" });
+    }
+    off
+}
+
+#[cfg(test)]
+mod impostor_ab_tests {
+    use super::{impostor_ab_faint_off, impostor_ab_seconds};
+
+    #[test]
+    fn the_value_gives_the_seconds_of_each_half() {
+        assert_eq!(impostor_ab_seconds("12"), 12.0);
+        assert_eq!(impostor_ab_seconds(" 2.5 "), 2.5);
+        // no positive number: five seconds
+        for asked in ["", "1", "yes", "0", "-3", "nan", "inf"] {
+            let want = if asked == "1" { 1.0 } else { 5.0 };
+            assert_eq!(impostor_ab_seconds(asked), want, "{asked:?}");
+        }
+        assert_eq!(impostor_ab_seconds("on"), f32::INFINITY);
+        assert_eq!(impostor_ab_seconds("off"), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_faint_texels_are_out_in_every_second_half() {
+        for (elapsed, off) in [(0.0, false), (4.9, false), (5.1, true), (9.9, true), (10.1, false), (15.1, true)] {
+            assert_eq!(impostor_ab_faint_off(5.0, elapsed), off, "{elapsed} s");
+        }
+        // `on` never leaves them out, `off` always does
+        for elapsed in [0.0, 7.0, 1.0e6] {
+            assert!(!impostor_ab_faint_off(f32::INFINITY, elapsed));
+            assert!(impostor_ab_faint_off(f32::NEG_INFINITY, elapsed));
+        }
+    }
+}
+
+/// The impostors' capture (opaque, blended, the blended faces' fainter
+/// texels) and card (colour, depth alone, still) pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -5372,6 +5508,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -5522,7 +5659,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5535,6 +5672,7 @@ impl Impostors {
             sprites,
             capture_opaque,
             capture_blend,
+            capture_faint,
             sprite,
             sprite_depth,
             sprite_still,
@@ -5625,6 +5763,7 @@ impl Impostors {
         (
             self.capture_opaque,
             self.capture_blend,
+            self.capture_faint,
             self.sprite,
             self.sprite_depth,
             self.sprite_still,
@@ -5710,6 +5849,17 @@ impl Impostors {
             &parts.capture_layout,
             desc("impostor capture blend", "vs_main", "fs_impostor_capture_blend", Vb::Mesh, 1, None),
         );
+        // their fainter texels over the picture: tested against the depth
+        // of the solid ones, without one of their own
+        let capture_faint = batch.add(
+            &parts.module,
+            &parts.capture_layout,
+            PipeDesc {
+                blend: Some(premultiplied()),
+                depth_write: false,
+                ..desc("impostor capture faint", "vs_main", "fs_impostor_capture_faint", Vb::Mesh, 1, None)
+            },
+        );
         // cards in scene pass A (its sample count and SSR G-buffer); the scene
         // alpha holds the glow: color only
         let sprite = batch.add(
@@ -5754,7 +5904,7 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still)
+        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
     }
 }
 
@@ -6137,8 +6287,20 @@ impl Backend {
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
-        if !external {
-            crate::present::configure_main(&surface, &device, &config);
+        // A surface whose first configuration wgpu refused must never be
+        // drawn: wgpu would panic at the first frame's `get_current_texture`
+        // (present.rs `try_configure`, #5341). The start stops with the
+        // reason instead: the message of a renderer that could not start, or
+        // after a device-lost recovery, the close it already makes for one.
+        // A device lost meanwhile stays a loss, which the recovery tries
+        // again: a loss alone passes the check (wgpu reports it to the
+        // device-lost callback, not to the error scope) and is met later in
+        // the start, as before; a refusal that came with one returns the
+        // loss here (`lost_at_start`).
+        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+            lost_at_start(&lost, &surface)?;
+            log::error!("presentation: the window's surface: {why}");
+            return Err(RenderError::Surface(why));
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -7040,6 +7202,7 @@ impl Backend {
             water_copy_idle: None,
             surface_srgb,
             egui,
+            ui_textures: Default::default(),
             ui_blur: None,
             oom,
             seed: None,
@@ -7124,6 +7287,7 @@ impl Backend {
             hud_depth: None,
             probes,
             probe_irr_faces: 0,
+            probe_counts_seq: 0,
             groups,
             gbuf_group: None,
             ssao_groups: None,
@@ -9271,10 +9435,11 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
+            capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
             sprite_depth.resolve(&mut done),
             sprite_still.resolve(&mut done),
@@ -12063,7 +12228,7 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         log::info!("presentation: the window's surface made again for DLSS frame generation");
         true
     }
@@ -12144,7 +12309,7 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -12232,7 +12397,7 @@ impl Backend {
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
         }
     }
@@ -12253,7 +12418,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is left to it (`Presenter::end`), and its
@@ -12277,7 +12442,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         true
     }
 
@@ -12839,6 +13004,7 @@ impl Backend {
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -13211,17 +13377,19 @@ impl Backend {
         self.vr.started();
         // Keep the desktop egui texture atlas current, even though the headset has no UI.
         let mirror_ui = packet.ui.take().map(|mut ui| {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             ui.textures_delta.clear();
             ui.retain_vr_hint();
-            ui.tessellate()
+            let mut ui = ui.tessellate();
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+            ui
         });
         packet.lists.strip_viewer_overlays();
         let mut other_lists = DrawLists::default();
@@ -13286,7 +13454,13 @@ impl Backend {
                 gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
             }
         };
-        let desktop_size = (packet.surface.width, packet.surface.height);
+        // minimised, the mirror gets 0 x 0 and draws nothing: like the
+        // desktop frames, it must not recreate the swapchain at the old size
+        let desktop_size = if packet.surface.minimised {
+            (0, 0)
+        } else {
+            (packet.surface.width, packet.surface.height)
+        };
         apply(&mut packet, 0);
         apply(&mut other, 1);
         packet.hover = None;
@@ -13362,6 +13536,7 @@ impl Backend {
             &self.queue,
             &self.lost,
             &mut self.egui,
+            &self.ui_textures,
             &mut self.previews,
             &mut self.ui_kept,
             second_view,
@@ -13644,6 +13819,7 @@ impl Backend {
             Ok(mut fresh) if !fresh.remake => {
                 log::info!("renderer: made again, whole ({took} ms)");
                 fresh.egui.0 = self.egui.0.take();
+                fresh.ui_textures = std::mem::take(&mut self.ui_textures);
                 fresh.outside = std::mem::take(&mut self.outside);
                 // (a set still compiling is the new one's to wait for: the
                 // old one's drop would hold this frame for it)
@@ -13665,7 +13841,14 @@ impl Backend {
                 self.oom.targets_failed(Instant::now());
             }
             // (a lost device, which ends the viewer: egui's renderer stays
-            // here, nothing is made on the lost device)
+            // here, nothing is made on the lost device; or the window's
+            // swapchain refused, `try_configure_main`: this one stays and a
+            // later try configures it again. The surface was configured
+            // before, so wgpu reports a refusal to the device's handler, never
+            // the panic of a first configuration; except a surface DLSS frame
+            // generation made again on Wayland, `remake_surface`, which
+            // `stop_fg_presenter` configures unchecked: not guarded yet,
+            // TASKS.md)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
@@ -13873,15 +14056,16 @@ impl Backend {
             && snapshot.is_none();
 
         // egui textures first, so they are never lost on a skipped frame
+        // (a refused one is made again later, ui_textures.rs)
         if let Some(ui) = &mut egui_frame {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             // applied: egui's debug builds refuse to drop a delta that is not
             ui.textures_delta.clear();
         }
@@ -13993,9 +14177,11 @@ impl Backend {
         let t_acquire = Instant::now();
         // Linux: with sl-ngx's presenter, the frame is drawn into its ring
         // and handed over at its end, no window image acquired (never on a
-        // lost device: the ring is not made or waited on)
+        // lost device: the ring is not made or waited on; nor while
+        // minimised, where the window has no image to give: the frame is
+        // skipped, as the desktop's)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -14065,10 +14251,12 @@ impl Backend {
             // every frame of a drag. It starts again once the size holds.
             // The test modes always run.
             // (a swapchain the pacing thread found out of date: configured
-            // again here, the thread that owns the surface)
-            if crate::present::take_main_outdated() && !self.external {
+            // again here, the thread that owns the surface; not while
+            // minimised, where it cannot be made: left for the restore, and
+            // frame generation is off until then)
+            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
                 // (with TAA or FSR: DLSS has its own frame generation)
@@ -14078,6 +14266,7 @@ impl Backend {
                     && !external_output
                     && !self.external
                     && !self.vr.state().engaged()
+                    && !surface.minimised
                     && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
@@ -14107,6 +14296,11 @@ impl Backend {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
             Some(FrameTarget::Offscreen(target))
+        } else if surface.minimised {
+            // minimised: no image to ask for. The swapchain cannot be
+            // created at 0 x 0, and recreating it at the old size is out of
+            // spec and waits for the GPU each time.
+            None
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
@@ -14253,6 +14447,12 @@ impl Backend {
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
         // before the HUD attachments, the rest after them
+        // a texture egui-wgpu does not hold: its meshes left out before the
+        // labels and the glass take theirs, not warned about at every frame
+        // (ui_textures.rs)
+        if let Some(ui) = ui.as_mut() {
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+        }
         let labels_end = ui.as_mut().map_or(0, |ui| crate::ui_world::take_end(&mut ui.primitives));
         let blur_boundary = ui.as_mut().and_then(|ui| crate::ui_blur::take_boundary(&mut ui.primitives));
         if let Some(ui) = ui.as_ref().filter(|_| blur_boundary.is_some()) {
@@ -15341,7 +15541,7 @@ impl Backend {
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
             if !c.sky_only && irr_capture && f.shadows {
-                if c.face == 0 {
+                if c.first {
                     let vp = crate::probes::shadow_matrix(c.origin, f.sun_dir);
                     self.probe_shadow_vp = vp;
                     probe_shadow_now = Some(vp);
@@ -15363,10 +15563,10 @@ impl Backend {
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
-            if c.face == 0 {
+            if c.first {
                 self.probe_irr_faces = 0;
             }
-            if irr_capture {
+            if irr_capture && c.pass.irradiance() {
                 irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
@@ -16023,6 +16223,17 @@ impl Backend {
             stats.shadow.triangles = c.shadow_triangles;
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
+            // what the probe capture of the frame counted drew, once per
+            // readback
+            if c.seq != self.probe_counts_seq && c.flags & frame_flags::PROBE != 0 {
+                let counts = ProbeCounts {
+                    draws: c.bins[BIN_PROBE],
+                    shadow_draws: c.bins[BIN_PROBE_SHADOW],
+                    triangles: c.probe_triangles,
+                };
+                stats.probe_counts = Some(counts);
+            }
+            self.probe_counts_seq = c.seq;
             stats.triangles += c.triangles as u64;
             stats.occluded = occl.then_some(self.occlusion.last_hidden + c.hidden);
             stats.visible_objects = Some(c.visible_objects);
@@ -16077,6 +16288,15 @@ impl Backend {
         }
 
         let timer_slot = self.timer.as_mut().and_then(|t| t.slot());
+        // (AURORA_PROFILE: the GPU time before and after the passes,
+        // gpu_outside.rs; the frame's first command buffer)
+        let span_begin = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => t.span.as_ref().map(|span| {
+                span.slot_frame[slot].set(None);
+                span.begin(&self.device)
+            }),
+            _ => None,
+        };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
@@ -17622,6 +17842,18 @@ impl Backend {
 
         // ---- reflection probe: one cube face (LLReflectionMap::update ->
         // cubeSnapshot), then the radiance filtering after the sixth
+        if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_probe[slot].set((
+                f.probes.split,
+                capture.as_ref().map(|c| ProbeFaceTag {
+                    slot: c.slot,
+                    face: c.face,
+                    pass: c.pass,
+                    first: c.first,
+                    finish: c.finish,
+                }),
+            ));
+        }
         if let Some(c) = &capture {
             if probe_shadow_now.is_some() {
                 let size = crate::probes::SHADOW_SIZE;
@@ -17657,8 +17889,10 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_PROBE_SHADOW, BIN_PROBE_SHADOW);
                 draw(&mut pass, &self.pipelines.shadow_terrain, rg.probe_shadow_terrain);
             }
+            mark(&mut encoder, MARK_PROBE_SHADOW_END);
             // the radiance face, then (a sky with a probe ambiance) the same
-            // face of the irradiance capture
+            // face of the irradiance capture: together, or one a frame
+            // (`CapturePass`)
             let radiance = (
                 self.probes.capture_target(c.face),
                 &self.probes.depth,
@@ -17671,7 +17905,20 @@ impl Backend {
                 &self.groups.refl[8],
                 "probe irradiance capture",
             );
-            for (target, depth, group, label) in std::iter::once(radiance).chain(irr_capture.then_some(irradiance)) {
+            let passes = [
+                (MARK_PROBE_RADIANCE_END, c.pass.radiance().then_some(radiance)),
+                (
+                    MARK_PROBE_IRRADIANCE_END,
+                    (irr_capture && c.pass.irradiance()).then_some(irradiance),
+                ),
+            ];
+            for (end, drawn) in passes {
+                // (every mark is written each frame: an empty span for a
+                // pass not drawn)
+                let Some((target, depth, group, label)) = drawn else {
+                    mark(&mut encoder, end);
+                    continue;
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -17705,16 +17952,24 @@ impl Backend {
                     draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
                     draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
                 }
+                drop(pass);
+                mark(&mut encoder, end);
             }
             if c.finish {
                 self.probes
                     .filter(&mut encoder, c.slot, self.probe_irr_faces == 0x3f, self.settings.hdr);
+            }
+        } else {
+            // (every mark is written each frame: empty spans)
+            for m in [MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END] {
+                mark(&mut encoder, m);
             }
         }
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
         // ---- impostor pictures, copied into their atlas tile
+        let faint = !impostor_ab_off();
         for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17743,6 +17998,9 @@ impl Backend {
                 bind_mesh(&mut pass, &self.groups.refl[3 + i]);
                 draw(&mut pass, &self.impostors.capture_opaque, *opaque);
                 draw(&mut pass, &self.impostors.capture_blend, *blend);
+                if faint {
+                    draw(&mut pass, &self.impostors.capture_faint, *blend);
+                }
             }
             let tile = c.tile % IMPOSTOR_TILES;
             encoder.copy_texture_to_texture(
@@ -20419,6 +20677,9 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            // a kept mesh without buffers comes back a mesh of the frame,
+            // the mini-map's with the font atlas (ui_textures.rs)
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
@@ -20708,6 +20969,11 @@ impl Backend {
                 t.resolved.push(slot);
             }
         }
+        // (Metal: the ray tracer's timers are read here too, where a read
+        // stands between none of the frame's passes)
+        if let Some(rt) = &mut self.rt {
+            rt.read_timers(&mut encoder);
+        }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {
@@ -20937,6 +21203,13 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
+                    && let Some(span) = &t.span
+                    && span_begin.is_some()
+                {
+                    extra_cmds.push(span.end(&self.device, &t.readback[slot].0, SPAN_AT));
+                    span.slot_frame[slot].set(Some(index));
+                }
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
@@ -20964,7 +21237,7 @@ impl Backend {
             &self.lost,
             &self.queue,
             index,
-            upload_cmds.into_iter().chain(extra_cmds).chain(output_transition),
+            span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
         );
         self.gpu_frames.submitted(index, submission);
         #[cfg(windows)]
@@ -21189,7 +21462,9 @@ impl Backend {
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
+        stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
             let mut out = format!("gpu={:.3} ", stats.gpu_ms.unwrap_or(0.0));
@@ -21205,6 +21480,20 @@ impl Backend {
                     st[1],
                     st[2],
                     st[3]
+                ));
+            }
+            // the probe face of the frame measured: its slot and face, and
+            // what was drawn of it (`CapturePass`)
+            if let Some(p) = stats.gpu_probe {
+                out.push_str(&format!(
+                    " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
+                    p.tag.slot,
+                    p.tag.face,
+                    p.tag.pass.name(),
+                    p.ms[0],
+                    p.ms[1],
+                    p.ms[2],
+                    p.ms[3]
                 ));
             }
             log::info!("gpu profile: {out}");
@@ -21295,12 +21584,13 @@ impl Backend {
         Some((buf, w, h, row))
     }
 
-    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, at
-    /// most `timeout`, until the GPU has finished the frames before it, and
-    /// tell the main thread, which then reads the input of the next frame.
-    /// Done here, on the thread that submits and presents: the wait holds
-    /// the device's locks.
-    pub fn finish_frames_before(&self, frame: u64, timeout: Duration) {
+    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not
+    /// past `until` nor, while a queue drains, past the frame's bound
+    /// (`GpuFrames::bound`), until the GPU has finished the frames before
+    /// it, and tell the main thread, which then reads the input of the next
+    /// frame. Done here, on the thread that submits and presents: the wait
+    /// holds the device's locks.
+    pub fn finish_frames_before(&self, frame: u64, until: Instant) {
         // (the wait runs the callbacks of `on_submitted_work_done` too).
         // Not while the GPU is not the limit (pacing.rs `Gate`): this
         // thread takes the next frame at once, as without the pacing
@@ -21311,14 +21601,20 @@ impl Backend {
             return;
         };
         if let Some(index) = self.gpu_frames.before(frame) {
+            // past the bound (a queue that drains): no news
+            let until = self.gpu_frames.bound(frame).map_or(until, |bound| bound.min(until));
+            let timeout = until.saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return;
+            }
             let wait = wgpu::PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(timeout),
             };
             match self.lost.poll_with(&self.device, wait) {
                 Some(Ok(_)) => {}
-                // a GPU that fell behind: no news, the main thread's own
-                // bound lets it go on
+                // a GPU that fell behind, or a queue that drains: no news,
+                // the main thread's own bound lets it go on
                 Some(Err(wgpu::PollError::Timeout)) => return,
                 Some(Err(e)) => log::debug!("frame pacing: {e:?}"),
                 // lost during the wait: nothing more is waited on

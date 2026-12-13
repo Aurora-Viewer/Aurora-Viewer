@@ -602,9 +602,9 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
         worker.complete(done);
         // frame pacing (pacing.rs): the frame is handed back; the main
         // thread reads the next input once the GPU is through the frame
-        // before it
+        // before it (while a queue drains, not past its bound)
         if let Some(frame) = presented {
-            backend.finish_frames_before(frame, crate::main_thread::GPU_WAIT);
+            backend.finish_frames_before(frame, Instant::now() + crate::main_thread::GPU_WAIT);
         }
     }
     backend

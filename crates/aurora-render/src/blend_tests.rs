@@ -1399,3 +1399,98 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
         );
     }
 }
+
+/// The production fragments of an impostor picture's blended faces, the
+/// solid texels' and the fainter ones'. `v.x` is the material's alpha,
+/// `v.y` whether it may glare and `v.z` the alpha the glare then gives;
+/// `v.w` the face: 0 a front, 1 the back of a single-sided face, 2 the back
+/// of a double-sided one, 3 a front masked at 0.3.
+#[test]
+fn an_impostor_picture_keeps_each_blended_texel_once_and_lights_only_those_gpu() {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let fragment = |name: &str| {
+        let text = shader_function(&object, name, &[])
+            .replace("@builtin(front_facing) ", "")
+            .replace("@location(0) ", "")
+            .replace("discard;", "return vec4<f32>(-1.0);");
+        assert_eq!(
+            text.matches("return vec4<f32>(-1.0);").count(),
+            4,
+            "{name}: the tests before and after the lighting"
+        );
+        text
+    };
+    let source = format!(
+        "const FLAG_DOUBLE_SIDED:u32={double_sided}u;
+const FLAG_ALPHA_MASK:u32={mask}u;
+struct DrawRecord {{flags:vec4<u32>,params:vec4<f32>}};
+var<private> records:array<DrawRecord,1>;
+var<private> given:vec4<f32>;
+var<private> lit:f32;
+struct VsOut {{clip:vec4<f32>,record:u32,world_pos:vec3<f32>}};
+struct Material {{color:vec4<f32>}};
+struct Shaded {{color:vec4<f32>}};
+fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
+fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
+fn shade_material(v:VsOut,m:Material)->Shaded {{
+    lit+=1.0;
+    return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
+}}
+{constants}{solid}{faint}
+// 1: a solid texel, 2: a faint one of the alpha and the premultiplied
+// colour the lighting gives, 4: a faint one of another colour; plus 8 for
+// each time the lighting ran
+fn rule(v:vec4<f32>)->f32 {{
+    given=v;
+    lit=0.0;
+    records[0].flags.x=select(0u,FLAG_DOUBLE_SIDED,v.w==2.0)|select(0u,FLAG_ALPHA_MASK,v.w==3.0);
+    records[0].params.w=0.3;
+    let front=v.w==0.0||v.w==3.0;
+    let at=VsOut(vec4<f32>(0.0),0u,vec3<f32>(0.0));
+    let s=fs_impostor_capture_blend(at,front);
+    let f=fs_impostor_capture_faint(at,front);
+    let alpha=max(v.x,select(0.0,v.z,v.y>0.5));
+    var out=8.0*lit;
+    if (s.x>=0.0) {{out+=select(4.0,1.0,s.a==1.0&&s.r==0.25);}}
+    if (f.x>=0.0) {{out+=select(4.0,2.0,f.a==alpha&&f.r==0.25*alpha);}}
+    return out;
+}}",
+        double_sided = flags::DOUBLE_SIDED,
+        mask = flags::ALPHA_MASK,
+        constants = shader_function(
+            &object,
+            "fs_impostor_capture_blend",
+            &["IMPOSTOR_MIN_ALPHA", "IMPOSTOR_SOLID_ALPHA"]
+        )
+        .split("fn fs_impostor_capture_blend(")
+        .next()
+        .expect("the constants"),
+        solid = fragment("fs_impostor_capture_blend"),
+        faint = fragment("fs_impostor_capture_faint"),
+    );
+    let mut inputs = Vec::new();
+    for alpha in [0.0, 0.003, 0.09, 0.1, 0.25, 0.3, 0.49, 0.5, 0.51, 0.9, 1.0] {
+        for (may, glare) in [(0.0, 0.0), (1.0, 0.0), (1.0, 0.05), (1.0, 0.3), (1.0, 0.5), (1.0, 1.0)] {
+            for face in [0.0, 1.0, 2.0, 3.0] {
+                inputs.push([alpha, may, glare, face]);
+            }
+        }
+    }
+    let Some(values) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ([alpha, may, glare, face], value) in inputs.iter().zip(&values) {
+        // (fs_blend's tests before its lighting, then the alpha it gives)
+        let drawn = *face != 1.0 && !(*face == 3.0 && *alpha < 0.3);
+        let lit_alpha = alpha.max(*glare);
+        let solid = drawn && lit_alpha >= 0.5;
+        let faint = drawn && (0.1..0.5).contains(&lit_alpha);
+        // lit by the solid texels' pass when it may keep it, and by the
+        // faint ones' when it may: never a texel neither can keep
+        let by_solid = drawn && (*alpha >= 0.5 || *may > 0.5);
+        let by_faint = drawn && *alpha < 0.5 && (*alpha >= 0.1 || *may > 0.5);
+        let expected =
+            f32::from(u8::from(solid)) + 2.0 * f32::from(u8::from(faint)) + 8.0 * f32::from(u8::from(by_solid) + u8::from(by_faint));
+        assert_eq!(*value, expected, "alpha {alpha}, may glare {may}, glare {glare}, face {face}");
+    }
+}

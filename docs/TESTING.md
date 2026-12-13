@@ -2179,7 +2179,16 @@ when unfocused") is ignored during a screenshot.
   shows M, World map Ctrl+M and Save photo to disk Ctrl+Ù (the AZERTY keys
   they are bound to); with `qwertz`, Save photo to disk shows Ctrl+Ö. Saved
   bindings keep their keys, except the one-time move of the former US QWERTY
-  defaults (settings version 12).
+  defaults (settings version 12). With `system`, the labels follow a layout
+  switched while the viewer runs, on every system, and the log says `the
+  active layout changed`; the other values fix the layout and follow none.
+  On Wayland or XWayland with several layouts (`us,fr`), the first layout
+  stands in until the window gets the focus (on XWayland up to a second
+  more, when the read at the focus still gives the first layout: the watch
+  waits for the compositor's group); when the reported one differs,
+  the log also says `the default shortcuts move to the reported layout` (a
+  new profile, or a file older than settings version 53, once). Switching
+  the layout while the viewer runs changes the labels, never the bindings.
 - **`AURORA_DEMO_CHATCMD="calc 2+2;rolld 2 20"`**: lines typed in the chat
   bar at frame 240, separated by `;` (chat bar commands: `calc`, `rolld`,
   `gtp`…).
@@ -2318,6 +2327,19 @@ holds the drag at capture frame 700: the Build and Create windows are gone,
 the arrows, the rulers and the other windows stay. Add
 `AURORA_DEMO_BUILD_EDGE=left` and capture at 780: both are back, as they
 were, after the release (base +136), the Position field showing the move.
+
+A shift-drag copy (#5499): `AURORA_DEMO_BUILD=copy,object:118,x,80,0` is the
+same move with Shift held from the press on, through the real click path.
+The log says `build: shift-drag copy of 1 of 1 objects` once the cursor
+leaves the slop, and the demo simulator answers the ObjectDuplicate
+(`demo server: ObjectDuplicate of 1 prims`): the copy stays where the object
+was while the original follows the arrow. `copy-no-rights` takes the
+object's copy right away first: `0 of 1`, no copy, and a Build
+notification says "Copy failed because you lack permission to copy the
+object 'Object 118'."
+Without the handle and offsets (`copy-no-rights,object:118`) it only selects
+the no-copy object, for a shift-drag by hand. "Edit linked" logs `refused in
+Edit linked`.
 
 `AURORA_DEMO_BUILD=place,object:87701,87702` chooses Snap › Objects (the
 button and P go with it) and turns "Place on surface" on with the blue cube
@@ -6873,7 +6895,21 @@ both open states and the selection count. Capture at frame 620.
   staging buffers of the journal's writes (`write_staging.rs`). The
   interface's blur and glass count as a texture of the window's size and
   are left out while refused (`interface blur` and `interface glass` in
-  the log). With
+  the log). The interface's textures (egui's font atlas and its images,
+  `ui_textures.rs`) count as their own size: one refused is drawn as
+  nothing (with the atlas refused, text and window backgrounds are
+  missing: egui draws its fills from it). Those refused wait together
+  and are tried again, smallest first until one is refused, after 2 s,
+  then twice as long each time up to 30 s; the log says once
+  `interface texture Managed(0) (<w>x<h>): out of video memory
+  (AURORA_GPU_OOM), drawn without it until memory frees up`, then
+  `interface texture Managed(0): made again`. A frame names at most three
+  refused textures and three made again, and counts the rest in one line
+  each (`<n> more interface textures refused in the same frame`): a full
+  memory refuses every image of a frame at once, hundreds with a window
+  of thumbnails. Before, egui-wgpu kept the
+  refused texture, invalid, and every frame after it was refused at
+  `Queue::submit` (#5550). With
   `AURORA_DEMO_GEOMETRY=700,60` and a value of 64,
   the vertex arena grows by smaller steps up to 63 MB, then the log says
   once `vertex arena could not grow past 63 MB (out of video memory
@@ -6890,8 +6926,12 @@ both open states and the selection count. Capture at frame 620.
   the uploads that waited for it`. Before, they stayed grey for the rest
   of the session. (The demo's stress textures hold no data to decode
   again: their texels come again, as a download would bring them. Its
-  own procedural textures, the plaza's, refused while full stay grey: the
-  grid has none.)
+  own procedural textures, the plaza's, refused while full show the
+  placeholder and are made again after a wait of their own, 2 s doubling
+  to 30 s: with `AURORA_DEMO=1 AURORA_GPU_OOM=0,15,1` on a first start,
+  the three panels come back once memory frees, the last line `textures:
+  3 of the demo's own sent again after video memory refused their page: 3
+  made, 0 refused again, 0 refused for good`.)
   World labels that cannot fit are omitted for that frame; a smaller frame
   resumes from the retained valid buffers. Excess particles wait while the
   portion that fits is uploaded and drawn. Hardware-limit regressions use
@@ -8125,7 +8165,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
 | `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
-| `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures and menu access |
+| `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete\|voicelevel` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures, menu access and the voice level gestures |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens independent type windows |
 | `AURORA_DEMO_IMPORT_FILE=<path>` | Local asset to open in the demo flow |
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
@@ -11087,7 +11127,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `| Crash | GPU device lost |`, `| GPU device lost | yes … |` and
   `| GPU work at the loss | last submission frame …, finished …, a fault …
   |` (a real loss tells a hang, the last frame not finished 0.5 s or more
-  after its submission, from a fault, within 0.1 s or after the frame ended,
+  after its submission or the card finishing nothing for 0.5 s or more
+  while a frame waited, from a fault, within 0.1 s of the submission with
+  the card not 0.1 s without finishing anything, or after the frame ended,
   or says "undecided" between the two; `AURORA_DEMO_GPU_HANG` shows the
   hang's wording, "… 1.101 s before, not finished, …, a hang (the driver
   reset the card while that frame ran)" on an RTX 5070 Ti), and the next
@@ -11102,7 +11144,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `GPU work at the later losses` the other two (`loss 2: … / loss 3: …`).
   The report's "Last state" table then shows the new device-lost fields
   (effects on, GPU frame times, session and region seconds,
-  `GPU loss: first seen by` = `demo`), and its first table the
+  `GPU loss: first seen by` = `demo`, the web page plugins running, `1/…`
+  with `AURORA_DEMO_WEB_BROWSER`, `0` without), and its first table the
   `Risk factors` (right under `Crash`), `GPU errors` (`none in the retained
   session log` in demo), `OS GPU reset records` and `Vulkan layers
   installed`: read it in the session's
@@ -13943,7 +13986,7 @@ rezzed object must disappear while its inventory original stays in place and
 no inventory deletion dialog opens. Capture at frames 710 and 780. Clicking
 an inventory row afterwards must give its ordinary shortcuts back to the list.
 
-**`AURORA_DEMO_GESTURES=manager|editor|numpad|chat-keys|play|replay|once|channel|channel-replace|completion|completion-send|list|communicate|communicate-open|delete`** — three synthetic gestures:
+**`AURORA_DEMO_GESTURES=manager|editor|numpad|chat-keys|play|replay|once|channel|channel-replace|completion|completion-send|list|communicate|communicate-open|delete|voicelevel`** — three synthetic gestures:
 chat with a replacement and F8 shortcut, an animated pose on F9, and an
 inactive chime on F10. `manager` opens the list; `editor` also opens the
 chat gesture's editor; `play` starts the chat and animation at frame 650.
@@ -13965,6 +14008,15 @@ Delete does for an active gesture (`get_is_item_worn`,
 `LLGestureBridge::removeItem`). The log writes `demo gesture delete:`
 lines: active at 600, `asked: Ok(())`, then inactive and in the Trash
 at 900, no wait left and no message.
+`voicelevel` (#3476) adds a head's three voice gestures, `/voicelevel1`,
+`/voicelevel2` and `/voicelevel3`, each saying "Voice level 1", 2 or 3 in
+nearby chat. With `AURORA_DEMO_VOICE=speaking` our synthetic voice level
+moves between the three steps: a line appears each time the step changes,
+none while it stays, read every 100 ms as in the Second Life viewer. Level 3
+(above 0.6) comes only in short bursts every few seconds, as the synthetic
+level peaks at about 0.61 (`loud`, exactly 0.6, stays on step 2);
+`AURORA_DEMO_VOICE=cycle` adds the silences (nothing
+said going quiet, the step said again when speaking resumes).
 `once` (#2931) adds an authored one-shot on `/once` (F6), plays it at frames 650 and 1010,
 and waits for its natural completion before writing the finished chat line;
 there is no Stop Animation step. At 60 FPS capture frames 680, 950 and 1310:
@@ -15359,6 +15411,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SYNC_SLOW=<ms>` | The steps of each frame whose scene sync is slower than `ms` |
 | `AURORA_MATERIAL_REBUILD=all` or `alt` | Every object using materials rebuilt at each material change, as before |
 | `AURORA_IMPOSTOR_POSES=every` or `alt` | Impostors posed at every frame, as before |
+| `AURORA_IMPOSTOR_AB=<seconds>`, `on` or `off` | Diagnosis: the impostors' pictures alternate between keeping the faint texels of blended faces (layered hair) and leaving them out, in one launch |
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
@@ -15418,6 +15471,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
+| `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
@@ -15482,6 +15536,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_SHADER_LOOPS=bounded` | Measure only, Metal: the compute passes' shaders keep the counter wgpu writes into every loop, as before (`compute_modules.rs`), to compare the frame time; the picture is the same |
 | `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
@@ -15706,6 +15761,19 @@ What the inventory must show with these scenarios:
   `AURORA_PROFILE=1` the `rt shadows:` line gives the skeletons left
   waiting, the longest wait in frames and the budget (`a frame may pose …
   vertices`).
+  On a Mac the times behind it (`rt shadows: pose … ms, build … ms,
+  trace … ms`, and the other traced passes' lines) are those of one frame
+  in eight, read once the GPU has finished the frame (`rt_shadows.rs`
+  `Later`; `mean of 30 frames`): an Apple GPU's timestamps cost frame time
+  to read. Read every frame by the frame's own commands, as on a PC, they
+  cost a fifth of the frame rate with everything traced, and the pose and
+  build times came out as 0 ms and hours, which held the budget at the
+  least. The budget's measure counts the vertices of those frames alone,
+  kept with each frame's timestamps until they are accepted (`Weighed`):
+  with `AURORA_RT_POSE_EVERY` it is of the builds' frames that
+  were read, and stays as it was when none was. The line's main-thread
+  figures (`main thread … ms a frame`, `faces looked at`) are of every
+  frame.
 - **`AURORA_RT_POSE_EVERY=<frames>`** and **`AURORA_RT_LIFT=skin|late`**
   (`rt_shadows.rs` `pose_every`, `ray_late`; rt_view.wgsl `ray_origin`): a
   traced ray starts a fraction of a millimetre off the skin, which takes
@@ -15912,8 +15980,9 @@ What the inventory must show with these scenarios:
   Network and cache for this launch, without changing the saved setting,
   from 100 to 10,000. A session first asks its simulator for one and a
   half times the setting, 6,000 kb/s at most in all
-  (`aurora-net/src/throttle.rs`): the default, 4,000, already asks for
-  that most, and 3,000 is Firestorm's default.
+  (`aurora-net/src/throttle.rs`): the default, 3,000 (the Second Life
+  viewer's), asks for 4,500, and 4,000, the top of the Preferences,
+  already asks for that most.
   `AURORA_THROTTLE_MAX_KBPS=<n>` (6,000 to 50,000) raises that most for
   the launch, to measure what a simulator sends when asked for more than
   the Legacy Viewer ever asks: 8,000 with a ceiling of 12,000 asks for
@@ -16721,6 +16790,21 @@ What the inventory must show with these scenarios:
   line thinner than a pixel across the sheets' shade: a test scene for
   such a line, which the traced shadows draw in dashes today (lit where it
   passes a pixel's centre, from which each pixel's sun ray starts).
+- **`AURORA_SHADER_LOOPS=bounded`** (Metal): wgpu writes a counter into
+  every loop of a shader, which ends a loop that would never end; on Metal
+  the compute passes' shaders are made without it (`compute_modules.rs`:
+  their loops are all seen to end, by a test), because Apple's compiler
+  pays for the counter at each pass of each loop. With `bounded` they keep
+  it, as before: the same picture, to compare the frame time of the two in
+  one build. Read the passes' own GPU times in a Metal System Trace
+  (`xcrun xctrace record --template 'Metal System Trace' --attach <pid>`):
+  contact shadows, ambient occlusion and the traced lamps' denoiser are
+  where it shows. A frame near the screen's refresh rate says little: its
+  time jumps between two values there with either setting. Elsewhere than
+  on Metal the variable does nothing, the counters are always there. They
+  are there too once a shader's text is read from the checkout (a shader
+  reload, `AURORA_DEMO_WATER_SHADERS=1`): the test read the shaders as the
+  viewer was built, not as they are edited.
 - **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
   scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
   `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
@@ -16869,6 +16953,22 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_POS="100,100"` (the box's faces on the walls, the floor's
   top and the roof's underside): the shiny room must be clean; with
   `AURORA_PROBE_FACE=exact` its walls, floor and roof show the grain.
+- **`AURORA_PROBE_SPLIT=off|alt`**: by default, under a sky with a
+  probe ambiance, a reflection probe draws one pass a frame, as the
+  Legacy Viewer does (`doProbeUpdate`): its six irradiance faces, then
+  its six radiance faces (`CapturePass`, scene/probes.rs). Each pass
+  draws everything within 64 m of the probe; drawn together, a face
+  cost about 0.7 ms of GPU in a busy region (1.3 ms with the probe's
+  shadow map), a frame in three. The refresh stays at 60 captures a
+  second: 5 probes a second, the Legacy Viewer's at 60 fps. A probe's
+  first capture (arrival, teleport, a probe coming in on a walk) draws
+  both passes together, ready in six frames as before, and so does the
+  default probe (sky and terrain only).
+  - `off`: a face's two passes in the same frame, 60 faces a second,
+    as before.
+  - `alt`: `off` one second in two (chosen when a probe starts). With
+    `AURORA_PROFILE=1`, the `probe captures:` lines compare the
+    variants (Profiling).
 - **`AURORA_LIGHT_TILES=0|alt|check`**: by default, a lit fragment only
   walks the local lights that cover at once its screen column, its row and
   its depth slice (32 of each; sets computed each frame on the render
@@ -17897,6 +17997,26 @@ What the inventory must show with these scenarios:
   `AURORA_ANCHOR_CENTRES=every`: with `AURORA_MATERIAL_REBUILD=alt` too,
   they are the sync of before this work, to tell whether a fault on the
   grid comes from it (it then shows one second in three only).
+- **`AURORA_IMPOSTOR_AB=<seconds>|on|off`** (`renderer.rs`
+  `impostor_ab_off`): a diagnosis for the grid, where real hair cannot be
+  seen twice the same way. An impostor's picture keeps the faint texels of
+  its blended faces (from 0.1 up to half opacity: layered hair, lace) in a
+  pass of its own; the launch alternates every `<seconds>` (5 when it is no
+  positive number) between that pass drawn, the first state, and left out,
+  so that the same avatars are seen as cards with and without it in one
+  session. `on` holds the first state for the whole launch and `off` the
+  second. It changes no setting, so it may be used in a viewer that logs
+  in, and it costs nothing without the variable. A picture is retaken
+  within a second (`scene/impostors.rs` `period`), so the cards follow a
+  switch within that time: halves of 5 seconds or more read best. The log
+  says `impostor ab: the pictures' faint texels, <seconds> s each half`
+  once, then `impostor ab: faint texels left out` or `kept` at each
+  switch, to match the `perf summary` lines (`gpu`) to each half. What to
+  look for: hair made of faint layers on the cards in the first state, bald
+  or thinned cards in the second; cards of avatars with solid hair must not
+  change. The second state is not `main` to the letter: the other blended
+  pass still leaves out the back of a single-sided face and a texel under
+  its mask's cutoff.
 - **`AURORA_ANCHOR_CENTRES=every`**: recomputes the centre of every object
   placed from an anchor at every frame, as before, instead of those whose
   anchor changed, and writes again the anchors of every wearer
@@ -17916,10 +18036,15 @@ What the inventory must show with these scenarios:
   or four frames for the screen (windows dragged behind the cursor, a slow
   camera, #1484). The wait is on only while the GPU's time covers the
   main and render threads' together (smoothed over about ten frames, 5 %
-  margins): with the three stages close, a busy region on a fast card or
-  two viewers on one card, waiting cost a quarter of the frame rate
-  (#1711), so the frames overlap there as without pacing. Without GPU
-  timestamps it stays off. `pace` (that wait, 0 while it is off) and
+  margins, and only once a change has lasted half a second): with the
+  three stages close, a busy region on a fast card or two viewers on one
+  card, waiting cost a quarter of the frame rate (#1711), so the frames
+  overlap there as without pacing. When it turns on, the frames queued
+  meanwhile drain over several frames: until a wait ends on the GPU's
+  news, a frame waits at most until its input is the frames' pace before
+  (GPU or vsync) and a quarter old, where the first wait used to take the
+  whole queue at once (21 to 27 ms at KB, a jump in the picture). Without
+  GPU timestamps it stays off. `pace` (that wait, 0 while it is off) and
   `input` (input to presentation) in the `perf summary` line; with `0`,
   `pace` stays at 0 (`aurora-render/src/pacing.rs`). `always` waits on
   every frame, whoever sets the pace, as 0.8.4 did: the "before" of a
@@ -18131,7 +18256,12 @@ What the inventory must show with these scenarios:
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
   one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame).
+  of each frame), and on a card with timestamps between passes one
+  `gpu outside` line per frame measured (see Profiling). A frame that
+  captured a reflection probe face ends its `gpu profile` line with
+  `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
+  `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
+  its parts (`p_shadow`, `p_radiance`, `p_irradiance`, `p_filter`).
 - **`AURORA_OWN_MOTION_TRACE=1`**: on a grid with Aurora's movement
   (Preferences › Aurora › Movement, "Instant"), the `demo link trace` line
   of `AURORA_DEMO_LINK=…,trace` for each frame where our avatar moves, is
@@ -18262,7 +18392,8 @@ parts, against the scene without weather. `--scenes` picks some,
 - `max:`: the steps whose longest time on a single frame reached 1 ms in
   that second, the longest first, including the renderer steps (`r_*`), the
   parts of the streaming and of the sync (`s_*`), of the frame parameters
-  (`p_*`) and of the interface (`u_*`) and the `thread` fields, or `-` if
+  (`p_*`), of the extras (`e_*`) and of the interface (`u_*`) and the
+  `thread` fields, or `-` if
   there are none. A periodic slow frame appears there with the step that
   caused it, for example `max: media=6.10 render=2.31`, while its average
   stays tiny.
@@ -18280,6 +18411,17 @@ parts, against the scene without weather. `--scenes` picks some,
   wearable and AO windows) or a network event (`world event …` for the
   world's part, `app event …` for the viewer's) that took 20 ms or more
   in one frame, named, so that a stall in `max:` points to its call.
+- `gpu wait: <ms> ms for frame <n> (gpu <ms> ms a frame); frame <n>: …`
+  (its own line, at most 10 a second): the frame pacing waited 10 ms or
+  more for the GPU to finish frame `n`, and at least twice the GPU's time
+  for a frame's passes. It lists what the last three frames handed over
+  carried besides their passes (the `w_*` work below, `nothing` when none)
+  and the size of their write journal. The frame waited for is the oldest
+  but one of them; the GPU's side of the same frames is in the
+  `gpu outside` lines of `AURORA_PROFILE_FRAMES=1`
+  (`gpu outside: frame=<n> between=<ms> copies=<ms> interface=<ms>`, `-`
+  for a time it could not measure; the three times are those of
+  `g_between`, `g_copies` and `g_interface` below).
 - `thread=on|off`, then where the two threads meet:
   - `packet` (main thread, in `render`): the closing of the frame — the
     modified ranges of the scene tables in the frame's write journal, a
@@ -18323,7 +18465,10 @@ parts, against the scene without weather. `--scenes` picks some,
     `diag`;
   - the parts of the scene sync (in `sync`): `sync_list` removed and
     modified objects and the frame's list, `sync_plan` their placement,
-    `sync_apply` moves and full syncs that fit in the frame's time budget,
+    `sync_masks` the bake slots shown by what the avatars synced in full
+    wear, looked at again where something they wear changed (on the
+    helper threads), `sync_apply` moves and full syncs that fit in the
+    frame's time budget, of which `sync_avatars` the avatars' full syncs,
     `sync_anchors` anchors of the skeletons and of the attachment points
     (writing, sending with the posed palettes, centre of the anchored
     objects), `sync_flexibles` the flexible prims (physics, and the meshes
@@ -18339,6 +18484,12 @@ parts, against the scene without weather. `--scenes` picks some,
     nearest (`particles` gives their number) —, `lights` nearest local
     lights and `probes` reflection probes (search for the candidates by
     slices, slots, face to capture);
+  - the parts of the extras (`e_*`, in `extras`): `loading` avatars still
+    loading (their clouds and progress bars, what they wear counted again
+    each frame until they show), `rez` the rez effect, `lod_fades` smooth
+    changes of level of detail, `clouds` the loading clouds' particles and
+    the rez effect's clouds dropped, `lost_textures` textures the GPU lost
+    sent again, `lines` ban lines, portals and the other animated markers;
   - the parts of the interface (`u_*`, in `ui`): `bars` top and bottom
     bars, `tags` avatar name tags and floating texts, `overlays` beacon,
     HUD texts, build tools, debug and chat bubbles, `chat` conversations
@@ -18411,6 +18562,20 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
+  - `g_probe_shadow`, `g_probe_radiance`, `g_probe_irradiance`,
+    `g_probe_filter`: `g_probe` in parts: the probe's shadow map (with
+    the first capture of a probe, under a sky with a probe ambiance),
+    the radiance face, the irradiance face (the same sky), the
+    filtering (after the last capture); `probe_draws`, `probe_tris_k`,
+    `probe_shadow_draws`: what each pass of a capture of a probe other
+    than the default one draws, on average (draws, thousands of
+    triangles; a capture drawing both passes draws them twice), and its
+    shadow map's draws. Every 1,200 frames measured,
+    a `probe captures:` line per variant of `AURORA_PROBE_SPLIT`
+    (`split=1`: one pass a frame) gives its frames, the probe captures'
+    GPU time per frame (`per_frame`, the default probe's included), the
+    other probes' captures (`captures`, their `median`, `p95` and
+    `max`, in ms) and the median of each part where it is drawn;
   - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
     `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
     with the shadows while it rains or snows, or the ground is still wet),
@@ -18425,6 +18590,18 @@ parts, against the scene without weather. `--scenes` picks some,
     copies for sl-ngx's presenter (on Windows only what the viewer submits:
     Streamline generates at the present); 0 while it is off, or on a card
     without timestamps between passes;
+  - `g_between`, `g_copies`, `g_interface`, each with its longest frame
+    (`_max`): the GPU's time outside the passes, **not** counted in `gpu`,
+    from two timestamps written first and last in each frame's submit.
+    `g_copies` runs from the frame's first command to its first pass (the
+    streamed textures and meshes, the compaction of the texture pages);
+    `g_interface` from the end of the post passes to its last command (the
+    interface, its glass, frame generation); `g_between` from the last
+    command of the frame before to this frame's first (the presentation,
+    the write journal's own submits, what the driver runs on the queue,
+    and the GPU's idle time when it is not the limit). A `pace` far longer
+    than `gpu` is in one of them. 0 on a card without timestamps between
+    passes, and on macOS;
   - the draws and draw commands, the objects synced / rebuilt (`synced`,
     `rebuilt`: averages **per frame**; `rebuilt=0.2` at 175 fps is 35
     rebuilds per second, `AURORA_STILL_CHECK=1` tells which ones), the worn
@@ -18441,8 +18618,49 @@ parts, against the scene without weather. `--scenes` picks some,
     pages and their allocated memory), the geometry memory, and the objects
     whose full sync is waiting for a frame that has time (`sync_backlog`:
     new objects waiting for their first sync included);
+  - the video memory work of the second besides the passes, **totals**
+    (`w_*`): the bytes the streamed uploads copied (`w_staged_mb`), the
+    texture bytes moved from page to page by the compaction and the
+    reductions (`w_moved_mb`), the texture pages that entered the table
+    (`w_pages_new`, `w_pages_new_mb`: fresh video memory) and those handed
+    over to be destroyed (`w_pages_freed`, `w_pages_freed_mb`), the frames
+    that made the textures' bind group again (`w_rebuilds`), the buffers
+    made larger (`w_grown_mb`: geometry and draw records, the new buffers
+    whole) and the interface's own textures written (`w_ui_tex_kb`);
+  - the costliest named steps of the main thread, **ms a frame**,
+    longest first, at most 24 and from 0.01 ms (`steps:`, `-` when
+    none): the windows' calls named in `slow step` lines; the pieces
+    of `u_tags` (`tags_before`: the interface's start, the voice and
+    the look-at marks; `tags_bubbles`; `tags_names`: the name tags
+    and floating texts, itself in `tags_avatars` and `tags_texts`,
+    each avatar's and object's turn, and `tags_texts_paint`,
+    `tags_classic_paint`, `tags_plates_paint`; `tags_markers`:
+    contact markers and the beacon; `tags_hover`; `tags_hud`); and
+    those of `u_bars`, in their order: `bars_places` (favourites and
+    landmarks), `bars_status`, `bars_toolbar`, `bars_items`,
+    `bars_prepare`, `bars_top_classic` (the Legacy style's top bars),
+    `bars_misc`, `bars_bottom` (the bottom bar or the dock),
+    `bars_room`, `bars_top` (the top toolbar), `bars_side` (the
+    left and right toolbars), `bars_chrome` and `bars_chat` (the
+    islands' status and chat), `bars_floating` (the floating blocks
+    and the conversations' thumbnails), `bars_after` (the windows'
+    room, the edits' history and the bars' actions); the environment
+    windows (`env_windows`) and the Preferences: `options_state`
+    (what the window reads from the viewer), `options_show` (the
+    window, its pieces apart: `options_count` (the modified-settings
+    count: every page after an input or a search, else one page at a
+    time), `options_sidebar`,
+    `options_page`, `options_footer`, `options_modals`) and
+    `options_after`;
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
+
+  A frame twice the last second's median or slower gets a `slow frame:`
+  line of its own, at most four a second: its time, its laps from 1 ms
+  (`laps:`), the time they spent off the processor (`off_cpu:`) and the
+  frame's own named steps from 0.1 ms, longest first (`steps:`), which
+  the summary's averages thin out. Opening the Preferences also writes
+  `preferences shown: page <name>`, the page that frame drew.
 
 ### Network
 

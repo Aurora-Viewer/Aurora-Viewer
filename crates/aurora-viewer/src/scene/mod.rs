@@ -315,6 +315,9 @@ const GEOM_FREED_PER_FRAME: usize = 256;
 /// store did not report (every 30 frames before, 2 % of the main thread
 /// in a busy club).
 const BOM_SWEEP_FRAMES: usize = 300;
+/// Those bake slots looked at for one avatar: every prim it wears and its
+/// faces, tens to hundreds of microseconds. One avatar a chunk.
+const MASK_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
 
 /// How the frame's loops over objects are shared between the main thread
 /// and the pool's workers (frame_par.rs); the costs are those of the dev
@@ -1230,6 +1233,9 @@ pub struct Scene {
     /// Avatars whose bake slots shown by their attachments (`bom_mask`)
     /// may have changed: something they wear changed, arrived or left.
     bom_stale: FastSet<usize>,
+    /// Those bake slots, found for the avatars the apply step of this
+    /// frame's sync gives a full sync (`bom_masks_due`); empty outside it.
+    bom_ready: FastMap<usize, u64>,
     /// What the lists look for in each object slot (list_index.rs).
     list_index: list_index::ListIndex,
     /// Objects with light parameters (kept by `sync_object`, which sees every
@@ -2370,6 +2376,7 @@ impl Scene {
             visit_tmp: Vec::new(),
             fresh_usage: Default::default(),
             bom_stale: Default::default(),
+            bom_ready: Default::default(),
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
@@ -3161,7 +3168,7 @@ impl Scene {
     /// the slots none of them holds; the streamer's and the snow detail's
     /// sent again that video memory refused a layer for go to `refused`.
     pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
-        let mut left = self.textures.send_again(slots, renderer, refused);
+        let mut left = self.textures.send_again(slots, renderer, refused, &mut 0);
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
@@ -4050,6 +4057,11 @@ impl Scene {
         }
         let t_part = self.parts.lap(Part::SyncPlan, t_part);
         step(&mut slow, "plan");
+        // what the avatars' attachments show of their bakes, for those the
+        // loop below syncs in full and that need it looked at again
+        self.bom_ready = self.bom_masks_due(world, &plans);
+        let t_part = self.parts.lap(Part::SyncMasks, t_part);
+        step(&mut slow, "masks");
         let mut synced: Vec<usize> = plans.iter().map(|(idx, _)| *idx).collect();
         // Moves and avatars are applied whatever they cost. The other full
         // syncs (new objects, geometry bound, faces rebuilt) only while the
@@ -4098,6 +4110,9 @@ impl Scene {
                         self.sets.backlog.remove(idx);
                         self.sync_object(renderer, world, idx, now, view, xf);
                         self.after_full_sync(world, idx, mat_gen);
+                        if avatar {
+                            self.parts.add(Part::SyncAvatars, started.elapsed().as_secs_f32() * 1000.0);
+                        }
                         if let Some(s) = &mut slow {
                             let kind = if avatar { sync_slow::Full::Avatar } else { sync_slow::Full::Listed };
                             s.full(kind, idx, started);
@@ -4116,6 +4131,8 @@ impl Scene {
                 }
             }
         }
+        // (the other full syncs of the frame find their own)
+        self.bom_ready.clear();
         // New objects first, for half of the time left at most: what they
         // ask for (a geometry to build, a mesh to download) takes the
         // longest to come, and the objects already waiting for their faces
@@ -5613,6 +5630,37 @@ impl Scene {
         }
     }
 
+    /// Whether an avatar's full sync looks again at the bake slots its
+    /// attachments show (`bom_mask`): its first one, something it wears
+    /// changed, arrived or left (`bom_stale`), or its turn of the sweep.
+    fn bom_mask_due(&self, idx: usize) -> bool {
+        !self.gpu.get(idx).is_some_and(|g| g.is_avatar)
+            || self.bom_stale.contains(&idx)
+            || (self.frame as usize + idx).is_multiple_of(BOM_SWEEP_FRAMES)
+    }
+
+    /// Those bake slots for the avatars `plans` syncs in full and that need
+    /// them looked at again (`bom_mask_due`), found on the frame's helper
+    /// threads: each walks every prim an avatar wears and its faces, and
+    /// while a crowd arrives what they wear keeps arriving and changing.
+    /// Nothing the loop over `plans` does before an avatar's turn changes
+    /// what this reads: what it wears comes after it (the plans go by level
+    /// of the parent chains), and a full sync does not change the texture
+    /// entries, the overrides or the materials loaded (but the blank
+    /// material, which shows no bake).
+    fn bom_masks_due(&self, world: &World, plans: &[(usize, Plan)]) -> FastMap<usize, u64> {
+        let due: Vec<usize> = plans
+            .iter()
+            .filter(|(idx, plan)| {
+                matches!(plan, Plan::Full { .. }) && world.objects.get(*idx).is_some_and(|o| o.is_avatar()) && self.bom_mask_due(*idx)
+            })
+            .map(|(idx, _)| *idx)
+            .collect();
+        frame_par::filter_map_indexed(&due, MASK_GRAIN, |_, &idx| Some((idx, self.bom_mask(world, idx))))
+            .into_iter()
+            .collect()
+    }
+
     /// Bake slots (texture-entry index bits) shown by the avatar's attachments
     /// and their child prims. Preserve the texture-entry rule of
     /// LLVOAvatar::updateMeshVisibility and also count rendered PBR maps so
@@ -5698,9 +5746,11 @@ impl Scene {
         let appearance_gen = world.appearance_generation(&o.full_id);
         // bakes used by attachments: when something worn changed, and every
         // BOM_SWEEP_FRAMES in case (each time it walks every prim worn)
+        // (found beforehand on the helper threads by `bom_masks_due` when
+        // the sync's apply step got here)
         let bom_mask =
             if !self.gpu[idx].is_avatar || self.bom_stale.remove(&idx) || (self.frame as usize + idx).is_multiple_of(BOM_SWEEP_FRAMES) {
-                self.bom_mask(world, idx)
+                self.bom_ready.remove(&idx).unwrap_or_else(|| self.bom_mask(world, idx))
             } else {
                 self.gpu[idx].bom_mask
             };
@@ -6529,8 +6579,10 @@ impl Scene {
             blend_under: Vec<blend_order::BlendEntry>,
             glow: Vec<DrawCmd>,
             glow_alpha: Vec<DrawCmd>,
-            /// Draws of the avatars pictured for their impostor: (capture slot, draw, blended).
-            impostor: Vec<(usize, DrawCmd, bool)>,
+            /// Draws of the avatars pictured for their impostor: (capture slot, draw).
+            impostor: Vec<(usize, DrawCmd)>,
+            /// Their blended faces, with what orders them in the picture.
+            impostor_blend: Vec<(usize, blend_order::BlendEntry)>,
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
@@ -6565,6 +6617,7 @@ impl Scene {
             glow: Vec::new(),
             glow_alpha: Vec::new(),
             impostor: Vec::new(),
+            impostor_blend: Vec::new(),
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
@@ -6615,6 +6668,20 @@ impl Scene {
             if own_first_person == Some(false) {
                 return l;
             }
+            // The exact placement written to the GPU, including this frame's
+            // moving/worn anchor, without visiting the world's parent chain,
+            // with the geometry whose faces it places.
+            let placed = || {
+                let record = renderer.records.get(g.faces.first()?.record)?;
+                let mut model = Mat4::from_cols_array_2d(&record.model);
+                if let Some(anchor) = record.anchor() {
+                    model = Mat4::from_cols_array_2d(self.palettes.get(anchor as usize)?) * model;
+                }
+                let GeomState::Ready(geom) = &self.geoms.get(&g.geom?)?.state else {
+                    return None;
+                };
+                Some((model, geom))
+            };
             // avatar limit: far avatars and everything they wear are drawn
             // as impostors; pictured ones give their draws to the picture
             let avatar = g.avatar(idx);
@@ -6624,11 +6691,48 @@ impl Scene {
                     return l;
                 }
                 if let Some(&slot) = plan.capture.get(&a) {
+                    // its blended faces as the scene files them (below), the
+                    // picture's eye and direction for the camera's
+                    // (`impostors::add_blend`)
+                    let rig = g.rig_order.filter(|_| g.rigged);
+                    let center = rig.and_then(|r| self.gpu.get(r.skeleton as usize)).map_or(g.center, |s| s.center);
+                    let (eye, forward) = plan
+                        .captures
+                        .get(slot)
+                        .map_or((center, Vec3::ZERO), |c| (c.eye, impostors::forward(c)));
+                    let shared = !face_sort || g.rigged;
+                    let face_depth = (!shared && !g.is_avatar && g.faces.iter().any(|f| f.pass == Pass::Blend))
+                        .then(placed)
+                        .flatten()
+                        .map(|(model, geom)| (blend_order::FaceDepth::new(model, eye, forward), geom));
                     for f in &g.faces {
                         match f.pass {
                             Pass::Hidden => {}
-                            Pass::Blend => l.impostor.push((slot, f.cmd, true)),
-                            _ => l.impostor.push((slot, f.cmd, false)),
+                            Pass::Blend => l.impostor_blend.push((
+                                slot,
+                                blend_order::BlendEntry {
+                                    distance: blend_order::filed_at(
+                                        eye,
+                                        forward,
+                                        shared,
+                                        (center - eye).length(),
+                                        || {
+                                            face_depth.as_ref().and_then(|(depth, geom)| {
+                                                geom.pick_faces.get(f.te_index as usize)?.as_ref().map(|face| depth.of(face.bounds))
+                                            })
+                                        },
+                                        g.center,
+                                    ),
+                                    cmd: f.cmd,
+                                    glow: f.glow,
+                                    double_sided: f.two_sided,
+                                    rigged: g.rigged,
+                                    object: idx as u32,
+                                    face: f.te_index,
+                                    rig,
+                                },
+                            )),
+                            _ => l.impostor.push((slot, f.cmd)),
                         }
                     }
                 }
@@ -6676,24 +6780,13 @@ impl Scene {
             let blend_center = rig.and_then(|r| self.gpu.get(r.skeleton as usize)).map_or(g.center, |s| s.center);
             let blend_d = (blend_center - view.eye).length();
             // Rigged meshes retain their attachment order. For ordinary faces,
-            // use the exact placement written to the GPU, including this frame's
-            // moving/worn anchor, without visiting the world's parent chain.
+            // use the exact placement written to the GPU (`placed`).
             let face_place = ((face_sort || under_water_plane.is_some())
                 && in_view
                 && !g.rigged
                 && !g.is_avatar
                 && g.faces.iter().any(|f| f.pass == Pass::Blend))
-            .then(|| {
-                let record = renderer.records.get(g.faces.first()?.record)?;
-                let mut model = Mat4::from_cols_array_2d(&record.model);
-                if let Some(anchor) = record.anchor() {
-                    model = Mat4::from_cols_array_2d(self.palettes.get(anchor as usize)?) * model;
-                }
-                let GeomState::Ready(geom) = &self.geoms.get(&g.geom?)?.state else {
-                    return None;
-                };
-                Some((model, geom))
-            })
+            .then(placed)
             .flatten();
             let face_depth = face_place
                 .filter(|_| face_sort)
@@ -6878,16 +6971,18 @@ impl Scene {
                 match pass {
                     Pass::Blend => {
                         let entry = blend_order::BlendEntry {
-                            distance: if face_sort && !g.rigged {
-                                face_depth
-                                    .as_ref()
-                                    .and_then(|(depth, geom)| {
+                            distance: blend_order::filed_at(
+                                view.eye,
+                                alpha_forward,
+                                !face_sort || g.rigged,
+                                blend_d,
+                                || {
+                                    face_depth.as_ref().and_then(|(depth, geom)| {
                                         geom.pick_faces.get(f.te_index as usize)?.as_ref().map(|face| depth.of(face.bounds))
                                     })
-                                    .unwrap_or_else(|| (g.center - view.eye).dot(alpha_forward))
-                            } else {
-                                blend_d
-                            },
+                                },
+                                g.center,
+                            ),
                             cmd,
                             glow: f.glow,
                             double_sided: f.two_sided,
@@ -6940,6 +7035,7 @@ impl Scene {
             a.glow.append(&mut b.glow);
             a.glow_alpha.append(&mut b.glow_alpha);
             a.impostor.append(&mut b.impostor);
+            a.impostor_blend.append(&mut b.impostor_blend);
             a.debug_red.append(&mut b.debug_red);
             a.debug_blue.append(&mut b.debug_blue);
             a.debug_green.append(&mut b.debug_green);
@@ -7040,11 +7136,12 @@ impl Scene {
         self.lists.fit_body = result.fit_body;
         self.poser_part_skinned = result.part_skinned > 0;
         self.lists.glow_alpha = result.glow_alpha;
-        for (slot, cmd, blend) in result.impostor {
+        for (slot, cmd) in result.impostor {
             if let Some(c) = plan.captures.get_mut(slot) {
-                impostors::add_draw(c, cmd, blend);
+                c.opaque.push(cmd);
             }
         }
+        impostors::add_blend(&mut plan.captures, result.impostor_blend);
         self.lists.impostor_captures = std::mem::take(&mut plan.captures);
         self.lists.impostor_sprites = std::mem::take(&mut plan.sprites);
         self.lists.debug_red = result.debug_red;
@@ -8802,6 +8899,46 @@ mod tests {
             legacy_mask,
             "removed PBR maps preserve the legacy texture-entry visibility"
         );
+    }
+
+    #[test]
+    fn bake_slots_found_beforehand_are_those_of_the_avatars_due() {
+        let avatars = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(avatars.clone());
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let att = world.objects.iter().find(|(_, o)| o.key.local_id == 9100).map(|(i, _)| i).unwrap();
+        let (_, avatar) = Scene::wearer_avatar(&world, att).unwrap();
+        let object = world.objects.get_mut(att).unwrap();
+        let mut te = object.te.as_deref().unwrap().clone();
+        for face in &mut te.faces {
+            face.texture = avatar::BAKES[3].2;
+        }
+        object.te = Some(Arc::new(te));
+        let mut scene = Scene::new(std::env::temp_dir(), avatars);
+        scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
+        let full = |idx| (idx, Plan::Full { xf: None, interim: None });
+        // (the sweep's turn of the avatar, and a frame that is not)
+        let sweep = (BOM_SWEEP_FRAMES - avatar % BOM_SWEEP_FRAMES) % BOM_SWEEP_FRAMES;
+        scene.frame = (sweep + 1) as u32;
+        // never synced: the avatar's own, what its sync would find; none
+        // for what it wears
+        let found = scene.bom_masks_due(&world, &[full(avatar), full(att)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.get(&avatar), Some(&(1u64 << avatar::BAKES[3].0)));
+        assert_eq!(found[&avatar], scene.bom_mask(&world, avatar));
+        // synced, nothing it wears changed: not looked at again
+        scene.gpu[avatar].is_avatar = true;
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).is_empty());
+        // something it wears changed (and stays to be forgotten by its sync)
+        scene.bom_stale.insert(avatar);
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).contains_key(&avatar));
+        assert!(scene.bom_stale.contains(&avatar));
+        // or its turn of the sweep
+        scene.bom_stale.clear();
+        scene.frame = sweep as u32;
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).contains_key(&avatar));
     }
 
     #[test]

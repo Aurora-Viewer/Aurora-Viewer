@@ -1175,7 +1175,6 @@ import-explode-hulls = Раздвинуть оболочки
 import-local-free = Бесплатный локальный предпросмотр
 import-local-apply = Применить к выделению
 import-local-images-only = Выберите текстуру или материал для локального предпросмотра.
-import-local-staging-busy = Видеокарта ещё готовит данные. Повторите попытку чуть позже.
 import-base-standing = Стояние
 import-base-walking = Ходьба
 import-base-sitting = Сидение

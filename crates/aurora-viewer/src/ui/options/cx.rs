@@ -251,6 +251,14 @@ impl Counts {
     pub fn total_modified(&self) -> usize {
         self.modified.iter().map(|(_, n)| n).sum()
     }
+
+    /// `page`'s counts taken again (`counted`: that page's alone).
+    pub fn replace(&mut self, page: Page, counted: Counts) {
+        self.modified.retain(|(p, _)| *p != page);
+        self.hits.retain(|(p, _)| *p != page);
+        self.modified.extend(counted.modified);
+        self.hits.extend(counted.hits);
+    }
 }
 
 /// The row whose cog holds the rows being declared.
@@ -1189,7 +1197,14 @@ impl<'a> Cx<'a> {
         }
         if (measured - control).abs().max_elem() > 0.5 {
             self.st.control_sizes.insert(size_key, (cell.width(), measured));
-            ctx.request_discard("preferences row measured");
+            // egui's sizing pass (the window's first frame in the session,
+            // not shown) needs no second pass: the frame after it, the
+            // first one shown, has the measures. A second pass there ran
+            // the whole interface again on the frame that first opened
+            // the Preferences.
+            if !self.ui.is_sizing_pass() {
+                ctx.request_discard("preferences row measured");
+            }
         }
 
         // the label
