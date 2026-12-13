@@ -316,9 +316,16 @@ fn the_settings_copies_kept_by_going_back_are_left_for_the_user_too() {
             aurora_updater::BEFORE_DOWNGRADE
         )),
         root.join("AuroraViewerOther"),
+        root.join(format!("AuroraViewer{}-personal", aurora_updater::BEFORE_DOWNGRADE)),
     ] {
         std::fs::create_dir_all(dir).expect("fixture");
     }
+    // a file of the user's that only starts the same
+    std::fs::write(
+        root.join(format!("AuroraViewer{}.zip", aurora_updater::BEFORE_DOWNGRADE)),
+        b"archive",
+    )
+    .expect("fixture");
     let names: Vec<String> = settings_copies(&settings)
         .iter()
         .map(|p| p.file_name().expect("name").to_string_lossy().into_owned())

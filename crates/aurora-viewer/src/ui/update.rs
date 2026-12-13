@@ -861,7 +861,8 @@ pub fn show_real(
                             if required {
                                 quit = true;
                             } else {
-                                updater.open = false;
+                                // a failed offer to go back goes with it
+                                updater.keep_beta();
                             }
                         }
                     }
