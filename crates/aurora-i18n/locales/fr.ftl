@@ -400,6 +400,11 @@ area-search-empty = Aucun objet ne correspond à ces filtres.
 area-search-sit = S'asseoir
 area-search-filter-mine = Filtrer mes objets
 area-search-clear-selection = Effacer la sélection
+area-search-export-csv = Exporter en CSV…
+area-search-export-title = Exporter les objets sélectionnés
+area-search-csv-file = Fichier CSV
+area-search-col-distance-metres = Distance (m)
+area-search-col-uuid = UUID
 
 toolbar-command-debug-settings = Paramètres de débogage
 toolbar-command-statistics = Statistiques

@@ -898,3 +898,26 @@ fn area_search_cleared_selection_stays_so_until_another_search() {
         assert_eq!(h.ui.selection.single(), Some(Uuid::from_u128(2)));
     });
 }
+
+#[test]
+fn area_search_menu_exports_the_selected_rows_as_csv_in_list_order() {
+    let mut h = Harness::new(1.0, Vec2::new(1280.0, 900.0), 40);
+    h.ui.card_open = false;
+    h.click("Object 3");
+    h.settle();
+    let first = h.find("Object 1").center();
+    h.press(first, egui::PointerButton::Primary, egui::Modifiers::COMMAND);
+    assert_eq!(h.ui.selection.ids.len(), 2);
+    let Some(Action::Export(text)) = h.menu("Object 1", aurora_i18n::tr!("area-search-export-csv")) else {
+        panic!("the menu entry exports");
+    };
+    let names: Vec<&str> = text
+        .trim_start_matches('\u{feff}')
+        .split("\r\n")
+        .skip(1)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.split(',').next().unwrap_or_default())
+        .collect();
+    assert_eq!(names, ["Object 1", "Object 3"], "the selected rows, nearest first as listed");
+    assert!(text.contains(&Uuid::from_u128(3).to_string()));
+}

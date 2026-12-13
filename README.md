@@ -400,7 +400,7 @@ are planned or in progress: they are not in the viewer yet.
   creator, group or UUID as you type, keep to the current parcel or reach
   into neighbouring regions, filter by ownership, sale, physical, phantom,
   temporary or distance, sort the results, then inspect an object, zoom to
-  it or copy its UUID.
+  it, copy its UUID or export the selected objects to a CSV file.
 - **A particle editor**: Build › Edit particles shapes an effect on the
   selected prim, live, then puts the matching script into it or copies it,
   with no `llParticleSystem` written by hand.
