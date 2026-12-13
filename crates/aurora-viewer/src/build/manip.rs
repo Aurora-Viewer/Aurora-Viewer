@@ -2592,26 +2592,38 @@ mod tests {
                 local_ids: vec![key.local_id],
             },
         );
-        world.objects.get_mut(idx).unwrap().position += Vec3::X * 2.0;
-        let events = sim.reply(
-            &world,
-            &BuildCmd::Duplicate {
-                handle: key.region,
-                local_ids: vec![key.local_id],
-                offset: Vec3::ZERO,
-                flags: 0,
-                group_id: Uuid::nil(),
-            },
-        );
-        let [NetEvent::ObjectUpdates { handle, objects }] = &events[..] else {
-            panic!("one ObjectUpdates: {events:?}");
-        };
-        assert_eq!(*handle, key.region);
-        assert_eq!(objects.len(), 1 + children);
-        let copy = &objects[0];
-        assert!(copy.local_id != key.local_id && copy.full_id != full_id);
-        assert!(copy.position.abs_diff_eq(placed, 1e-5), "{:?} != {placed:?}", copy.position);
-        assert!(objects[1..].iter().all(|part| part.parent_id == copy.local_id));
+        // a prim just made with the Create tool still carries the flag
+        let original = world.objects.get_mut(idx).unwrap();
+        original.position += Vec3::X * 2.0;
+        original.update_flags |= crate::build::FLAGS_CREATE_SELECTED;
+        for flags in [0, crate::build::FLAGS_CREATE_SELECTED] {
+            let events = sim.reply(
+                &world,
+                &BuildCmd::Duplicate {
+                    handle: key.region,
+                    local_ids: vec![key.local_id],
+                    offset: Vec3::ZERO,
+                    flags,
+                    group_id: Uuid::nil(),
+                },
+            );
+            let [NetEvent::ObjectUpdates { handle, objects }] = &events[..] else {
+                panic!("one ObjectUpdates: {events:?}");
+            };
+            assert_eq!(*handle, key.region);
+            assert_eq!(objects.len(), 1 + children);
+            let copy = &objects[0];
+            assert!(copy.local_id != key.local_id && copy.full_id != full_id);
+            assert!(copy.position.abs_diff_eq(placed, 1e-5), "{:?} != {placed:?}", copy.position);
+            assert!(objects[1..].iter().all(|part| part.parent_id == copy.local_id));
+            // a shift-drag's copy (flags 0) arrives unselected, a Ctrl+D one selected
+            assert_eq!(copy.update_flags & crate::build::FLAGS_CREATE_SELECTED, flags);
+            assert!(
+                objects[1..]
+                    .iter()
+                    .all(|part| part.update_flags & crate::build::FLAGS_CREATE_SELECTED == 0)
+            );
+        }
     }
 
     #[test]

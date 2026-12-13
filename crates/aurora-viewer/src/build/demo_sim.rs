@@ -493,8 +493,16 @@ impl DemoSim {
             // the original plus the offset; the viewer has moved the
             // original already when a shift-drag sends it (#5499).
             BuildCmd::Duplicate {
-                handle, local_ids, offset, ..
+                handle,
+                local_ids,
+                offset,
+                flags,
+                ..
             } => {
+                // FLAGS_CREATE_SELECTED comes with the copy only when the
+                // viewer asks for it (Ctrl+D), never from the original: a
+                // shift-drag's copy arrives unselected
+                let selected = crate::build::FLAGS_CREATE_SELECTED;
                 let mut objects = Vec::new();
                 for &local_id in local_ids {
                     let key = crate::world::objects::ObjKey { region: *handle, local_id };
@@ -512,6 +520,7 @@ impl DemoSim {
                     copy.position = position + *offset;
                     copy.rotation = rotation;
                     copy.scale = scale;
+                    copy.update_flags = (copy.update_flags & !selected) | (flags & selected);
                     let props = self.props_of(world, root.full_id).clone();
                     self.props.insert(
                         copy.full_id,
@@ -530,6 +539,7 @@ impl DemoSim {
                         part.local_id = crate::demo::next_rez_local_id();
                         part.full_id = Uuid::new_v4();
                         part.parent_id = parent;
+                        part.update_flags &= !selected;
                         objects.push(part);
                     }
                 }

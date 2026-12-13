@@ -899,11 +899,13 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             None => Vec::new(),
         },
         // what the drag left, for a restriction arriving during it
+        // a shift-drag copy is let go, and what stays selected logged
+        292 if handle.is_some() && matches!(parts[0], "copy" | "copy-no-rights") => vec![Step::Release, Step::Shift(false)],
         251 | 275 | 300 if handle.is_some() => {
             log::info!(
-                "demo build: frame {frame} drag={} selection={} position={:?}",
+                "demo build: frame {frame} drag={} selection={:?} position={:?}",
                 tool.manip.drag.is_some(),
-                tool.selection.len(),
+                tool.selection.iter().map(|k| k.local_id).collect::<Vec<_>>(),
                 object.and_then(|idx| world.objects.get(idx)).map(|o| o.position),
             );
             if frame == 300 || tool.manip.drag.is_none() {
