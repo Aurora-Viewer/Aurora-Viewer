@@ -687,7 +687,7 @@ fn header(
     let lit_page = pages.iter().position(|pg| *pg == s.page).unwrap_or(0);
     let (tabs, name_right) = match size {
         Size::Wide => {
-            let w = switch_width(ui, &page_choices, true, 14.0).max(248.0);
+            let w = switch_width(ui, &page_choices, true, 10.0);
             let r = Rect::from_min_size(pos2(dots.left() - 10.0 - w, top), vec2(w, TABS_H));
             (r, r.left() - 20.0)
         }
