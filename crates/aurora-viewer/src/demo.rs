@@ -7174,6 +7174,41 @@ pub fn events() -> Vec<NetEvent> {
             id += 1;
         }
     }
+    // AURORA_DEMO_FOOT_TRACES=1: a platform of spheres under the start
+    // position (AURORA_DEMO_POS="x,y"): with Aurora feet on
+    // (AURORA_GROUND_FEET=1) the placement traces test the spheres'
+    // triangles every frame, which the `poses` lap of the perf summary
+    // shows. Two layers, tops level just under the avatar's feet.
+    if std::env::var_os("AURORA_DEMO_FOOT_TRACES").is_some() {
+        let (sx, sy) = std::env::var("AURORA_DEMO_POS")
+            .ok()
+            .and_then(|v| {
+                let p: Vec<f32> = v.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                (p.len() >= 2).then_some((p[0], p[1]))
+            })
+            .unwrap_or((132.0, 126.0));
+        let top = g(sx, sy).max(20.0) + 0.9;
+        for layer in 0..2i32 {
+            let shift = if layer == 1 { 0.57 } else { 0.0 };
+            for iy in -3..=3 {
+                for ix in -3..=3 {
+                    let (x, y) = (sx + ix as f32 * 1.15 + shift, sy + iy as f32 * 1.15 + shift);
+                    let color = if (ix + iy + layer).rem_euclid(2) == 0 { violet } else { teal };
+                    add(prim(
+                        id,
+                        Vec3::new(x, y, top - 0.65 - layer as f32 * 1.25),
+                        Quat::IDENTITY,
+                        Vec3::splat(1.3),
+                        sphere,
+                        te(color, 0, false, 0.0),
+                        ExtraParams::default(),
+                        "",
+                    ));
+                    id += 1;
+                }
+            }
+        }
+    }
     // AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]: a closed room
     // with a lamp and a manual probe of that ambiance, at
     // AURORA_DEMO_POS="100,100" (#2217): a sphere that crosses the floor, a
