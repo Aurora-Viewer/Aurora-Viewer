@@ -452,7 +452,7 @@ struct Period {
     core_laps_efficient: u32,
     core_frames_efficient: u32,
     /// Laps checked against the cores kept for the frame
-    /// (AURORA_BACKGROUND_QOS=reserve), and those that ended on one.
+    /// (sys_probe/cores.rs), and those that ended on one.
     core_reserve_laps: u32,
     core_reserved_laps: u32,
     /// Draw lists culled on the GPU in the last frame (gpu_cull.rs).
@@ -616,7 +616,7 @@ pub struct FrameProfile {
     /// Those of them that ended on an efficiency core.
     frame_efficient: u32,
     /// Laps of the frame checked against the cores kept for the frame
-    /// (AURORA_BACKGROUND_QOS=reserve), and those that ended off them.
+    /// (sys_probe/cores.rs), and those that ended off them.
     frame_reserve_sampled: u32,
     frame_off_reserved: u32,
 }
@@ -1130,7 +1130,7 @@ fn slow_frame_due(total: f32, median: f32, logged: u32) -> bool {
 /// first.
 /// `efficient`: the laps that ended on an efficiency core, on a hybrid
 /// processor (`e_laps:`); `off_reserved`: those that ended off the cores
-/// kept for the frame (`off_r:`, AURORA_BACKGROUND_QOS=reserve).
+/// kept for the frame (`off_r:`, sys_probe/cores.rs).
 fn slow_frame_text(
     frame: &[f32; LAPS],
     cycles: &[u64; LAPS],
@@ -1182,8 +1182,8 @@ fn slow_frame_text(
 /// The main thread's laps on efficiency cores over the period, on a
 /// hybrid processor (` | cores: main_e=12.5% frames_e=40`: the share of the
 /// laps that ended on one, and the frames with at least one such lap), and
-/// with AURORA_BACKGROUND_QOS=reserve the share that ended on a core kept
-/// for the frame (`main_r=`); nothing elsewhere.
+/// where cores are kept for the frame the share that ended on one of them
+/// (`main_r=`); nothing elsewhere.
 fn cores_text(laps: u32, efficient: u32, frames: u32, reserve_laps: u32, reserved: u32) -> String {
     let share = |n: u32, of: u32| f64::from(n) * 100.0 / f64::from(of);
     let mut out = String::new();

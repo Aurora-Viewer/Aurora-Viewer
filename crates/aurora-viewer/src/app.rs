@@ -18129,14 +18129,13 @@ impl App {
                 aurora_render::frame_priority::set_raised(!old);
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
-            // AURORA_BACKGROUND_QOS=alt|reserve-alt: the background pools on
-            // EcoQoS, or off the cores kept for the frame, two seconds in
-            // three (sys_probe/cores.rs)
+            // AURORA_FRAME_CORES=alt: cores kept for the main and render
+            // threads two seconds in three (sys_probe/cores.rs)
             {
-                use crate::sys_probe::cores::{BackgroundQos, set_background_mode};
-                if BackgroundQos::from_env().alternates() {
+                use crate::sys_probe::cores::{FrameCores, set_kept};
+                if FrameCores::from_env() == FrameCores::Alternate {
                     let old = self.sync_alt.is_multiple_of(3);
-                    set_background_mode(!old);
+                    set_kept(!old);
                     self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
                 }
             }

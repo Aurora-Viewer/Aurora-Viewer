@@ -15459,7 +15459,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
 | `AURORA_FRAME_PRIORITY=normal` or `alt` | The frame's threads at normal priority, or both priorities alternately |
-| `AURORA_BACKGROUND_QOS=eco`, `alt`, `ecores`, `reserve` or `reserve-alt` | The background decoding pools on EcoQoS (efficiency cores first), two seconds in three, on the efficiency cores only at full clock, or off two performance cores kept for the frame (two seconds in three) |
+| `AURORA_FRAME_CORES=off`, `on` or `alt` | No performance cores kept for the main and render threads on a hybrid processor, kept on any processor, or kept two seconds in three |
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
@@ -18086,29 +18086,21 @@ What the inventory must show with these scenarios:
   Windows only: on Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
-- **`AURORA_BACKGROUND_QOS=eco|alt|ecores|reserve|reserve-alt`**: by default the system chooses the
-  cores of the background pools (`aurora-jobs-*` and pnj2k's shared pool,
-  `aurora-j2k-*`). `eco` puts their threads on EcoQoS
-  (`SetThreadInformation`, `ThreadPowerThrottling`): on a hybrid processor
-  Windows 11 then runs them on the efficiency cores first, leaving the
-  performance cores to the frame's threads
-  (`crates/aurora-viewer/src/sys_probe/cores.rs`). `alt` does so two
-  seconds in three, the system's choice the third (`xmode=old` at the end
-  of the `perf summary` line, `xmode=new` for the others): with
+- **`AURORA_FRAME_CORES=off|on|alt`**: by default, on a hybrid processor
+  (performance and efficiency cores) of at least six cores, the background
+  pools (`aurora-jobs-*` and pnj2k's shared pool, `aurora-j2k-*`) keep off
+  the last two performance cores, both threads of each, and the main and
+  render threads are kept on them (CPU sets,
+  `crates/aurora-viewer/src/sys_probe/cores.rs`); the pool workers that
+  help the frame run anywhere. `off` leaves every thread where the system
+  puts it; `on` keeps the cores on a processor of one kind too; `alt` does
+  so two seconds in three, the system's choice the third (`xmode=old` at
+  the end of the `perf summary` line, `xmode=new` for the others): with
   `AURORA_PROFILE=1`, read `slow=`, `ft=` and `cores:` per mode while the
-  textures load (a busy region, a turn of the camera). The log says once
-  which mode the pools run (`background cores:`). EcoQoS
-  also lowers the pools' clock; `ecores` keeps them on the efficiency
-  cores at their full clock instead (`SetThreadSelectedCpuSets`; the log
-  says how many processors: `background cores:`), and does nothing on a
-  processor of one kind. `reserve` keeps the pools off the last two
-  performance cores (both threads of each), and keeps the main and render
-  threads on them (the pool workers that help the frame run anywhere), on
-  a processor of at least six cores (the log says how many
-  processors: `background cores: … kept for the frame`); `reserve-alt`
-  does so two seconds in three. Compare the loading time of each mode with
-  `AURORA_DEMO_STREAM` (`demo stream: loaded in … s`). Windows only:
-  elsewhere the variable changes nothing.
+  textures load (a busy region, a turn of the camera), and compare the
+  loading time with `AURORA_DEMO_STREAM` (`demo stream: loaded in … s`).
+  The log says once what is kept (`frame cores:`). Windows only: elsewhere
+  the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
   (`allocator.rs`). The choice holds for the whole run, read before
@@ -18714,10 +18706,10 @@ parts, against the scene without weather. `--scenes` picks some,
   ends with ` | cores: main_e=<share>% frames_e=<n>`: the share of the
   main thread's laps that ended on an efficiency core, and the frames with
   at least one such lap. A `slow frame:` line then has `e_laps:`, those
-  laps of the frame (`-` for none). With `AURORA_BACKGROUND_QOS=reserve`
-  or `reserve-alt`, `cores:` also gives `main_r=`, the share of the main
-  thread's laps that ended on a core kept for the frame, and a `slow
-  frame:` line `off_r:`, the laps that ended off them.
+  laps of the frame (`-` for none). Where cores are kept for the frame
+  (`AURORA_FRAME_CORES`), `cores:` also gives `main_r=`, the share of the
+  main thread's laps that ended on one of them, and a `slow frame:` line
+  `off_r:`, the laps that ended off them.
 
 ### Network
 

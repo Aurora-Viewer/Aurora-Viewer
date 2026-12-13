@@ -359,7 +359,7 @@ pub enum JobResult {
 }
 
 /// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
-/// below normal priority, and EcoQoS when AURORA_BACKGROUND_QOS asks for it
+/// below normal priority, and off the cores kept for the frame
 /// (sys_probe/cores.rs).
 fn background_pool_thread() {
     below_normal_priority();
