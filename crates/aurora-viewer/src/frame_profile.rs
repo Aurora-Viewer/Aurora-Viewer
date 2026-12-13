@@ -1285,7 +1285,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
 }
 
 /// Named steps shown in a summary.
-const STEPS_SHOWN: usize = 16;
+const STEPS_SHOWN: usize = 24;
 
 /// The costliest named steps of the period (`step`), per frame, longest
 /// first: ` | steps: name=ms …`, `-` when none took 0.01 ms a frame.
@@ -1341,12 +1341,32 @@ thread_local! {
 /// pieces of the bars and of the name tags). Returns now, the start of
 /// the next step.
 pub fn step(name: &'static str, started: Instant) -> Instant {
-    let now = Instant::now();
-    if profiling() {
-        let ms = (now - started).as_secs_f32() * 1000.0;
-        STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
+    // (nothing to read while not profiling: `started` stands for now)
+    if !profiling() {
+        return started;
     }
+    let now = Instant::now();
+    let ms = (now - started).as_secs_f32() * 1000.0;
+    STEPS.with_borrow_mut(|steps| add_step(steps, name, ms));
     now
+}
+
+/// A step timed until the end of its scope, while profiling: each turn of
+/// a loop adds to its step, whichever way it leaves the turn.
+pub struct Scope(Option<(&'static str, Instant)>);
+
+impl Scope {
+    pub fn new(name: &'static str) -> Self {
+        Scope(profiling().then(|| (name, Instant::now())))
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if let Some((name, started)) = self.0 {
+            step(name, started);
+        }
+    }
 }
 
 fn add_step(steps: &mut Vec<(&'static str, f32)>, name: &'static str, ms: f32) {
@@ -1786,7 +1806,7 @@ mod tests {
         // over 2 frames, longest first, under 0.01 ms a frame left out
         assert_eq!(steps_text(&steps, 2.0), " | steps: b=1.00 a=0.50");
         assert_eq!(steps_text(&[], 2.0), " | steps: -");
-        let many: Vec<(&str, f32)> = ["s"; 20].iter().map(|n| (*n, 1.0)).collect();
+        let many: Vec<(&str, f32)> = ["s"; STEPS_SHOWN + 6].iter().map(|n| (*n, 1.0)).collect();
         assert_eq!(steps_text(&many, 1.0).matches("s=").count(), STEPS_SHOWN);
     }
 }

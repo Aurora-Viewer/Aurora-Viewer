@@ -18548,17 +18548,23 @@ parts, against the scene without weather. `--scenes` picks some,
     made larger (`w_grown_mb`: geometry and draw records, the new buffers
     whole) and the interface's own textures written (`w_ui_tex_kb`);
   - the costliest named steps of the main thread, **ms a frame**,
-    longest first, at most 16 and from 0.01 ms (`steps:`, `-` when
-    none): the windows' calls named in `slow step` lines, and the
-    pieces of `u_tags` (`tags_before`: the interface's start, the
-    voice and the look-at marks; `tags_bubbles`, `tags_names`,
-    `tags_markers`: contact markers and the beacon, `tags_hover`,
-    `tags_hud`) and of `u_bars` (`bars_places`: favourites and
-    landmarks, `bars_status`, `bars_toolbar`, `bars_items`,
-    `bars_draw`: the top and bottom bars, `bars_sides`,
-    `bars_floating`: the floating blocks and the conversations'
-    thumbnails, `bars_after`: the windows' room, the edits' history
-    and the bars' actions);
+    longest first, at most 24 and from 0.01 ms (`steps:`, `-` when
+    none): the windows' calls named in `slow step` lines; the pieces
+    of `u_tags` (`tags_before`: the interface's start, the voice and
+    the look-at marks; `tags_bubbles`; `tags_names`: the name tags
+    and floating texts, itself in `tags_avatars` and `tags_texts`,
+    each avatar's and object's turn, and `tags_texts_paint`,
+    `tags_classic_paint`, `tags_plates_paint`; `tags_markers`:
+    contact markers and the beacon; `tags_hover`; `tags_hud`); and
+    those of `u_bars`, in their order: `bars_places` (favourites and
+    landmarks), `bars_status`, `bars_toolbar`, `bars_items`,
+    `bars_prepare`, `bars_top_classic` (the Legacy style's top bars),
+    `bars_misc`, `bars_bottom` (the bottom bar or the dock),
+    `bars_room`, `bars_top` (the top toolbar), `bars_side` (the
+    left and right toolbars), `bars_chrome` and `bars_chat` (the
+    islands' status and chat), `bars_floating` (the floating blocks
+    and the conversations' thumbnails), `bars_after` (the windows'
+    room, the edits' history and the bars' actions);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
