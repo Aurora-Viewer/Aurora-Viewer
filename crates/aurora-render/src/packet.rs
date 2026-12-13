@@ -84,6 +84,8 @@ pub(crate) struct SceneGpu {
     /// Draw records, joint palettes and skin bindings (one bind group).
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
+    /// No skeleton in these palettes has a wet or snowy surface.
+    pub dry_avatars: bool,
     pub skin_binds: wgpu::Buffer,
     pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last

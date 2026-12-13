@@ -4214,6 +4214,15 @@ constructor and adds presentation data for Inventory and fresh execution checks.
 
 ## Life of a frame
 
+For dense blended geometry, `aurora-render/src/depth_commands.rs` filters
+indirect commands for the three receiver depth passes into the spent
+prepass buffer. Colour and shadow draws keep their original commands.
+The vertex path makes the same decision for smaller lists. Devices without
+the extra vertex storage binding keep the regular depth shaders.
+`pipeline_fold.rs` keys the colour passes by transparency mode and sample
+count. The render thread tracks the uploaded joint palettes so a dry
+variant stops drawing on the first frame with water or snow on an avatar.
+
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam
 pose. `backend.rs` reads generic joysticks through gilrs-core and SpaceMouse
 HID reports through hidapi on one worker. Joystick and Gamepad preferences
