@@ -12632,7 +12632,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   on Banned residents with twelve residents, sent out of order: the list
   shows them by name, the Resident and Date banned headings sort it (a
   second click turns the order round), the filter keeps the residents whose
-  display or account name contains its text, a double click or the menu's profile entry opens a
+  display, account or legacy name contains its text, a double click or the menu's profile entry opens a
   resident's profile.
   `:notices` opens the Notices tab with the two latest notices unread
   (the tab's count): the first one is read at once (GroupNoticeRequest,
