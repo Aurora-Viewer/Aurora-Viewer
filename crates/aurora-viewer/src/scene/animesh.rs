@@ -349,7 +349,15 @@ impl super::Scene {
     }
 
     /// Keep the full dense geometry at every distance, shared by the crowd.
-    fn upload_demo_dense(&mut self, renderer: &mut aurora_render::Renderer, id: Uuid, faces: &[super::jobs::FaceData], lo: Vec3, hi: Vec3) {
+    fn upload_demo_dense(
+        &mut self,
+        renderer: &mut aurora_render::Renderer,
+        id: Uuid,
+        faces: &[super::jobs::FaceData],
+        lo: Vec3,
+        hi: Vec3,
+        shirt: bool,
+    ) {
         use super::jobs::{FaceGeom, PreparedGeom};
         for lod in 0..4 {
             let faces = faces
@@ -362,16 +370,17 @@ impl super::Scene {
                     })
                 })
                 .collect();
-            self.upload_geom(
-                renderer,
-                super::GeomKey::Mesh { id, lod, alt: 0 },
-                PreparedGeom::mesh(faces, lo, hi, None),
-            );
+            let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+            self.upload_geom(renderer, key, PreparedGeom::mesh(faces, lo, hi, None));
+            if shirt {
+                self.pin_demo_shirt(key, |face| renderer.free_mesh(face));
+            }
         }
     }
 
     // Called at demo startup, before any draw can reference the shirt.
-    // A partial upload must not hide a complete alternative level.
+    // Keep complete levels across camera moves. Free a partial upload
+    // before allocating the next level so it can still fit.
     fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
         let Some(entry) = self.geoms.get_mut(&key) else { return };
         let super::GeomState::Ready(geom) = &entry.state else { return };
@@ -405,22 +414,14 @@ impl super::Scene {
                     if lod == 3 {
                         self.meshes.insert_demo_skin(id, skin);
                     }
-                    self.upload_geom(
-                        renderer,
-                        super::GeomKey::Mesh { id, lod, alt: 0 },
-                        super::jobs::PreparedGeom::mesh(faces, lo, hi, None),
-                    );
+                    let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+                    self.upload_geom(renderer, key, super::jobs::PreparedGeom::mesh(faces, lo, hi, None));
+                    self.pin_demo_shirt(key, |face| renderer.free_mesh(face));
                 }
             } else {
                 let (skin, faces, lo, hi) = garment(&self.avatar_lib.rig, triangles, mode);
                 self.meshes.insert_demo_skin(id, skin);
-                self.upload_demo_dense(renderer, id, &faces, lo, hi);
-            }
-            // These generated shirts have no source asset to fetch again
-            // after a long camera move. Keep all complete levels for the life
-            // of the offline scene, like the mesh inspector fixture.
-            for lod in 0..4 {
-                self.pin_demo_shirt(super::GeomKey::Mesh { id, lod, alt: 0 }, |face| renderer.free_mesh(face));
+                self.upload_demo_dense(renderer, id, &faces, lo, hi, true);
             }
             return;
         }
@@ -496,7 +497,7 @@ impl super::Scene {
                     Some(face)
                 })
                 .collect();
-            self.upload_demo_dense(renderer, id, &faces, center - Vec3::splat(0.3), center + Vec3::splat(0.3));
+            self.upload_demo_dense(renderer, id, &faces, center - Vec3::splat(0.3), center + Vec3::splat(0.3), false);
             return;
         }
         let mut face = FaceGeom {
@@ -1001,6 +1002,8 @@ mod tests {
         assert_eq!(scene.geoms[&key(1)].refs, 1);
         assert!(scene.geom_ready(&key(1)).is_some());
         assert!(scene.geom_failed(&key(2)));
+        assert_eq!(scene.stand_in(key(2), None), Some(key(1)));
+        assert_eq!(scene.stand_in(key(1), None), None);
     }
 
     fn fixture() -> World {
