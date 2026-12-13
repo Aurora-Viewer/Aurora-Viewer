@@ -34,6 +34,9 @@
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, group pinning and teleport offer
 //     rejection)
+//   newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -2249,7 +2252,7 @@ pub(super) fn set_color_button(ui: &mut egui::Ui, p: &Palette, id: &str, color: 
 /// group's data is known: `Some(0)` free, `None` not received yet
 /// (LLGroupActions::processLeaveGroupDataResponse, Firestorm,
 /// indra/newview/llgroupactions.cpp: GroupLeaveConfirmMember and
-/// GroupLeaveConfirmMemberNoFee).
+/// GroupLeaveConfirmMemberNoFee of notifications.xml).
 fn leave_group_text(name: &str, fee: Option<i32>) -> String {
     let question = aurora_i18n::tr!("ui-contacts-leave-group-2", n = name.to_string());
     let cost = match fee {
@@ -2259,6 +2262,14 @@ fn leave_group_text(name: &str, fee: Option<i32>) -> String {
     };
 
     format!("{question}\n{cost}")
+}
+
+/// The answered question leaves, and with it the note that its fee was
+/// asked: a reply that never came is asked again the next time.
+fn close_dialog(st: &mut ContactsUi) -> Option<Dialog> {
+    st.fee_asked = None;
+
+    st.dialog.take()
 }
 
 /// The pending confirmation or prompt, as a modal window.
@@ -2477,7 +2488,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
     let Some(confirmed) = done else {
         return;
     };
-    let Some(d) = st.dialog.take() else {
+    let Some(d) = close_dialog(st) else {
         return;
     };
     if !confirmed {
@@ -2550,6 +2561,20 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// A fee whose reply never came is asked again the next time the
+    /// question opens for the same group.
+    #[test]
+    fn a_closed_leave_question_asks_its_fee_again() {
+        let mut st = ContactsUi {
+            dialog: Some(Dialog::LeaveGroup(id(7))),
+            fee_asked: Some(id(7)),
+            ..Default::default()
+        };
+
+        assert!(matches!(close_dialog(&mut st), Some(Dialog::LeaveGroup(_))));
+        assert_eq!(st.fee_asked, None);
     }
 
     #[test]
