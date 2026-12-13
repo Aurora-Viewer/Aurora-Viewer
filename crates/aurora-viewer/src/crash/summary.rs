@@ -1295,13 +1295,25 @@ impl Stack {
             Modules,
         }
         let mut section = Section::Other;
+        let mut panicked = false;
         for line in text.lines() {
+            // `panic.txt` is appended to: a later panic's header, frames
+            // and walk are its own, also when the first record has no end
+            // line (its walk then stays cut short).
+            if line.starts_with("Rust panic: ") {
+                if panicked {
+                    break;
+                }
+                panicked = true;
+            }
             if line == WALK_STARTED {
+                if stack.walk != Walk::Unknown {
+                    break;
+                }
                 (stack.walk, section) = (Walk::CutShort, Section::Other);
                 continue;
             }
-            // The first end line ends the stack: `panic.txt` is appended
-            // to, and a later panic's frames and walk are its own.
+            // The first end line ends the stack.
             if let Some(end) = WalkEnd::from_line(line) {
                 stack.walk = Walk::Ended(end);
                 break;
@@ -2294,6 +2306,32 @@ mod tests {
         let stack = Stack::parse(&format!("{first}{second}"));
         assert_eq!(stack.walk, Walk::Ended(WalkEnd::NoModule));
         assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
+        // A first panic with no end line (its write failed, or the process
+        // ended in it) stays cut short and keeps only its own frames, after
+        // its modules or in the middle of its frames.
+        for cut in [
+            first.replace("Stack walk: stopped early (frame in no module)\n", ""),
+            first.replace(
+                "Modules:\naurora_viewer code=1\nStack walk: stopped early (frame in no module)\n",
+                "",
+            ),
+        ] {
+            let stack = Stack::parse(&format!("{cut}{second}"));
+            assert_eq!(stack.walk, Walk::CutShort, "{cut}");
+            assert_eq!(stack.frames, ["aurora_viewer+0x1000"], "{cut}");
+        }
+        // Without walk lines (an older build), the second header ends the
+        // first panic too.
+        let older = |text: &str| {
+            text.lines()
+                .filter(|line| !line.starts_with("Stack walk: "))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        let stack = Stack::parse(&format!("{}{}", older(first), older(second)));
+        assert_eq!(stack.walk, Walk::Unknown);
+        assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
+        assert_eq!(stack.modules.len(), 1);
         // The start line is not part of the message.
         assert_eq!(
             panic_os_error("Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\n(os error 5)\n"),
