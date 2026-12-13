@@ -5411,6 +5411,8 @@ struct Impostors {
     sprites: wgpu::Buffer,
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
+    /// The blended faces' fainter texels, blended over the picture.
+    capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
@@ -5419,9 +5421,10 @@ struct Impostors {
     sprite_still: Option<wgpu::RenderPipeline>,
 }
 
-/// The impostors' capture (opaque, blended) and card (colour, depth alone,
-/// still) pipelines.
+/// The impostors' capture (opaque, blended, the blended faces' fainter
+/// texels) and card (colour, depth alone, still) pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -5431,6 +5434,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -5581,7 +5585,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5594,6 +5598,7 @@ impl Impostors {
             sprites,
             capture_opaque,
             capture_blend,
+            capture_faint,
             sprite,
             sprite_depth,
             sprite_still,
@@ -5684,6 +5689,7 @@ impl Impostors {
         (
             self.capture_opaque,
             self.capture_blend,
+            self.capture_faint,
             self.sprite,
             self.sprite_depth,
             self.sprite_still,
@@ -5769,6 +5775,17 @@ impl Impostors {
             &parts.capture_layout,
             desc("impostor capture blend", "vs_main", "fs_impostor_capture_blend", Vb::Mesh, 1, None),
         );
+        // their fainter texels over the picture: tested against the depth
+        // of the solid ones, without one of their own
+        let capture_faint = batch.add(
+            &parts.module,
+            &parts.capture_layout,
+            PipeDesc {
+                blend: Some(premultiplied()),
+                depth_write: false,
+                ..desc("impostor capture faint", "vs_main", "fs_impostor_capture_faint", Vb::Mesh, 1, None)
+            },
+        );
         // cards in scene pass A (its sample count and SSR G-buffer); the scene
         // alpha holds the glow: color only
         let sprite = batch.add(
@@ -5813,7 +5830,7 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still)
+        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
     }
 }
 
@@ -9330,10 +9347,11 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
+            capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
             sprite_depth.resolve(&mut done),
             sprite_still.resolve(&mut done),
@@ -17865,6 +17883,7 @@ impl Backend {
                 bind_mesh(&mut pass, &self.groups.refl[3 + i]);
                 draw(&mut pass, &self.impostors.capture_opaque, *opaque);
                 draw(&mut pass, &self.impostors.capture_blend, *blend);
+                draw(&mut pass, &self.impostors.capture_faint, *blend);
             }
             let tile = c.tile % IMPOSTOR_TILES;
             encoder.copy_texture_to_texture(
