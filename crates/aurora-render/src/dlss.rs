@@ -4212,10 +4212,12 @@ mod imp {
     }
 
     /// Windows, Streamline's frame generation or Reflex alone: the main
-    /// thread hands the window's frame `frame` over to the render thread,
-    /// the end of its simulation (PCL guide §3), when its sleep marked its
-    /// start ([`win_reflex_sleep`]). The render thread then marks the
-    /// submit's start alone ([`Dlss::fg_begin`]). Its markers were all
+    /// thread hands the frame `frame` over to the render thread, the end of
+    /// its simulation (PCL guide §3), when its sleep marked its start
+    /// ([`win_reflex_sleep`]). The render thread then marks the submit's
+    /// start alone ([`Dlss::fg_begin`]), for the window's frames: a photo
+    /// drawn offscreen has its simulation marked, start and end, and no
+    /// submit for the window. Its markers were all
     /// sent there before, together: the simulation, the main thread's
     /// work from its input to the hand-over, read as nothing to Reflex.
     /// A failure is reported as the sleep's, at the next frame's start.
@@ -8033,7 +8035,9 @@ struct SimMarks {
     /// the frame whose start was marked, until its hand-over
     started: Option<u32>,
     /// the last frames whose start and end were both marked, until the
-    /// render thread begins them (a few, should a frame be begun late)
+    /// render thread begins them (a few, should a frame be begun late; one
+    /// it does not begin as the window's, a photo drawn offscreen, is
+    /// written over)
     marked: [Option<u32>; 4],
     next: usize,
     /// the last frame the main thread slept for: a frame before it is a new

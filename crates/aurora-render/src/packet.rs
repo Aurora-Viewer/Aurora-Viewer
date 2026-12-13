@@ -50,20 +50,6 @@ pub(crate) enum Capture {
     Film(u64, Option<crate::SnapshotSpec>, Option<crate::Shutter>),
 }
 
-impl Capture {
-    /// The photo or film frame drawn offscreen at its own size, not into
-    /// the window: the render thread does not begin such a frame as the
-    /// window's (no frame generation, nor Reflex's submit). A scene or
-    /// whole-frame capture, or a film frame at the window's size, is the
-    /// window's frame read back.
-    pub(crate) fn offscreen(self) -> Option<crate::SnapshotSpec> {
-        match self {
-            Capture::Snapshot(s) | Capture::Film(_, Some(s), _) if s.width > 0 && s.height > 0 => Some(s),
-            _ => None,
-        }
-    }
-}
-
 /// Which capture a frame carries: the scene alone wins over the whole
 /// frame (one answer resets both requests), none when the surface cannot be
 /// read back.

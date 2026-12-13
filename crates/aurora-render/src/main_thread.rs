@@ -2136,15 +2136,9 @@ impl Renderer {
             }
             self.recent_work.push_back((index, stats.memory_work, stats.journal_bytes));
         }
-        let to_window = output.is_none() && capture.is_none();
-        if to_window {
+        if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
-        // (Windows' Reflex: the frames the render thread begins as the
-        // window's, `Dlss::fg_begin`, its captures read back from the window
-        // included; not a photo or film frame drawn offscreen, renderer.rs)
-        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
-        let window_begun = output.is_none() && capture.and_then(crate::packet::Capture::offscreen).is_none();
         self.handed_input = self.frame_began;
         let packet = FramePacket {
             output,
@@ -2198,12 +2192,15 @@ impl Renderer {
         };
         self.frames += 1;
         let built = t0.elapsed();
-        // Reflex by Streamline (Windows): the window's frame leaves this
-        // thread, the end of its simulation, whose start its sleep marked
-        // (dlss.rs `win_simulation_end`); before the hand-over's wait for
-        // the render thread, which is not the simulation's work
+        // Reflex by Streamline (Windows): the frame leaves this thread, the
+        // end of its simulation, whose start its sleep marked (dlss.rs
+        // `win_simulation_end`); before the hand-over's wait for the render
+        // thread, which is not the simulation's work. Every frame: its sleep
+        // came before the main thread knew whether it would be the window's
+        // or a photo drawn offscreen, and a start is never left open (the
+        // render thread marks the submit of the window's frames alone)
         #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
-        if window_begun && !self.failed && !self.stalled && !self.lost.get() {
+        if !self.failed && !self.stalled && !self.lost.get() {
             crate::dlss::win_simulation_end(index as u32);
         }
 

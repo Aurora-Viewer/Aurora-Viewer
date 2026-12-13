@@ -13977,7 +13977,7 @@ impl Backend {
         self.capturing = cube_face
             || params.photo_job
             || params.photo_context != crate::types::PhotoContext::None
-            || wanted.and_then(Capture::offscreen).is_some();
+            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
         let held = self.capturing || self.snapshot_window.is_some();
         self.rr_latched = (held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
         // (and when a shader path is needed again or has gone unused,
@@ -14021,9 +14021,10 @@ impl Backend {
         if self.oom.targets_due(Instant::now()) {
             self.rebuild_targets();
         }
-        // (the main thread tells the window's frames apart the same way:
-        // main_thread.rs, Reflex's simulation end)
-        let snapshot = wanted.and_then(Capture::offscreen);
+        let snapshot = match wanted {
+            Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0 => Some(s),
+            _ => None,
+        };
         if let Some(s) = snapshot {
             if !s.interface {
                 draw_lists.clear_object_highlights();
