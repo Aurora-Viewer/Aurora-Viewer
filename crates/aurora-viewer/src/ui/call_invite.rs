@@ -59,7 +59,7 @@ impl PersonDrag {
         let noted = DragChosen {
             person,
             chosen: chosen.to_vec(),
-            frame: ctx.cumulative_frame_nr(),
+            frame: ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
         };
         ctx.data_mut(|d| d.insert_temp(chosen_key(), noted));
     }
@@ -70,7 +70,7 @@ impl PersonDrag {
     pub fn residents(self, ctx: &egui::Context, peer: Option<Uuid>) -> Vec<Uuid> {
         let noted: Option<DragChosen> = ctx.data_mut(|d| d.remove_temp(chosen_key()));
 
-        brought(self.0, noted.as_ref(), ctx.cumulative_frame_nr(), peer)
+        brought(self.0, noted.as_ref(), ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT), peer)
     }
 }
 
