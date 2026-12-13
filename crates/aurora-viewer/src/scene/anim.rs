@@ -896,9 +896,11 @@ pub struct Controller {
     /// (that key replaces a mesh pelvis override), zero otherwise. The
     /// body-part camera's still reference follows the same rule.
     pelvis_reference: Vec3,
-    /// The animation list, by id and sequence, as of the last body
-    /// measurement (LLVOAvatar::mPlayingAnimations).
-    size_signals: Vec<(Uuid, i32)>,
+    /// The animation list, by id, sequence and continuous start, as of the
+    /// last body measurement (LLVOAvatar::mPlayingAnimations). The start
+    /// tells a stop and a restart seen between two passes from an unchanged
+    /// list: the Second Life viewer measures at both.
+    size_signals: Vec<(Uuid, i32, Instant)>,
     /// `pos_delta` when that list last changed: the joint positions
     /// LLAvatarAppearance::computeBodySize reads at each animation start or
     /// stop (LLVOAvatar::processSingleAnimationStateChange), before the new
@@ -1762,12 +1764,13 @@ impl Controller {
     /// when the list changes, not when an animation finishes loading, as
     /// the Second Life viewer does.
     fn measure_body_on_change(&mut self, playing: &[PlayingAnimation]) {
-        let same = playing.len() == self.size_signals.len() && playing.iter().all(|p| self.size_signals.contains(&(p.id, p.sequence)));
+        let key = |p: &PlayingAnimation| (p.id, p.sequence, p.continuous_start);
+        let same = playing.len() == self.size_signals.len() && playing.iter().all(|p| self.size_signals.contains(&key(p)));
         if same {
             return;
         }
         self.size_signals.clear();
-        self.size_signals.extend(playing.iter().map(|p| (p.id, p.sequence)));
+        self.size_signals.extend(playing.iter().map(key));
         if self.size_pos_delta != self.pos_delta {
             self.size_pos_delta.clone_from(&self.pos_delta);
             self.size_dz = None;
@@ -5407,7 +5410,15 @@ mod tests {
         let expected = below_centre(&rig.local_pos) - below_centre(&animated);
         // longer legs: the body stands higher, by half the length added
         assert!((expected - 0.05 * rig.scale[rig.names["mHipLeft"]].z).abs() < 1e-4, "{expected}");
-        c.sync(&[signal(stand, 1, t0), signal(other, 1, at(0.3))], at(0.3), get);
+        // a stop then a restart seen between two passes is still a change
+        // (same id and sequence, a new continuous start)
+        c.sync(&[signal(stand, 1, at(0.25))], at(0.25), get);
+        assert!((c.body_size_dz(&rig, &base) - expected).abs() < 1e-5);
+        c.reset_pose(false);
+        c.sync(&[signal(stand, 1, at(0.25))], at(0.26), get);
+        c.evaluate(&rig, at(0.27), Some(&base), &mut out);
+        assert_eq!(c.body_size_dz(&rig, &base), 0.0, "reset and unchanged: not measured");
+        c.sync(&[signal(stand, 1, at(0.25)), signal(other, 1, at(0.3))], at(0.3), get);
         assert!((c.body_size_dz(&rig, &base) - expected).abs() < 1e-5);
         // the knee keeps the stopped stand's position
         c.sync(&[signal(other, 1, at(0.3))], at(0.4), get);
