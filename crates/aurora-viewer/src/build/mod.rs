@@ -2214,9 +2214,9 @@ impl BuildTool {
             Some(name) => aurora_i18n::tr!("build-copy-no-permission", name = name),
             None => aurora_i18n::tr!("build-copy-no-permission-unnamed").into(),
         };
-        // a "notify" notification in the reference viewers: a toast, which
-        // shows whatever the chat's settings; the chat keeps the line too
-        world.system_notice(text.clone(), crate::world::notice_topics::Topic::Warning);
+        // a "notify" notification in the reference viewers: one toast,
+        // shown whatever the chat's settings, kept in the Notifications
+        // window; no nearby chat line (it would toast a second time)
         world.notifications.push(
             crate::world::notifications::Kind::Alert,
             aurora_i18n::tr!("common-build"),

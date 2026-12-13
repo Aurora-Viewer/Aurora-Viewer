@@ -2334,8 +2334,9 @@ The log says `build: shift-drag copy of 1 of 1 objects` once the cursor
 leaves the slop, and the demo simulator answers the ObjectDuplicate
 (`demo server: ObjectDuplicate of 1 prims`): the copy stays where the object
 was while the original follows the arrow. `copy-no-rights` takes the
-object's copy right away first: `0 of 1`, no copy, and nearby chat says
-"Copy failed because you lack permission to copy the object 'Object 118'."
+object's copy right away first: `0 of 1`, no copy, and a Build
+notification says "Copy failed because you lack permission to copy the
+object 'Object 118'."
 Without the handle and offsets (`copy-no-rights,object:118`) it only selects
 the no-copy object, for a shift-drag by hand. "Edit linked" logs `refused in
 Edit linked`.

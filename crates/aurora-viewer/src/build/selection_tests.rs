@@ -2734,16 +2734,17 @@ fn a_grab_follows_its_object_into_the_next_region() {
 
 /// #5499: LLSelectMgr::selectDuplicate's NoCopyPermsNoObject names the
 /// first root as its properties gave it, and leaves the name out before
-/// they come (the reference viewers show '' there).
+/// they come (the reference viewers show '' there). One notification, as
+/// the reference viewers' toast, and no nearby chat line to toast twice.
 #[test]
 fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
     let (mut world, mut tool, _) = fixture();
     let (_, o) = world.objects.iter().find(|(_, o)| o.parent_id == 0 && !o.is_avatar()).unwrap();
     let (key, full_id) = (o.key, o.full_id);
-    let before = world.notifications.list.len();
+    let (notices, chat) = (world.notifications.list.len(), world.chat.len());
     tool.copy_refused_notice(&mut world, key);
     assert_eq!(
-        world.chat.back().map(|line| line.text.clone()),
+        world.notifications.list.last().map(|n| n.body.clone()),
         Some(aurora_i18n::tr!("build-copy-no-permission-unnamed").to_string())
     );
     tool.props.insert(
@@ -2755,10 +2756,8 @@ fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
         },
     );
     tool.copy_refused_notice(&mut world, key);
-    let text = world.chat.back().map(|line| line.text.clone()).unwrap_or_default();
+    let text = world.notifications.list.last().map(|n| n.body.clone()).unwrap_or_default();
     assert!(text.contains("Garden bench"), "{text}");
-    // shown as a toast too, whatever the chat's toasts are set to
-    let toasts: Vec<_> = world.notifications.list.iter().map(|n| n.body.clone()).collect();
-    assert_eq!(toasts.len(), before + 2, "{toasts:?}");
-    assert_eq!(toasts.last(), Some(&text));
+    assert_eq!(world.notifications.list.len(), notices + 2);
+    assert_eq!(world.chat.len(), chat, "no nearby chat line");
 }
