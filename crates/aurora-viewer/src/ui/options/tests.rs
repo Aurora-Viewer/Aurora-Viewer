@@ -2947,8 +2947,11 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(st.go_to.is_some());
+    // the folded section the link would unfold is dropped with it
+    st.open_parent = Some(egui::Id::unique("folded section of the link"));
     st.open_videos();
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
+    assert!(st.open_parent.is_none());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
     // the same for a page opened plainly (the sound panel's cog), and the

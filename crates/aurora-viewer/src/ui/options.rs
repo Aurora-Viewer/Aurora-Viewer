@@ -836,12 +836,14 @@ impl OptionsUi {
         }
     }
 
-    /// A page opened by the resident or another window (`open`) drops a link
-    /// not opened yet, and the mode it showed.
+    /// A page or tab opened by the resident or another window (`open`, the
+    /// tab strip) drops a link not opened yet: its destination, the folded
+    /// section it would unfold, and the mode it showed.
     fn drop_link(&mut self) {
         self.pending_setting = None;
         if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
             self.go_to = None;
+            self.open_parent = None;
         }
         self.undo_link_mode();
     }
@@ -2581,6 +2583,7 @@ fn page_area(
         // whole names on a second row in a narrow window, where the strip
         // cut them down to "…" (#4935)
         if super::widgets::wrapping_tabs(&mut ui, p, &mut st.tab, &labels) {
+            st.drop_link();
             st.cancel_capture();
             st.flash = None;
         }
