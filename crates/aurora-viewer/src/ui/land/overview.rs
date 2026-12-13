@@ -599,8 +599,6 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
             icon_at(ui, "mountain-filled", rect.center() - vec2(0.0, 20.0), 40.0, p.muted_dim);
         }
     }
-    ui.painter()
-        .rect_stroke(rect, radius, Stroke::new(1.0, p.ink.gamma_multiply(0.08)), StrokeKind::Inside);
     s.texture.drop_target_slot_copy_transfer(ui, rect, can_change_picture(v), 1);
 
     let width = rect.width() - 2.0 * PAD;
@@ -614,8 +612,10 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
     // the shade eases in above the text and is full from its middle down
     let shade_top = (text_top - 56.0).max(rect.top());
     let full_at = (text_top + text_h * 0.4).max(shade_top + 1.0);
+    picture_shade(ui, p, rect, shade_top, full_at);
+    // the picture's fine edge over the shade, the same at its four corners
     ui.painter()
-        .add(egui::Shape::mesh(text_backing(p, rect, shade_top, full_at, f32::from(radius.sw))));
+        .rect_stroke(rect, radius, Stroke::new(1.0, p.ink.gamma_multiply(0.08)), StrokeKind::Inside);
     let text_rect = Rect::from_min_size(pos2(rect.left() + PAD, text_top), vec2(width, text_h));
     let mut child = inside(ui, text_rect);
     // selectable, like Firestorm's description field (#5416)
@@ -694,60 +694,59 @@ pub(super) fn lead_split(text: &str) -> Option<(&str, &str)> {
 /// How dark the shade under the picture's description gets.
 const TEXT_BACKING: f32 = 0.78;
 
-/// The shade under the text at the bottom of the picture card `rect`, from
-/// `top` (nothing) to `full_at` (full) and full down to the card's bottom,
-/// whose corners it rounds by `radius`. The ease is smooth (smoothstep), so
-/// no edge shows where it starts; a neutral dark (no blue cast), and no
-/// blur: the mockup tried one and kept the plain shade.
-fn text_backing(p: &Palette, rect: Rect, top: f32, full_at: f32, radius: f32) -> egui::epaint::Mesh {
-    use egui::epaint::{Mesh, Vertex, WHITE_UV};
-    let mut ys: Vec<f32> = (0..=10).map(|i| top + (full_at - top) * i as f32 / 10.0).collect();
-    let round_from = rect.bottom() - radius;
-    if radius > 0.0 {
-        ys.extend((0..=6).map(|k| round_from + radius * k as f32 / 6.0).filter(|y| *y > full_at));
-    } else {
-        ys.push(rect.bottom());
+/// The shade under the description at the bottom of the picture card
+/// `rect`: from `top` (nothing) to `full_at` (full), full down to the
+/// card's bottom; a neutral dark (no blue cast), and no blur (the mockup
+/// tried one and kept the plain shade). It is a rounded rectangle textured
+/// with an eased ramp, so egui rounds and smooths its bottom corners exactly
+/// as it does the picture's: no pixel of the picture shows past it.
+fn picture_shade(ui: &egui::Ui, p: &Palette, rect: Rect, top: f32, full_at: f32) {
+    let ramp = shade_texture(ui.ctx());
+    // 1 px past the picture's sides and bottom: its own smoothed edge lies
+    // half a pixel outside, and the shade must cover it there too
+    let shade = Rect::from_min_max(pos2(rect.left() - 1.0, top), rect.max + vec2(1.0, 1.0));
+    let r = ui.visuals().window_corner_radius;
+    egui::Image::from_texture(egui::load::SizedTexture::new(ramp.id(), shade.size()))
+        .uv(shade_uv(top, full_at, shade.bottom()))
+        .tint(p.field.gamma_multiply(TEXT_BACKING))
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: r.sw.saturating_add(1),
+            se: r.se.saturating_add(1),
+        })
+        .paint_at(ui, shade);
+}
+
+/// The ramp's texels: transparent at the top to opaque at the bottom,
+/// eased (smoothstep), so that no edge shows where the shade starts.
+pub(super) fn shade_ramp() -> egui::ColorImage {
+    const TEXELS: usize = 64;
+    let mut px = Vec::with_capacity(TEXELS * 4);
+    for i in 0..TEXELS {
+        let t = i as f32 / (TEXELS - 1) as f32;
+        let a = t * t * (3.0 - 2.0 * t);
+        px.extend_from_slice(&[255, 255, 255, (a * 255.0).round() as u8]);
     }
-    let ease = |y: f32| {
-        let t = ((y - top) / (full_at - top)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
-    let inset = |y: f32| {
-        let dy = y - round_from;
-        if radius <= 0.0 || dy <= 0.0 {
-            0.0
-        } else {
-            radius - (radius * radius - dy * dy).max(0.0).sqrt()
-        }
-    };
-    // four vertices a row: a 1 px fringe fading to nothing at each side,
-    // and a last row 1 px under the bottom, so that the edge is smooth like
-    // the picture's own (a mesh has no anti-aliasing of its own)
-    let mut shade = Mesh::default();
-    let color = |a: f32| p.field.gamma_multiply(a * TEXT_BACKING);
-    let mut rows: Vec<(f32, f32, f32)> = ys.iter().map(|y| (*y, ease(*y), inset(*y))).collect();
-    if let Some(&(y, _, ins)) = rows.last() {
-        rows.push((y + 1.0, 0.0, ins));
+    egui::ColorImage::from_rgba_unmultiplied([1, TEXELS], &px)
+}
+
+/// The ramp's texture, made once for the context.
+fn shade_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::unique("about-land-shade-ramp");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
     }
-    for (y, a, ins) in &rows {
-        let (l, r) = (rect.left() + ins, rect.right() - ins);
-        for (x, alpha) in [(l - 1.0, 0.0), (l, *a), (r, *a), (r + 1.0, 0.0)] {
-            shade.vertices.push(Vertex {
-                pos: pos2(x, *y),
-                uv: WHITE_UV,
-                color: color(alpha),
-            });
-        }
-    }
-    for i in 0..rows.len() as u32 - 1 {
-        for j in 0..3 {
-            let (a, b) = (4 * i + j, 4 * i + j + 1);
-            let (c, d) = (a + 4, b + 4);
-            shade.add_triangle(a, b, d);
-            shade.add_triangle(a, d, c);
-        }
-    }
-    shade
+    let t = ctx.load_texture("about-land-shade-ramp", shade_ramp(), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// Where the ramp lies on the shade from `top` to `bottom`: it ends at
+/// `full_at`, and the texture's last texel (clamped) holds the rest.
+pub(super) fn shade_uv(top: f32, full_at: f32, bottom: f32) -> Rect {
+    let span = (full_at - top).max(1.0);
+    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, (bottom - top) / span))
 }
 
 /// The estate covenant: a tile, its estate and date, "View"; the opening of
@@ -1596,26 +1595,19 @@ mod tests {
     /// The demo parcel of the mockup: building, entry and scripts for the
     /// group, flying for all, the terrain for the owner.
     #[test]
-    fn the_text_backing_eases_in_and_holds() {
-        let p = crate::theme::Theme::default().palette();
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
-        let shade = &text_backing(&p, rect, 200.0, 250.0, 6.0);
-        // the inner left vertex of each row, then the fringes
-        let inner: Vec<_> = shade.vertices.iter().skip(1).step_by(4).collect();
-        assert_eq!(inner[0].color.a(), 0, "nothing where it starts");
-        let full = (p.field.a() as f32 * TEXT_BACKING) as i32;
-        let last = i32::from(inner[inner.len() - 2].color.a());
-        assert!((last - full).abs() <= 1, "{last} vs {full}");
-        let alphas: Vec<u8> = inner[..inner.len() - 1].iter().map(|v| v.color.a()).collect();
+    fn the_shade_eases_in_and_holds() {
+        let ramp = shade_ramp();
+        let alphas: Vec<u8> = ramp.pixels.iter().map(|c| c.a()).collect();
+        assert_eq!(alphas.first(), Some(&0), "nothing where it starts");
+        assert_eq!(alphas.last(), Some(&255), "full at the end of the ramp");
         assert!(alphas.windows(2).all(|w| w[1] >= w[0]), "{alphas:?}");
-        // a fringe fading to nothing at each side and under the bottom
-        assert!(shade.vertices.iter().step_by(4).all(|v| v.color.a() == 0));
-        assert!(shade.vertices.iter().skip(3).step_by(4).all(|v| v.color.a() == 0));
-        assert!(inner.last().is_some_and(|v| v.color.a() == 0 && v.pos.y > rect.bottom()));
-        // the bottom corners are rounded: the last row is stepped in
-        assert!(inner[inner.len() - 2].pos.x > 5.0);
-        assert!(shade.indices.iter().all(|&i| (i as usize) < shade.vertices.len()));
-        assert!(shade.texture_id == egui::TextureId::default(), "a plain shade, no picture");
+        // eased: it starts and ends slowly
+        assert!(alphas[4] < 10 && alphas[59] > 245, "{alphas:?}");
+        // the ramp ends at `full_at`; the clamped last texel holds the rest
+        let uv = shade_uv(200.0, 250.0, 300.0);
+        assert_eq!(uv.min, pos2(0.0, 0.0));
+        assert!((uv.max.y - 2.0).abs() < 1e-6);
+        assert!(shade_uv(200.0, 200.0, 300.0).max.y.is_finite());
     }
 
     #[test]
