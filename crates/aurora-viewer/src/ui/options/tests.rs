@@ -2928,6 +2928,31 @@ fn a_mode_chosen_after_a_link_was_found_refuses_it() {
     assert_eq!(st.game_control_mode, Some(Gc::Captive));
 }
 
+/// Another window that opens a page of its own before a found link opens
+/// drops the link and puts back the mode it showed.
+#[test]
+fn a_page_opened_by_another_window_drops_a_waiting_link() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    st.open_videos();
+    assert!(st.go_to.is_none() && st.pending_setting.is_none());
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+    assert_eq!((st.page, st.tab), (Page::Chat, 0));
+}
+
 /// A binding that starts waiting in the mode a link showed keeps that mode:
 /// a link that replaces the first one is refused and leaves the waiting row
 /// drawn.
