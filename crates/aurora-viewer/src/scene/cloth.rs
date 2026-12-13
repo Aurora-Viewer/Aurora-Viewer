@@ -154,6 +154,22 @@ impl Body {
         thigh.normalize_or(Vec3::NEG_Z)
     }
 
+    // Difference of the two pitch rotations relative to the fitted
+    // pose. Keep sine and cosine together so no angle wraps at a turn.
+    // The last pair is the shared hip pivot in the sagittal plane.
+    fn thigh_pitch_difference(&self, rest: &Body) -> [f32; 4] {
+        let pitch = |i: usize| {
+            let axis = |leg: Capsule| (leg.b - leg.a).with_y(0.0).normalize_or(Vec3::NEG_Z);
+            let from = axis(rest.0[i]);
+            let to = axis(self.0[i]);
+            (from.x * to.z - from.z * to.x, from.dot(to))
+        };
+        let (ls, lc) = pitch(0);
+        let (rs, rc) = pitch(1);
+        let pivot = (rest.0[0].a + rest.0[1].a) * 0.5;
+        [ls - rs, lc - rc, pivot.x, pivot.z]
+    }
+
     fn upright(&self) -> f32 {
         ramp(0.38, 0.82, -self.thigh_direction().z)
     }
@@ -720,7 +736,10 @@ impl Scene {
         let mut rest = vec![EMPTY; REST];
         for (j, m) in bones.iter().enumerate().take(anim::ANCHOR_BASE) {
             rest[j].inverse_bind = (inv * *m).to_cols_array_2d();
-            rest[j].joint[0] = u32::from(cloth_joint(&rig.canonical_names[j]));
+            let name = rig.canonical_names[j].as_str();
+            rest[j].joint[0] = u32::from(cloth_joint(name));
+            rest[j].joint[1] = u32::from(matches!(name, "mHipLeft" | "L_UPPER_LEG"));
+            rest[j].joint[2] = u32::from(matches!(name, "mHipRight" | "R_UPPER_LEG"));
         }
         for (k, &point) in self.avatar_lib.anchor_points.iter().enumerate().take(anim::ANCHORS - 1) {
             if let Some(ap) = self.avatar_lib.attach_points.get(&point) {
@@ -1462,6 +1481,9 @@ impl Motion {
         // the lighting frame. The waistband pins both kinds of motion.
         out[0].inverse_bind[0] = [pattern.length, end, 0.0, upright];
         out[0].inverse_bind[1] = [if split { 1.0 } else { 0.0 }, waist, start, hold];
+        if !split && hold > 0.0 {
+            out[0].inverse_bind[2] = body.thigh_pitch_difference(&pattern.neutral);
+        }
         for row in 0..ROWS {
             let drop = -pattern.grid[row * COLS].z;
             let fitted = hold * (1.0 - ramp(start, end, drop));
@@ -1699,6 +1721,27 @@ mod tests {
                 }
             }
             assert!((0.005..0.032).contains(&peak), "{hz} Hz: {peak} m");
+        }
+    }
+
+    #[test]
+    fn a_front_pleat_shares_only_the_unequal_pitch_of_the_thighs() {
+        let pat = pattern(0.22);
+        let rest = body(0.0, 0.0, 0.0);
+        let lean = body(0.0, 0.0, 0.56);
+        let [s, c, _, _] = lean.thigh_pitch_difference(&rest);
+        assert!(s.abs() < 1e-6 && c.abs() < 1e-6);
+        let start = Instant::now();
+        for stride in [-0.42f32, 0.42] {
+            let legs = body(stride, 0.0, 0.2);
+            let mut motion = Motion::default();
+            motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, start, true);
+            let [s, c, x, z] = motion.pack(&pat, legs)[0].inverse_bind[2];
+            let p = Vec3::new(0.14 - x, 0.0, -0.22 - z);
+            let difference = Vec3::new(c * p.x - s * p.z, 0.0, s * p.x + c * p.z);
+            let left = Quat::from_rotation_y(-0.2 - stride) * p;
+            let right = Quat::from_rotation_y(-0.2 + stride) * p;
+            assert!(difference.distance(left - right) < 1e-6);
         }
     }
 

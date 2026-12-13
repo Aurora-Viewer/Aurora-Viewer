@@ -105,6 +105,7 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     if (rest == 0u || grid < rest + 256u || grid + 40u >= arrayLength(&skin_binds)) { return result; }
     var bind: mat4x4<f32>;
     var amount = 0.0;
+    var legs = vec2<f32>(0.0);
     if ((flags.x & FLAG_SKINNED) != 0u) {
         var total = 0.0;
         for (var j = 0u; j < 4u; j++) {
@@ -114,12 +115,14 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
                 if (b.joint.x >= SKELETON_ANCHOR) { return result; }
                 let neutral = skin_binds[rest + b.joint.x];
                 amount += w * f32(neutral.joint.x);
+                legs += w * vec2<f32>(neutral.joint.yz);
                 bind += (neutral.inverse_bind * b.inverse_bind) * w;
                 total += w;
             }
         }
         if (total < 0.0001) { return result; }
         bind *= 1.0 / total;
+        legs /= total;
         amount = smoothstep(0.45, 0.95, amount / total);
     } else {
         let slot = flags.y % PALETTE_STRIDE;
@@ -187,6 +190,21 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     // Short pleats retain their fitted position plus the moving part
     // of the simulation. Free panels use the full neutral-space offset.
     var free = mix(fitted, neutral, release) + shift * motion;
+    // Blend the two thighs across a continuous front pleat. Some
+    // rigs switch all the weight from one leg to the other in one
+    // edge. Subtract only that unequal rotation, retaining a common
+    // lean and the actual rise of the hips. Contact can still lift it.
+    let thigh = legs.x + legs.y;
+    if (thigh > 0.0 && fitted_part > 0.0 && radial.x > 0.0 && split == 0.0) {
+        let bridge = skin_binds[grid].inverse_bind[2];
+        let width = max(0.04, 0.25 * info.y);
+        let bias = 0.5 * (legs.x - legs.y);
+        let limit = (smoothstep(-width, width, abs(neutral.y)) - 0.5) * thigh;
+        let blend = smoothstep(0.10, 0.55, radial.x) * motion * fitted_part * (clamp(bias, -limit, limit) - bias);
+        let p = neutral.xz - bridge.zw;
+        let difference = vec2<f32>(bridge.y * p.x - bridge.x * p.y, dot(bridge.xy, p));
+        free += vec3<f32>(difference.x, 0.0, difference.y) * blend;
+    }
     // Preserve clearance on the fitted thigh even where the front/back
     // rays miss a side seam. Let the pleat slide along the silhouette.
     let side_fit = 1.0 - smoothstep(0.24, 0.66, abs(radial.x));
