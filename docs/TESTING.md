@@ -18102,8 +18102,9 @@ What the inventory must show with these scenarios:
   cores at their full clock instead (`SetThreadSelectedCpuSets`; the log
   says how many processors: `background cores:`), and does nothing on a
   processor of one kind. `reserve` keeps the pools off the last two
-  performance cores (both threads of each), left to the main and render
-  threads, on a processor of at least six cores (the log says how many
+  performance cores (both threads of each), and keeps the main and render
+  threads on them (the pool workers that help the frame run anywhere), on
+  a processor of at least six cores (the log says how many
   processors: `background cores: … kept for the frame`); `reserve-alt`
   does so two seconds in three. Compare the loading time of each mode with
   `AURORA_DEMO_STREAM` (`demo stream: loaded in … s`). Windows only:

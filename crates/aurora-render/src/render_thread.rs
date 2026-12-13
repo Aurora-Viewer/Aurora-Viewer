@@ -572,6 +572,7 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
     let setup = demo_stall(demo, std::env::var("AURORA_DEMO_GPU_SETUP").ok().as_deref());
     while let Some((job, idle)) = worker.next() {
         crate::frame_priority::apply();
+        crate::frame_priority::frame_thread_turn();
         let mut presented = None;
         let done = match job {
             Job::Frame(packet) => {

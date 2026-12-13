@@ -24,7 +24,11 @@
 //!   - `ecores`: the efficiency cores only, at full clock (CPU sets,
 //!     `SetThreadSelectedCpuSets`): loaded in 5.9 s as well;
 //!   - `reserve`: every core but two performance cores, which the pools
-//!     leave to the frame's threads (CPU sets);
+//!     leave to the frame's threads (CPU sets). Windows did not move the
+//!     main thread there by itself (4 to 10 % of its laps in the demo), so
+//!     the main and the render thread are kept on them too
+//!     ([`frame_thread_turn`]); the pool workers that help the frame stay
+//!     on any core;
 //!   - `alt` and `reserve-alt`: `eco` or `reserve` two seconds in three,
 //!     the system's choice the third (`xmode=old`).
 //!
@@ -115,6 +119,26 @@ pub fn set_background_mode(on: bool) {
     }
     #[cfg(windows)]
     win::apply_all(on);
+}
+
+/// A turn of the main or the render thread: with AURORA_BACKGROUND_QOS=
+/// reserve (`reserve-alt` while it applies) the thread runs on the cores
+/// kept from the pools, else on any core. A load and a compare when nothing
+/// changed.
+pub fn frame_thread_turn() {
+    if !BackgroundQos::from_env().reserves() {
+        return;
+    }
+    thread_local! {
+        static KEPT: std::cell::Cell<u8> = const { std::cell::Cell::new(UNSET) };
+    }
+    let want = u8::from(applied());
+    if KEPT.with(std::cell::Cell::get) == want {
+        return;
+    }
+    KEPT.with(|k| k.set(want));
+    #[cfg(windows)]
+    win::keep_current_on_reserved(want == 1);
 }
 
 /// Whether the calling thread runs on an efficiency core now; `None` when
@@ -316,6 +340,34 @@ mod win {
             }
             reserved
         })
+    }
+
+    /// The calling thread (the main or the render thread) on the reserved
+    /// processors, or on any again.
+    pub fn keep_current_on_reserved(on: bool) {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadSelectedCpuSets};
+        static IDS: OnceLock<Vec<u32>> = OnceLock::new();
+        let ids = IDS.get_or_init(|| reserved().as_ref().map(|r| r.iter().map(|p| p.id).collect()).unwrap_or_default());
+        if ids.is_empty() {
+            return;
+        }
+        let (ptr, len) = if on {
+            (ids.as_ptr(), ids.len() as u32)
+        } else {
+            (std::ptr::null(), 0)
+        };
+        // SAFETY: the pseudo-handle of the calling thread is always valid;
+        // the ids live in a static, `len` of them.
+        let ok = unsafe { SetThreadSelectedCpuSets(GetCurrentThread(), ptr, len) };
+        if ok == 0 {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!(
+                    "background cores: the frame's thread could not be kept on its cores ({})",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
     }
 
     /// The CPU set ids the pools run on with `reserve`: every one but the
