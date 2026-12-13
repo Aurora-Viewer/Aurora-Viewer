@@ -25,6 +25,7 @@
 //! main line `dist` away toward their heading, so that its foot is seen at
 //! the height chosen (5 to 80 degrees up).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 
@@ -182,7 +183,7 @@ pub(crate) struct Pipelines {
 
 impl Pipelines {
     fn new(device: &wgpu::Device) -> Pipelines {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("aurora map"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/aurora_map.wgsl").into()),
         });
