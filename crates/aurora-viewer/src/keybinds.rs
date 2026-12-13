@@ -3425,7 +3425,9 @@ mod tests {
             assert_eq!(kb.triggered(&m, Mods::default()), Some(Action::Mouselook));
             assert_eq!(kb.triggered(&m, mods(true, true, false)), Some(Action::Minimap));
             assert_eq!(kb.triggered(&m, mods(true, false, false)), Some(Action::WorldMap));
-            assert_eq!(kb.triggered(&m, mods(false, true, true)), None);
+            // Alt+Shift+M mirrors the Poser's selection; Alt+M is free
+            assert_eq!(kb.triggered(&m, mods(false, true, true)), Some(Action::PoserMirror));
+            assert_eq!(kb.triggered(&m, mods(false, false, true)), None);
         }
     }
 
