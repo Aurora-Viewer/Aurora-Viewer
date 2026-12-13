@@ -320,14 +320,20 @@ impl Impostors {
     }
 }
 
+/// The direction a picture is taken along, from its view.
+pub fn forward(capture: &ImpostorCapture) -> Vec3 {
+    -capture.view.row(2).truncate()
+}
+
 /// The blended draws of the pictured avatars, each with the place of its
 /// picture in `captures`, given to their pictures in the order the scene
 /// draws them when the avatar is drawn in full (`blend_order::sort`: the
 /// rigged meshes in their attachment order, then the other faces back to
-/// front). The picture blends the faint texels of these faces writing no
-/// depth, so their order is what mixes the layers of a hair: the order they
-/// are gathered in, the scene's objects', is not the one the hair is made
-/// for.
+/// front, by the depths `blend_order::filed_at` gives them along the
+/// picture's own direction). The picture blends the faint texels of these
+/// faces writing no depth, so their order is what mixes the layers of a
+/// hair: the order they are gathered in, the scene's objects', is not the
+/// one the hair is made for.
 pub fn add_blend(captures: &mut [ImpostorCapture], mut entries: Vec<(usize, BlendEntry)>) {
     entries.sort_by_key(|(slot, _)| *slot);
     for of_picture in entries.chunk_by(|a, b| a.0 == b.0) {
@@ -572,6 +578,18 @@ mod tests {
                 face_detail: false,
             }),
         }
+    }
+
+    #[test]
+    fn a_picture_looks_along_the_direction_it_was_taken_from() {
+        let (eye, center) = (Vec3::new(3.0, -4.0, 1.5), Vec3::new(1.0, 2.0, 1.0));
+        let dir = (center - eye).normalize();
+        let capture = ImpostorCapture {
+            eye,
+            view: glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
+            ..picture()
+        };
+        assert!((forward(&capture) - dir).length() < 1e-5, "{:?} {dir:?}", forward(&capture));
     }
 
     #[test]

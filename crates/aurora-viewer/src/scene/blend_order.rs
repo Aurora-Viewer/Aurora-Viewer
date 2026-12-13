@@ -130,6 +130,21 @@ impl FaceDepth {
     }
 }
 
+/// The depth a blended face is filed at for [`sort`] (`BlendEntry::distance`),
+/// seen from `eye` along `forward`: the main view's, or that of an impostor's
+/// picture. The faces of a rigged mesh, and every face while face sorting is
+/// off ([`face_sort_enabled`]), share `whole`, the distance of their
+/// skeleton's centre or of their object's. Any other face has its own depth:
+/// `own` ([`FaceDepth::of`]) where its bounds are known, its object's centre
+/// projected on the view otherwise.
+pub fn filed_at(eye: Vec3, forward: Vec3, shared: bool, whole: f32, own: impl FnOnce() -> Option<f32>, center: Vec3) -> f32 {
+    if shared {
+        whole
+    } else {
+        own().unwrap_or_else(|| (center - eye).dot(forward))
+    }
+}
+
 /// The height a face spans in the world, `(centre, half extent)` of its
 /// world AABB along Z, from its local bounds and the placement written to the
 /// GPU. Factored once per object, like [`FaceDepth`].
@@ -654,6 +669,25 @@ mod tests {
             sort(&mut entries, true);
             assert_eq!(records(&entries), expected);
         }
+    }
+
+    #[test]
+    fn a_face_is_filed_at_its_own_depth_unless_its_mesh_is_rigged() {
+        // an impostor's picture, taken along +X from 2.4 m before the
+        // avatar: a layer centred straight ahead, 2.6 m deep, and one
+        // centred a metre aside, 2.5 m deep, which is nearer in the picture
+        // though its centre is farther from the eye
+        let (eye, forward) = (Vec3::new(-2.4, 0.0, 0.0), Vec3::X);
+        let (ahead, aside) = (Vec3::new(0.2, 0.0, 0.0), Vec3::new(0.1, 1.0, 0.0));
+        let by_centre = |center: Vec3| filed_at(eye, forward, false, (center - eye).length(), || None, center);
+        assert!((by_centre(ahead) - 2.6).abs() < 1e-6);
+        assert!((by_centre(aside) - 2.5).abs() < 1e-6);
+        assert!(by_centre(aside) < by_centre(ahead), "the nearer layer is drawn last");
+        // its own depth where its bounds are known
+        assert_eq!(filed_at(eye, forward, false, 9.0, || Some(1.25), ahead), 1.25);
+        // a rigged mesh's faces, and every face with face sorting off: the
+        // distance of the whole, whatever the face's own
+        assert_eq!(filed_at(eye, forward, true, 9.0, || Some(1.25), ahead), 9.0);
     }
 
     #[test]
