@@ -3,9 +3,11 @@
     Issue lure guard (HUMANS.md "Issue lure guard"), run by the Issue lure
     guard workflow on every issue comment written or edited: a comment on
     someone else's issue, from an account outside the team that is a few
-    days old at most, with a link to a file to download, is hidden as spam;
-    the reporter gets a warning on the issue and the team a message on
-    Discord. It never blocks an account: that stays an admin's decision.
+    days old at most, with a link to a file to download, is hidden as spam,
+    and so is one from an account of any age that gives a command to paste
+    that downloads and runs something; the reporter gets a warning on the
+    issue and the team a message on Discord. It never blocks an account:
+    that stays an admin's decision.
     Rules in scripts/tools/issue-lure-guard.ps1.
 
     The comment is read from the event file or through the API, as data:
@@ -265,7 +267,7 @@ $warned = $false
 $file = [IO.Path]::GetTempFileName()
 try {
     # a body goes to the API through a file: never through a command line
-    [IO.File]::WriteAllText($file, (Format-LureWarning (Get-LureLogin $issue.user.login) $age $repo $id $hidden))
+    [IO.File]::WriteAllText($file, (Format-LureWarning (Get-LureLogin $issue.user.login) $age $repo $id $hidden ([bool]$verdict.Command)))
     Invoke-Gh api -X POST "repos/$repo/issues/$number/comments" -F "body=@$file" | Out-Null
     $warned = $true
     Write-Host 'Reporter warned on the issue.'

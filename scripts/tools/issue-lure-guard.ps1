@@ -3,7 +3,12 @@
 # else's issue, from an account outside the team that is a few days old at
 # most, with a link to a file to download, is a malware lure passed off as a
 # fix. On 2026-11-29 two accounts made minutes earlier posted a "fix.zip"
-# that way on two new crash reports.
+# that way on two new crash reports. A command that downloads and runs
+# something, for the reader to paste (PowerShell's iex of a download, a
+# download piped into a shell, mshta, an encoded PowerShell command, the
+# Run box), is one whatever the account's age: on 2026-12-13 an account
+# two months old told readers of a new issue to paste an "iex (irm ...)"
+# whose host was put together by "-f", so that no link showed.
 #
 # Pure functions, no GitHub call: scripts/issue-lure-guard.ps1 applies them,
 # scripts/test-issue-lure-guard.ps1 tests them. A comment is written by
@@ -42,6 +47,13 @@ $LureReasonArchive = 'archive or executable'
 $LureReasonNamed = 'link named like an archive or an executable'
 $LureReasonLong = 'link too long to read'
 $LureReasonUnreadable = 'text too tangled to read'
+# The reasons of a command to paste, which count whatever the account's age.
+$LureReasonRunScript = 'command that downloads and runs a script'
+$LureReasonPipe = 'download piped into a shell'
+$LureReasonEncoded = 'encoded PowerShell command'
+$LureReasonMshta = 'mshta command'
+$LureReasonRunBox = 'command to paste in the Run box'
+$LureCommandReasons = @($LureReasonRunScript, $LureReasonPipe, $LureReasonEncoded, $LureReasonMshta, $LureReasonRunBox)
 
 # File hosts: a link there is a file to download, whatever its name. A host
 # matches itself and its subdomains.
@@ -359,9 +371,143 @@ function Find-LureLinks([string]$Body, [string]$Repo) {
     , $links
 }
 
+# --- Commands to paste. The text is read as PowerShell, cmd and a shell
+# read it: HTML entities decoded, invisible characters dropped, the escapes
+# of PowerShell (`) and cmd (^) dropped, the dashes PowerShell takes for "-"
+# folded, and quoted pieces joined ('exa'+'mple' is "example"). A host put
+# together another way ("{0}" and "-f", a variable) is not read at all: the
+# shape of the command is enough, and no host needs to show.
+$LureInvisibleRegex = New-LureRegex '[\u00AD\u200B-\u200F\u2060\uFEFF]'
+$LureDashRegex = New-LureRegex '[\u2013\u2014\u2015]'
+$LureShellEscapeRegex = New-LureRegex '[`^]'
+$LureJoinRegex = New-LureRegex ('[''"]\s{0,5}\+\s{0,5}[''"]')
+function ConvertTo-LureCommandText([string]$Body) {
+    $text = [Net.WebUtility]::HtmlDecode($Body)
+    $text = $LureInvisibleRegex.Replace($text, '')
+    $text = $LureDashRegex.Replace($text, '-')
+    $text = $LureShellEscapeRegex.Replace($text, '')
+    $LureJoinRegex.Replace($text, '')
+}
+# PowerShell that runs what it downloads: iex (or a script block made of
+# text) and a download, in either order, a few lines apart at most
+# ("iex (irm ...)", "irm ... | iex", "iex (New-Object Net.WebClient).DownloadString(...)").
+$lureRun = '(?<![\w-])(?:iex|invoke-expression)(?![\w-])|\[scriptblock\]::create'
+$lureFetch = '(?<![\w-])(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget|start-bitstransfer)(?![\w-])|\.download(?:string|data|file)(?![\w-])|net\.webclient'
+$LureRunScriptRegex = New-LureRegex ("(?:$lureRun)[\s\S]{0,400}?(?:$lureFetch)|(?:$lureFetch)[\s\S]{0,400}?(?:$lureRun)")
+# A download handed to a shell: "curl ... | sh", "wget -qO- ... | sudo bash",
+# "bash -c "$(curl ...)"", "bash <(curl ...)".
+$lureShell = '(?:sudo\s{1,5}(?:-\S{1,20}\s{1,5}){0,4})?(?:(?:ba|z|k|da|fi|c|tc|a)?sh|python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell|iex|invoke-expression)'
+$lureDownloader = '(?<![\w-])(?:curl|wget)(?![\w-])'
+$LurePipeRegex = New-LureRegex ($lureDownloader + '[^\r\n|]{0,500}\|\s{0,5}' + $lureShell + '(?![\w.-])|(?<![\w-])' + $lureShell + '(?:\s{1,5}-{1,2}[a-z]{1,10}){0,3}\s{1,5}["'']?(?:\$\(|<\s{0,3}\()\s{0,5}' + $lureDownloader)
+# PowerShell given its command in base64: -EncodedCommand or any of its
+# prefixes PowerShell takes (-e, -en, -enc, -ec...), not -ExecutionPolicy.
+$LureEncodedRegex = New-LureRegex '(?<![\w-])(?:powershell|pwsh)(?:\.exe)?\b[^\r\n]{0,300}?\s[-/](?:ec|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\s{1,5}["'']?[a-z0-9+/]{20,}'
+# mshta given a page, a script or a share to run (not "mshta.exe" named in a log).
+$LureMshtaRegex = New-LureRegex '(?<![\w-])mshta(?:\.exe)?["'']?\s{1,5}["'']?(?:https?:|ftp:|vbscript:|javascript:|about:|\\\\|[^\s"'']{1,200}\.hta(?!\w))'
+# The Run box (Win+R, or Win+X for a terminal) and something to paste or
+# type in it that fetches or runs from elsewhere: a link that is not one of
+# the project's pages, a share, a downloader. "Win+R, type dxdiag" and
+# "Win+R, paste %LOCALAPPDATA%\Aurora" are help, not lures.
+$LureRunBoxRegex = New-LureRegex '(?<![a-z])(?:win(?:dows)?(?:\s{1,3}(?:logo\s{1,3})?key)?\s{0,3}(?:\+|and|&)\s{0,3}[rx](?![a-z0-9])|run\s{1,3}(?:dialog|box|window))'
+$LurePasteRegex = New-LureRegex '(?<![a-z])(?:paste|type|ctrl\s{0,3}[+-]\s{0,3}v(?![a-z0-9]))'
+$LureRemoteRunnerRegex = New-LureRegex '(?<![\w-])(?:mshta|bitsadmin|certutil|curl|wget|iex|invoke-expression|rundll32|regsvr32|msiexec|wscript|cscript|downloadstring)(?![\w-])|\\\\[a-z0-9]'
+# What a Run box mention reads after it, and how many are read.
+$LureRunBoxWindow = 500
+$LureMaxRunBoxes = 200
+# Installers the project's own guides give to pipe into a shell
+# (docs/MACOS.md: rustup's), whatever the account.
+$LureTrustedCommandHosts = @('sh.rustup.rs')
+$LurePlaceholderRegex = New-LureRegex '\{\d{1,3}\}'
+
+# The links that start in a text: the text from each scheme to the next blank.
+function Get-LureCommandUrls([string]$Text) {
+    foreach ($m in $LureSchemeRegex.Matches($Text)) {
+        $end = $Text.IndexOfAny($LureLinkEnd, $m.Index)
+        if ($end -lt 0) { $end = $Text.Length }
+        $Text.Substring($m.Index, $end - $m.Index).TrimEnd($LureTrailing)
+    }
+}
+
+# The line of a text that holds a match.
+function Get-LureLineAround([string]$Text, [int]$Index, [int]$Length) {
+    $start = $Text.LastIndexOf([char]10, $Index) + 1
+    $end = $Text.IndexOf([char]10, $Index + $Length)
+    if ($end -lt 0) { $end = $Text.Length }
+    $Text.Substring($start, $end - $start)
+}
+
+# Whether a download piped into a shell is one of the installers the guides
+# give: the line has links, every one goes to such a host over https with a
+# plain path, and nothing in it is put together ("{0}").
+function Test-LureTrustedCommand([string]$Line) {
+    if ($LurePlaceholderRegex.IsMatch($Line)) { return $false }
+    $any = $false
+    foreach ($url in @(Get-LureCommandUrls $Line)) {
+        if ($url -notmatch '^https://' -or $LureUnsafePathRegex.IsMatch($url.Substring(8))) { return $false }
+        $address = Split-LureAddress $url
+        if (-not $address -or $LureTrustedCommandHosts -notcontains $address.Host) { return $false }
+        $any = $true
+    }
+    $any
+}
+
+# Whether the text tells the reader to paste or type in the Run box
+# something that fetches or runs from elsewhere.
+function Test-LureRunBox([string]$Text, [string]$Repo) {
+    $count = 0
+    foreach ($m in $LureRunBoxRegex.Matches($Text)) {
+        # a text made of Run box mentions is made for it
+        $count++
+        if ($count -gt $LureMaxRunBoxes) { return $true }
+        $window = $Text.Substring($m.Index, [Math]::Min($LureRunBoxWindow, $Text.Length - $m.Index))
+        if (-not $LurePasteRegex.IsMatch($window)) { continue }
+        if ($LureRemoteRunnerRegex.IsMatch($window)) { return $true }
+        foreach ($url in @(Get-LureCommandUrls $window)) {
+            if (-not (Test-LureOwnPage $url $Repo)) { return $true }
+        }
+    }
+    $false
+}
+
+# The commands to paste of a text that download and run something: one
+# @{ Reason; Host = '' } per kind. A text that takes too long counts as
+# unreadable ($LureReasonUnreadable, which the account's age decides).
+function Find-LureCommands([string]$Body, [string]$Repo) {
+    if (-not $Body) { return , @() }
+    $found = @()
+    $add = { param($reason) [pscustomobject]@{ Reason = $reason; Host = '' } }
+    try {
+        $text = ConvertTo-LureCommandText $Body
+        if ($LureRunScriptRegex.IsMatch($text)) { $found += & $add $LureReasonRunScript }
+        $pipes = 0
+        foreach ($m in $LurePipeRegex.Matches($text)) {
+            $pipes++
+            if ($pipes -gt $LureMaxFound -or -not (Test-LureTrustedCommand (Get-LureLineAround $text $m.Index $m.Length))) {
+                $found += & $add $LureReasonPipe
+                break
+            }
+        }
+        if ($LureEncodedRegex.IsMatch($text)) { $found += & $add $LureReasonEncoded }
+        if ($LureMshtaRegex.IsMatch($text)) { $found += & $add $LureReasonMshta }
+        if (Test-LureRunBox $text $Repo) { $found += & $add $LureReasonRunBox }
+    } catch {
+        $timeout = $_.Exception -is [Text.RegularExpressions.RegexMatchTimeoutException] -or $_.Exception.InnerException -is [Text.RegularExpressions.RegexMatchTimeoutException]
+        if (-not $timeout) { throw }
+        $found += & $add $LureReasonUnreadable
+    }
+    , $found
+}
+
+# Whether what was found holds a command to paste.
+function Test-LureCommandFound($Links) {
+    foreach ($l in @($Links)) { if ($LureCommandReasons -contains $l.Reason) { return $true } }
+    $false
+}
+
 # What needs no look at the account. $Comment: Body, Association (GitHub's
 # author_association), Author and AuthorType (the comment's), IssueAuthor.
-# Returns @{ Candidate; Why; Links }.
+# Returns @{ Candidate; Why; Links; Command } (Command: a command to paste
+# was found, which is a lure whatever the account's age).
 #
 # - An app's comment (a bot) is left alone: only an admin installs an app.
 # - The team and those with a merged pull request are left alone.
@@ -370,28 +516,35 @@ function Find-LureLinks([string]$Body, [string]$Repo) {
 #   is the most common new account with a file link. A lure on the lurer's
 #   own issue reaches nobody's report.
 function Get-LureCandidate($Comment, [string]$Repo) {
-    $no = { param($why) @{ Candidate = $false; Why = $why; Links = @() } }
+    $no = { param($why) @{ Candidate = $false; Why = $why; Links = @(); Command = $false } }
     if ($Comment.AuthorType -eq 'Bot') { return (& $no 'an app') }
     if ($LureGuardOutside -notcontains [string]$Comment.Association) { return (& $no 'team or contributor') }
     if ($Comment.Author -and $Comment.Author -eq $Comment.IssueAuthor) { return (& $no 'own report') }
+    $commands = Find-LureCommands ([string]$Comment.Body) $Repo
     $links = Find-LureLinks ([string]$Comment.Body) $Repo
-    if (-not $links.Count) { return (& $no 'no download link') }
-    @{ Candidate = $true; Why = 'download link from outside the team'; Links = $links }
+    $all = @($commands) + @($links)
+    if (-not $all.Count) { return (& $no 'no download link') }
+    if (Test-LureCommandFound $all) { return @{ Candidate = $true; Why = 'command to paste from outside the team'; Links = $all; Command = $true } }
+    @{ Candidate = $true; Why = 'download link from outside the team'; Links = $all; Command = $false }
 }
 
 # The whole rule. $AccountCreated: when the comment's author made their
 # account ($null: GitHub no longer knows the account, which then counts as
-# new); $Now: when the comment is judged. Returns @{ Lure; Why; Links; Age }
-# (Age: a TimeSpan, $null when unknown).
+# new); $Now: when the comment is judged. Returns @{ Lure; Why; Links; Age;
+# Command } (Age: a TimeSpan, $null when unknown). A command to paste that
+# downloads and runs something is a lure whatever the account's age: the
+# command of 2026-12-13 came from an account two months old.
 function Get-LureVerdict($Comment, [string]$Repo, $AccountCreated, [datetime]$Now) {
     $c = Get-LureCandidate $Comment $Repo
-    if (-not $c.Candidate) { return @{ Lure = $false; Why = $c.Why; Links = @(); Age = $null } }
-    if ($null -eq $AccountCreated) { return @{ Lure = $true; Why = 'download link from an account GitHub no longer knows'; Links = $c.Links; Age = $null } }
-    $age = $Now.ToUniversalTime() - ([datetime]$AccountCreated).ToUniversalTime()
+    if (-not $c.Candidate) { return @{ Lure = $false; Why = $c.Why; Links = @(); Age = $null; Command = $false } }
+    $age = $null
+    if ($null -ne $AccountCreated) { $age = $Now.ToUniversalTime() - ([datetime]$AccountCreated).ToUniversalTime() }
+    if ($c.Command) { return @{ Lure = $true; Why = 'command that downloads and runs something, whatever the account''s age'; Links = $c.Links; Age = $age; Command = $true } }
+    if ($null -eq $age) { return @{ Lure = $true; Why = 'download link from an account GitHub no longer knows'; Links = $c.Links; Age = $null; Command = $false } }
     if ($age.TotalDays -ge $LureGuardAccountDays) {
-        return @{ Lure = $false; Why = "account older than $LureGuardAccountDays days"; Links = $c.Links; Age = $age }
+        return @{ Lure = $false; Why = "account older than $LureGuardAccountDays days"; Links = $c.Links; Age = $age; Command = $false }
     }
-    @{ Lure = $true; Why = "download link from an account under $LureGuardAccountDays days old"; Links = $c.Links; Age = $age }
+    @{ Lure = $true; Why = "download link from an account under $LureGuardAccountDays days old"; Links = $c.Links; Age = $age; Command = $false }
 }
 
 # A time of the API (a text, or a DateTime where ConvertFrom-Json already
@@ -422,8 +575,9 @@ function Get-LureLogin($Value) {
 # The warning for the reporter, posted on the issue once the comment is
 # hidden. $Reporter: the issue's author ('' to greet nobody); $Age: the
 # account's age when it posted (a TimeSpan, $null when unknown); $Hidden:
-# $false when the comment could not be hidden.
-function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$CommentId, [bool]$Hidden = $true) {
+# $false when the comment could not be hidden; $Command: the comment gave a
+# command to paste rather than a file.
+function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$CommentId, [bool]$Hidden = $true, [bool]$Command = $false) {
     $account = 'an account that GitHub no longer knows'
     $ageText = Format-LureAge $Age
     if ($ageText) { $account = "an account created $ageText before it posted" }
@@ -431,21 +585,35 @@ function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$Comme
     if (-not $Hidden) { $done = 'Do not open it; a maintainer will hide it.' }
     $hello = ''
     if ($Reporter) { $hello = "@$Reporter, a" } else { $hello = 'A' }
-    @(
+    $releases = "[release page of this repository](https://github.com/$Repo/releases)"
+    $body = @(
         '## Do not run the file offered in the comments',
         '',
         "$hello comment on this report offered a file to download, from $account. $done This is how malware is passed off as a ""fix"" or a ""diagnostic tool"" on crash reports.",
         '',
-        "**The Aurora team never hands out a fix or a tool as a download.** A test build only ever comes from a [release page of this repository](https://github.com/$Repo/releases), named on the issue by a team member (the ""Member"" badge beside their name), never from a file-sharing site, a chat attachment or a link from an account you do not know.",
+        "**The Aurora team never hands out a fix or a tool as a download.** A test build only ever comes from a $releases, named on the issue by a team member (the ""Member"" badge beside their name), never from a file-sharing site, a chat attachment or a link from an account you do not know.",
         '',
-        'If you downloaded the file, delete it. If you opened or ran anything from it, run a full scan with your antivirus and change the passwords saved on that PC.',
+        'If you downloaded the file, delete it. If you opened or ran anything from it, run a full scan with your antivirus and change the passwords saved on that PC.'
+    )
+    if ($Command) {
+        $body = @(
+            '## Do not run the command offered in the comments',
+            '',
+            "$hello comment on this report gave a command to paste that downloads and runs a program, from $account. $done This is how malware is passed off as a ""fix"" on crash reports.",
+            '',
+            "**The Aurora team never asks you to download and run anything.** A team member (the ""Member"" badge beside their name) may ask you to start the viewer with a setting, for one launch; a test build only ever comes from a $releases.",
+            '',
+            'If you ran the command, run a full scan with your antivirus and change the passwords saved on that PC.'
+        )
+    }
+    (@($body) + @(
         '',
         'When in doubt, ask here before running anything. Your report is still being looked at.',
         '',
         '<sub>Posted by the Issue lure guard workflow. If the hidden comment was genuine, a maintainer will show it again.</sub>',
         '',
         "<!-- $LureGuardMarker comment=$CommentId -->"
-    ) -join "`n"
+    )) -join "`n"
 }
 
 # Whether one of an issue's comments is the guard's warning for this comment
@@ -495,7 +663,7 @@ function Format-LureAlert([string]$Repo, [int]$Issue, [long]$CommentId, [string]
         $state,
         'To do: check it, and block the account for the organisation if it is a lure (an admin''s decision). If the comment was genuine, show it again (its menu, Unhide).',
         "<https://github.com/$Repo/issues/$Issue#issuecomment-$CommentId>",
-        '**Do not open the link of the hidden comment.**'
+        '**Do not open the link of the hidden comment, nor run its command.**'
     ) -join "`n"
     if ($text.Length -gt 1900) { $text = $text.Substring(0, 1900) }
     $text
