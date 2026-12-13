@@ -19,6 +19,8 @@ struct Harness {
 impl Harness {
     fn new(classic: bool) -> Self {
         let ctx = egui::Context::default();
+        // the icon-only buttons ("View as") are found by their names
+        ctx.enable_accesskit();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
@@ -84,6 +86,20 @@ impl Harness {
             _ => None,
         }
     }
+    /// The button of that name, for the screen readers: an icon-only one
+    /// draws no text.
+    fn button_rect(output: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+        let update = output.platform_output.accesskit_update.as_ref()?;
+        update.nodes.iter().find_map(|(_, n)| {
+            let b = n
+                .bounds()
+                .filter(|_| n.role() == egui::accesskit::Role::Button && n.label() == Some(label))?;
+            Some(egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            ))
+        })
+    }
     fn click(&mut self, label: &str) {
         let output = self.frame(vec![]);
         let pos = output
@@ -91,6 +107,7 @@ impl Harness {
             .iter()
             .rev()
             .find_map(|s| Self::label_rect(&s.shape, label))
+            .or_else(|| Self::button_rect(&output, label))
             .expect(label)
             .center();
         self.frame(vec![
