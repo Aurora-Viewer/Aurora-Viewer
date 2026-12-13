@@ -282,6 +282,8 @@ pub struct ContactsUi {
     set_sel: Vec<Uuid>,
     set_anchor: Option<Uuid>,
     dialog: Option<Dialog>,
+    /// The group whose fee the pending "Leave group" asked for (once).
+    fee_asked: Option<Uuid>,
     /// "Add to contact set" of the friend menu: (set, avatars).
     add_to_set: Option<(String, Vec<Uuid>)>,
     /// The residents a new set asked from a menu gets once created.
@@ -2243,11 +2245,36 @@ pub(super) fn set_color_button(ui: &mut egui::Ui, p: &Palette, id: &str, color: 
     changed.then(|| egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_rgba_unmultiplied())
 }
 
+/// The question of "Leave group", with what joining again costs once the
+/// group's data is known: `Some(0)` free, `None` not received yet
+/// (LLGroupActions::processLeaveGroupDataResponse, Firestorm,
+/// indra/newview/llgroupactions.cpp: GroupLeaveConfirmMember and
+/// GroupLeaveConfirmMemberNoFee).
+fn leave_group_text(name: &str, fee: Option<i32>) -> String {
+    let question = aurora_i18n::tr!("ui-contacts-leave-group-2", n = name.to_string());
+    let cost = match fee {
+        None => return question.to_string(),
+        Some(fee) if fee > 0 => aurora_i18n::tr!("ui-contacts-leave-group-fee", fee = fee),
+        Some(_) => aurora_i18n::tr!("ui-contacts-leave-group-free").into(),
+    };
+
+    format!("{question}\n{cost}")
+}
+
 /// The pending confirmation or prompt, as a modal window.
 fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let Some(d) = st.dialog.as_mut() else {
         return;
     };
+    // the fee comes with the group's data, asked once per question (Firestorm
+    // fetches it before GroupLeaveConfirmMember, LLFetchLeaveGroupData)
+    if let Dialog::LeaveGroup(g) = d
+        && st.fee_asked != Some(*g)
+        && !world.search.groups.contains_key(g)
+    {
+        st.fee_asked = Some(*g);
+        world.search.request_group(*g);
+    }
     let name = |id: &Uuid| world.social.name_in(NameScope::Roster, id);
     // removing a friend, a set or its members is the destructive answer
     let (icon, kind) = match d {
@@ -2290,9 +2317,10 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
         ),
         Dialog::LeaveGroup(g) => {
             let n = world.groups.group(g).map(|g| g.name.clone()).unwrap_or_default();
+            let fee = world.search.groups.get(g).map(|g| g.membership_fee);
             (
                 aurora_i18n::tr!("ui-contacts-leave-group"),
-                aurora_i18n::tr!("ui-contacts-leave-group-2", n = n.to_string()),
+                leave_group_text(&n, fee),
                 aurora_i18n::tr!("common-quit"),
                 false,
             )
@@ -2522,6 +2550,21 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn leaving_a_group_tells_what_joining_again_costs() {
+        let plain = leave_group_text("Builders", None);
+        let free = leave_group_text("Builders", Some(0));
+        let paid = leave_group_text("Builders", Some(250));
+
+        for text in [&plain, &free, &paid] {
+            assert!(text.contains("Builders"), "{text}");
+        }
+
+        assert!(paid.contains("250"), "{paid}");
+        assert!(!free.contains("250") && free != plain, "{free}");
+        assert!(free.len() > plain.len() && paid.len() > plain.len());
     }
 
     #[test]
