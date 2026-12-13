@@ -302,10 +302,10 @@ mod platform {
             let rsp = self.context.Rsp;
             // SAFETY: the contract of `new`: the stack is mapped and
             // unchanged. Its top is read only where `next` checked it lies
-            // inside the stack region when it gave the frame, a frame
-            // register is unwound from only once `frame_bases_inside` checked
-            // it lies there too, and the unwind calls read the loaded images'
-            // unwind tables.
+            // inside the stack region when it gave the frame; from a return
+            // address, a frame register is unwound from only once
+            // `frame_bases_inside` checked it lies there too; and the unwind
+            // calls read the loaded images' unwind tables.
             unsafe {
                 let mut base = 0u64;
                 let entry = if self.from_fault && self.count == 1 {
@@ -318,7 +318,7 @@ mod platform {
                     self.context.Rip = std::ptr::read_unaligned(self.context.Rsp as *const u64);
                     self.context.Rsp += 8;
                 } else {
-                    if !self.frame_bases_inside(base, entry) {
+                    if at_a_return_address(self.from_fault, self.count) && !self.frame_bases_inside(base, entry) {
                         return false;
                     }
                     let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
@@ -343,9 +343,9 @@ mod platform {
         /// from `Rsp`, which is all `next` checked: `RtlVirtualUnwind`
         /// reads there. Each `UNWIND_INFO` of the entry's chain is looked
         /// at, since the register can be set in the prolog of the function
-        /// a chained entry continues. One whose prolog has not set the
-        /// register yet is checked too: the walk then ends a frame early
-        /// rather than unwind through a register nothing checked.
+        /// a chained entry continues. Only valid at a return address
+        /// (`at_a_return_address`): there the function is past its prolog
+        /// and not in an epilog, so the register is set.
         ///
         /// # Safety
         /// `entry` is what `RtlLookupFunctionEntry` returned for the image
@@ -402,6 +402,18 @@ mod platform {
             self.count += 1;
             Some(address)
         }
+    }
+
+    /// Whether the frame the walk leaves next stands at a return address:
+    /// every frame but the first of a thread's sample, whose registers can
+    /// stand anywhere in a function. In a prolog or an epilog its frame
+    /// register can still hold the caller's value, which `RtlVirtualUnwind`
+    /// does not use there; the thread was running, not faulting, so its
+    /// registers are its own. The fault's walk leaves its first frame
+    /// through the top of the stack, and checks every later one.
+    #[cfg(target_arch = "x86_64")]
+    fn at_a_return_address(from_fault: bool, count: usize) -> bool {
+        from_fault || count > 1
     }
 
     /// Where the chained entry of an `UNWIND_INFO` with `codes` unwind codes
@@ -983,6 +995,14 @@ mod platform {
             assert_eq!(frame_base(0x05, &context), Some(0x1000));
             assert_eq!(frame_base(0x25, &context), Some(0x1000 - 0x20));
             assert_eq!(frame_base(0xFD, &context), Some(0x2000 - 0xF0));
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn only_a_sample_s_first_frame_may_stand_outside_a_return_address() {
+            assert!(!at_a_return_address(false, 1));
+            assert!(at_a_return_address(false, 2));
+            assert!(at_a_return_address(true, 2));
         }
 
         #[cfg(target_arch = "x86_64")]
