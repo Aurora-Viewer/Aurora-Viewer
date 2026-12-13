@@ -754,6 +754,8 @@ pub fn draw(
     // only the avatars and the objects with a text: a shop has thousands of
     // objects for a few dozen of these
     for (idx, o) in world.objects.avatars().chain(world.objects.texted()) {
+        // (AURORA_PROFILE: the avatars' turns and the texts' apart)
+        let _scope = crate::frame_profile::Scope::new(if o.is_avatar() { "tags_avatars" } else { "tags_texts" });
         // the animation editor's mirror of us has no name tag
         if !label_visible(world, idx, &o.full_id) {
             continue;
@@ -1023,6 +1025,7 @@ pub fn draw(
         }
     }
     visibility.finish();
+    let mut ts = Instant::now();
     // the filtered texts of the objects gone are forgotten
     let cached = world.rlva.hover_texts.count();
     if cached > 256 && cached > 2 * world.objects.texted().count() {
@@ -1044,6 +1047,7 @@ pub fn draw(
             t.background,
         );
     }
+    ts = crate::frame_profile::step("tags_texts_paint", ts);
     // the classic tag is a small card of the theme
     let tag_radius = ctx.global_style().visuals.window_corner_radius;
     // far first so near tags draw on top
@@ -1127,6 +1131,7 @@ pub fn draw(
             y += h;
         }
     }
+    ts = crate::frame_profile::step("tags_classic_paint", ts);
     if let Some(plates) = plates {
         plate_tags.sort_by(|a, b| b.distance.total_cmp(&a.distance));
         let fades: HashMap<uuid::Uuid, f32> = if plate_bubbles.is_empty() {
@@ -1147,10 +1152,12 @@ pub fn draw(
             })
         });
     }
+    crate::frame_profile::step("tags_plates_paint", ts);
     // what else is painted for the world (the tracking beacon) stands nowhere
     aurora_render::world_label_at(ctx, None);
     // the highlighted text, in front of the scene too (LLHUDText::render:
-    // no depth test while highlighted)
+    // no depth test while highlighted), timed with the other floating texts
+    let highlighted_paint = crate::frame_profile::Scope::new("tags_texts_paint");
     for t in highlighted {
         super::floating_text::paint(
             &painter,
@@ -1162,6 +1169,7 @@ pub fn draw(
             t.background,
         );
     }
+    drop(highlighted_paint);
     voice_tags.prune(now_s);
     name_tags
 }

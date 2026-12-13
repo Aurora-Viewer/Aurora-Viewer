@@ -205,6 +205,7 @@ macro_rules! timed {
         let started = Instant::now();
         let result = $e;
         crate::frame_profile::slow_step($name, started);
+        crate::frame_profile::step($name, started);
         result
     }};
 }
@@ -432,6 +433,8 @@ struct Gfx {
     fullscreen_on_show: Option<winit::window::Fullscreen>,
     /// Since when it draws with nothing reaching the screen, until shown.
     unpresented: Option<Instant>,
+    /// The active keyboard layout, on the window's connection (Wayland).
+    layout_watch: Option<crate::keybinds::LayoutWatch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -818,6 +821,9 @@ pub struct App {
     alt: bool,
     /// AltGr held: Ctrl + Alt for shortcuts and the mouse (app/alt_graph.rs).
     alt_graph: bool,
+    /// Shift, Ctrl and Alt key levels, one per modifier, for the gesture
+    /// mask of a modifier pressed alone (gestures/keys.rs).
+    modifier_levels: u8,
     /// A Command-click of macOS, a right click (app/command_click.rs).
     command_click: command_click::CommandClick,
     left_down: bool,
@@ -1512,6 +1518,7 @@ pub struct App {
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
+    demo_shirts: Option<crate::scene::animesh::DemoShirts>,
     inventory_ui: ui::inventory::InventoryUi,
     /// Independent browsing and selection state for the dual-panel inventory.
     dual_inventory_ui: ui::inventory::InventoryUi,
@@ -2205,6 +2212,7 @@ impl App {
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
+            settings.defaults_follow_reported_layout = true;
         }
         apply_test_overrides(&mut settings);
         // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
@@ -2468,6 +2476,7 @@ impl App {
             text_menu: Default::default(),
             alt: false,
             alt_graph: false,
+            modifier_levels: 0,
             command_click: Default::default(),
             left_down: false,
             world_mouse_walk_pending: false,
@@ -2864,6 +2873,7 @@ impl App {
             env_applying: None,
             env_beacons_saved: None,
             demo: false,
+            demo_shirts: None,
             inventory_ui: Default::default(),
             dual_inventory_ui: ui::inventory::InventoryUi::dual_pane(),
             inventory_mutation_editor: None,
@@ -8117,6 +8127,22 @@ impl App {
         None
     }
 
+    /// The active keyboard layout changed (Wayland reports it once the
+    /// window has the focus): the labels follow on their own; defaults placed
+    /// for the layout that stood in move to the reported one, once.
+    fn follow_keyboard_layout(&mut self) {
+        let Some(change) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()).and_then(|w| w.poll()) else {
+            return;
+        };
+        let settings = &mut self.settings;
+        if settings
+            .keybinds
+            .follow_reported_layout(&change, &mut settings.defaults_follow_reported_layout)
+        {
+            settings.save();
+        }
+    }
+
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
@@ -10563,7 +10589,10 @@ impl App {
 
     /// The headset has no viewer UI yet. Restrict keyboard actions so an
     /// accidental shortcut cannot open an invisible window or enter text.
-    fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent) {
+    /// `modifier_levels_before`: the Shift, Ctrl and Alt levels before this
+    /// event, for a gesture keyed to a modifier pressed alone, as on the
+    /// desktop (`gestures::keys::gesture_mask`).
+    fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent, modifier_levels_before: u8) {
         use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         let PhysicalKey::Code(code) = key.physical_key else {
             return;
@@ -10583,13 +10612,11 @@ impl App {
             return;
         }
         let mods = self.key_mods(key);
-        if !mods.alt
-            && let Some(gesture) = gesture
+        if let Some(gesture) = gesture
             && (!key.repeat || crate::gestures::Manager::repeat_triggers(gesture))
-            && let Some(id) = self
-                .gesture_state
-                .manager
-                .key_trigger(gesture, u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 })
+            && let Some(mask) =
+                crate::gestures::keys::gesture_mask(gesture, modifier_levels_before, key.repeat, mods.ctrl, mods.shift, mods.alt)
+            && let Some(id) = self.gesture_state.manager.key_trigger(gesture, mask)
         {
             self.gesture_play(id, Some(gesture));
             return;
@@ -11868,6 +11895,17 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.demo_shirts.is_some()
+            && let Some(g) = &mut self.gfx
+        {
+            // Pump native events without advancing the demo or its capture
+            // clock before the initial levels are ready for presentation.
+            if !crate::scene::animesh::DemoShirts::poll(&mut self.demo_shirts, &mut self.scene, &mut g.renderer) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
+                return;
+            }
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
         // minimised and gaming mode's rate out of sight: while both are off
@@ -12370,6 +12408,9 @@ impl App {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
+            if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
@@ -13154,6 +13195,8 @@ impl App {
         self.scene.drawing_paused = scene_paused;
         if in_world {
             self.step_draw_distance();
+            let wanted = self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user);
+            self.world.set_reach_for_draw_distance(wanted);
             self.scene.edge_fade.on = crate::scene::edge_fade::on(self.settings.object_fade);
             self.scene.draw_distance = if self.demo {
                 crate::demo::edge_fade::distance(self.settings.draw_distance)
@@ -13464,7 +13507,8 @@ impl App {
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
-                // like a child prim of a selection (it cannot be selected)
+                // like a child prim of a selection, when the menu could not
+                // select it
                 let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
                 for (idx, current) in menu.chain(self.inspect_outline()) {
                     if !highlights.contours.contains_key(&idx) {
@@ -13683,8 +13727,11 @@ impl App {
                 }
             }
             self.frame_profile.lap(Lap::Media);
+            // (the parts of the extras lap, `e_*` in the summary)
+            let t_part = Instant::now();
             // avatars still loading: clouds (Firestorm) and progress bars
             self.scene.update_loading(&self.world, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasLoading, t_part);
             // the rez effect of what appears (Preferences › Aurora;
             // AURORA_REZ_EFFECT=0|1 overrides it): its grid stands for the
             // clouds of the avatars it draws
@@ -13694,6 +13741,7 @@ impl App {
             self.scene.rez.log = self.demo;
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.update_rez(&mut gfx.renderer, &self.world, &cull, covered, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasRez, t_part);
             // smooth changes of level of detail (Preferences › Graphics;
             // AURORA_LOD_FADE=0|1 overrides it): the fades that are over
             // give their old level back, on the shaders' clock
@@ -13701,6 +13749,7 @@ impl App {
             let lod_fade_env = *LOD_FADE_ENV.get_or_init(|| std::env::var("AURORA_LOD_FADE").ok().map(|v| v.trim() != "0"));
             self.scene.lod_fade.enabled = lod_fade_env.unwrap_or(self.settings.smooth_lod);
             self.scene.update_lod_fades(&mut gfx.renderer, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasLodFades, t_part);
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -13725,7 +13774,9 @@ impl App {
             };
             self.scene.particles.sync_clouds(&clouds);
             self.scene.drop_rez_clouds(&self.world);
+            let t_part = self.scene.parts.lap(Part::ExtrasClouds, t_part);
             self.send_lost_textures(&mut gfx.renderer);
+            let t_part = self.scene.parts.lap(Part::ExtrasLostTextures, t_part);
             self.scene.banlines.update(
                 &mut gfx.renderer,
                 &self.world,
@@ -13743,6 +13794,7 @@ impl App {
                 !self.settings.reduce_motion,
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
+            self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
             // and no draw lists, nor what the build tools and the weather add
@@ -14345,6 +14397,8 @@ impl App {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
             }
+            // (the renderer's irr_capture)
+            self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
             self.probes
                 .update(&self.scene, &self.world, self.camera.position, env.probe_ambiance, world_now())
         } else {
@@ -14759,6 +14813,11 @@ impl App {
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
+        // the footprints the maps asked for, made away from the frame
+        let scene = &self.scene;
+        self.world
+            .footprints
+            .refresh(t_ui, |mesh| scene.meshes.finest_held(mesh), |job| scene.jobs.run(job));
         if self.system_fonts_pending && ui::fonts::fallback::ready().is_some() {
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
         }
@@ -17690,6 +17749,7 @@ impl App {
                     crate::build::demo::Step::Press => self.click(click_pick::Click::Build),
                     crate::build::demo::Step::Release => self.build_release(),
                     crate::build::demo::Step::Shift(on) => self.shift = on,
+                    crate::build::demo::Step::NoCopy(idx) => crate::build::demo::no_copy(&mut self.world, idx),
                     crate::build::demo::Step::Ctrl(on) => self.ctrl = on,
                     crate::build::demo::Step::FocusLost => {
                         self.drop_clicks();
@@ -18044,6 +18104,11 @@ impl App {
             // AURORA_IMPOSTOR_POSES=alt: impostors posed at every frame in the
             // same seconds
             if let Some(old) = crate::scene::impostors::alternate_poses(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_MAP_PRIMS=alt: the objects of the mini-maps handed to
+            // egui as shapes one second in three
+            if let Some(old) = ui::minimap::alternate_prims(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
             // AURORA_WRITE_STAGING=alt: the journal's buffer writes through
@@ -19975,6 +20040,7 @@ impl App {
     /// before login; only the transcripts folder belongs to an account, and
     /// its group says so until one is logged in (`chat_log_dir` stays empty).
     fn draw_options(&mut self, ctx: &egui::Context, p: &Palette, a: &mut UiActions) {
+        let started = std::time::Instant::now();
         let mut open = self.panels.settings;
         self.options_ui.cache_usage = self.disk_cache.usage();
         self.options_ui.cache_clearing = self.disk_cache.is_clearing();
@@ -20072,7 +20138,10 @@ impl App {
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
+        let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        crate::frame_profile::step("options_show", shown);
+        let _after = crate::frame_profile::Scope::new("options_after");
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }
@@ -20636,6 +20705,7 @@ impl App {
                     crate::demo::tags::voice(&mut levels, ctx.input(|i| i.time));
                     crate::demo::people::voice(&mut levels, ctx.input(|i| i.time));
                     crate::demo::voice_controls::voice(&mut levels, ctx.input(|i| i.time));
+                    crate::demo::minimap_voice(&mut levels, ctx.input(|i| i.time));
                     levels
                 } else {
                     self.voice.levels(self.world.agent_id)
@@ -20644,12 +20714,19 @@ impl App {
                 let me = self.world.agent_id;
                 self.world.calls.voice_peers.clear();
                 self.world.calls.voice_peers.extend(voice_levels.keys().filter(|id| **id != me));
+                // the ring of the dots of those who speak, on both maps
+                let time = ctx.input(|i| i.time);
+                self.minimap_ui.hear(&voice_levels, time);
+                self.people_map_ui.hear(&voice_levels, time);
                 let audio = &self.settings.audio;
-                self.scene.live_morphs.set_levels(
-                    &voice_levels,
-                    audio.lip_sync && (audio.voice_visualizers_in_calls || self.world.calls.active.is_none()),
-                    Instant::now(),
-                );
+                // LLVOAvatar::idleUpdate's voice_enabled (llvoavatar.cpp): the
+                // nearby voice, or a call with ShowVoiceVisualizersInCalls
+                let voice_counts = audio.voice_visualizers_in_calls || self.world.calls.active.is_none();
+                self.scene
+                    .live_morphs
+                    .set_levels(&voice_levels, audio.lip_sync && voice_counts, Instant::now());
+                // our voice's steps play the heads' /voicelevel gestures (#3476)
+                self.voice_gesticulate(voice_counts.then(|| voice_levels.get(&me).copied()).flatten());
                 // Advanced › Rendering features › UI off (Ctrl+Alt+F1): the
                 // world alone, as the Legacy Viewer's render_ui skipping
                 // render_ui_3d, LLHUDObject::renderAll and render_ui_2d
@@ -20775,6 +20852,9 @@ impl App {
                     self.draw_walk_mark(&ctx, &p, projector);
                     self.draw_focus_point(&ctx, projector);
                 }
+                // (AURORA_PROFILE: the pieces of `u_tags`, from the start of
+                // the interface)
+                let tg = crate::frame_profile::step("tags_before", t);
                 let classic_tags = self.classic_name_tags();
                 // AURORA_DEMO_FRIEND_PLATES=1: the setting for this run, without saving it
                 self.plates.friends_only_full =
@@ -20807,6 +20887,7 @@ impl App {
                         !classic_tags,
                     );
                 }
+                let tg = crate::frame_profile::step("tags_bubbles", tg);
                 self.name_tags = if bare {
                     self.name_tag_visibility.clear();
                     Vec::new()
@@ -20858,6 +20939,7 @@ impl App {
                         self.look_hover.and_then(|(idx, _)| idx),
                     )
                 };
+                let tg = crate::frame_profile::step("tags_names", tg);
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -20897,6 +20979,7 @@ impl App {
                         &camera,
                     );
                 }
+                let tg = crate::frame_profile::step("tags_markers", tg);
                 // the hover tips of what the pointer rested on (none in
                 // mouselook nor over a held photo)
                 if let Some(action) = self.draw_hover_tips(&ctx, &p, !self.camera.mouselook() && !bare) {
@@ -20936,11 +21019,13 @@ impl App {
                     self.camera.position,
                     &self.settings.debug,
                 );
+                let tg = crate::frame_profile::step("tags_hover", tg);
                 aurora_render::end_world_labels(&ctx);
                 ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
                 if self.demo && crate::demo::floating_text::scenario() {
                     crate::demo::floating_text::guides(&ctx, &self.world, &self.scene);
                 }
+                crate::frame_profile::step("tags_hud", tg);
                 t = self.ui_parts.lap(Part::UiTags, t);
                 // (no landmark of this parcel under @showloc: its name is the place's)
                 let parcel_landmark = self.parcel_landmark().filter(|_| !self.world.rlva.has("showloc"));
@@ -20955,6 +21040,8 @@ impl App {
                 let (classic_bars, islands) = self.bars_look();
                 self.poser_consent_ui(&ctx, &p, false);
                 let own_name = self.world.own_name();
+                // (AURORA_PROFILE: the pieces of `u_bars`)
+                let mut tb = crate::frame_profile::step("bars_places", t);
                 // AURORA_DEMO_BARS: the long parcel name of the mockup (the
                 // islands only: Firestorm's bars stay as they were)
                 // AURORA_DEMO_PARCEL_NAME=<text>: any parcel name ("\n" is a
@@ -21192,6 +21279,7 @@ impl App {
                 // what the toolbar buttons of menu commands show, given before
                 // any bar is drawn: the bottom and side bars also show
                 // without the top bar (hidden interface, mouselook chat)
+                tb = crate::frame_profile::step("bars_status", tb);
                 self.toolbar_ui.edit_particles = status.edit_particles;
                 self.toolbar_ui.fly_override_active = status.fly_override;
                 self.toolbar_ui.quickjump_active = status.quickjump;
@@ -21400,9 +21488,11 @@ impl App {
                 {
                     ui::toolbar::drawers::set_open(&ctx, drawer, true);
                 }
+                tb = crate::frame_profile::step("bars_toolbar", tb);
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen
                 ui::bar_scale::scope(&ctx, || {
@@ -21417,6 +21507,7 @@ impl App {
                         },
                     );
                 });
+                tb = crate::frame_profile::step("bars_prepare", tb);
                 if chrome.top && !toolbar_settings.composed {
                     let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top"), |ui| {
                         ui::bars::top_bars(
@@ -21438,6 +21529,7 @@ impl App {
                     a.bar = bar;
                     a.audio = Some(audio_action);
                 }
+                tb = crate::frame_profile::step("bars_top_classic", tb);
                 // the feed is polled while its button stands on a toolbar
                 // (LLFloaterGridStatus::checkGridStatusRSS, hasCommand)
                 self.grid_status_listed = toolbar_settings.placed("gridstatus", bar_layout);
@@ -21476,6 +21568,7 @@ impl App {
                     suggest.set_nearby(ui::chat::suggest::nearby(&self.world), now);
                 }
                 let ao_active = self.settings.ao.accounts.get(&self.world.agent_id).is_some_and(|a| a.enabled) && !self.ao_runtime.paused;
+                tb = crate::frame_profile::step("bars_misc", tb);
                 let (mut chat, bar2, bottom_top, mut chat_width_set) = if !chrome.bottom {
                     // hidden: the chat lines go down to the screen's bottom
                     (None, BarAction::None, screen_rect.bottom() - ui::bars::islands::MARGIN, false)
@@ -21510,6 +21603,7 @@ impl App {
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
                 };
+                tb = crate::frame_profile::step("bars_bottom", tb);
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
                 let mut area = ui::layout::bars_room(ui.available_rect_before_wrap(), bottom_top, classic_bars);
@@ -21552,6 +21646,7 @@ impl App {
                     editing: self.toolbar_ui.open,
                     floating: false,
                 };
+                tb = crate::frame_profile::step("bars_room", tb);
                 if chrome.top {
                     let top_action = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top_toolbar"), |ui| {
                         ui::bars::top::show(
@@ -21574,6 +21669,7 @@ impl App {
                         area.min.y = area.min.y.max(ui.available_rect_before_wrap().top());
                     }
                 }
+                tb = crate::frame_profile::step("bars_top", tb);
                 let mut shown_sides = if self.toolbar_ui.open { [true, true] } else { sides };
                 if self.chat_ui.in_use() {
                     match chat_edge {
@@ -21600,6 +21696,7 @@ impl App {
                     (ui::bar_scale::to_screen(ui.ctx(), room), action)
                 });
                 area = room;
+                tb = crate::frame_profile::step("bars_side", tb);
                 if toolbar_settings.composed {
                     let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chrome"), |ui| {
                         ui::bars::chrome::show(
@@ -21623,6 +21720,7 @@ impl App {
                     if !matches!(audio_action, ui::audio::AudioAction::None) {
                         a.audio = Some(audio_action);
                     }
+                    tb = crate::frame_profile::step("bars_chrome", tb);
                     let (out, resized) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chat"), |ui| {
                         ui::bars::chrome::show_chat(
                             ui,
@@ -21648,6 +21746,7 @@ impl App {
                         area.min.y = area.top().max(bottom + ui::bars::islands::MARGIN);
                     }
                 }
+                tb = crate::frame_profile::step("bars_chat", tb);
                 // the floating blocks, the quick import bar's included
                 let floating_action = ui::bar_scale::scope(&ctx, || {
                     ui::toolbar::floating::show(
@@ -21713,6 +21812,7 @@ impl App {
                         conversations_top,
                     )
                 });
+                tb = crate::frame_profile::step("bars_floating", tb);
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
@@ -21857,6 +21957,7 @@ impl App {
                 if !matches!(bar2, BarAction::None) {
                     a.bar = bar2;
                 }
+                crate::frame_profile::step("bars_after", tb);
                 t = self.ui_parts.lap(Part::UiBars, t);
                 // overlays
                 self.draw_hud_view_bounds(&ctx);
@@ -24089,6 +24190,8 @@ impl App {
                 );
                 self.draw_env_editor(&ctx, &p);
                 self.draw_day_editor(&ctx, &p);
+                // (the environment windows above, the Preferences in draw_options)
+                crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
                 self.chat_ui.remember_layout(&mut self.settings);
@@ -24451,6 +24554,10 @@ impl ApplicationHandler for App {
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
         // without VR when the last start ended in its VR step (#6217)
         self.vr_start_crash_at_start();
+        // Build dense offline shirts while the graphics device starts.
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
@@ -24505,6 +24612,7 @@ impl ApplicationHandler for App {
         self.screen_rate.poll(&window, Instant::now());
         let egui_state = self.egui_state_for(&window, &renderer);
         self.cursor_shown.forget();
+        let layout_watch = crate::keybinds::LayoutWatch::new(&window);
         self.gfx = Some(Gfx {
             window,
             shown: false,
@@ -24513,6 +24621,7 @@ impl ApplicationHandler for App {
             unpresented: None,
             renderer,
             egui_state,
+            layout_watch,
         });
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo = true;
@@ -25466,7 +25575,9 @@ impl ApplicationHandler for App {
                     self.world.group_data.set_read(group, read);
                     self.group_profile_ui.show_notices(compose);
                 }
-                if crate::demo::group::admin_tab() {
+                if crate::demo::group::bans_section() {
+                    self.group_profile_ui.show_bans();
+                } else if crate::demo::group::admin_tab() {
                     self.group_profile_ui.show_admin(crate::demo::group::identity_section());
                 }
                 if crate::demo::group::experiences_tab() {
@@ -25732,6 +25843,25 @@ impl ApplicationHandler for App {
                     self.panels.people_tab = ui::people::TAB_NEARBY;
                     self.panels.inventory = false;
                     self.panels.chat = false;
+                }
+                // mini,prims: a small estate around the same place, with
+                // every kind of prim the maps tell apart
+                if mode == "mini" && scenario.split(',').any(|word| word.trim() == "prims") {
+                    let start = crate::demo::action_avatar(false).position;
+                    self.world.apply(crate::demo::minimap_prim_event(start));
+                    // and two meshes, drawn as the ground they cover
+                    for event in crate::demo::map_meshes::events(&mut self.scene, start) {
+                        self.world.apply(event);
+                    }
+                }
+                // mini,zoom:<px>: both mini-maps at that many pixels per
+                // region for this launch, the saved zoom left alone
+                if mode == "mini" {
+                    let zoom = scenario
+                        .split(',')
+                        .find_map(|word| word.trim().strip_prefix("zoom:")?.parse::<f32>().ok());
+                    self.minimap_ui.demo_zoom = zoom;
+                    self.people_map_ui.demo_zoom = zoom;
                 }
                 self.panels.perf = false;
                 let (x, y, z) = match mode {
@@ -27458,14 +27588,16 @@ impl ApplicationHandler for App {
                 let rigged = std::env::var_os("AURORA_DEMO_ANIMESH").is_some();
                 // (<n>,<worn>: dancers dressed in rigged meshes)
                 if let Some((_, triangles)) = crate::demo::crowd_worn().filter(|_| rigged) {
-                    if let Some(g) = &mut self.gfx {
+                    if self.demo_shirts.is_none()
+                        && let Some(g) = &mut self.gfx
+                    {
                         self.scene
                             .install_demo_rigged_mesh(&mut g.renderer, crate::demo::CROWD_DENSE_MESH, Some(triangles));
                     }
                     let rig = self.scene.avatar_lib.rig.clone();
                     self.scene.anims.insert(
                         crate::demo::CROWD_DANCE_ANIM,
-                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &rig)),
+                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_skin::dance(), &rig)),
                     );
                 }
                 for ev in crate::demo::crowd_events(n, rigged) {
@@ -28015,6 +28147,18 @@ impl ApplicationHandler for App {
         {
             return;
         }
+        // Shift, Ctrl and Alt levels, one per modifier as LLKeyboard::mKeyLevel,
+        // before any return below can keep a release from the keyboard
+        // handler (a gesture key's mask needs them). The presses made up on
+        // focus gain are dropped above, as LLKeyboard counts only real
+        // key-down messages; a modifier still held then auto-repeats.
+        let modifier_levels_before = self.modifier_levels;
+        if let WindowEvent::KeyboardInput { event: ke, .. } = &event
+            && let PhysicalKey::Code(code) = ke.physical_key
+        {
+            self.modifier_levels =
+                crate::gestures::keys::modifier_levels_after(modifier_levels_before, code, ke.state == ElementState::Pressed);
+        }
         // egui-winit drops text while Ctrl is held. Preserve a real Windows
         // layout character (Ctrl+Alt+2 -> @) for its focused text field. A
         // key a window outside hands on is not typed in this one: its own
@@ -28052,7 +28196,7 @@ impl ApplicationHandler for App {
         if self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged())
             && let WindowEvent::KeyboardInput { event: key, .. } = &event
         {
-            self.vr_keyboard_input(key);
+            self.vr_keyboard_input(key, modifier_levels_before);
             return;
         }
 
@@ -28267,6 +28411,9 @@ impl ApplicationHandler for App {
                 self.focused = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
+                if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
+                    watch.focused();
+                }
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
                     && !self.login_form.editing
@@ -28298,6 +28445,8 @@ impl ApplicationHandler for App {
                 self.confine_window_drag_cursor(false);
                 self.alt = false;
                 self.alt_graph = false;
+                // LLViewerWindow::handleFocusLost -> LLKeyboard::resetKeys
+                self.modifier_levels = 0;
                 self.ctrl = false;
                 self.command = false;
                 self.shift = false;
@@ -28545,14 +28694,12 @@ impl ApplicationHandler for App {
                         && (!ke.repeat || gesture_key.is_some_and(crate::gestures::Manager::repeat_triggers))
                         && self.chat_ui.allows_gesture_key(&self.egui_ctx, gesture_key)
                         && self.in_world()
-                        && !mods.alt
                         && !self.web_has_focus()
                         && self.media.focus.is_none()
                         && let Some(key) = gesture_key
-                        && let Some(id) = self
-                            .gesture_state
-                            .manager
-                            .key_trigger(key, u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 })
+                        && let Some(mask) =
+                            crate::gestures::keys::gesture_mask(key, modifier_levels_before, ke.repeat, mods.ctrl, mods.shift, mods.alt)
+                        && let Some(id) = self.gesture_state.manager.key_trigger(key, mask)
                     {
                         self.gesture_play(id, Some(key));
                         return;
@@ -28813,6 +28960,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.sync_minimized_mute();
+        self.follow_keyboard_layout();
         if self.settings.window_fullscreen != self.fullscreen_applied {
             self.apply_fullscreen_setting();
         }

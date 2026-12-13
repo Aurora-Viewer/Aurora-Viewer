@@ -1534,12 +1534,7 @@ fn transform_copy_and_paste_target_each_vector_independently_of_the_manipulator(
         let object = world.objects.get(idx).unwrap();
         assert!(object.position.abs_diff_eq(values[0], 0.001), "Position paste in {mode:?}");
         assert!(object.scale.abs_diff_eq(values[1], 0.001), "Size paste in {mode:?}");
-        let expected = glam::Quat::from_euler(
-            glam::EulerRot::ZYX,
-            values[2].z.to_radians(),
-            values[2].y.to_radians(),
-            values[2].x.to_radians(),
-        );
+        let expected = crate::build::geom::rotation_from_euler(values[2].map(f32::to_radians));
         assert!(object.rotation.abs_diff_eq(expected, 0.001), "Rotation paste in {mode:?}");
         assert!(
             !tool

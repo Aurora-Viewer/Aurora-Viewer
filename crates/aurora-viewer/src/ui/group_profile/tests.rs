@@ -925,6 +925,125 @@ fn bans_by_name_skip_ourselves_the_banned_and_the_full_list() {
     assert!(cmds.iter().any(|c| matches!(c, aurora_net::NetCommand::EjectGroupMembers { .. })));
 }
 
+#[test]
+fn the_ban_list_sorts_by_name_or_date_and_filters_on_the_name() {
+    use administration::{BanSort, ban_rows};
+    let id = Uuid::from_u128;
+    let list = vec![
+        (id(1), 1_790_000_000.0),
+        (id(2), 1_770_000_000.0),
+        (id(3), 1_780_000_000.0),
+        (id(4), 0.0),
+    ];
+    let names = |i: &Uuid| {
+        match i.as_u128() {
+            1 => "wren Moonwalker",
+            2 => "Resident 10",
+            3 => "aria Nordwind",
+            _ => "Resident 9",
+        }
+        .to_owned()
+    };
+    // the names the filter reads, as the name cache gives them
+    let complete = |i: &Uuid| {
+        administration::ban_search_text(&crate::world::names::AvatarName {
+            username: if i.as_u128() == 1 { "wren.vale".into() } else { "x".into() },
+            display_name: names(i),
+            ..Default::default()
+        })
+    };
+    let order = |filter: &str, sort, reversed| -> Vec<u128> {
+        ban_rows(&list, &names, &complete, filter, sort, reversed)
+            .iter()
+            .map(|(i, ..)| i.as_u128())
+            .collect()
+    };
+    // by name, whatever the case, numbers as numbers; the server's order
+    // is never kept
+    assert_eq!(order("", BanSort::Name, false), vec![3, 4, 2, 1]);
+    assert_eq!(order("", BanSort::Name, true), vec![1, 2, 4, 3]);
+    // the latest ban first, an unknown date last
+    assert_eq!(order("", BanSort::Date, false), vec![1, 3, 2, 4]);
+    assert_eq!(order("", BanSort::Date, true), vec![4, 2, 3, 1]);
+    // the filter is on the name, case and outer spaces ignored
+    assert_eq!(order("  RESIDENT ", BanSort::Name, false), vec![4, 2]);
+    assert_eq!(order("nordwind", BanSort::Date, false), vec![3]);
+    assert!(order("zz", BanSort::Name, false).is_empty());
+    // an account name finds its resident, whose display name differs
+    assert_eq!(order("wren.vale", BanSort::Name, false), vec![1]);
+}
+
+#[test]
+fn the_ban_filter_reads_the_names_whatever_the_name_options() {
+    use crate::world::names::{AvatarName, NameOptions};
+    let name = AvatarName {
+        username: "different.account".into(),
+        display_name: "Wren".into(),
+        legacy_first: "Different".into(),
+        legacy_last: "Account".into(),
+        ..Default::default()
+    };
+    let text = administration::ban_search_text(&name).to_lowercase();
+    // the default options write the account as its legacy name in the
+    // complete name, and no display name at all once display names are off
+    let legacy = NameOptions::default();
+    assert!(!name.complete(&legacy).contains("different.account"));
+    let no_display = NameOptions {
+        use_display_names: false,
+        ..legacy
+    };
+    assert!(!name.complete(&no_display).contains("Wren"));
+    // the filter finds all three
+    for want in ["different.account", "wren", "different account"] {
+        assert!(text.contains(want), "{want} in {text:?}");
+    }
+    // never across two names
+    assert!(!text.contains("wren different"));
+}
+
+#[test]
+fn the_ban_list_shows_its_headings_its_order_and_the_filtered_rows() {
+    let mut world = world(true, u64::MAX);
+    let ids = [Uuid::from_u128(71), Uuid::from_u128(72), Uuid::from_u128(73)];
+    for (id, name) in ids.iter().zip(["Wren Moonwalker", "Aria Nordwind", "Juno Starlight"]) {
+        world.social.names.insert(*id, name.into());
+    }
+    world.apply(NetEvent::GroupBanList {
+        group: DEMO_GROUP1,
+        bans: vec![(ids[0], 1_790_000_000.0), (ids[1], 1_770_000_000.0), (ids[2], 1_780_000_000.0)],
+    });
+    let mut st = opened(&mut world);
+    st.show_bans();
+    let (shown, _) = texts(&mut st, &world, false);
+    for key in ["ui-group-admin-bans-col-resident", "ui-group-admin-bans-col-date"] {
+        assert!(has(&shown, key), "{key} in {shown:?}");
+    }
+    let rows = |shown: &[String]| -> Vec<String> {
+        shown
+            .iter()
+            .filter(|t| ["Wren Moonwalker", "Aria Nordwind", "Juno Starlight"].contains(&t.as_str()))
+            .cloned()
+            .collect()
+    };
+    // by name when it opens, as in Firestorm
+    assert_eq!(rows(&shown), ["Aria Nordwind", "Juno Starlight", "Wren Moonwalker"]);
+    // by date banned, the latest first
+    win(&mut st).admin.bans_sort = administration::BanSort::Date;
+    let (shown, _) = texts(&mut st, &world, false);
+    assert_eq!(rows(&shown), ["Wren Moonwalker", "Juno Starlight", "Aria Nordwind"]);
+    // a filter keeps its rows, and drops the ticks it hides so that Unban
+    // acts only on what is shown
+    win(&mut st).admin.bans_checked = ids.to_vec();
+    win(&mut st).admin.bans_filter = "star".into();
+    let (shown, _) = texts(&mut st, &world, false);
+    assert_eq!(rows(&shown), ["Juno Starlight"]);
+    assert_eq!(win(&mut st).admin.bans_checked, vec![ids[2]]);
+    win(&mut st).admin.bans_filter = "nobody".into();
+    let (shown, _) = texts(&mut st, &world, false);
+    assert!(rows(&shown).is_empty(), "{shown:?}");
+    assert!(has(&shown, "ui-group-admin-bans-none-found"), "{shown:?}");
+}
+
 /// What the "Land and L$" tab asked, answered by the demo group server.
 fn answer_land(world: &mut World, actions: &[GroupAction]) {
     for a in actions {
