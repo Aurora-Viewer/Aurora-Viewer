@@ -267,6 +267,120 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
     face
 }
 
+fn copy_demo_faces(faces: &[super::jobs::FaceData]) -> Vec<super::jobs::FaceData> {
+    faces
+        .iter()
+        .map(|f| {
+            f.as_ref().map(|f| super::jobs::FaceGeom {
+                vertices: f.vertices.clone(),
+                indices: f.indices.clone(),
+                skin: f.skin.clone(),
+            })
+        })
+        .collect()
+}
+
+struct ShirtBatch {
+    skin: aurora_assets::SkinInfo,
+    levels: Vec<(u8, super::jobs::PreparedGeom)>,
+}
+
+impl ShirtBatch {
+    fn prepare(rig: &super::anim::Rig, mode: crate::demo::crowd_skin::Mode, high: u32, varying: bool, wanted: u8) -> Self {
+        use super::jobs::PreparedGeom;
+        use crate::demo::crowd_skin::{garment, level_triangles};
+        let order = if varying { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
+        let mut requested = order.into_iter().filter(|&lod| wanted & (1 << lod) != 0);
+        let first = requested.next().expect("at least one requested shirt level");
+        let (skin, faces, lo, hi) = garment(rig, if varying { level_triangles(high, first) } else { high }, mode);
+        let mut levels = Vec::with_capacity(4);
+        for lod in requested {
+            let geom = if varying {
+                let (_, faces, lo, hi) = garment(rig, level_triangles(high, lod), mode);
+                PreparedGeom::mesh(faces, lo, hi, None)
+            } else {
+                PreparedGeom::mesh(copy_demo_faces(&faces), lo, hi, None)
+            };
+            levels.push((lod, geom));
+        }
+        levels.insert(0, (first, PreparedGeom::mesh(faces, lo, hi, None)));
+        Self { skin, levels }
+    }
+}
+
+/// One private result for the offline scene. No staging slots are held while
+/// the renderer starts, and cancelling startup never blocks a sender.
+pub(crate) struct DemoShirts {
+    ready: std::sync::mpsc::Receiver<ShirtBatch>,
+    /// None on the first attempt, then the bit mask of failed levels.
+    retry_levels: Option<u8>,
+}
+
+impl DemoShirts {
+    const ALL: u8 = 0b1111;
+
+    pub(crate) fn start(scene: &super::Scene) -> Option<Self> {
+        Self::spawn(scene, None)
+    }
+
+    fn spawn(scene: &super::Scene, retry_levels: Option<u8>) -> Option<Self> {
+        let wanted = retry_levels.unwrap_or(Self::ALL);
+        let mode = crate::demo::crowd_skin::mode()?;
+        let (_, high) = crate::demo::crowd_worn()?;
+        let varying = crate::demo::crowd_skin::levels().is_some();
+        let rig = scene.avatar_lib.rig.clone();
+        let (send, ready) = std::sync::mpsc::channel();
+        scene.jobs.run_skipped_at_quit(move || {
+            let _ = send.send(ShirtBatch::prepare(&rig, mode, high, varying, wanted));
+        });
+        Some(Self { ready, retry_levels })
+    }
+
+    // When every level failed, let the single retry finish before the
+    // first sync. Otherwise an object waiting on one failed level would
+    // miss a different level becoming ready and have no fallback.
+    fn has_fallback(&self) -> bool {
+        self.retry_levels.is_some_and(|missing| missing != Self::ALL)
+    }
+
+    /// Advance the demo and its capture clock once a complete level is
+    /// available or the last attempt has finished.
+    pub(crate) fn poll(pending: &mut Option<Self>, scene: &mut super::Scene, renderer: &mut aurora_render::Renderer) -> bool {
+        let Some(job) = pending else { return true };
+        let batch = match job.ready.try_recv() {
+            Ok(batch) => batch,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return job.has_fallback(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                log::error!("demo shirt preparation stopped");
+                *pending = None;
+                return true;
+            }
+        };
+        let id = crate::demo::CROWD_DENSE_MESH;
+        if job.retry_levels.is_none() {
+            scene.meshes.insert_demo_skin(id, batch.skin);
+        }
+        let mut missing = 0;
+        for (lod, geom) in batch.levels {
+            let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+            if job.retry_levels.is_some() && !scene.geom_failed(&key) {
+                continue;
+            }
+            scene.upload_geom(renderer, key, geom);
+            scene.pin_demo_shirt(key, |face| renderer.free_mesh(face));
+            if scene.geom_failed(&key) {
+                missing |= 1 << lod;
+            }
+        }
+        *pending = if missing != 0 && job.retry_levels.is_none() {
+            Self::spawn(scene, Some(missing))
+        } else {
+            None
+        };
+        pending.as_ref().is_none_or(Self::has_fallback)
+    }
+}
+
 impl super::Scene {
     pub fn log_demo_animesh(&self, world: &World) {
         let Some(&head) = self.avatar_lib.rig.names.get("mHead") else {
@@ -348,44 +462,11 @@ impl super::Scene {
         self.install_demo_rigged_mesh(renderer, id, None);
     }
 
-    /// Keep the full dense geometry at every distance, shared by the crowd.
-    fn upload_demo_dense(
-        &mut self,
-        renderer: &mut aurora_render::Renderer,
-        id: Uuid,
-        faces: &[super::jobs::FaceData],
-        lo: Vec3,
-        hi: Vec3,
-        shirt: bool,
-    ) {
-        use super::jobs::{FaceGeom, PreparedGeom};
-        for lod in 0..4 {
-            let faces = faces
-                .iter()
-                .map(|f| {
-                    f.as_ref().map(|f| FaceGeom {
-                        vertices: f.vertices.clone(),
-                        indices: f.indices.clone(),
-                        skin: f.skin.clone(),
-                    })
-                })
-                .collect();
-            let key = super::GeomKey::Mesh { id, lod, alt: 0 };
-            self.upload_geom(renderer, key, PreparedGeom::mesh(faces, lo, hi, None));
-            if shirt {
-                self.pin_demo_shirt(key, |face| renderer.free_mesh(face));
-            }
-        }
-    }
-
-    // Called at demo startup, before any draw can reference the shirt.
-    // Free a partial upload before allocating the next level so it can still fit.
+    // Both the initial upload and its single retry must free partial
+    // allocations before the next level can use the remaining space.
     fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
         let Some(entry) = self.geoms.get_mut(&key) else { return };
         let super::GeomState::Ready(geom) = &entry.state else { return };
-        if entry.refs != 0 {
-            return;
-        }
         if geom.faces.len() != 3 || geom.faces.iter().any(Option::is_none) {
             for &face in geom.faces.iter().flatten() {
                 free(face);
@@ -395,7 +476,9 @@ impl super::Scene {
         }
         // Pin failures too. Once collected, a failed level would be requested
         // again from a nonexistent asset and the fallback would stop counting.
-        self.geom_ref(key);
+        if entry.refs == 0 {
+            self.geom_ref(key);
+        }
     }
 
     /// The same skin with, for `dense`, that many triangles in spheres around
@@ -404,27 +487,6 @@ impl super::Scene {
     pub fn install_demo_rigged_mesh(&mut self, renderer: &mut aurora_render::Renderer, id: Uuid, dense: Option<u32>) {
         use super::jobs::FaceGeom;
         use aurora_render::SkinVertex;
-        if let Some(triangles) = dense
-            && let Some(mode) = crate::demo::crowd_skin::mode()
-        {
-            use crate::demo::crowd_skin::{garment, level_triangles, levels};
-            if let Some(high) = levels() {
-                for lod in (0..4).rev() {
-                    let (skin, faces, lo, hi) = garment(&self.avatar_lib.rig, level_triangles(high, lod), mode);
-                    if lod == 3 {
-                        self.meshes.insert_demo_skin(id, skin);
-                    }
-                    let key = super::GeomKey::Mesh { id, lod, alt: 0 };
-                    self.upload_geom(renderer, key, super::jobs::PreparedGeom::mesh(faces, lo, hi, None));
-                    self.pin_demo_shirt(key, |face| renderer.free_mesh(face));
-                }
-            } else {
-                let (skin, faces, lo, hi) = garment(&self.avatar_lib.rig, triangles, mode);
-                self.meshes.insert_demo_skin(id, skin);
-                self.upload_demo_dense(renderer, id, &faces, lo, hi, true);
-            }
-            return;
-        }
         let rig = self.avatar_lib.rig.clone();
         let mut local_pos = rig.local_pos.clone();
         for (name, p) in [
@@ -497,7 +559,13 @@ impl super::Scene {
                     Some(face)
                 })
                 .collect();
-            self.upload_demo_dense(renderer, id, &faces, center - Vec3::splat(0.3), center + Vec3::splat(0.3), false);
+            // Keep the full dense geometry at every distance, shared by the crowd.
+            for lod in 0..4 {
+                let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+                let radius = Vec3::splat(0.3);
+                let geom = super::jobs::PreparedGeom::mesh(copy_demo_faces(&faces), center - radius, center + radius, None);
+                self.upload_geom(renderer, key, geom);
+            }
             return;
         }
         let mut face = FaceGeom {
@@ -969,6 +1037,46 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn demo_shirt_can_advance_during_a_retry_only_with_a_complete_level() {
+        let (_send, ready) = std::sync::mpsc::channel();
+        let mut job = DemoShirts { ready, retry_levels: None };
+        assert!(!job.has_fallback());
+        for missing in 1..=DemoShirts::ALL {
+            job.retry_levels = Some(missing);
+            assert_eq!(job.has_fallback(), missing.count_ones() < 4);
+        }
+    }
+
+    #[test]
+    fn demo_shirt_batch_prepares_only_requested_levels_with_complete_streams() {
+        use crate::demo::crowd_skin::{Mode, level_triangles};
+        use crate::scene::jobs::FaceUpload;
+        let lib = AvatarLibrary::load();
+        for (varying, wanted, order) in [(false, 0b1111, &[0, 1, 2, 3][..]), (true, 0b0110, &[2, 1][..])] {
+            let high = if varying { 32_000 } else { 6_400 };
+            let batch = ShirtBatch::prepare(&lib.rig, Mode::Mix, high, varying, wanted);
+            assert_eq!(batch.levels.len(), order.len());
+            for ((lod, geom), &expected) in batch.levels.into_iter().zip(order) {
+                assert_eq!(lod, expected);
+                assert_eq!(geom.faces.len(), 3);
+                assert_eq!(geom.pick_faces.len(), 3);
+                assert!(geom.pick_faces.iter().all(Option::is_some));
+                assert!(!geom.joint_bounds.is_empty());
+                let mut indices = 0;
+                for face in geom.faces {
+                    let Some(FaceUpload::Memory(face)) = face else {
+                        panic!("shirt preparation must be complete before the renderer starts");
+                    };
+                    assert_eq!(face.skin.unwrap().len(), face.vertices.len());
+                    indices += face.indices.len();
+                }
+                let triangles = if varying { level_triangles(high, lod) } else { high };
+                assert_eq!(indices, 3 * triangles as usize);
+            }
+        }
+    }
+
+    #[test]
     fn demo_shirt_frees_partial_uploads_and_keeps_its_fallback_across_geometry_collection() {
         use crate::scene::{GEOM_KEEP_FRAMES, GeomKey, GeomState, GpuGeom, ObjGpu, Scene};
         let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
@@ -1023,8 +1131,18 @@ mod tests {
         };
         assert!(shirt.geometry_built());
         assert_eq!(scene.geoms[&key(2)].refs, 1);
+        // A retry inherits the existing pin. A second partial upload must
+        // still be discarded, without losing the complete fallback.
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![None, Some(face(5)), Some(face(6))]);
+        scene.pin_demo_shirt(key(2), |f| freed.push(f));
+        assert_eq!(freed, [face(3), face(4), face(5), face(6)]);
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
+        assert!(scene.geom_failed(&key(2)));
+        assert_eq!(scene.stand_in(key(2), shirt.geom), Some(key(1)));
         // A complete upload of the requested level takes priority.
-        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(5)), Some(face(6)), Some(face(7))]);
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(7)), Some(face(8)), Some(face(9))]);
+        scene.pin_demo_shirt(key(2), |_| panic!("freed a complete shirt level"));
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
         assert_eq!(scene.stand_in(key(2), shirt.geom), None);
     }
 
