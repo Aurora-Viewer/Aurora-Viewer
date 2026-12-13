@@ -392,7 +392,8 @@ mod tests {
     /// largest number of its type: they count texels, lights and steps.)
     /// The test is read whole: the walk's is the query alone, and the
     /// count's has no `||`, which would keep it true past the bound (an
-    /// `&&` only ends the loop sooner), and hands out no pointer to `i`.
+    /// `&&` only ends the loop sooner), and hands out no pointer to `i`;
+    /// the bound does not read `i` itself.
     /// The bound stays where it is: the loop writes none of the names it
     /// reads ([`writes`]); and the walk's body does not start its query
     /// again. (As far as the text shows: a field written through another
@@ -468,12 +469,42 @@ mod tests {
             })
             .unwrap_or(test);
         // the names it reads: its words but the numbers and the fields
-        let moved = bound
-            .split(|c: char| !word(c) && c != '.')
-            .filter_map(|path| path.split('.').next())
+        let read = || {
+            bound
+                .split(|c: char| !word(c) && c != '.')
+                .filter_map(|path| path.split('.').next())
+        };
+        let moved = read()
             .filter(|w| *w != name && w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
             .any(|w| [l.body.as_str(), step, test].iter().any(|text| writes(text, w)));
-        !name.is_empty() && counts_up && steps_up && in_integers && !writes(&l.body, name) && !moved
+        // the counter is what is compared, and no part of what it is
+        // compared with: `i <= i` and `i < i + 1u` never end
+        let apart = read().filter(|w| *w == name).count() == 1;
+        !name.is_empty() && counts_up && steps_up && in_integers && !writes(&l.body, name) && !moved && apart
+    }
+
+    #[test]
+    fn a_bound_that_reads_the_counter_proves_nothing() {
+        // always true: the counter is never past itself
+        assert!(!ends("for (var i = 0u; i <= i; i++) { }"));
+        assert!(!ends("for (var i = 0u; i < i + 1u; i++) { }"));
+        assert!(!ends("for (var i = 0u; i < max(i, n); i++) { }"));
+        // after an `&&` the counter only ends the loop sooner
+        assert!(ends("for (var i = 0u; i < n && i != skip; i++) { }"));
+        // another name that only starts or ends like the counter is not it
+        assert!(ends("for (var i = 0u; i < ni; i++) { }"));
+        assert!(ends("for (var i = 0u; i < a.i; i++) { }"));
+    }
+
+    #[test]
+    fn a_loop_written_in_a_rust_source_is_checked_however_it_is_laid_out() {
+        let rust = "const S: &str = \"\nfor\n(\n    var i = 0u; i < 4u; i++\n) {\n    i = 0u;\n}\n\";\n";
+        assert_eq!(
+            unproven("a.rs", rust, false, &mut []),
+            ["a.rs:2: for ( var i = 0u; i < 4u; i++ )".to_string()]
+        );
+        let rust = "const S: &str = \"for ( ; n != 0u; n &= n - 1u ) { }\";\nfn f() { for (a, b) in pairs { } for x in y { } }\n";
+        assert_eq!(unproven("a.rs", rust, false, &mut []).len(), 1);
     }
 
     /// Whether the one loop of `wgsl` ends by its form.
@@ -812,6 +843,33 @@ mod tests {
         ),
     ];
 
+    /// The loops of a source file (`name`, under `src`) that neither end by
+    /// their form nor are listed in [`ENDING`], whose uses are counted in
+    /// `listed`. Of a Rust source, only the loops written in WGSL.
+    fn unproven(name: &str, text: &str, wgsl: bool, listed: &mut [usize]) -> Vec<String> {
+        let mut unknown = Vec::new();
+        for l in loops(text) {
+            // (a Rust `for` has neither behind its parenthesis, however the
+            // WGSL one is spaced)
+            let wgsl_for = l
+                .header
+                .strip_prefix("for (")
+                .map(str::trim_start)
+                .is_some_and(|h| h.starts_with("var ") || h.starts_with(';'));
+            if !wgsl && !wgsl_for {
+                continue;
+            }
+            if ends_by_its_form(&l) {
+                continue;
+            }
+            match ENDING.iter().position(|(file, header, ..)| *file == name && *header == l.header) {
+                Some(i) => listed[i] += 1,
+                None => unknown.push(format!("{name}:{}: {}", l.line, l.header)),
+            }
+        }
+        unknown
+    }
+
     /// No loop of this crate's shaders is infinite, which
     /// [`ComputeModules::create_compute_module`] relies on: each is a count
     /// upwards or a ray query's walk ([`ends_by_its_form`]), or is listed in
@@ -840,18 +898,7 @@ mod tests {
                 }
                 let name = path.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
                 let text = std::fs::read_to_string(&path).expect("source file");
-                for l in loops(&text) {
-                    if !wgsl && !(l.header.starts_with("for (var ") || l.header.starts_with("for (;")) {
-                        continue;
-                    }
-                    if ends_by_its_form(&l) {
-                        continue;
-                    }
-                    match ENDING.iter().position(|(file, header, ..)| *file == name && *header == l.header) {
-                        Some(i) => listed[i] += 1,
-                        None => unknown.push(format!("{name}:{}: {}", l.line, l.header)),
-                    }
-                }
+                unknown.extend(unproven(&name, &text, wgsl, &mut listed));
             }
         }
         assert!(
