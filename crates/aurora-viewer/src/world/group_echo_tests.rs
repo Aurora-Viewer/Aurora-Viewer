@@ -420,3 +420,38 @@ fn a_speaker_name_keyword_only_the_im_copy_matches_alerts_once() {
     }
     crate::keywords::set_for_this_thread(None);
 }
+
+/// A snoozed chat reopened by a message asks for its history only once its
+/// start reply comes. An invitation copy dropped before that reply still
+/// sets where the server's history stops, or the history would bring the
+/// message back.
+#[test]
+fn a_dropped_invitation_still_sets_the_history_cutoff() {
+    let mut w = world();
+    invited(&mut w, invite(GROUP, TESS, "hi"));
+    assert!(w.snooze_group_chat(GROUP, 0));
+    w.groups.out.clear();
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "back")));
+    invited(&mut w, invite(GROUP, TESS, "back"));
+    assert_eq!(texts(&w, GROUP), ["back"], "the invitation copy is dropped");
+    let fetches = w
+        .groups
+        .out
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                NetCommand::ChatSession {
+                    method: SessionMethod::FetchHistory,
+                    session: GROUP
+                }
+            )
+        })
+        .count();
+    assert_eq!(fetches, 1, "the invitation asks for the history");
+    assert_eq!(
+        w.session_lines(GROUP).log.opener(),
+        Some(&transcripts::Opener::Message(TESS, "back".into())),
+        "it stops before the message"
+    );
+}

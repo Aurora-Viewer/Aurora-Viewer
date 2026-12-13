@@ -1118,10 +1118,14 @@ impl World {
             if inv.offline && new {
                 self.log_conversation(session, true);
             }
+        }
+        if !muted {
             // where the server's history stops: the invitation's timestamp,
             // else the server's own copy of this message
             // (LLIMSession::addMessagesFromServerHistory never uses the
-            // local clock)
+            // local clock). Also when this copy is dropped (#6319): its
+            // history may not be asked for yet (a snoozed chat reopening
+            // before its start reply), and the copy shown is this message.
             opener = Some(if inv.timestamp != 0 {
                 super::transcripts::Opener::At(inv.timestamp)
             } else {
