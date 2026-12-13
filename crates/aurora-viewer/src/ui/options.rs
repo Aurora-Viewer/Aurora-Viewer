@@ -1925,8 +1925,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.cancel_joystick_capture();
     }
     if !*open {
-        // the window closed: a reset waiting for its undo is done
+        // the window closed: a reset waiting for its undo is done, and a
+        // link not opened yet is dropped (a later opening shows the page
+        // left, not the link's)
         st.finish_undo(&mut r);
+        st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);

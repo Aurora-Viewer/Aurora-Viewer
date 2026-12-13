@@ -2967,6 +2967,36 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
+/// Closing Preferences drops a link found but not opened yet: the next
+/// opening shows the page left, with the mode the resident had.
+#[test]
+fn closing_preferences_drops_a_waiting_link() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    st.open(Page::System, 0);
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    let mut open = false;
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        show(ui.ctx(), &p, &Icons::default(), &mut settings, &mut st, &mut open);
+    });
+    crate::ui::login::test_output(output);
+    assert!(st.go_to.is_none() && st.pending_setting.is_none());
+    assert_eq!(st.page, Page::System);
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+}
+
 /// A binding that starts waiting in the mode a link showed keeps that mode:
 /// a link that replaces the first one is refused and leaves the waiting row
 /// drawn.
