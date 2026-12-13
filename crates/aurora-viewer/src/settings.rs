@@ -8094,4 +8094,36 @@ mod tests {
         assert!(!loaded.render_scale_auto);
         assert_eq!(loaded.render_scale_percent, 67);
     }
+
+    /// The settings' keys at this `SETTINGS_VERSION`, as a fingerprint. An
+    /// older viewer keeps the keys it does not know only from the file of a
+    /// newer version (`tolerant::merge_over_newer`): the stable version a
+    /// beta goes back to (`aurora_updater::feed::OLDEST_STABLE_TARGET`)
+    /// keeps the beta's new settings only if adding them raised the version.
+    const SETTINGS_KEYS: (u32, &str) = (53, "8e029ddef1b27cf4");
+
+    #[test]
+    fn a_setting_added_or_removed_raises_the_settings_version() {
+        fn paths(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
+            if let serde_json::Value::Object(map) = value {
+                for (key, value) in map {
+                    let path = format!("{prefix}/{key}");
+                    paths(value, &path, out);
+                    out.push(path);
+                }
+            }
+        }
+        use sha2::Digest;
+        let mut keys = Vec::new();
+        paths(&serde_json::to_value(Settings::default()).expect("settings JSON"), "", &mut keys);
+        keys.sort();
+        let digest = sha2::Sha256::digest(keys.join("\n").as_bytes());
+        let fingerprint: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            (SETTINGS_VERSION, fingerprint.as_str()),
+            SETTINGS_KEYS,
+            "the settings' keys or version changed: raise SETTINGS_VERSION for a key added or removed, \
+             then set SETTINGS_KEYS to (SETTINGS_VERSION, \"{fingerprint}\")"
+        );
+    }
 }
