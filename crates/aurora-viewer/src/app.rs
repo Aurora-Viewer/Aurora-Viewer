@@ -8377,7 +8377,9 @@ impl App {
         self.world.chat_log.settle(Duration::from_secs(2));
         self.world.chat_log.save_conversations(true);
         self.world.chat_log.flush(Duration::from_secs(2));
-        self.world.flush_social_history();
+        // the recent people and the open tabs: written by their own thread,
+        // which the wait below covers (social_history.rs)
+        self.world.finish_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
         // and the files handed to the save threads theirs (the settings, the

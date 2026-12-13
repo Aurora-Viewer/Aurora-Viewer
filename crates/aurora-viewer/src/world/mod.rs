@@ -1556,7 +1556,7 @@ impl World {
     /// stays for the next one: the conversations and the nearby chat go, and
     /// the transcripts close (only their writer and settings are kept).
     pub fn reset(&mut self) {
-        self.flush_social_history();
+        self.finish_social_history();
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
         // LLChatServiceHistory::stop; the manager stays, so that no ticket
