@@ -20849,6 +20849,11 @@ impl Backend {
                 t.resolved.push(slot);
             }
         }
+        // (Metal: the ray tracer's timers are read here too, where a read
+        // stands between none of the frame's passes)
+        if let Some(rt) = &mut self.rt {
+            rt.read_timers(&mut encoder);
+        }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {

@@ -246,6 +246,12 @@ impl GiProbes {
         self.settling = REBASE_FRAMES;
     }
 
+    /// The probes' timer, for the read at the frame's end
+    /// (`Timer::read`).
+    pub(crate) fn timer_mut(&mut self) -> Option<&mut Timer> {
+        self.timer.as_mut()
+    }
+
     /// Traces this frame's probes and folds their rays into the volume.
     /// Each round of a photo updates them again, from the same place: the
     /// probes converge further, and the indirect light of every round reads
