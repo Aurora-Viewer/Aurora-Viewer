@@ -119,6 +119,9 @@ pub(super) fn editable_name_row(
     // where they were while it is typed in
     let name_w = widgets::editable_title_width(ui, p, edit.opened_on().unwrap_or(&text), size, editable);
     let mut response = None;
+    // Taken outside the row, which nests the name deeper beside the buttons
+    // than above them: the open field keeps the keyboard when they wrap.
+    let id = ui.make_persistent_id("appearance_item_name");
     let clicked = title_row(ui, p, glyph, name_w, import, export, |ui| {
         response = Some(widgets::editable_title(
             ui,
@@ -129,7 +132,7 @@ pub(super) fn editable_name_row(
             editable,
             widgets::TextPolicy::PrintableNoPipe,
             crate::shape_editor::NAME_BYTES,
-            "appearance_item_name",
+            id,
         ));
     });
     if let Some(response) = response {
@@ -141,8 +144,10 @@ pub(super) fn editable_name_row(
             response.on_hover_text(aurora_i18n::tr!("wearable-name-hint"));
         }
     }
+    // Back to the item's name (Escape, or typed again) is no typed name: a
+    // rename in the inventory meanwhile is not sent back.
     if text != before {
-        *typed = Some(text);
+        *typed = (text != current).then_some(text);
     }
     clicked
 }
@@ -1112,6 +1117,37 @@ mod tests {
         assert!(state.open && state.copy_name.is_none());
     }
 
+    /// Narrowing the window moves the buttons under the name: the open field
+    /// keeps the keyboard.
+    #[test]
+    fn the_open_name_field_keeps_the_keyboard_when_the_buttons_wrap() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut edit = widgets::TitleEdit::default();
+        let mut typed = None;
+        edit.begin("Shape");
+        let mut frame = |width: f32, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                editable_name_row(ui, &p, None, 16.0, &mut edit, &mut typed, "Shape", true, true, true);
+            }));
+        };
+        for _ in 0..3 {
+            frame(600.0, Vec::new());
+        }
+        for _ in 0..3 {
+            frame(200.0, Vec::new());
+        }
+        frame(200.0, vec![egui::Event::Text("Tall shape".into())]);
+        assert_eq!(typed.as_deref(), Some("Tall shape"));
+    }
+
     /// The shape's name is the layer editor's title (panel_edit_wearable.xml
     /// `description`, the same panel in Firestorm): a click opens its field,
     /// Escape there gives the edit up and leaves the window open, and Save
@@ -1165,12 +1201,20 @@ mod tests {
         draw(&ctx, &mut world, &mut state, Vec::new());
         assert!(state.open && !state.close_confirmation, "Escape left the window open");
         assert!(!state.name_edit.editing() && !state.unsaved(&world), "and gave the name up");
+        // no name typed any more: a rename in the inventory is not sent back
+        assert_eq!(state.name, None);
 
         open(&mut world, &mut state);
         draw(&ctx, &mut world, &mut state, vec![egui::Event::Text("Tall shape".into())]);
         draw(&ctx, &mut world, &mut state, vec![key(egui::Key::Enter)]);
         draw(&ctx, &mut world, &mut state, Vec::new());
         assert!(!state.name_edit.editing() && state.unsaved(&world));
+        // giving up a second edit keeps the name Enter kept
+        open(&mut world, &mut state);
+        draw(&ctx, &mut world, &mut state, vec![egui::Event::Text("Short shape".into())]);
+        draw(&ctx, &mut world, &mut state, vec![escape()]);
+        draw(&ctx, &mut world, &mut state, Vec::new());
+        assert_eq!(state.name.as_deref(), Some("Tall shape"));
         let Some(aurora_net::NetCommand::SaveWearable { rename, copy_name, .. }) = state.save(&world, None) else {
             panic!("shape save")
         };

@@ -424,9 +424,10 @@ impl State {
                 return None;
             }
         };
-        // A rename leaves the asset's own name as it was: saveWearable copies
-        // the worn wearable without a new name (LLWearableList::createCopy,
-        // indra/newview/llwearablelist.cpp) and gives it to the item only.
+        // The asset takes the name the item has before this save, not the typed
+        // one: saveWearable copies the worn wearable without a new name
+        // (LLWearableList::createCopy, indra/newview/llwearablelist.cpp) and
+        // gives the typed name to the item only. The next save follows it.
         let name = copy_name.as_deref().unwrap_or(&current.name);
         let data = match draft.edited.encode(name) {
             Ok(data) => data,

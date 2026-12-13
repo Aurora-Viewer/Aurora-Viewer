@@ -607,9 +607,10 @@ impl State {
             self.message = aurora_i18n::tr!("wearable-texture-not-material").into();
             return None;
         }
-        // A rename leaves the asset's own name as it was: saveWearable copies
-        // the worn wearable without a new name (LLWearableList::createCopy,
-        // indra/newview/llwearablelist.cpp) and gives it to the item only.
+        // The asset takes the name the item has before this save, not the typed
+        // one: saveWearable copies the worn wearable without a new name
+        // (LLWearableList::createCopy, indra/newview/llwearablelist.cpp) and
+        // gives the typed name to the item only. The next save follows it.
         let data = match draft.edited.encode(name.as_deref().unwrap_or(&current.name)) {
             Ok(data) => data,
             Err(_) => {

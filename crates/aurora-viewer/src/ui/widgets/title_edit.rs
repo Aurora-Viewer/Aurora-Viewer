@@ -69,7 +69,8 @@ pub fn editable_title_width(ui: &egui::Ui, p: &Palette, text: &str, size: f32, e
 /// `text` as a title of `size` points, which a click turns into a field when
 /// `editable` (with `edit` keeping the field open between passes). The field
 /// takes `policy`'s characters and at most `max_bytes` bytes. A title that
-/// cannot be edited is a plain label: no pencil, no pill, no click.
+/// cannot be edited is a plain label: no pencil, no pill, no click. `id` is
+/// the field's, which the caller keeps the same however it lays the title out.
 pub fn editable_title(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -79,9 +80,8 @@ pub fn editable_title(
     editable: bool,
     policy: TextPolicy,
     max_bytes: usize,
-    id_salt: &str,
+    id: egui::Id,
 ) -> egui::Response {
-    let field = ui.make_persistent_id(id_salt);
     if !editable {
         // a field left open when the right went away keeps what it holds
         edit.end();
@@ -90,7 +90,7 @@ pub fn editable_title(
     if let Some(before) = edit.before.clone() {
         // Read the keys before the field: egui's TextEdit gives the focus up
         // on Escape, which must not count as a kept edit.
-        let focused = ui.memory(|m| m.has_focus(field));
+        let focused = ui.memory(|m| m.has_focus(id));
         let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         // one byte a character for the policies' ASCII: the bytes left are
@@ -98,16 +98,16 @@ pub fn editable_title(
         let limit = text.chars().count() + max_bytes.saturating_sub(text.len());
         let response = restricted_text_field(ui, true, text, policy, |buffer, ui| {
             egui::TextEdit::singleline(buffer)
-                .id(field)
+                .id(id)
                 .char_limit(limit)
                 .font(egui::FontId::proportional(size))
                 .desired_width(ui.available_width())
         });
         if std::mem::take(&mut edit.focus) {
             response.request_focus();
-            select_all(ui, field, text);
+            select_all(ui, id, text);
         } else if response.gained_focus() {
-            select_all(ui, field, text);
+            select_all(ui, id, text);
         }
         let click_outside = ui.input(|i| {
             i.pointer.button_pressed(egui::PointerButton::Primary)
@@ -130,7 +130,7 @@ pub fn editable_title(
     let elided = galley.elided;
     let name = ui.add(egui::Label::new(galley).selectable(false));
     let (icon, _) = ui.allocate_exact_size(Vec2::splat(PENCIL), Sense::hover());
-    let mut response = ui.interact(name.rect.union(icon), field.with("title"), Sense::click());
+    let mut response = ui.interact(name.rect.union(icon), id.with("title"), Sense::click());
     let hot = response.hovered();
     if hot {
         ui.painter().set(
@@ -228,7 +228,7 @@ mod tests {
                             self.editable,
                             TextPolicy::PrintableNoPipe,
                             63,
-                            "title",
+                            egui::Id::unique("title"),
                         ));
                     });
                     // somewhere else to click
