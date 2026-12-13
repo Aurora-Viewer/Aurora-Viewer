@@ -344,8 +344,8 @@ mod platform {
         /// reads there. Each `UNWIND_INFO` of the entry's chain is looked
         /// at, since the register can be set in the prolog of the function
         /// a chained entry continues. One whose prolog has not set the
-        /// register yet is checked too: the walk then ends a frame early,
-        /// and never reads outside the stack.
+        /// register yet is checked too: the walk then ends a frame early
+        /// rather than unwind through a register nothing checked.
         ///
         /// # Safety
         /// `entry` is what `RtlLookupFunctionEntry` returned for the image
