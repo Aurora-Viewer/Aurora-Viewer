@@ -25,7 +25,10 @@ mod platform {
     #[cfg(target_arch = "x86_64")]
     use windows_sys::Win32::System::{
         Diagnostics::Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER},
-        Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery},
+        Memory::{
+            MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+            PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+        },
     };
     use windows_sys::Win32::{
         Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM},
@@ -202,15 +205,11 @@ mod platform {
     /// instead of faulting here.
     #[cfg(target_arch = "x86_64")]
     pub fn write_thread_stack(out: &mut impl Write, thread: HANDLE) -> bool {
-        #[repr(C, align(16))]
-        struct Aligned(CONTEXT);
         let mut addresses = [std::ptr::null_mut::<c_void>(); FRAMES];
         let mut count = 0;
         // SAFETY: the thread is a live thread of this process whose handle
         // has the suspend and context rights; it is resumed on every path
-        // below. While it is suspended, memory is only read inside the
-        // committed stack region found by VirtualQuery, and the unwind
-        // calls read the loaded images' unwind tables.
+        // below, and its stack does not change while it is suspended.
         unsafe {
             if SuspendThread(thread) == u32::MAX {
                 return false;
@@ -218,38 +217,9 @@ mod platform {
             let mut context = Aligned(std::mem::zeroed());
             context.0.ContextFlags = CONTEXT_FULL_AMD64;
             if GetThreadContext(thread, &mut context.0) != 0 {
-                let context = &mut context.0;
-                let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-                let top = if VirtualQuery(context.Rsp as *const c_void, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) != 0 {
-                    region.BaseAddress as u64 + region.RegionSize as u64
-                } else {
-                    0
-                };
-                while count < FRAMES && context.Rip != 0 && context.Rsp >= region.BaseAddress as u64 && context.Rsp + 8 <= top {
-                    addresses[count] = context.Rip as *mut c_void;
+                for (slot, address) in addresses.iter_mut().zip(Walk::new(&mut context.0, false)) {
+                    *slot = address;
                     count += 1;
-                    let (rsp, mut base) = (context.Rsp, 0u64);
-                    let entry = RtlLookupFunctionEntry(context.Rip, &mut base, std::ptr::null_mut());
-                    if entry.is_null() {
-                        // A leaf function: the return address is on top.
-                        context.Rip = std::ptr::read(context.Rsp as *const u64);
-                        context.Rsp += 8;
-                    } else {
-                        let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
-                        RtlVirtualUnwind(
-                            UNW_FLAG_NHANDLER,
-                            base,
-                            context.Rip,
-                            entry,
-                            context,
-                            &mut data,
-                            &mut frame,
-                            std::ptr::null_mut(),
-                        );
-                    }
-                    if context.Rsp <= rsp {
-                        break;
-                    }
                 }
             }
             ResumeThread(thread);
@@ -259,6 +229,157 @@ mod platform {
         }
         write_modules(out, &addresses[..count], None);
         true
+    }
+
+    /// A `CONTEXT` where `GetThreadContext` and `RtlVirtualUnwind` want it.
+    #[cfg(target_arch = "x86_64")]
+    #[repr(C, align(16))]
+    struct Aligned(CONTEXT);
+
+    /// A walk down the stack the registers of `context` stand on, one
+    /// frame per `next`, from its instruction on. Every frame is checked
+    /// to stay inside the committed, readable stack region `context`
+    /// started in, so a damaged stack ends the walk instead of faulting
+    /// here. An address with no unwind table (a leaf function) is left
+    /// through the return address on top of the stack. A frame is unwound
+    /// only when the next one is asked for: what the walk has given can be
+    /// written before anything more is read.
+    ///
+    /// `from_fault`: the first address is a fault where no code ran (0 for
+    /// a call through a null pointer). It is left through the top of the
+    /// stack, never through an unwind table, which a stale one could
+    /// name. Its caller must be a return address: code of a module, just
+    /// after a call instruction; anything else on top (data, a stale
+    /// value: the fault was not reached by a call) ends the walk there.
+    /// So does the first later address in no module: what is read from
+    /// there on is no caller, and an unwind table read against it could
+    /// fault here.
+    #[cfg(target_arch = "x86_64")]
+    struct Walk<'a> {
+        context: &'a mut CONTEXT,
+        bottom: u64,
+        top: u64,
+        count: usize,
+        from_fault: bool,
+        ended: bool,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    impl<'a> Walk<'a> {
+        /// # Safety
+        /// `context` holds the registers of a thread of this process whose
+        /// stack stays mapped and unchanged during the walk: suspended, or
+        /// the current thread, its own frames below `context`'s.
+        unsafe fn new(context: &'a mut CONTEXT, from_fault: bool) -> Self {
+            // SAFETY: VirtualQuery only fills the struct it is given.
+            let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: as above; any address may be asked about.
+            let found = unsafe { VirtualQuery(context.Rsp as *const c_void, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+            let (bottom, top) = if found && region.State == MEM_COMMIT && region.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0 {
+                (
+                    region.BaseAddress as u64,
+                    (region.BaseAddress as u64).saturating_add(region.RegionSize as u64),
+                )
+            } else {
+                (0, 0)
+            };
+            Walk {
+                context,
+                bottom,
+                top,
+                count: 0,
+                from_fault,
+                ended: false,
+            }
+        }
+
+        /// Leaves the frame last given for its caller's; false when the
+        /// stack did not move up.
+        fn step(&mut self) -> bool {
+            let rsp = self.context.Rsp;
+            // SAFETY: the contract of `new`: the stack is mapped and
+            // unchanged. Its top is read only where `next` checked it lies
+            // inside the stack region when it gave the frame, and the
+            // unwind calls read the loaded images' unwind tables.
+            unsafe {
+                let mut base = 0u64;
+                let entry = if self.from_fault && self.count == 1 {
+                    std::ptr::null_mut()
+                } else {
+                    RtlLookupFunctionEntry(self.context.Rip, &mut base, std::ptr::null_mut())
+                };
+                if entry.is_null() {
+                    // A leaf function, or the fault: the return address is on top.
+                    self.context.Rip = std::ptr::read_unaligned(self.context.Rsp as *const u64);
+                    self.context.Rsp += 8;
+                } else {
+                    let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
+                    RtlVirtualUnwind(
+                        UNW_FLAG_NHANDLER,
+                        base,
+                        self.context.Rip,
+                        entry,
+                        self.context,
+                        &mut data,
+                        &mut frame,
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+            self.context.Rsp > rsp
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    impl Iterator for Walk<'_> {
+        type Item = *mut c_void;
+
+        fn next(&mut self) -> Option<*mut c_void> {
+            if self.ended || (self.count > 0 && !self.step()) {
+                self.ended = true;
+                return None;
+            }
+            let (rip, rsp) = (self.context.Rip, self.context.Rsp);
+            let address = rip as *mut c_void;
+            let inside = rsp >= self.bottom && rsp.checked_add(8).is_some_and(|end| end <= self.top);
+            let frame = match (self.from_fault, self.count) {
+                (true, 0) => true,
+                (true, 1) => returns_from_call(address),
+                (true, _) => module_base(address) != 0,
+                (false, _) => rip != 0,
+            };
+            if !inside || !frame {
+                self.ended = true;
+                return None;
+            }
+            self.count += 1;
+            Some(address)
+        }
+    }
+
+    /// Whether `address` can be where a call returns: readable code of a
+    /// loaded module, whose seven bytes before end with a call instruction.
+    #[cfg(target_arch = "x86_64")]
+    fn returns_from_call(address: *mut c_void) -> bool {
+        let readable_code = |at: usize| {
+            // SAFETY: VirtualQuery only fills the struct it is given.
+            let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: as above; any address may be asked about.
+            let found = unsafe { VirtualQuery(at as *const c_void, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+            let readable = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            found && region.State == MEM_COMMIT && region.Protect & readable != 0 && region.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0
+        };
+        let module = module_base(address);
+        let Some(start) = (address as usize).checked_sub(7) else {
+            return false;
+        };
+        module != 0
+            && module_base(start as *mut c_void) == module
+            && readable_code(start)
+            && readable_code(address as usize - 1)
+            // SAFETY: the seven bytes are readable code of one loaded
+            // module, checked above at both ends.
+            && super::ends_a_call(unsafe { std::ptr::read_unaligned(start as *const [u8; 7]) })
     }
 
     /// This process's threads with their names (`aurora-render`…), for
@@ -412,19 +533,131 @@ mod platform {
                     record.ExceptionCode as u32, record.ExceptionAddress
                 );
                 let mut addresses = [std::ptr::null_mut(); FRAMES];
-                // SAFETY: addresses has room for all 64 frames; hash is optional.
-                let count = unsafe { RtlCaptureStackBackTrace(0, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) };
-                let frames = &addresses[..usize::from(count)];
-                for (index, address) in frames.iter().enumerate() {
-                    let _ = writeln!(file, "{index:02}: {:p}", *address);
-                }
-                let _ = file.sync_all();
+                let mut written = 0;
+                // SAFETY: the records Windows gave this filter, checked above.
+                let count = unsafe {
+                    exception_stack(info, record.ExceptionAddress, &mut addresses, &mut |frames| {
+                        written = write_frames(file, frames, written);
+                    })
+                };
+                let frames = &addresses[..count];
+                write_frames(file, frames, written);
                 // The module headers are read once the raw stack is on disk:
                 // a fault while reading them only loses the module names.
                 write_modules(&mut file, frames, Some(record.ExceptionAddress));
                 let _ = file.sync_all();
             }
         }
+    }
+
+    /// The frames of `frames` from `from` on, as numbered addresses, put
+    /// on disk; returns how many are written now.
+    fn write_frames(mut file: &std::fs::File, frames: &[*mut c_void], from: usize) -> usize {
+        for (index, address) in frames.iter().enumerate().skip(from) {
+            let _ = writeln!(file, "{index:02}: {:p}", *address);
+        }
+        let _ = file.sync_all();
+        frames.len().max(from)
+    }
+
+    /// The stack of an exception, from the code that raised it on. Mostly
+    /// as `RtlCaptureStackBackTrace` walks it from this filter: its own
+    /// frames, Windows' dispatch, then the fault and its callers (the
+    /// report drops what is above the fault). A fault where no code can run
+    /// (a call through a stale or null pointer, into a library since
+    /// unloaded)
+    /// stops that walk at the fault, which has no unwind table: the stack
+    /// would show this filter alone. It is then unwound from the registers
+    /// Windows saved at the fault: the address, then its caller, from the
+    /// return address the call left on top of the stack (no instruction
+    /// ran there), and on down through the caller's callers, as the Linux
+    /// handler names the caller (crash/linux.rs, `caller`). The fault and
+    /// its caller go to `written` before the walk reads further: an unwind
+    /// table read against a damaged stack can fault here, which then loses
+    /// only the frames below.
+    ///
+    /// # Safety
+    /// `info` is the live, non-null record Windows passes an exception
+    /// handler for an exception raised on this thread, at `fault`.
+    unsafe fn exception_stack(
+        info: *const EXCEPTION_POINTERS,
+        fault: *mut c_void,
+        addresses: &mut [*mut c_void; FRAMES],
+        written: &mut dyn FnMut(&[*mut c_void]),
+    ) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        if module_base(fault) == 0 && !runnable(fault) {
+            // SAFETY: the contract of this function; the context record is
+            // checked for null, and the faulting frames lie above this
+            // filter's on the same stack, unchanged while it runs.
+            let count = unsafe {
+                (*info)
+                    .ContextRecord
+                    .as_ref()
+                    .map_or(0, |context| unwind_from_fault(context, addresses, written))
+            };
+            if count > 0 {
+                return count;
+            }
+        }
+        let _ = (info, fault, written);
+        // SAFETY: addresses has room for all 64 frames; hash is optional.
+        let count = unsafe { RtlCaptureStackBackTrace(0, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) };
+        usize::from(count)
+    }
+
+    /// `exception_stack`'s walk from the fault, apart so that its copy of
+    /// the registers (1.2 KB) is not on the stack of every exception: a
+    /// stack overflow is written on the little Windows keeps for it. The
+    /// walk ends before the first frame after the fault that is in no
+    /// module either. When the first after it is no return address, the
+    /// fault was not reached by a call (a jump, a return to a damaged
+    /// address): with the fault alone to show, 0 is returned and the stack
+    /// is walked from this filter, as before, which the triage tells apart
+    /// by version. Otherwise the fault and its caller go to `written`
+    /// before the caller is unwound.
+    ///
+    /// # Safety
+    /// As `Walk::new`, for the thread whose registers `context` holds.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(never)]
+    unsafe fn unwind_from_fault(
+        context: &CONTEXT,
+        addresses: &mut [*mut c_void; FRAMES],
+        written: &mut dyn FnMut(&[*mut c_void]),
+    ) -> usize {
+        let mut copy = Aligned(*context);
+        // SAFETY: the contract of this function.
+        let mut walk = unsafe { Walk::new(&mut copy.0, true) };
+        let mut count = 0;
+        for address in walk.by_ref().take(2) {
+            addresses[count] = address;
+            count += 1;
+        }
+        if count < 2 {
+            return 0;
+        }
+        written(&addresses[..2]);
+        for (slot, address) in addresses[2..].iter_mut().zip(walk) {
+            *slot = address;
+            count += 1;
+        }
+        count
+    }
+
+    /// Whether code can run at `address`: committed memory that may be
+    /// executed. Code outside every module that did run (a hook's
+    /// trampoline, generated code) has moved the stack since its call, so
+    /// its top is no return address; the stack is then walked from this
+    /// filter, as for any fault.
+    #[cfg(target_arch = "x86_64")]
+    fn runnable(address: *mut c_void) -> bool {
+        // SAFETY: VirtualQuery only fills the struct it is given.
+        let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; any address may be asked about.
+        let found = unsafe { VirtualQuery(address, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+        let executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        found && region.State == MEM_COMMIT && region.Protect & executable != 0 && region.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0
     }
 
     /// From the allocator, when an allocation fails: its size and the
@@ -498,11 +731,7 @@ mod platform {
     /// Writes `name+0xoffset` (or `?` outside any module) and a line end;
     /// returns the module base, 0 when unknown.
     fn write_location(out: &mut impl Write, address: *mut c_void) -> usize {
-        let mut base = std::ptr::null_mut();
-        // SAFETY: a lookup in the loader's inverted function table, the one
-        // exception dispatch itself has just used to reach this filter.
-        unsafe { RtlPcToFileHeader(address, &mut base) };
-        let base = base as usize;
+        let base = module_base(address);
         // SAFETY: a non-null base is the start of an image mapped here.
         match (base != 0).then(|| unsafe { Module::read(base) }).flatten() {
             Some(module) => {
@@ -514,6 +743,15 @@ mod platform {
                 0
             }
         }
+    }
+
+    /// The base of the module `address` lies in, 0 in none.
+    fn module_base(address: *mut c_void) -> usize {
+        let mut base = std::ptr::null_mut();
+        // SAFETY: a lookup in the loader's inverted function table, the one
+        // exception dispatch itself has just used to reach this filter.
+        unsafe { RtlPcToFileHeader(address, &mut base) };
+        base as usize
     }
 
     struct Module {
@@ -666,6 +904,133 @@ mod platform {
             assert_eq!(lines.next(), Some(&*format!("00: {}", &fault["Fault: ".len()..])));
             assert_eq!(lines.next(), Some("01: ?"));
             assert_eq!(modules(&text).len(), 1, "{text}");
+        }
+
+        /// The exception filter belongs to the whole process, and the tests
+        /// below end it: each runs again, alone, in a test process of its
+        /// own, which gets the session folder in this variable.
+        const ALONE: &str = "AURORA_TEST_CRASH_ALONE";
+
+        /// Runs `test` of this module again, alone, in a test process of
+        /// its own whose crash handler writes into a new session folder:
+        /// its exit code, what it printed, and its `native.txt`.
+        #[cfg(target_arch = "x86_64")]
+        fn crash_alone(test: &str) -> (Option<u32>, String, String) {
+            let dir = std::env::temp_dir().join(format!("aurora-crash-windows-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&dir).unwrap();
+            // the name libtest gives the test: its path without the crate
+            let path = format!("{}::{test}", module_path!());
+            let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(ALONE, &dir)
+                .output()
+                .expect("the test binary starts");
+            let native = std::fs::read_to_string(dir.join("native.txt")).unwrap_or_default();
+            let _ = std::fs::remove_dir_all(&dir);
+            let printed = format!("{}\n{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            (run.status.code().map(|code| code as u32), printed, native)
+        }
+
+        /// The stack by module of a `native.txt`, up to the module list.
+        #[cfg(target_arch = "x86_64")]
+        fn stack_by_module(native: &str) -> Vec<&str> {
+            let frames = native.split_once("Native stack (modules):\n").expect("the stack by module").1;
+            frames.lines().take_while(|line| *line != "Modules:").collect()
+        }
+
+        /// A call to `address`, where no code is, written as an access
+        /// violation in no module whose stack is the address, then the
+        /// test that called it and its callers: not this filter nor
+        /// Windows' dispatch.
+        #[cfg(target_arch = "x86_64")]
+        fn assert_written_with_its_caller(test: &str, address: usize) {
+            if let Some(dir) = std::env::var_os(ALONE) {
+                install(Path::new(&dir)).unwrap();
+                // SAFETY: the callers pass 0 and 0x1000, in the first 64 KB
+                // of the address space, which are never mapped.
+                unsafe { crate::crash::call_nowhere(address) };
+            }
+            let (code, printed, native) = crash_alone(test);
+            assert_eq!(code, Some(0xC000_0005), "{printed}");
+            assert!(native.starts_with("Native exception 0xC0000005\n"), "{native}");
+            assert!(native.contains("\nFault: ?\n"), "{native}");
+            let frames = stack_by_module(&native);
+            assert_eq!(frames.first(), Some(&"00: ?"), "{native}");
+            assert!(
+                frames
+                    .get(1)
+                    .is_some_and(|f| f.starts_with("01: aurora_viewer") && f.contains("+0x")),
+                "{native}"
+            );
+            // On down through libtest to the thread's start.
+            assert!(frames.len() > 4, "{native}");
+            // The fault and its caller are written before the frames
+            // below: each address once, numbered in order.
+            let addresses = native.split_once("Native stack (addresses):\n").expect("the raw stack").1;
+            let addresses: Vec<_> = addresses.lines().take_while(|line| !line.starts_with("Fault:")).collect();
+            assert_eq!(addresses.len(), frames.len(), "{native}");
+            for (index, line) in addresses.iter().enumerate() {
+                assert!(line.starts_with(&format!("{index:02}: 0x")), "{native}");
+            }
+        }
+
+        // The first 64 KB of the address space are never mapped.
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn a_jump_into_no_module_is_written_with_its_caller() {
+            assert_written_with_its_caller("a_jump_into_no_module_is_written_with_its_caller", 0x1000);
+        }
+
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn a_call_through_a_null_pointer_is_written_with_its_caller() {
+            assert_written_with_its_caller("a_call_through_a_null_pointer_is_written_with_its_caller", 0);
+        }
+
+        /// A jump where no code is, not a call: the top of the stack is no
+        /// return address (here 16, in no module), so the walk from the
+        /// fault gives up and the stack is walked from the filter as
+        /// before, never published as the fault alone. On registers made
+        /// here: a real jump of that kind loops Wine's exception dispatch.
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn a_fault_not_reached_by_a_call_is_left_to_the_filter_s_walk() {
+            let stack = std::hint::black_box([16u64, 0, 0, 0]);
+            // SAFETY: a plain register record, all zero but the two set.
+            let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+            context.Rip = 0x1000;
+            context.Rsp = stack.as_ptr() as u64;
+            let mut addresses = [std::ptr::null_mut(); FRAMES];
+            // SAFETY: the stack is this thread's own, unchanged meanwhile.
+            assert_eq!(
+                unsafe { unwind_from_fault(&context, &mut addresses, &mut |_| panic!("written")) },
+                0
+            );
+            assert_eq!(addresses[0], 0x1000 as *mut c_void);
+            std::hint::black_box(stack);
+        }
+
+        /// As above, with an address of this module on top that no call
+        /// left there (data, a stale pointer): no caller either.
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn data_of_a_module_on_top_is_no_caller() {
+            static DATA: [u64; 2] = [1, 2];
+            let data = std::hint::black_box(DATA.as_ptr()) as u64;
+            assert_ne!(module_base(data as *mut c_void), 0);
+            let stack = std::hint::black_box([data, 0, 0, 0]);
+            // SAFETY: a plain register record, all zero but the two set.
+            let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+            context.Rip = 0x1000;
+            context.Rsp = stack.as_ptr() as u64;
+            let mut addresses = [std::ptr::null_mut(); FRAMES];
+            // SAFETY: the stack is this thread's own, unchanged meanwhile.
+            assert_eq!(
+                unsafe { unwind_from_fault(&context, &mut addresses, &mut |_| panic!("written")) },
+                0
+            );
+            std::hint::black_box(stack);
         }
 
         #[test]
@@ -872,6 +1237,32 @@ mod platform {
 
 pub use platform::*;
 
+/// Whether `bytes`, the seven bytes before a return address, end with an
+/// x86-64 call: `call rel32` (E8) or an indirect call (FF /2) in any of
+/// its lengths, a REX prefix before it or not. Data or a stale value left
+/// on the stack seldom has one before it.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn ends_a_call(bytes: [u8; 7]) -> bool {
+    bytes[2] == 0xE8
+        || (2..=7).any(|length| {
+            let at = 7 - length;
+            let modrm = bytes[at + 1];
+            let sib_base = bytes.get(at + 2).map(|sib| sib & 7);
+            // The instruction's length from its ModRM byte (and SIB).
+            let full = match (modrm >> 6, modrm & 7) {
+                (3, _) => 2,
+                (0, 5) => 6,
+                (0, 4) if sib_base == Some(5) => 7,
+                (0, 4) | (1, 0..=3 | 5..=7) => 3,
+                (0, _) => 2,
+                (1, 4) => 4,
+                (2, 4) => 7,
+                _ => 6,
+            };
+            bytes[at] == 0xFF && modrm & 0x38 == 0x10 && full == length
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Stat, parse_stat};
@@ -891,6 +1282,27 @@ mod tests {
         assert!(parse_stat(&format!("4242 (x) Z{}", &tail[1..])).is_some_and(|stat| stat.zombie));
         assert_eq!(parse_stat("4242 (aurora-viewer) S 1 2"), None);
         assert_eq!(parse_stat(""), None);
+    }
+
+    #[test]
+    fn a_return_address_is_told_from_data_by_the_call_before_it() {
+        use super::ends_a_call;
+        // call rel32; call rax; call r8; call [rip+disp32]; call [rax+8];
+        // call [rsp+8]; call [rax*8+disp32]
+        assert!(ends_a_call([0x90, 0x90, 0xE8, 1, 2, 3, 4]));
+        assert!(ends_a_call([0x90, 0x90, 0x90, 0x90, 0x90, 0xFF, 0xD0]));
+        assert!(ends_a_call([0x90, 0x90, 0x90, 0x90, 0x41, 0xFF, 0xD0]));
+        assert!(ends_a_call([0x90, 0xFF, 0x15, 1, 2, 3, 4]));
+        assert!(ends_a_call([0x90, 0x90, 0x90, 0x90, 0xFF, 0x50, 0x08]));
+        assert!(ends_a_call([0x90, 0x90, 0x90, 0xFF, 0x54, 0x24, 0x08]));
+        assert!(ends_a_call([0xFF, 0x14, 0xC5, 1, 2, 3, 4]));
+        // Data, padding, a move, a jump through a register, and the bytes
+        // of `call [rip+disp32]` cut short.
+        assert!(!ends_a_call([0x10, 0, 0, 0, 0, 0, 0]));
+        assert!(!ends_a_call([0xCC; 7]));
+        assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x48, 0x89, 0xC8]));
+        assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x90, 0xFF, 0xE0]));
+        assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x90, 0xFF, 0x15]));
     }
 
     #[cfg(target_os = "linux")]

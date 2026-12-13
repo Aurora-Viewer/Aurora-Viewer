@@ -10777,11 +10777,14 @@ failure. Grid validation and any paid upload are performed by the human.
   proportions (the 2D font's images are wider than tall), and the same
   colour emojis, same size, in the input field and in the sent line.
   `AURORA_EMOJI_FONT=<file>` compares two fonts.
-- **`AURORA_DEMO_CRASH=panic|panic-os|native|missing|normal|recovery|freeze|freeze-answered|oom|overflow|thread`**, only
+- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|missing|normal|recovery|freeze|freeze-answered|oom|overflow|thread`**, only
   with `AURORA_DEMO`: triggers a Rust panic (`panic-os`: one whose message
   prints the operating system's error 2, and `public-report.md` then holds
   ``OS error: `2 (NotFound)` `` under "Rust panic"), a native exception
-  (SIGSEGV on Linux), an abnormal exit without a trace, a normal close or
+  (SIGSEGV on Linux; `native-jump`: a call to an address where no code is,
+  as through a stale pointer, and the report's stack is then `?` followed
+  by the viewer's own frame that made the call, never the crash handler's;
+  `native-null`: the same through a null pointer), an abnormal exit without a trace, a normal close or
   an exit without a watcher. The `recovery` mode makes it possible to check the
   recovery at the next launch (relaunch with `normal`). Linux has no
   watcher: every mode's window opens at the next launch, as with
