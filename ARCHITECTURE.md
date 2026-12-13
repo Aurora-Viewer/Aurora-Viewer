@@ -5231,6 +5231,17 @@ written without the unwinder, which would fault there in turn; and a fatal
 signal that a library gave its own handler (NVIDIA's shader compiler takes
 SIGABRT at its first compile) is taken back, every second by the watchdog
 and once the renderer is dropped at exit. Panics and failed allocations get the same stacks.
+Each stack says how its walk ended (`native::WalkEnd`): a crash handler
+writes `Stack walk: started` before the stack and, after its modules,
+`Stack walk: finished` or `Stack walk: stopped early (<reason>)` (the
+frame limit, a frame check that refused, a stack that did not move, a
+frame outside the stack, a frame in no module, no return address, a
+fault not unwound). A file that began a walk and
+never ended it was cut short: the handler stopped while writing it, for
+example in the unwind of the frames below a fault and its caller, which
+`native.txt` holds as a first part already synced. The Windows freeze
+sampler ends each thread's stack the same way; `summary.rs` publishes it
+as the report's **Stack walk** row, for the stack the triage signs.
 `open_files.rs` (Linux) counts the process's open files by kind once per
 GPU loss, for the report's "Open files at the loss" row (#2970): Mesa
 reports a descriptor it could not get as "out of memory"; it opens

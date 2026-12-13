@@ -10,6 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::LOSS_CHAIN_S;
+use super::native::{WALK_STARTED, WalkEnd};
 
 /// Recognised by the repository's crash triage.
 pub const MARKER: &str = "<!-- aurora-crash v1 -->";
@@ -387,6 +388,37 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(xr) = xr_runtime_in(&head, &tail) {
         rows.push(("XR runtime", xr));
     }
+    // The panic's own stack when there is one, else the exception's, else
+    // the render thread's held in the GPU, else the frozen threads' (the
+    // main thread's first: the one the triage reads).
+    let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
+    let oom = oom.map(|(_, stack)| stack);
+    let fault_stack = panic.or(oom).or(native);
+    // A walk cut short before its first frame has nothing to show, but
+    // still says so when no thread's stack takes its place.
+    let fault_walk = fault_stack.as_ref().map_or(Walk::Unknown, |stack| stack.walk);
+    let mut from_start = false;
+    let stacks: Vec<(Option<&str>, Stack)> = match fault_stack.filter(|stack| !stack.frames.is_empty()) {
+        Some(stack) => vec![(None, stack)],
+        None => if !stall.is_empty() {
+            stall
+        // (no freeze at the end, even one whose stacks could not be read)
+        } else if freeze_text.trim().is_empty() && never_shown {
+            // the start's, which ends where the window never showed
+            from_start = !start.is_empty();
+            start
+        } else {
+            freeze
+        }
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+        .collect(),
+    };
+    // How the walk of the first stack, the one the triage signs, ended.
+    if let Some(walk) = walk_row(stacks.first().map_or(fault_walk, |(_, stack)| stack.walk)) {
+        rows.push(("Stack walk", walk.into()));
+    }
     if record.demo {
         rows.push(("Demo session", "yes".into()));
     }
@@ -406,29 +438,6 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(code) = os_error {
         body.push_str(&format!("OS error: `{}`\n", os_error_text(code)));
     }
-    // The panic's own stack when there is one, else the exception's, else
-    // the render thread's held in the GPU, else the frozen threads' (the
-    // main thread's first: the one the triage reads).
-    let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
-    let oom = oom.map(|(_, stack)| stack);
-    let mut from_start = false;
-    let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
-        Some(stack) => vec![(None, stack)],
-        None => if !stall.is_empty() {
-            stall
-        // (no freeze at the end, even one whose stacks could not be read)
-        } else if freeze_text.trim().is_empty() && never_shown {
-            // the start's, which ends where the window never showed
-            from_start = !start.is_empty();
-            start
-        } else {
-            freeze
-        }
-        .into_iter()
-        .enumerate()
-        .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-        .collect(),
-    };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
@@ -1233,6 +1242,42 @@ struct Stack {
     fault: Option<String>,
     frames: Vec<String>,
     modules: Vec<String>,
+    walk: Walk,
+}
+
+/// How the walk of a stack ended, as its file says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walk {
+    /// No `Stack walk:` line: written by a build that did not write them.
+    Unknown,
+    /// Begun, with no end after it: the crash handler stopped while
+    /// writing the stack, which holds only the frames written before.
+    CutShort,
+    Ended(WalkEnd),
+}
+
+/// The `Stack walk` row a stack file's `text` publishes, for the writers'
+/// tests: what they write is what this reads.
+#[cfg(test)]
+pub(super) fn published_walk(text: &str) -> Option<&'static str> {
+    walk_row(Stack::parse(text).walk)
+}
+
+/// The `Stack walk` row of the report: fixed text only, the triage reads
+/// its first words (`scripts/tools/crash-triage.ps1`, `Read-CrashReport`).
+fn walk_row(walk: Walk) -> Option<&'static str> {
+    Some(match walk {
+        Walk::Unknown => return None,
+        Walk::CutShort => "cut short: the crash handler stopped while writing it",
+        Walk::Ended(WalkEnd::Finished) => "finished",
+        Walk::Ended(WalkEnd::Limit) => "stopped early: at the frame limit",
+        Walk::Ended(WalkEnd::FrameCheck) => "stopped early: a frame base outside the stack",
+        Walk::Ended(WalkEnd::Stuck) => "stopped early: the stack did not move",
+        Walk::Ended(WalkEnd::LeftStack) => "stopped early: a frame outside the stack",
+        Walk::Ended(WalkEnd::NoModule) => "stopped early: a frame in no module",
+        Walk::Ended(WalkEnd::NoCaller) => "stopped early: no return address on the stack",
+        Walk::Ended(WalkEnd::NotUnwound) => "stopped early: not unwound past the caller",
+    })
 }
 
 impl Stack {
@@ -1241,6 +1286,7 @@ impl Stack {
             fault: None,
             frames: Vec::new(),
             modules: Vec::new(),
+            walk: Walk::Unknown,
         };
         #[derive(PartialEq)]
         enum Section {
@@ -1250,6 +1296,16 @@ impl Stack {
         }
         let mut section = Section::Other;
         for line in text.lines() {
+            if line == WALK_STARTED {
+                (stack.walk, section) = (Walk::CutShort, Section::Other);
+                continue;
+            }
+            // The first end line ends the stack: `panic.txt` is appended
+            // to, and a later panic's frames and walk are its own.
+            if let Some(end) = WalkEnd::from_line(line) {
+                stack.walk = Walk::Ended(end);
+                break;
+            }
             match line {
                 "Native stack (modules):" => section = Section::Frames,
                 "Modules:" => section = Section::Modules,
@@ -1359,7 +1415,7 @@ fn panic_os_error(panic: &str) -> Option<i32> {
                 .trim_start()
                 .split_once(": ")
                 .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
-            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):"
+            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):" && *line != WALK_STARTED
         })
         .filter_map(os_error_code)
         .last()
@@ -2151,6 +2207,161 @@ mod tests {
         assert!(body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n"), "{body}");
         assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `NO_MODULE` as a build that writes how the walk ended writes it:
+    /// the line that says the walk began, before the stack.
+    fn begun(native: &str) -> String {
+        native.replacen(
+            "\nNative stack (addresses):\n",
+            "\nStack walk: started\nNative stack (addresses):\n",
+            1,
+        )
+    }
+
+    /// The `Stack walk` row of a native crash whose file is `native`.
+    fn walk_row_of(native: &str) -> Option<String> {
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), native).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            body.matches("| Stack walk |").count(),
+            usize::from(body.contains("| Stack walk |")),
+            "{body}"
+        );
+        body.lines()
+            .find_map(|line| line.strip_prefix("| Stack walk | ")?.strip_suffix(" |").map(str::to_owned))
+    }
+
+    #[test]
+    fn a_stack_that_began_with_no_end_is_published_as_cut_short() {
+        assert_eq!(
+            walk_row_of(&begun(NO_MODULE)).as_deref(),
+            Some("cut short: the crash handler stopped while writing it")
+        );
+        // The handler stopped after the frames below, before the end line.
+        assert_eq!(
+            walk_row_of(&format!("{}{NO_MODULE_BELOW}", begun(NO_MODULE))).as_deref(),
+            Some("cut short: the crash handler stopped while writing it")
+        );
+    }
+
+    #[test]
+    fn a_stack_published_with_how_its_walk_ended() {
+        let whole = format!("{}{NO_MODULE_BELOW}", begun(NO_MODULE));
+        assert_eq!(walk_row_of(&format!("{whole}Stack walk: finished\n")).as_deref(), Some("finished"));
+        assert_eq!(
+            walk_row_of(&format!("{whole}Stack walk: stopped early (frame base outside the stack)\n")).as_deref(),
+            Some("stopped early: a frame base outside the stack")
+        );
+        // Fault and caller alone, the walk below ended at once.
+        assert_eq!(
+            walk_row_of(&format!("{}Stack walk: stopped early (frame in no module)\n", begun(NO_MODULE))).as_deref(),
+            Some("stopped early: a frame in no module")
+        );
+    }
+
+    #[test]
+    fn a_stack_written_without_walk_lines_has_no_walk_row() {
+        // A build before them: neither line, nothing said.
+        assert_eq!(walk_row_of(NO_MODULE), None);
+        assert_eq!(walk_row_of(&format!("{NO_MODULE}{NO_MODULE_BELOW}")), None);
+        assert_eq!(walk_row_of(NATIVE), None);
+        // An end line that is none of ours is not read as one.
+        assert_eq!(walk_row_of(&format!("{NO_MODULE}Stack walk: done\n")), None);
+    }
+
+    #[test]
+    fn the_first_end_line_ends_the_stack() {
+        let stack = Stack::parse(&format!("{}Stack walk: finished\nModules:\nlater code=2\n", begun(NO_MODULE)));
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::Finished));
+        assert_eq!(stack.frames, ["?", "aurora_viewer+0x1b2c3d4"]);
+        assert_eq!(stack.fault.as_deref(), None);
+        // Nothing after the end line is this stack's.
+        assert_eq!(stack.modules.len(), 1);
+        let stack = Stack::parse("Stack walk: finished\nStack walk: started\n");
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::Finished));
+    }
+
+    /// `panic.txt` is appended to: a background panic can leave the viewer
+    /// running until a second one.
+    #[test]
+    fn only_the_first_panic_s_frames_and_walk_are_read() {
+        let first = "Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\nNative stack (modules):\n00: aurora_viewer+0x1000\nModules:\naurora_viewer code=1\nStack walk: stopped early (frame in no module)\n";
+        let second = "Rust panic: panicked at b.rs:3:4:\nagain\nStack walk: started\nNative stack (modules):\n00: aurora_viewer+0x2000\n01: aurora_viewer+0x3000\n02: aurora_viewer+0x4000\nModules:\naurora_viewer code=1\nStack walk: finished\n";
+        let stack = Stack::parse(&format!("{first}{second}"));
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::NoModule));
+        assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
+        // The start line is not part of the message.
+        assert_eq!(
+            panic_os_error("Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\n(os error 5)\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_walk_cut_short_before_its_first_frame_is_still_published() {
+        let header = "Native exception 0xC0000005\nFault address: 0x0000000000000000\nStack walk: started\n";
+        let cut = Some("cut short: the crash handler stopped while writing it");
+        assert_eq!(walk_row_of(header).as_deref(), cut);
+        assert_eq!(
+            walk_row_of(&format!("{header}Native stack (addresses):\n00: 0x0000000000000000\n")).as_deref(),
+            cut
+        );
+        // A thread's stack in its place publishes its own walk.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), header).unwrap();
+        let freeze = FREEZE.replacen("\nThread: aurora-render\n", "\nStack walk: finished\nThread: aurora-render\n", 1);
+        std::fs::write(dir.join("freeze.txt"), freeze).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(body.contains("| Stack walk | finished |\n"), "{body}");
+        assert!(!body.contains("| Stack walk | cut short"), "{body}");
+    }
+
+    #[test]
+    fn every_walk_row_starts_with_the_words_the_triage_reads() {
+        let mut rows: Vec<_> = WalkEnd::ALL
+            .into_iter()
+            .map(Walk::Ended)
+            .chain([Walk::CutShort])
+            .filter_map(walk_row)
+            .collect();
+        assert_eq!(rows.len(), WalkEnd::ALL.len() + 1);
+        for row in &rows {
+            let head = row.split_once(": ").map_or(*row, |(head, _)| head);
+            assert!(matches!(head, "finished" | "cut short" | "stopped early"), "{row}");
+            assert!(row.bytes().all(|b| b.is_ascii_lowercase() || b" :-".contains(&b)), "{row}");
+        }
+        assert_eq!(walk_row(Walk::Ended(WalkEnd::Finished)), Some("finished"));
+        assert_eq!(walk_row(Walk::Unknown), None);
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows.len(), WalkEnd::ALL.len() + 1);
+    }
+
+    #[test]
+    fn a_frozen_session_publishes_the_walk_of_the_main_thread() {
+        let (dir, record) = session();
+        let freeze = FREEZE.replacen(
+            "\nThread: aurora-render\n",
+            "\nStack walk: stopped early (frame base outside the stack)\nThread: aurora-render\n",
+            1,
+        );
+        let freeze = freeze.replacen("\nThread: Private Name\n", "\nStack walk: finished\nThread: Private Name\n", 1);
+        std::fs::write(dir.join("freeze.txt"), freeze).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            body.contains("| Stack walk | stopped early: a frame base outside the stack |\n"),
+            "{body}"
+        );
+        assert!(!body.contains("| Stack walk | finished |"), "{body}");
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
     }
 
     /// A Linux `native.txt` (crash/linux.rs): the handler's frames and the
