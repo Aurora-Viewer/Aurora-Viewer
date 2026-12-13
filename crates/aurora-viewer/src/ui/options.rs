@@ -2183,7 +2183,10 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     }
     if let Some((page, tab, row)) = st.go_to.take() {
         let link = matches!(row, Some(RowFlash::Link(_)));
-        if link && st.game_control_busy() {
+        // the resident chose another game-control mode after the count pass
+        // found the link's row: that row is no longer drawn
+        let mode_left = st.link_restore.is_some_and(|(_, shown)| st.game_control_mode != Some(shown));
+        if link && (st.game_control_busy() || mode_left) {
             // a binding started waiting, or a device calibrating, after the
             // count pass accepted the link: refused like one that came during
             st.undo_link_mode();
