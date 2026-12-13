@@ -7679,7 +7679,12 @@ impl Scene {
                 && self.impostors.pose_can_wait(a, eye, at, now)
             {
                 if let Some(s) = self.skeletons.get(&owner) {
-                    shape_dz.push((owner, s.shape_dz));
+                    let animated = if control || motions.sitting {
+                        0.0
+                    } else {
+                        motions.body_size_dz(&rig, &s.base)
+                    };
+                    shape_dz.push((owner, s.shape_dz + animated));
                 } else {
                     held_without_shape.push(owner);
                 }
@@ -7716,6 +7721,15 @@ impl Scene {
                     self.stats.skeletons_rebuilt += 1;
                     self.skeleton_of(world, owner, idx, now)
                 }
+            };
+            // A standing root follows the body measured at the last
+            // animation change, animated leg joints included (#6044): a
+            // feral AO that moves them stands as high in other viewers. A
+            // seated root keeps the seat's offset (`skeleton_of`).
+            let dz = if control || motions.sitting {
+                dz
+            } else {
+                dz + motions.body_size_dz(&rig, &base)
             };
             shape_dz.push((owner, dz));
             for frame in [&mut motions.ground, &mut motions.legacy_ground].into_iter().flatten() {
@@ -8087,7 +8101,9 @@ impl Scene {
     ///   lock_scale_if_joint_position the joint keeps its default scale),
     /// - LLVOAvatar::updateRootPositionAndRotation: standing/ground-sit roots
     ///   use body size and shape hover. Adjustable hover is applied live by
-    ///   object_transform_in, outside this cache (also while seated).
+    ///   object_transform_in, outside this cache (also while seated), and
+    ///   the body change of animated joints by the pose loop
+    ///   (`anim::Controller::body_size_dz`).
     ///
     /// Joint overrides never cross a control-avatar boundary. Rebuild when
     /// topology, skin metadata or appearance changes, including late assets.
