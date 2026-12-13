@@ -149,13 +149,13 @@ impl Body {
         Some(Self(shapes))
     }
 
-    fn thigh_vertical(&self) -> f32 {
+    fn thigh_direction(&self) -> Vec3 {
         let thigh = (self.0[0].b - self.0[0].a) + (self.0[1].b - self.0[1].a);
-        -thigh.normalize_or(Vec3::NEG_Z).z
+        thigh.normalize_or(Vec3::NEG_Z)
     }
 
     fn upright(&self) -> f32 {
-        ramp(0.38, 0.82, self.thigh_vertical())
+        ramp(0.38, 0.82, -self.thigh_direction().z)
     }
 
     fn middle(&self, depth: f32, rest: &Self) -> Vec3 {
@@ -1015,6 +1015,7 @@ impl Scene {
 struct Particle {
     p: Vec3,
     draped: Vec3,
+    raw_swing: Vec3,
     swing: Vec3,
     before: Vec3,
     velocity: Vec3,
@@ -1134,6 +1135,7 @@ impl Motion {
                 self.rotation = rotation;
                 for n in &mut self.nodes {
                     n.velocity = Vec3::ZERO;
+                    n.raw_swing = Vec3::ZERO;
                     n.swing = Vec3::ZERO;
                 }
                 return;
@@ -1142,7 +1144,7 @@ impl Motion {
             self.quiet_pose = Some((origin, rotation, body));
             self.quiet_for = 0.0;
         }
-        self.resting_body = None;
+        let waking = self.resting_body.take().is_some();
         let settle = ramp(0.16, 0.75, self.quiet_for);
         // Let flex build over a few frames and decay smoothly into the
         // original rest pose. Small idle joint changes cannot excite it.
@@ -1294,8 +1296,15 @@ impl Motion {
             // The waist follows the actual pelvis. Couple only sustained
             // motion into inertia so a noisy joint cannot shake the hem.
             let inertia = 0.035 + 0.965 * active;
-            let delta = Quat::IDENTITY.slerp(q.conjugate() * old_rot, inertia);
-            let shift = q.conjugate() * (old_pos - p) * inertia;
+            // A fast animation blend can rotate a long panel through a
+            // leg before the first projection. Carry the excess turn and
+            // translation with the wearer, leaving normal sway unchanged.
+            let turn = q.conjugate() * old_rot;
+            // The quaternion vector has length sin(angle / 2). At
+            // substep scale this limits inertial lag to about 4.2 rad/s.
+            let angular = (2.1 * h / turn.xyz().length().max(1e-6)).min(1.0);
+            let delta = Quat::IDENTITY.slerp(turn, inertia * angular);
+            let shift = q.conjugate() * (old_pos - p).clamp_length_max(1.30 * h) * inertia;
             let gravity = q.conjugate() * (Vec3::NEG_Z * 9.81);
             old_rot = q;
             old_pos = p;
@@ -1386,7 +1395,7 @@ impl Motion {
                     // A positional contact correction is not an impulse.
                     // Keep tangential motion, but limit the kinetic energy
                     // a projection can add, especially at high frame rates.
-                    let budget = n.velocity.length() + (2.0 + 80.0 * active) * h;
+                    let budget = n.velocity.length() + (2.0 + 60.0 * active) * h;
                     ((n.p - n.before) / h).clamp_length_max(budget.min(4.8))
                 };
             }
@@ -1394,12 +1403,12 @@ impl Motion {
         // Irregular substep counts can slightly change the last projection
         // of a resting fold. Filter the guide displacement once per frame,
         // outside the velocity loop. Keep one rate across the panel so the
-        // trim cannot lag its neighbours. Fast movement and resets bypass
-        // the filter, and the vertex shader always tests current contact.
-        let keep = if reset || active >= 0.80 {
+        // trim cannot lag its neighbours. Retain a short response even
+        // on fast steps. The shader still tests contact in the current pose.
+        let keep = if reset || waking {
             0.0
         } else {
-            (-dt * (15.0 + 90.0 * active) / (1.0 - active)).exp()
+            (-dt * (15.0 + 24.0 * active)).exp()
         };
         // Follow only changes in the simulated offset at a fitted hip.
         // Constant pressure on a guide must not lift a pleat indefinitely.
@@ -1407,13 +1416,23 @@ impl Motion {
         // step wakes this channel through the same activity filter as flex.
         let excitation = ramp(0.0, 0.35, self.flow);
         let decay = (-dt * (4.5 + 16.0 * settle)).exp();
-        for node in &mut self.nodes {
-            let draped = node.p.lerp(node.draped, keep);
-            node.swing = if reset {
+        let follow = 1.0 - (-24.0 * dt).exp();
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            // Follow the outward normal faster than the release. Keep a
+            // little damping so an isolated guide cannot flick the trim.
+            let lag = (node.draped - node.p) * keep;
+            let draped = node.p + lag - node.outward * (0.6 * lag.dot(node.outward).min(0.0));
+            node.raw_swing = if reset {
                 Vec3::ZERO
             } else {
-                (node.swing + (draped - node.draped) * excitation) * decay
+                (node.raw_swing + (draped - node.draped) * excitation) * decay
             };
+            // A crossing knee can move a contact guide through the entire
+            // swing range in one frame. Limit that secondary motion before
+            // filtering it so the stored impulse cannot kick the hem back.
+            let drop = -pattern.grid[i].z;
+            let target = node.raw_swing.with_z(node.raw_swing.z * 0.34).clamp_length_max(0.14 * drop);
+            node.swing = if reset { Vec3::ZERO } else { node.swing.lerp(target, follow) };
             node.draped = draped;
         }
         self.origin = origin;
@@ -1432,7 +1451,11 @@ impl Motion {
         let open = if split { ramp(0.60, 1.05, pattern.length / knee) } else { 0.0 };
         // Let the guides lift the front before both rising knees can
         // overtake the fitted layer, including on the way out of a sit.
-        let hold = ramp(0.80, 0.92, body.thigh_vertical()) * (1.0 - open);
+        // A forward lean rotates the pelvis away from vertical too.
+        // Keep the skirt fitted while the legs still point down in world space.
+        let legs = body.thigh_direction();
+        let standing = (-legs.z).max(-(self.rotation * legs).z);
+        let hold = ramp(0.80, 0.92, standing) * (1.0 - open);
         let waist = (pattern.length * 0.48).min(0.13);
         let (start, end) = if hold > 0.0 { (knee * 0.46, knee * 0.94) } else { (0.0, waist) };
         // cloth_pose uses the same transition for the fitted vertex and
@@ -1447,10 +1470,7 @@ impl Motion {
                 let j = row * COLS + source;
                 let node = &self.nodes[j];
                 let offset = node.draped - pattern.grid[j];
-                // Most of a short fold's swing is sideways. Limit lift
-                // so adjacent rings cannot stack up against the waist.
-                let sway = node.swing.with_z(node.swing.z * 0.34).clamp_length_max(0.16 * drop);
-                out[1 + i / 4].inverse_bind[i % 4] = offset.lerp(sway, fitted).extend(0.0).to_array();
+                out[1 + i / 4].inverse_bind[i % 4] = offset.lerp(node.swing, fitted).extend(0.0).to_array();
             }
         }
         for (i, cap) in body.0.into_iter().enumerate() {
@@ -1646,6 +1666,65 @@ mod tests {
                 let delta = motion.nodes[j].draped - pat.grid[j];
                 assert_eq!(packed[1 + i / 4].inverse_bind[i % 4], delta.extend(0.0).to_array());
             }
+        }
+    }
+
+    #[test]
+    fn a_standing_lean_does_not_switch_short_pleats_to_a_seated_lap() {
+        let pat = pattern(0.22);
+        let start = Instant::now();
+        for hz in [30, 60, 120] {
+            let mut motion = Motion::default();
+            let mut previous = [Vec3::ZERO; COLS];
+            let mut peak = 0.0f32;
+            for frame in 0..=3 * hz {
+                let t = frame as f32 / hz as f32;
+                let lean = 0.22 + 0.55 * (ramp(0.35, 0.57, t) - ramp(1.15, 1.37, t));
+                let stride = 0.36 * (t * 8.0).sin() * (1.0 - ramp(1.4, 1.8, t));
+                let legs = body(stride, -0.11, lean);
+                let rot = Quat::from_rotation_y(lean);
+                motion.step(&pat, rot, Vec3::ZERO, legs, start + Duration::from_secs_f32(t), true);
+                let packed = motion.pack(&pat, legs);
+                assert_eq!(packed[0].inverse_bind[1][3], 1.0);
+                for (col, last) in previous.iter_mut().enumerate() {
+                    let j = N - COLS + col;
+                    let offset = Vec3::from_slice(&packed[1 + j / 4].inverse_bind[j % 4]);
+                    peak = peak.max(offset.length());
+                    let speed = last.distance(offset) * hz as f32;
+                    assert!(speed < 1.0, "{hz} Hz, {frame}, {col}: {speed} m/s");
+                    if frame == 3 * hz {
+                        assert_eq!(offset, Vec3::ZERO);
+                    }
+                    *last = offset;
+                }
+            }
+            assert!((0.005..0.032).contains(&peak), "{hz} Hz: {peak} m");
+        }
+    }
+
+    #[test]
+    fn a_fast_turn_carries_a_long_panel_without_throwing_the_hem() {
+        let pat = panels();
+        let start = Instant::now();
+        let legs = body(0.0, 0.0, 0.0);
+        for hz in [30, 60, 120] {
+            let mut motion = Motion::default();
+            let mut initial = Vec3::ZERO;
+            let mut peak = 0.0f32;
+            for frame in 0..=3 * hz {
+                let t = frame as f32 / hz as f32;
+                let turn = 2.9 * (ramp(0.8, 1.10, t) - ramp(1.36, 1.66, t));
+                let rot = Quat::from_rotation_z(turn);
+                motion.step(&pat, rot, Vec3::ZERO, legs, start + Duration::from_secs_f32(t), true);
+                let tip = motion.nodes[N - COLS].draped;
+                if frame < hz * 3 / 4 {
+                    initial = tip;
+                } else {
+                    peak = peak.max(initial.distance(tip));
+                }
+            }
+            assert!((0.008..0.060).contains(&peak), "{hz} Hz: {peak} m");
+            assert!(motion.resting_body.is_some());
         }
     }
 

@@ -187,10 +187,11 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
     // Short pleats retain their fitted position plus the moving part
     // of the simulation. Free panels use the full neutral-space offset.
     var free = mix(fitted, neutral, release) + shift * motion;
-    // The side silhouette has little front/back depth coverage. An
-    // inward swing there must not expose a fitted outer thigh.
+    // Preserve clearance on the fitted thigh even where the front/back
+    // rays miss a side seam. Let the pleat slide along the silhouette.
     let side_fit = 1.0 - smoothstep(0.24, 0.66, abs(radial.x));
-    free += radial * (fitted_part * side_fit * max(0.0, dot(fitted - free, radial) - 0.002));
+    let clearance = mix(-0.004, 0.003, side_fit);
+    free += radial * (fitted_part * motion * max(0.0, dot(fitted - free, radial) + clearance));
     // The radius measured halfway down the thigh can be much wider
     // than a fitted waist. Fit just the top of each thigh to the cut.
     var thighs = skin_binds[grid + 37u].inverse_bind;
@@ -231,10 +232,13 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let knee = mix(thighs[3].xyz, thighs[1].xyz, side_weight);
         let along = clamp((drop + hip.z) / max(0.04, hip.z - knee.z), 0.0, 1.0);
         let remaining = (knee.xy - hip.xy) * along - (fitted.xy - neutral.xy);
-        let allowance = max(0.0, dot(fitted - free, normal))
-            + motion * (0.004 + max(0.0, dot(remaining, normal.xy)));
-        let upper = 1.0 - smoothstep(0.4 * cut.z, cut.z, drop);
-        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part * upper);
+        // A depth ray can include the other leg during a crossing step.
+        // Keep pressure local through the fitted region. Sliding across
+        // a rounded leg also needs clearance along the changing slope.
+        let inward = dot(fitted - free, normal);
+        let slide = length(fitted - free - inward * normal);
+        let allowance = max(0.0, inward) + motion * (0.005 + slide + max(0.0, dot(remaining, normal.xy)));
+        outside -= normal * (max(0.0, length(contact) - allowance) * fitted_part);
     }
     let target_pos = mix(free, outside, smoothstep(0.0, 0.02 + rear * min(0.075, 0.20 * info.x), drop));
     result.pos = original + vec4<f32>(basis * ((target_pos - fitted) * gain), 0.0);
