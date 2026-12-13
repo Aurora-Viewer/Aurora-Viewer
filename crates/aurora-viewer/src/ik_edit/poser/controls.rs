@@ -59,7 +59,7 @@ impl Editor {
         let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
         let reset = self.reset_joints();
         let release = self.poser.export_on_screen();
-        let mut refused = false;
+        let mut held: Vec<usize> = Vec::new();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return;
         };
@@ -142,19 +142,27 @@ impl Editor {
                 }
                 // while the pose shows what an export writes, a lock holds
                 // only a chain that exports in full (`release_changed`):
-                // say why the others did not take
+                // say why the others did not take, and which joints of
+                // their chains still follow the animation
                 if lock && release {
-                    let asked = pose.locks.len();
                     pose.release_changed(rig);
-                    refused = pose.locks.len() < asked;
+                    for &b in chosen.iter().filter(|b| !pose.locks.contains_key(b)) {
+                        for joint in pose.lock_holders(rig, b) {
+                            if !held.contains(&joint) {
+                                held.push(joint);
+                            }
+                        }
+                    }
                 }
             }
         }
         // a counterpart that now exports in full no longer holds the pose
         // the locks of its chain were read on
         pose.forget_locks_since(rig, &before);
-        if refused {
-            self.poser.storage.message = Some(aurora_i18n::text("poser-lock-needs-export").to_owned());
+        if !held.is_empty() {
+            let joints: Vec<String> = held.iter().map(|&b| bones::label(&rig.canonical_names[b])).collect();
+            let joints = joints.join(", ");
+            self.poser.storage.message = Some(aurora_i18n::tr!("poser-lock-needs-export", joints = joints.as_str()).to_string());
         }
         self.refresh = true;
     }

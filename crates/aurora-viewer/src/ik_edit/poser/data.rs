@@ -106,6 +106,16 @@ impl Pose {
         let root = ik::default_root(rig, bone);
         std::iter::successors(Some(bone), move |&b| if b == root { None } else { rig.parent[b] }).take(12)
     }
+    /// The joints the lock of `bone` bends that still count from the
+    /// capture, root first: what keeps that lock from holding while the
+    /// pose shows what an export writes (`keep_exported_locks`). A move of
+    /// the joint does not always reach them (its chain stops before the
+    /// torso, and some joints move directly), so the window names them.
+    pub(super) fn lock_holders(&self, rig: &Rig, bone: usize) -> Vec<usize> {
+        let mut held: Vec<usize> = Self::lock_chain(rig, bone).filter(|&b| !self.exports_in_full(rig, b)).collect();
+        held.reverse();
+        held
+    }
     /// Whether a lock bends a joint that still counts from its captured
     /// rotation.
     fn locks_on_captured(&self, rig: &Rig) -> bool {

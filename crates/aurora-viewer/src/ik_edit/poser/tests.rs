@@ -2783,6 +2783,36 @@ fn poser_with_also_bvh_undo_passes_every_step_that_shows_the_same_pose() {
     assert!(session.pose.exports_in_full(&rig, left));
 }
 #[test]
+fn poser_a_refused_lock_names_the_joints_that_still_follow_the_animation() {
+    // the animation turns the chest: a shoulder's lock bends up to it, and a
+    // move of the shoulder stops at the collar
+    let (world, mut editor, ..) = captured_with(&[("mChest", Quat::from_rotation_z(0.3))]);
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    let (shoulder, chest) = (rig.names["mShoulderLeft"], rig.names["mChest"]);
+    let turned = editor.poser.sessions[&world.agent_id].pose.rotations[chest];
+    assert_eq!(
+        editor.poser.sessions[&world.agent_id].pose.lock_holders(&rig, shoulder),
+        vec![chest]
+    );
+    editor.select(shoulder, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
+    let name = bones::label(&rig.canonical_names[chest]);
+    let notice = aurora_i18n::tr!("poser-lock-needs-export", joints = name.as_str()).to_string();
+    assert_eq!(editor.poser.storage.message.as_deref(), Some(notice.as_str()));
+    // once the chest is turned, it shows what the export writes and the
+    // lock takes
+    editor.poser.storage.message = None;
+    editor.select(chest, &rig, &frame);
+    drag_rotation(&mut editor, &world, chest, &[turned * Quat::from_rotation_z(0.1)]);
+    editor.select(shoulder, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&shoulder));
+    assert!(editor.poser.storage.message.is_none());
+}
+#[test]
 fn a_press_right_after_a_release_begins_a_drag_of_its_own() {
     // nothing held: what the last drag kept goes
     assert!(overlay::drag_state_ends(false, false, false));
@@ -2909,10 +2939,11 @@ fn poser_a_world_lock_holds_only_a_chain_that_shows_the_export() {
     editor.select(wrist, &rig, &frame);
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
     assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
-    assert_eq!(
-        editor.poser.storage.message.as_deref(),
-        Some(aurora_i18n::text("poser-lock-needs-export"))
-    );
+    // the window names the joint to turn first: the elbow the animation bends
+    let elbow = bones::label(&rig.canonical_names[left]);
+    let notice = aurora_i18n::tr!("poser-lock-needs-export", joints = elbow.as_str()).to_string();
+    assert_eq!(editor.poser.storage.message.as_deref(), Some(notice.as_str()));
+    assert!(notice.contains(&elbow));
     // once the whole pose exports in full the lock takes, and an edit of
     // its chain keeps it
     editor.poser.storage.message = None;
