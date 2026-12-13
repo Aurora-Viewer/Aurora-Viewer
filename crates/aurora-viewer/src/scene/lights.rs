@@ -281,11 +281,14 @@ impl Scene {
             // falloff (pipeline.cpp: getLightRadius() * 1.5,
             // getLightFalloff(DEFERRED_LIGHT_FALLOFF = 0.5))
             let radius = (l.radius * 1.5).clamp(0.1, 30.0);
-            let mut position = center;
+            let xf = (o.parent_id != 0 || o.visual_light_image().is_some())
+                .then(|| Self::object_transform(world, idx, now, 0))
+                .flatten();
+            let mut position = xf.map_or(center, |(pos, _, _)| pos);
             let mut projector = None;
             let mut texture = None;
             if let Some(image) = o.visual_light_image().filter(|i| !i.texture.is_nil())
-                && let Some((pos, rot, _)) = Self::object_transform(world, idx, now, 0)
+                && let Some((pos, rot, _)) = xf
             {
                 // the frustum leaves the prim itself, not its drawn bounds;
                 // its texture slot is taken once the light is kept

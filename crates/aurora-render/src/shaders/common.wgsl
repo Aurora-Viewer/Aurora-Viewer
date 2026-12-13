@@ -3302,7 +3302,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
+    var blend_lights_done = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        if (in_blend_shade && blend_lights_done >= 8u) { break; }
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
         let dist = length(to_l);
@@ -3315,6 +3317,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
                 if (atten_h < hf(0.04)) { continue; }
                 let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
+                    blend_lights_done += 1u;
                     local += vec3<f32>(diff_pi_h + f0_h * hf(0.12)) * lcol_f * (f32(lnl_h) * f32(atten_h));
                 } else {
                     let ll_f = vec3<f32>(ll_h);
@@ -3370,7 +3373,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     // the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky as the ambient does
     var env_of_sky = true;
-    if (probes_on()) {
+    if (probes_on() && !in_blend_shade) {
         // non classic skies: ambient from the probes' irradiance along the
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient
