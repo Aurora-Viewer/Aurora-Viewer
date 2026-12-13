@@ -549,6 +549,12 @@ frame rate limit applies.
   and between On and On + Boost, or back to Off, it changes at once.
   Without frame generation the frame's token, sleep and markers are
   Reflex's alone: nothing is tagged or presented through frame generation.
+  The simulation's markers frame the main thread's work, as NVIDIA's PCL
+  guide places them: its start right after the sleep, its end as the frame
+  goes to the render thread, which marks the submit's start. A frame the
+  main thread did not mark (the first once Reflex runs) has the three sent
+  together at the render thread's start. On Linux they are still all sent
+  there.
   With another anti-aliasing chosen, or FSR standing in, and frame
   generation not wanted, Reflex is asked off once, as no frame of DLSS's
   paces it (On + Boost kept the card's clocks up), and the main thread

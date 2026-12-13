@@ -2136,7 +2136,8 @@ impl Renderer {
             }
             self.recent_work.push_back((index, stats.memory_work, stats.journal_bytes));
         }
-        if output.is_none() && capture.is_none() {
+        let to_window = output.is_none() && capture.is_none();
+        if to_window {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
@@ -2192,6 +2193,14 @@ impl Renderer {
         };
         self.frames += 1;
         let built = t0.elapsed();
+        // Reflex by Streamline (Windows): the window's frame leaves this
+        // thread, the end of its simulation, whose start its sleep marked
+        // (dlss.rs `win_simulation_end`); before the hand-over's wait for
+        // the render thread, which is not the simulation's work
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if to_window && !self.failed && !self.stalled && !self.lost.get() {
+            crate::dlss::win_simulation_end(index as u32);
+        }
 
         // ---- to the backend
         let mut results: [Option<Box<FrameResult>>; 2] = [None, None];
