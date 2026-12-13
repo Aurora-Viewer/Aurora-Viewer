@@ -2178,7 +2178,8 @@ pub struct Settings {
     /// Lower cap while the system is in Low Power Mode (on by default),
     /// and while the computer runs hot (experimental, off by default), each
     /// at 30 frames per second (power_saving.rs). Read where the system
-    /// reports them (macOS); not in the Legacy Viewer.
+    /// reports them (macOS); not in the Second Life viewer, Firestorm or
+    /// Alchemy.
     pub low_power_fps_cap: bool,
     pub low_power_fps_limit: u32,
     pub heat_fps_cap: bool,
