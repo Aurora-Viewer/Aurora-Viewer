@@ -20,6 +20,13 @@ pub const MAX_ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(12 * 3600);
 /// The longest grace a policy may give.
 const MAX_GRACE_HOURS: u64 = 72;
+/// The oldest stable version a beta of this build may go back to
+/// ([`Source::back_to_stable`]). The files this build writes were checked
+/// against what that version reads (`docs/UPDATES.md`, *Back to Stable*),
+/// and its start against this build's update helper. A beta that writes a
+/// file an older stable version would misread raises it above that version:
+/// no older version is offered, until a stable one that reads the file is out.
+pub const OLDEST_STABLE_TARGET: &str = "0.9.14";
 
 /// Which releases a viewer follows. Beta also takes the stable versions: a
 /// stable release ranks above the betas of its own number (SemVer), so a
@@ -278,6 +285,40 @@ impl Source {
         Ok(None)
     }
 
+    /// For a beta whose tester went back to the Stable channel, once
+    /// [`check`](Self::check) found no stable version above it: the newest
+    /// stable release below it, no older than [`OLDEST_STABLE_TARGET`],
+    /// whose signatures check out, skipping the unsigned ones as `check`
+    /// does. Nothing for a stable or development build. Such a release is
+    /// never needed to sign in, and its policy's thresholds speak of updates
+    /// to it, not of going back: the install handles the data itself
+    /// (`Release::downgrade`).
+    pub async fn back_to_stable(&self, current: &str) -> Result<Option<Release>> {
+        let oldest = version(OLDEST_STABLE_TARGET).context("oldest stable target")?;
+        // a stable build asks nothing of the network
+        if version(current).is_none_or(|v| !is_beta(&v) || !v.build.is_empty()) {
+            return Ok(None);
+        }
+        let client = self.client()?;
+        let releases: Vec<GithubRelease> = serde_json::from_slice(&self.releases(&client).await?)?;
+        for (v, r) in back_to_stable_candidates(releases, current, &oldest)
+            .into_iter()
+            .take(MAX_INSPECTED)
+        {
+            if let Some(signed) = self.signed(&client, &r).await? {
+                let release = self.release(v, r, signed, current)?;
+                return Ok(Some(Release {
+                    required: false,
+                    minimum: None,
+                    maintenance: super::Maintenance::default(),
+                    downgrade: true,
+                    ..release
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     /// What the signatures of `r` cover, or `None` when a file is missing or
     /// too large, or a signature does not match (logged). A network error is an error:
     /// the check is tried again, rather than an older release offered.
@@ -381,8 +422,34 @@ impl Source {
             minimum,
             grace,
             maintenance,
+            downgrade: false,
         })
     }
+}
+
+/// The stable releases a beta `current` may go back to, newest first: below
+/// it, no older than `oldest`, published as the Release workflow publishes a
+/// stable version. None for a stable, release-candidate or development
+/// `current`: only a beta tester is offered to go back.
+fn back_to_stable_candidates(releases: Vec<GithubRelease>, current: &str, oldest: &Version) -> Vec<(Version, GithubRelease)> {
+    let Some(current) = version(current).filter(|v| is_beta(v) && v.build.is_empty()) else {
+        return Vec::new();
+    };
+    let mut older: Vec<(Version, GithubRelease)> = releases
+        .into_iter()
+        .filter_map(|r| {
+            let v = version(&r.tag_name)?;
+            (r.tag_name.starts_with('v')
+                && !r.draft
+                && !r.prerelease
+                && Channel::Stable.accepts(&v)
+                && v.cmp_precedence(&current).is_lt()
+                && !v.cmp_precedence(oldest).is_lt())
+            .then_some((v, r))
+        })
+        .collect();
+    older.sort_by(|a, b| b.0.cmp_precedence(&a.0));
+    older
 }
 
 pub fn version(value: &str) -> Option<Version> {
@@ -475,6 +542,9 @@ pub struct Release {
     pub minimum: Option<String>,
     pub grace: Duration,
     pub maintenance: super::Maintenance,
+    /// A stable version below the beta that runs (`Source::back_to_stable`):
+    /// offered only when the tester asks, never downloaded by itself.
+    pub downgrade: bool,
 }
 
 #[cfg(test)]
@@ -518,6 +588,72 @@ mod tests {
         assert!(crate::is_newer("v0.7.7", "0.7.7-beta.20261025.9"));
         assert!(crate::is_newer("v0.7.7-beta.20261026.1", "0.7.7-beta.20261025.9"));
         assert!(crate::is_newer("v0.7.7-beta.20261025.10", "0.7.7-beta.20261025.9"));
+    }
+
+    /// A release as GitHub lists it; `prerelease` agrees with the tag.
+    fn listed(tag: &str) -> GithubRelease {
+        serde_json::from_value(serde_json::json!({
+            "tag_name": tag,
+            "prerelease": tag.contains('-'),
+            "html_url": format!("https://github.com/Aurora-Viewer/Aurora-Viewer/releases/tag/{tag}"),
+        }))
+        .expect("fixture")
+    }
+
+    /// The version a beta goes back to among `tags`, with this build's floor.
+    fn back_to(current: &str, tags: &[&str]) -> Option<String> {
+        let oldest = version(OLDEST_STABLE_TARGET).expect("floor");
+        let releases = tags.iter().map(|t| listed(t)).collect();
+        back_to_stable_candidates(releases, current, &oldest)
+            .first()
+            .map(|(v, _)| v.to_string())
+    }
+
+    #[test]
+    fn a_beta_goes_back_to_the_newest_stable_version_below_it_whatever_the_numbers() {
+        let feed = [
+            "v1.0.0-beta.20270301.1",
+            "v0.9.20",
+            "v0.9.16-beta.20270101.1",
+            "v0.9.15",
+            "v0.9.15-beta.20261213.1",
+            "v0.9.14",
+            "v0.9.13",
+        ];
+        for (current, expected) in [
+            ("0.9.16-beta.20270101.1", Some("0.9.15")),
+            ("0.9.15-beta.20261213.1", Some("0.9.14")),
+            ("0.9.16-beta.20270101.2", Some("0.9.15")),
+            ("1.0.0-beta.20270301.1", Some("0.9.20")),
+            ("0.9.21-beta", Some("0.9.20")),
+            // only a beta goes back: a stable version, a release candidate
+            // or a development build is never offered a lower version
+            ("0.9.15", None),
+            ("0.9.20", None),
+            ("0.9.15-rc.1", None),
+            ("0.9.15-beta.20261213.1+3.gabcdef123", None),
+            ("0.0.0+0.gunknown", None),
+            ("garbage", None),
+        ] {
+            assert_eq!(back_to(current, &feed).as_deref(), expected, "{current}");
+        }
+    }
+
+    #[test]
+    fn going_back_skips_drafts_mislabelled_and_too_old_releases() {
+        let oldest = version(OLDEST_STABLE_TARGET).expect("floor");
+        let below = Version::new(oldest.major, oldest.minor, oldest.patch.saturating_sub(1));
+        let current = format!("{}.{}.{}-beta.1", oldest.major, oldest.minor, oldest.patch + 1);
+        // below the floor of this build: never offered
+        assert_eq!(back_to(&current, &[&format!("v{below}")]), None);
+        assert_eq!(back_to(&current, &[&format!("v{oldest}")]), Some(oldest.to_string()));
+        let mut draft = listed(&format!("v{oldest}"));
+        draft.draft = true;
+        let mut flagged = listed(&format!("v{oldest}"));
+        flagged.prerelease = true;
+        for release in [draft, flagged, listed(&oldest.to_string()), listed(&format!("v{oldest}+1.gabc"))] {
+            assert!(back_to_stable_candidates(vec![release], &current, &oldest).is_empty());
+        }
     }
 
     #[test]
