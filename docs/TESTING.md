@@ -5203,7 +5203,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_EEP_PARCEL=<mode>` | EEP environment of the region and the parcel |
 | `AURORA_DEMO_ENV_SELECT=<mode>` | Environment picker |
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
-| `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j` | World › Environment shortcut pressed (Ctrl+Shift + the letter) |
+| `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
@@ -6110,7 +6110,21 @@ both open states and the selection count. Capture at frame 620.
   `j` Use Shared Environment. The log line `demo env keys:` gives the action
   found and the time of day after it; capture after the sky's transition
   (`AURORA_CAPTURE_FRAMES=620`). `j` with `AURORA_DEMO_TOD=2` must bring
-  back the region's sky (time of day 0).
+  back the region's sky (time of day 0). A number after a colon presses it
+  at that frame instead (`x:900`). `:hdr` gives the time of day presets'
+  stand-in skies a reflection probe ambiance, as the library Midday's
+  (`demo_env.rs` `preset_stand_in`): their ambient light comes from the
+  reflection probes, and a switch shows how the probes follow a new sky.
+  Night to day: `AURORA_DEMO_TOD=4 AURORA_DEMO_ENV_KEYS=y:hdr:900
+  AURORA_DEMO_PROBES=1 AURORA_CAPTURE_FRAMES=899,904,912,960,1200`; day to
+  night: `AURORA_DEMO_TOD=2` and `x:hdr:900`. The log line `reflection
+  probes: the sky changed (0 s crossfade)` follows the switch: the default
+  probe is drawn again in the next six frames, and the local probes leave
+  and come back fading in, the closest first, one every six frames. From
+  the capture 12 frames after the switch the shaded sides take the new
+  sky's ambient light; before the fix they kept the old sky's for up to
+  two seconds (after the night, dark sides in full sun, as if shadowed
+  everywhere).
 - **`AURORA_DEMO_WEATHER_WINDOW=rain|snow|night`**: the Aurora Weather
   window opens at the start (`demo_env.rs`, `ui/weather_window.rs`) on a
   weather it sets as the window does (the weather variables no longer

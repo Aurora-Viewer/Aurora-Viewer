@@ -423,6 +423,9 @@ pub struct EnvSelector {
     next_fade: f32,
     shown: Option<Shown>,
     fade: Option<Fade>,
+    /// Another environment took over since the last `take_sky_change`: the
+    /// length of its crossfade (s, 0 at once).
+    sky_change: Option<f32>,
     /// ENV_EDIT (setEnvironment(ENV_EDIT, sky or water)): the edited half,
     /// the other one frozen at what was shown when the editor opened.
     edit: Option<(SkyFrame, WaterFrame)>,
@@ -1449,6 +1452,13 @@ impl EnvSelector {
         self.shown.map(|s| s.source)
     }
 
+    /// Another environment took over since the last call (`resets_probes`):
+    /// the length of its crossfade (s, 0 at once), for the reflection
+    /// probes, whose captures hold the sky it replaces.
+    pub fn take_sky_change(&mut self) -> Option<f32> {
+        self.sky_change.take()
+    }
+
     /// Sky and water for this frame, crossfading when the source or the
     /// sky track changes.
     pub fn frame(&mut self, input: &FrameInput) -> (SkyFrame, WaterFrame) {
@@ -1537,6 +1547,9 @@ impl EnvSelector {
                 prev.source,
                 prev.track
             );
+            if resets_probes(closing || prev.source != source, duration, &prev.sky, &sky) {
+                self.sky_change = Some(self.sky_change.map_or(duration, |d| d.max(duration)));
+            }
             self.fade = (duration > 0.0).then_some(Fade {
                 sky: prev.sky,
                 water: prev.water,
@@ -1570,6 +1583,23 @@ impl EnvSelector {
         });
         (sky, water)
     }
+}
+
+/// Whether an environment change sends the reflection probes back to the
+/// sky's (`take_sky_change`), as the Second Life viewer and Firestorm do
+/// (LLReflectionMapManager::reset, from indra/newview/llenvironment.cpp):
+/// - another environment taking over with a crossfade, always
+///   (DayTransition::animate, which also pauses the local probes' updates
+///   for its length; DayInjection::animateSkyChange for an experience's);
+/// - one taking over at once, when its sky differs from the one shown
+///   (setEnvironment of a fixed sky: DayInstance::setSky compares the
+///   skies' hashes). The Second Life viewer leaves the probes as they are
+///   when a day cycle takes over at once, holding the old sky until each
+///   is drawn again; Aurora sends them back for any sky that differs;
+/// - never for a change of altitude track within one day (the day's blender
+///   switches tracks without them), nor for the day going by.
+fn resets_probes(instance_changed: bool, crossfade: f32, from: &SkyFrame, to: &SkyFrame) -> bool {
+    instance_changed && (crossfade > 0.0 || from != to)
 }
 
 /// The local environment a fixed half goes into (`EnvSelector::local_mut`
@@ -1961,6 +1991,53 @@ pub(super) mod tests {
         assert!(matches!(sel.shown_source(), Some(Source::Local(_))));
         let (sky, _) = sel.frame(&input(7.1));
         assert!(sky.sun_direction().z < 0.0, "midnight preset");
+    }
+
+    #[test]
+    fn only_another_environment_sends_the_reflection_probes_back() {
+        let day = SkyFrame::with_sun(Vec3::new(0.3, 0.0, 0.95));
+        let night = SkyFrame::with_sun(Vec3::new(0.3, 0.0, -0.95));
+        // with a crossfade, always (DayTransition), even to the same sky
+        assert!(resets_probes(true, TRANSITION_DEFAULT, &day, &day));
+        // at once, only to another sky (setSky's hash)
+        assert!(resets_probes(true, 0.0, &day, &night));
+        assert!(!resets_probes(true, 0.0, &day, &day));
+        // an altitude track, the day going by: never
+        assert!(!resets_probes(false, TRANSITION_ALTITUDE, &day, &night));
+        assert!(!resets_probes(false, 0.0, &day, &night));
+    }
+
+    #[test]
+    fn a_sky_switched_at_once_is_reported_once_and_the_day_going_by_never() {
+        let mut sel = EnvSelector::default();
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        // the first environment shown replaces none
+        gamma(&mut sel, 0.0);
+        assert_eq!(sel.take_sky_change(), None);
+        for (now, unix_secs) in [(1.0, 4600.0), (2.0, 9000.0)] {
+            sel.frame(&FrameInput { unix_secs, ..input(now) });
+        }
+        assert_eq!(sel.take_sky_change(), None, "the day going by");
+        // night picked at once (no manual transition by default)
+        let night = SkyFrame {
+            gamma: 2.0,
+            ..SkyFrame::with_sun(Vec3::new(0.3, 0.0, -0.95))
+        };
+        sel.apply_local_sky(night, SourceRights::Flags(0));
+        gamma(&mut sel, 3.0);
+        assert_eq!(sel.take_sky_change(), Some(0.0));
+        assert_eq!(sel.take_sky_change(), None, "once");
+        // the same sky applied again: the probes hold it already
+        sel.apply_local_sky(night, SourceRights::Flags(0));
+        gamma(&mut sel, 4.0);
+        assert!(matches!(sel.shown_source(), Some(Source::Local(_))));
+        assert_eq!(sel.take_sky_change(), None);
+        // back to the shared environment: its crossfade's length, for the
+        // local probes to wait it out
+        sel.clear_local();
+        gamma(&mut sel, 5.0);
+        assert!(matches!(sel.shown_source(), Some(Source::Region(_))));
+        assert_eq!(sel.take_sky_change(), Some(TRANSITION_DEFAULT));
     }
 
     /// The library sky of a time of day preset arrives (here the built-in

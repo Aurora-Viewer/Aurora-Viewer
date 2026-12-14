@@ -22,7 +22,9 @@
 //! project).
 //!
 //! - The default probe (slot 0) sees the sky and the terrain from 64 m above
-//!   the camera; it is refreshed every 2 s (RenderDefaultProbeUpdatePeriod).
+//!   the camera; it is refreshed every 2 s (RenderDefaultProbeUpdatePeriod),
+//!   and first when another environment takes over, the local probes then
+//!   captured again (`sky_changed`).
 //! - Automatic probes: one per cell holding objects that fit in a 16 m node
 //!   (LL registers a probe per 16 m octree node of the volume partition),
 //!   its origin at the objects' bounds center, raised over the ground. The
@@ -252,6 +254,18 @@ pub struct ProbeManager {
     probes: HashMap<Key, Probe>,
     default_complete: bool,
     default_last: Option<Instant>,
+    /// Counts the environments that took over (`sky_changed`): the sky the
+    /// captures should hold.
+    sky_epoch: u32,
+    /// The `sky_epoch` of the default probe's last capture: behind it, the
+    /// default probe shows a sky that is gone and is drawn again first.
+    default_epoch: u32,
+    /// The `sky_epoch` the capture in progress started under.
+    capture_epoch: u32,
+    /// Seconds left of the crossfade to a new environment: the local probes
+    /// wait it out, the default probe is drawn again and again
+    /// (LLReflectionMapManager::pause).
+    pause_left: f32,
     updating: Option<Updating>,
     /// Captures the paced refresh may draw now, up to 1
     /// ([`REFRESH_CAPTURES_PER_SEC`]).
@@ -286,6 +300,10 @@ impl Default for ProbeManager {
             probes: HashMap::new(),
             default_complete: false,
             default_last: None,
+            sky_epoch: 0,
+            default_epoch: 0,
+            capture_epoch: 0,
+            pause_left: 0.0,
             updating: None,
             refresh_budget: 0.0,
             irradiance: true,
@@ -393,6 +411,40 @@ impl ProbeManager {
         }
         self.default_last = None;
         self.updating = None;
+    }
+
+    /// Another environment took over (`EnvSelector::take_sky_change`): every
+    /// capture holds the sky it replaced. As LLReflectionMapManager::reset
+    /// and initReflectionMaps of the Second Life viewer and Firestorm:
+    /// - the local probes leave the shaders until they are drawn again, so
+    ///   that their light comes from the default probe meanwhile, and they
+    ///   come back fading in as each is captured, the closest first;
+    /// - the default probe keeps its capture shown (SL-20498) and is drawn
+    ///   again before anything else. Without this, the ambient light of a
+    ///   non-classic sky, which comes from the probes alone, kept the old
+    ///   sky for up to two seconds (`DEFAULT_PERIOD`), and the local probes
+    ///   longer: the night's darkness in full sun, a shadowed look all over;
+    /// - during a crossfade (`crossfade`, s) the local probes wait
+    ///   (LLReflectionMapManager::pause), lest they keep a sky half way,
+    ///   and the default probe is drawn again and again, following the fade.
+    ///
+    /// A local probe's capture in progress stops. One of the default probe
+    /// goes on, then the default probe is drawn once more (the Second Life
+    /// viewer starts it over at each change: changes close together would
+    /// keep it from ever finishing).
+    pub fn sky_changed(&mut self, crossfade: f32) {
+        for p in self.probes.values_mut() {
+            p.complete = false;
+            p.last_update = None;
+            p.fade = 0.0;
+        }
+        if self.updating.is_some_and(|u| u.key.is_some()) {
+            self.updating = None;
+        }
+        self.sky_epoch = self.sky_epoch.wrapping_add(1);
+        if crossfade.is_finite() {
+            self.pause_left = self.pause_left.max(crossfade);
+        }
     }
 
     /// Probes for the debug overlay: (origin, radius, kind: 0 automatic,
@@ -580,11 +632,16 @@ impl ProbeManager {
     /// same captures, a change shows in the probes later than at a high
     /// frame rate, as soon as the Legacy Viewer's at 60 fps.
     fn next_capture(&mut self, order: &[Key], eye: Vec3, now: Instant, dt: f32) -> Option<ProbeCapture> {
+        self.pause_left = (self.pause_left - dt).max(0.0);
         // (a probe fading out past the slots is not drawn again)
         let keep = self.slots.saturating_sub(1) as usize;
         let live = |k: &Key| self.probes.get(k).filter(|p| p.slot.is_some() && p.retired.is_none());
+        // (after a change of sky, the default probe goes at once, then
+        // again and again through a crossfade)
         let waiting = !self.default_complete
             || self.default_last.is_none()
+            || self.default_stale()
+            || self.pause_left > 0.0
             || order
                 .iter()
                 .take(keep)
@@ -616,10 +673,19 @@ impl ProbeManager {
         key.is_some_and(|k| self.probes.get(&k).is_some_and(|p| p.complete)) && self.split_now(now)
     }
 
+    /// The default probe's capture holds a sky that is gone (`sky_changed`).
+    fn default_stale(&self) -> bool {
+        self.default_epoch != self.sky_epoch
+    }
+
     /// The next capture of the probe in progress, or of the next probe due.
     fn next_face(&mut self, order: &[Key], keep: usize, eye: Vec3, now: Instant) -> Option<ProbeCapture> {
         if self.updating.is_none() {
-            let default_due = !self.default_complete || self.default_last.is_none_or(|t| now.duration_since(t) >= DEFAULT_PERIOD);
+            // a new sky: the default probe first, and only it through the
+            // crossfade (`sky_changed`)
+            let sky_first = self.default_stale() || self.pause_left > 0.0;
+            let default_due =
+                sky_first || !self.default_complete || self.default_last.is_none_or(|t| now.duration_since(t) >= DEFAULT_PERIOD);
             let candidate = order
                 .iter()
                 .take(keep)
@@ -632,11 +698,12 @@ impl ProbeManager {
             let first_pass = candidate.is_some_and(|k| self.probes.get(&k).is_some_and(|p| !p.complete));
             let clock = std::time::SystemTime::now();
             let variant = self.split_now(clock);
-            self.updating = if default_due && !(self.default_complete && first_pass) {
+            self.updating = if default_due && (sky_first || !(self.default_complete && first_pass)) {
                 Some(Updating::start(None, variant, false))
             } else {
                 candidate.map(|k| Updating::start(Some(k), variant, self.split_for(Some(k), clock)))
             };
+            self.capture_epoch = self.sky_epoch;
         }
         let u = self.updating?;
         let finish = u.finish();
@@ -646,6 +713,7 @@ impl ProbeManager {
                 if finish {
                     self.default_complete = true;
                     self.default_last = Some(now);
+                    self.default_epoch = self.capture_epoch;
                 }
                 Some(ProbeCapture {
                     slot: 0,
@@ -1107,6 +1175,112 @@ mod tests {
             }
         }
         assert!(m.default_complete);
+    }
+
+    /// The default probe and `n` local probes, all captured at `start`.
+    fn settled(start: Instant, n: i32) -> (ProbeManager, Vec<Key>) {
+        let mut m = ProbeManager {
+            default_complete: true,
+            default_last: Some(start),
+            split_mode: 1,
+            ..Default::default()
+        };
+        for x in 0..n {
+            let mut p = cell_probe(Vec3::new(x as f32 * 16.0, 0.0, 0.0), 8.0, true);
+            p.slot = Some(1 + x as u32);
+            p.last_update = Some(start);
+            m.probes.insert(cell_key(x), p);
+        }
+        (m, (0..n).map(cell_key).collect())
+    }
+
+    /// The (slot, face) captured on each of `frames` frames of `dt` after `t`.
+    fn captures_over(m: &mut ProbeManager, order: &[Key], t: &mut Instant, frames: usize, dt: f32) -> Vec<Option<(u32, u32)>> {
+        (0..frames)
+            .map(|_| {
+                *t += Duration::from_secs_f32(dt);
+                m.next_capture(order, Vec3::ZERO, *t, dt).map(|c| (c.slot, c.face))
+            })
+            .collect()
+    }
+
+    fn slots(captures: &[Option<(u32, u32)>]) -> Vec<Option<u32>> {
+        captures.iter().map(|c| c.map(|(slot, _)| slot)).collect()
+    }
+
+    #[test]
+    fn a_new_sky_draws_the_default_probe_first_then_the_local_ones_again() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 2);
+        m.sky_changed(0.0);
+        // the local probes leave the shaders at once, the default one stays
+        assert!(m.probes.values().all(|p| !p.complete && p.fade == 0.0 && p.last_update.is_none()));
+        assert!(m.default_complete && m.default_stale());
+        // the default probe first, though it was drawn just now, then each
+        // local probe whole (both passes together), a face every frame
+        let mut t = start;
+        let got = slots(&captures_over(&mut m, &order, &mut t, 18, 1.0 / 240.0));
+        assert_eq!(got[..6], [Some(0); 6], "{got:?}");
+        assert_eq!(got[6..12], [Some(1); 6], "{got:?}");
+        assert_eq!(got[12..], [Some(2); 6], "{got:?}");
+        assert!(!m.default_stale());
+        assert!(m.probes.values().all(|p| p.complete && p.last_update.is_some()));
+    }
+
+    #[test]
+    fn through_a_crossfade_only_the_default_probe_is_drawn_again_and_again() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 1);
+        // half a second of crossfade at 64 fps (exact in binary): paused
+        // for 31 frames, the default probe's sixth start among them runs
+        // on to the 36th
+        m.sky_changed(0.5);
+        let mut t = start;
+        let got = slots(&captures_over(&mut m, &order, &mut t, 42, 1.0 / 64.0));
+        assert_eq!(got[..36], [Some(0); 36], "{got:?}");
+        assert_eq!(got[36..], [Some(1); 6], "{got:?}");
+        assert!(m.probes[&order[0]].complete);
+    }
+
+    #[test]
+    fn a_new_sky_during_the_default_probes_capture_draws_it_once_more() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 1);
+        // the default probe due (two seconds on), drawn a face a frame
+        let mut t = start + DEFAULT_PERIOD;
+        let dt = 1.0 / 60.0;
+        assert_eq!(
+            captures_over(&mut m, &order, &mut t, 3, dt),
+            [Some((0, 0)), Some((0, 1)), Some((0, 2))]
+        );
+        m.sky_changed(0.0);
+        // its capture goes on, then it is drawn whole once more (half of
+        // its faces held the old sky), then the local probe
+        let got = captures_over(&mut m, &order, &mut t, 15, dt);
+        assert_eq!(got[..3], [Some((0, 3)), Some((0, 4)), Some((0, 5))], "{got:?}");
+        assert!(got[3..9].iter().enumerate().all(|(f, c)| *c == Some((0, f as u32))), "{got:?}");
+        assert_eq!(slots(&got[9..]), [Some(1); 6], "{got:?}");
+        assert!(!m.default_stale());
+    }
+
+    #[test]
+    fn a_new_sky_stops_a_local_probes_capture() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 1);
+        // its refresh due at once: one pass a frame, the irradiance first
+        if let Some(p) = m.probes.get_mut(&order[0]) {
+            p.last_update = None;
+        }
+        let mut t = start;
+        let dt = 1.0 / 240.0;
+        assert_eq!(slots(&captures_over(&mut m, &order, &mut t, 2, dt)), [Some(1); 2]);
+        m.sky_changed(0.0);
+        assert!(m.updating.is_none());
+        // the default probe, then the local one from its first face, both
+        // passes together, as a probe never captured
+        assert_eq!(slots(&captures_over(&mut m, &order, &mut t, 6, dt)), [Some(0); 6]);
+        let c = m.next_capture(&order, Vec3::ZERO, t, dt).expect("the local probe");
+        assert_eq!((c.slot, c.face, c.pass, c.first), (1, 0, CapturePass::Both, true));
     }
 
     #[test]
