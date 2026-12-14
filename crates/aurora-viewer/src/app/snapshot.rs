@@ -715,12 +715,13 @@ impl Snapshots {
     }
 
     /// A LUT import asked by `asker`, `open` being the file dialog already
-    /// open (`App::photo_open_dialog`): refused with that dialog's title,
-    /// nothing recorded, so the import that is open still brings its table
+    /// open (`App::photo_open_dialog`): refused with that dialog's title, or
+    /// with `None` while the tables chosen are still being read, nothing
+    /// recorded either way, so the import under way still brings its table
     /// where it was asked; else the table goes to `asker`'s looks.
-    fn lut_import_ask(&mut self, asker: Asker, open: Option<&'static str>) -> Result<(), &'static str> {
-        if let Some(title) = open {
-            return Err(title);
+    fn lut_import_ask(&mut self, asker: Asker, open: Option<&'static str>) -> Result<(), Option<&'static str>> {
+        if open.is_some() || self.lut_import.is_some() {
+            return Err(open);
         }
         self.lut_import_for = asker;
         Ok(())
@@ -1849,10 +1850,15 @@ impl App {
         self.snapshots.refusal_noted = true;
     }
 
-    /// `text` in the window `asker`: the Photo window's message line, or the
-    /// note of the Director's or the World filters' looks editor.
+    /// `text` in the window `asker`: the Photo window's message line (the
+    /// viewfinder's while it shows: its Filters panel draws no message), or
+    /// the note of the Director's or the World filters' looks editor.
     fn photo_say_to(&mut self, asker: Asker, text: String, error: bool) {
         match asker {
+            Asker::Photo if self.viewfinder_on() => {
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say(text, error, now);
+            }
             Asker::Photo => self.snapshots.message = Some((text, error)),
             Asker::Director => self.director.looks.note = Some(text),
             Asker::World => self.snapshots.world_ui.looks.note = Some(text),
@@ -2524,16 +2530,19 @@ impl App {
         match action {
             Action::ImportLut => {
                 let open = self.photo_open_dialog();
-                if let Err(title) = self.snapshots.lut_import_ask(asker, open) {
-                    self.photo_dialog_refused(asker, title);
-                    return;
-                }
-                // the dialog closed, the tables it chose still being read:
-                // one import at a time, and it says so
-                if self.snapshots.lut_import.is_some() {
-                    self.photo_say_to(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), false);
-                    self.snapshots.refusal_noted = true;
-                    return;
+                match self.snapshots.lut_import_ask(asker, open) {
+                    Ok(()) => {}
+                    Err(Some(title)) => {
+                        self.photo_dialog_refused(asker, title);
+                        return;
+                    }
+                    // the dialog closed, the tables it chose still being
+                    // read: one import at a time, and it says so
+                    Err(None) => {
+                        self.photo_say_to(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), false);
+                        self.snapshots.refusal_noted = true;
+                        return;
+                    }
                 }
                 let dir = self.photo_luts().dir().to_path_buf();
                 let (tx, rx) = crossbeam_channel::bounded(1);
@@ -4245,15 +4254,22 @@ mod tests {
     #[test]
     fn refused_lut_import_keeps_where_the_open_one_goes() {
         let mut s = Snapshots::default();
-        assert_eq!(s.lut_import_ask(Asker::World, Some("Save the photo")), Err("Save the photo"));
+        assert_eq!(s.lut_import_ask(Asker::World, Some("Save the photo")), Err(Some("Save the photo")));
         assert_eq!(s.lut_import_for, Asker::Photo);
         assert_eq!(s.lut_import_ask(Asker::Photo, None), Ok(()));
         assert_eq!(s.lut_import_for, Asker::Photo);
 
         // the Director's import is open: the World filters' is refused
         assert_eq!(s.lut_import_ask(Asker::Director, None), Ok(()));
-        assert_eq!(s.lut_import_ask(Asker::World, Some("Import LUTs")), Err("Import LUTs"));
+        assert_eq!(s.lut_import_ask(Asker::World, Some("Import LUTs")), Err(Some("Import LUTs")));
         assert_eq!(s.lut_import_for, Asker::Director);
+        // its picker closed, its tables still being read: refused too, and
+        // the Director's tables still go to the Director
+        let (_tx, rx) = crossbeam_channel::bounded(1);
+        s.lut_import = Some(rx);
+        assert_eq!(s.lut_import_ask(Asker::World, None), Err(None));
+        assert_eq!(s.lut_import_for, Asker::Director);
+        s.lut_import = None;
 
         assert_eq!(s.lut_import_ask(Asker::World, None), Ok(()));
         assert_eq!(s.lut_import_for, Asker::World);
