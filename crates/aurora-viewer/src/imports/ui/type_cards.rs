@@ -245,9 +245,9 @@ pub(super) fn fold_frame<R>(
 ) -> R {
     let id = ui.make_persistent_id(salt);
     let mut open = ui.data_mut(|data| data.get_persisted::<bool>(id)).unwrap_or(default_open);
-    let face = p.bar.lerp_to_gamma(p.raised, 0.55);
     let inner = egui::Frame::new()
-        .fill(face)
+        .fill(card_face(p))
+        .stroke(card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -263,11 +263,24 @@ pub(super) fn fold_frame<R>(
     inner.inner
 }
 
+/// The face of the window's cards: lifted off the window's glass, one
+/// step lighter, so that each section stands apart (human pick, round 14
+/// board 2 "A", 2026-12-14; the old face sat a shade from the glass).
+pub(in crate::imports::ui) fn card_face(p: &Palette) -> egui::Color32 {
+    p.panel.lerp_to_gamma(p.raised, 0.7)
+}
+
+/// The hairline round each card (round 14, board 2 "A").
+pub(in crate::imports::ui) fn card_stroke(p: &Palette) -> egui::Stroke {
+    egui::Stroke::new(1.0, p.raised.lerp_to_gamma(p.muted_dim, 0.18))
+}
+
 /// A card that is only its header, with a control at its right end (the
 /// texture's Size menu, coherence mockup board 3).
 pub(super) fn header_card(ui: &mut egui::Ui, p: &Palette, title: &str, note: &str, control: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
-        .fill(p.bar.lerp_to_gamma(p.raised, 0.55))
+        .fill(crate::imports::ui::type_cards::card_face(p))
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {

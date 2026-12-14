@@ -256,9 +256,10 @@ pub(super) fn page(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs:
 /// A card of the Settings page: its face, the shared header (title, what it
 /// holds beside it, coherence mockup board 3), then `body`.
 fn card(ui: &mut egui::Ui, p: &Palette, title: &str, help: &str, body: impl FnOnce(&mut egui::Ui)) {
-    let face = p.bar.lerp_to_gamma(p.raised, 0.55);
+    let face = crate::imports::ui::type_cards::card_face(p);
     egui::Frame::new()
         .fill(face)
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {

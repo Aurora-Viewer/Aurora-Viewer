@@ -55,9 +55,10 @@ fn card_with(
     hint: Option<&str>,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    let face = p.bar.lerp_to_gamma(p.raised, 0.55);
+    let face = crate::imports::ui::type_cards::card_face(p);
     egui::Frame::new()
         .fill(face)
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
@@ -1355,7 +1356,8 @@ fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
     // the size, then the scale to drag or type and Textures; the rigging
     // chips under it for a rigged mesh
     egui::Frame::new()
-        .fill(p.bar.lerp_to_gamma(p.raised, 0.55))
+        .fill(crate::imports::ui::type_cards::card_face(p))
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| {

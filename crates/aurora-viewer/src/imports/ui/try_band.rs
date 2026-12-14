@@ -87,7 +87,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     // the dock on the cards' face (a darker one hid the look switch's
     // track, human check, 2026-12-05), and the light that sweeps across it
     // while placing
-    ui.painter().rect_filled(dock, radius, p.bar.lerp_to_gamma(p.raised, 0.55));
+    ui.painter().rect_filled(dock, radius, super::type_cards::card_face(p));
     if placing && !reduced {
         sweep(ui, dock, p.violet_light, now);
     }

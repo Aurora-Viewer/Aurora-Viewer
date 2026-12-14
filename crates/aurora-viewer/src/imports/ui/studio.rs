@@ -474,7 +474,8 @@ fn destination(
     let open_id = ui.make_persistent_id("import_inventory_open");
     let mut open = ui.data_mut(|data| data.get_persisted::<bool>(open_id)).unwrap_or(true);
     egui::Frame::new()
-        .fill(p.bar.lerp_to_gamma(p.raised, 0.55))
+        .fill(crate::imports::ui::type_cards::card_face(p))
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {

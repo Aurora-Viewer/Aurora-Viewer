@@ -378,9 +378,10 @@ fn pieces_card(
     } else {
         aurora_i18n::tr!("import-pieces-off").to_owned()
     };
-    let face = p.bar.lerp_to_gamma(p.raised, 0.55);
+    let face = crate::imports::ui::type_cards::card_face(p);
     egui::Frame::new()
         .fill(face)
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
