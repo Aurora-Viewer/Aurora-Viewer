@@ -151,6 +151,7 @@ mod theme;
 mod tolerant;
 mod ui;
 mod ui_sound;
+mod ui_steady;
 mod uninstall;
 mod updater;
 mod url_scheme;

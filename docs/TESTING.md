@@ -15478,6 +15478,7 @@ What the inventory must show with these scenarios:
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
+| `AURORA_UI_STEADY=0` or `alt` | The interface's lookups as before: the friends list walked whole for each avatar, each mini-map gathering the avatars for itself |
 | `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
@@ -16096,6 +16097,18 @@ What the inventory must show with these scenarios:
   the frame time with the map's objects shown, in a busy region seen whole
   (a wide zoom): the old way copied 61 000 vertices twice a frame there,
   0.37 ms of each. Scene in demo: `AURORA_DEMO_MAP=mini,prims`.
+- **`AURORA_UI_STEADY=0`**: "is this one a friend?" walks the whole friends
+  list, as before, instead of an index by id built at the first lookup and
+  dropped at any change of the list (`world::social::Friends`); the
+  mini-map and the map of People › Near you each gather the avatars' places
+  for themselves instead of once a frame; and People › Near you builds the
+  badges of the rows out of view. The picture is the same. `alt`: the old
+  way one second in three, `xmode=old` / `xmode=new` at the end of the
+  `perf summary` lines. Compare `u_maps`, `u_people`, `u_tags` and
+  `u_chat` with the mini-map, People and Conversations open: the walk
+  costs most with many friends and many avatars around. Scene in demo:
+  `AURORA_DEMO_SHARE=multi:n=500` (500 friends nearby),
+  `AURORA_DEMO_RADAR=1`, `AURORA_DEMO_MAP=mini`, `AURORA_DEMO_CROWD=30`.
 - **`AURORA_TEXTURE_SIZING=screen`**: the textures of a face are loaded for
   the diameter of its object on screen times the face's repeats, as before
   the Legacy Viewer's sizing (`scene/texture_importance.rs`: the circle

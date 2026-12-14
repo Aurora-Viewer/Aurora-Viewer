@@ -4204,7 +4204,7 @@ A general walk taken by the human on Agni on 2026-12-13 (release build of `main`
   - Validated by the human on the grid on 2026-12-14 (release build of the branch, 4 minutes, six teleports, KB included): the arena grew once, behind the first teleport screen (264 → 720 MB of vertices, the largest need remembered), and never in the scene; nothing off reported.
   - ⬜ Later (no issue): the texture pages. The slow ones spend their time in the driver's allocation (26 MB in 18 ms, 17.9 of them in `vkAllocateMemory` and the binding, at KB), and the GPU stops meanwhile: the render thread waits for it after its frame (`finish_frames_before`) and the frame takes 20 ms; giving memory back and `r_poll` stay under 2.5 ms. About one such frame a session (20, 31, 44 ms). Lead: reserve the pages' memory behind the loading screen, as the arena does, and place the pages in it, which needs an allocator of pages of our own.
 - ⬜ **C. Single spikes** (no issue): `stream` 13 to 15 ms (twice at KB), the inventory's opening 11.5 ms (`u_inventory`), `social` 9.5 ms, `hover` 4 to 6 ms. The `slow frame` line does not name the parts (`s_*`, `p_*`, `e_*`, `u_*`) yet: add them first.
-- ⬜ **D. The interface's steady cost** (no issue): 0.9 to 1.4 ms of the main thread a frame (`u_bars` 0.4 to 0.5, `u_tags` 0.25 to 0.37); a third of the frame in the store (2.8 ms at 355 fps), hidden behind the GPU at KB.
+- 🔧 **D. The interface's steady cost** (no issue, task `perf/ui-steady-cost`): 0.9 to 1.4 ms of the main thread a frame (`u_bars` 0.4 to 0.5, `u_tags` 0.25 to 0.37); a third of the frame in the store (2.8 ms at 355 fps), hidden behind the GPU at KB.
 
 ## Caches
 
