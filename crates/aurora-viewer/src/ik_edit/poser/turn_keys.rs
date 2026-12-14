@@ -1,6 +1,7 @@
 //! Q / E, A / D and W / S turn the selected joint while the pointer is over
 //! the Poser's window: 1° a press, 10° with Shift, 0.1° with Ctrl, held
-//! keys repeating; Quit keeps its chord (Ctrl+Q). The six keys are the
+//! keys repeating; Quit keeps its chord (Ctrl+Q), and so do Undo and Redo
+//! (Ctrl+Z, Ctrl+Y: `history_key` reads them first). The six keys are the
 //! user's (Preferences › Shortcuts › Photo, `keybinds::is_poser`). Aurora's
 //! own, after Anamnesis's QuaternionEditor hotkeys
 //! (Anamnesis/Services/Settings.cs, `QuaternionEditor_Rotate*`).
@@ -71,9 +72,19 @@ impl TurnKeys {
         TURNS.iter().find(|(a, ..)| a == action).map(|(_, axis, sign)| (*axis, *sign))
     }
 
-    /// Whether the key `input`, as the app reads it, is a turn key.
+    /// Whether the key `input`, as the app reads it, is a turn key: by the
+    /// interface's name for it, as `turn_of` matches (the keypad's 1 is the
+    /// digit row's there).
     fn turns(&self, input: &Input) -> bool {
-        self.turns.iter().any(|(_, b)| &b.input == input)
+        let named = |input: &Input| match input {
+            Input::Key(name) => egui::Key::from_name(name),
+            Input::Mouse(_) => None,
+        };
+        let Some(key) = named(input) else {
+            return false;
+        };
+
+        self.turns.iter().any(|(_, b)| named(&b.input) == Some(key))
     }
 
     fn quits(&self, input: &Input, mods: Mods) -> bool {
@@ -130,17 +141,31 @@ fn mirror_switched(side: Side, kept: Side) -> (Side, Side) {
     }
 }
 
+/// Whether a press goes into the undo step of the turn before it: a repeat
+/// of the key that made that turn. A key held before the pointer came over
+/// the window repeats too, and its first turn is a step of its own.
+fn joins(turned: Option<egui::Key>, key: egui::Key, repeat: bool) -> bool {
+    repeat && turned == Some(key)
+}
+
 impl Editor {
+    /// A frame begins: the keys are the app's until the window, drawn with
+    /// the pointer over it, holds them again (`turn_keys`). Closed, or the
+    /// interface hidden, they walk.
+    pub fn release_turn_keys(&mut self) {
+        self.poser.turn_keys = false;
+    }
+
     /// The Mirror shortcut (`Action::PoserMirror`), while the Poser is open:
     /// the Side selector goes to Mirror, or back to the side it had.
     pub fn poser_mirror_shortcut(&mut self) {
-        self.poser.mirror_asked = self.poser.active;
+        self.poser.mirror_asked = self.open && self.poser.active;
     }
 
     /// The markers shortcut (`Action::PoserMarkers`), while the Poser is
     /// open: the window's eye button.
     pub fn poser_markers_shortcut(&mut self) {
-        if self.poser.active {
+        if self.open && self.poser.active {
             self.poser.markers = !self.poser.markers;
         }
     }
@@ -184,7 +209,13 @@ impl Editor {
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer()).is_none();
         if !self.poser.turn_keys {
+            self.poser.turned = None;
             return;
+        }
+
+        // a key let go ends its undo step
+        if self.poser.turned.is_some_and(|key| !ctx.input(|i| i.key_down(key))) {
+            self.poser.turned = None;
         }
 
         let keys = get(ctx);
@@ -214,7 +245,9 @@ impl Editor {
         });
         for (key, modifiers, repeat, axis, degrees) in presses {
             ctx.input_mut(|i| i.consume_key(modifiers, key));
-            self.turn_joint(rig, frame, axis, degrees, repeat);
+            let joined = joins(self.poser.turned, key, repeat);
+            self.poser.turned = Some(key);
+            self.turn_joint(rig, frame, axis, degrees, joined);
         }
     }
 
@@ -346,11 +379,65 @@ mod tests {
         assert_eq!(editor.poser.markers, shown);
         assert!(!editor.poser.mirror_asked);
 
+        // posing goes on, the window closed ("stop when closed" off)
         editor.poser.active = true;
+        editor.poser_markers_shortcut();
+        editor.poser_mirror_shortcut();
+        assert_eq!(editor.poser.markers, shown);
+        assert!(!editor.poser.mirror_asked);
+
+        editor.open = true;
         editor.poser_markers_shortcut();
         editor.poser_mirror_shortcut();
         assert_eq!(editor.poser.markers, !shown);
         assert!(editor.poser.mirror_asked);
+    }
+
+    #[test]
+    fn the_keys_walk_again_once_the_window_is_not_drawn() {
+        let kb = us_keys();
+        let mut editor = Editor {
+            poser: State {
+                active: true,
+                turn_keys: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(editor.poser_takes_key(&kb, KeyCode::KeyW, Mods::default()));
+
+        // a frame begins: the window closed or the interface hidden, nothing
+        // holds the keys again
+        editor.release_turn_keys();
+        assert!(!editor.poser_takes_key(&kb, KeyCode::KeyW, Mods::default()));
+    }
+
+    #[test]
+    fn a_repeat_joins_only_the_press_this_hold_turned() {
+        use egui::Key::{A, D};
+
+        assert!(joins(Some(A), A, true));
+        assert!(!joins(Some(A), A, false), "a new press");
+        assert!(!joins(None, A, true), "held before the pointer came: its first turn");
+        assert!(!joins(Some(D), A, true));
+    }
+
+    #[test]
+    fn the_keypad_digit_is_the_digit_rows_key() {
+        let mut kb = us_keys();
+        kb.set(Action::PoserTurnYPlus, 0, Some(alone(KeyCode::Digit1)));
+        let editor = Editor {
+            poser: State {
+                active: true,
+                turn_keys: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // the interface reads both as "1": the app leaves both to the Poser
+        assert!(editor.poser_takes_key(&kb, KeyCode::Digit1, Mods::default()));
+        assert!(editor.poser_takes_key(&kb, KeyCode::Numpad1, Mods::default()));
     }
 
     #[test]
