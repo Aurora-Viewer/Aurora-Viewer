@@ -1928,6 +1928,15 @@ mod tests {
         // The reference must not queue the hierarchy before the cold search.
         let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
         assert_eq!(full, Some(front));
+        // No slots left: the same support ray must stay exact and a later
+        // hover ray must still be able to request this face.
+        let jobs = scene.jobs.clone();
+        let available = jobs.pick_slots.swap(0, std::sync::atomic::Ordering::Relaxed);
+        scene.exact_tests.take();
+        let cold = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
+        let [_, _, triangles, hierarchies] = scene.exact_tests.take();
+        assert_eq!((triangles, hierarchies), (2 * N as u64 * N as u64, 0));
+        jobs.pick_slots.store(available, std::sync::atomic::Ordering::Relaxed);
         // every triangle the first time, and the hierarchy is asked for
         scene.exact_tests.take();
         assert_eq!(scene.hover_object(&world, Some(ray), depth, 100.0), full);
@@ -1936,12 +1945,16 @@ mod tests {
         let geom = scene.geom_ready(&key).unwrap();
         let face = geom.pick_faces[0].as_ref().unwrap();
         let waited = Instant::now();
-        while face.accel.get_or_ask(|| panic!("asked twice")).is_none() {
+        while face.accel.ready().is_none() {
             assert!(waited.elapsed() < Duration::from_secs(20), "the hierarchy was not built");
             std::thread::sleep(Duration::from_millis(2));
         }
         // then the same answer without them
         assert_eq!(scene.hover_object(&world, Some(ray), depth, 101.0), full);
+        let [_, _, triangles, hierarchies] = scene.exact_tests.take();
+        assert_eq!((triangles, hierarchies), (0, 1));
+        let warm = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
+        assert_eq!((warm.t, warm.normal, warm.uv), (cold.t, cold.normal, cold.uv));
         let [_, _, triangles, hierarchies] = scene.exact_tests.take();
         assert_eq!((triangles, hierarchies), (0, 1));
         // beside the grid's side: nothing either way
