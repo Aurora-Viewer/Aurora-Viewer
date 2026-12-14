@@ -6120,11 +6120,15 @@ both open states and the selection count. Capture at frame 620.
   night: `AURORA_DEMO_TOD=2` and `x:hdr:900`. The log line `reflection
   probes: the sky changed (0 s crossfade)` follows the switch: the default
   probe is drawn again in the next six frames, and the local probes leave
-  and come back fading in, the closest first, one every six frames. From
-  the capture 12 frames after the switch the shaded sides take the new
-  sky's ambient light; before the fix they kept the old sky's for up to
-  two seconds (after the night, dark sides in full sun, as if shadowed
-  everywhere).
+  and come back fading in, the closest first, one every six frames. At
+  904 and 912 the large torus reflects the default probe's view (the
+  terrain from above) and the floor takes the sky's light alone; at 960
+  the local probes are mostly back, at 1200 all of them. The two stand-in
+  skies light the plaza almost alike (the moon of the midnight one gives
+  the sun's light), so the demo shows the probes following the switch,
+  not how dark a real night is: the stale ambient light itself (a dark,
+  shadowed look for up to two seconds after a real night sky gives way to
+  a day sky) is checked on the grid.
 - **`AURORA_DEMO_WEATHER_WINDOW=rain|snow|night`**: the Aurora Weather
   window opens at the start (`demo_env.rs`, `ui/weather_window.rs`) on a
   weather it sets as the window does (the weather variables no longer
