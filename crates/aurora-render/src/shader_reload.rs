@@ -21,12 +21,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The files a reload reads, with the copy baked into the build: the scene
-/// (common + shadow plane + spectrum, object, env) and the water (simulation, caustics,
-/// swept wake). The other shaders keep their baked copy, the soft shadows'
+/// (common + shadow plane + spectrum, object, env), the water (simulation, caustics,
+/// swept wake) and the ground cover. The other shaders keep their baked copy, the soft shadows'
 /// mask too: it shows an edit of shadow_plane.wgsl after a build only
 /// (`AURORA_SOFT_SHADOWS=0` leaves it out). A function, not
 /// a const table, so `env` is the one copy `crate::env_wgsl()` reads.
-fn files() -> [(&'static str, &'static str); 8] {
+fn files() -> [(&'static str, &'static str); 9] {
     [
         ("common.wgsl", crate::common_wgsl()),
         ("shadow_plane.wgsl", crate::shadow_plane_wgsl()),
@@ -36,6 +36,7 @@ fn files() -> [(&'static str, &'static str); 8] {
         ("water_sim.wgsl", include_str!("shaders/water_sim.wgsl")),
         ("water_caustics.wgsl", include_str!("shaders/water_caustics.wgsl")),
         ("water_wake.wgsl", include_str!("shaders/water_wake.wgsl")),
+        ("ground_cover.wgsl", crate::ground_cover::WGSL),
     ]
 }
 

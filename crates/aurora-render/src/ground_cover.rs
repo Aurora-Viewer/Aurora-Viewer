@@ -1,0 +1,233 @@
+//! Ground cover prototype (Aurora's own; no reference viewer has it): grass,
+//! flowers, small bushes and pebbles grown on the terrain around the camera,
+//! drawn by this viewer only, from the terrain it already has (nothing read
+//! from or written to the grid).
+//!
+//! Off unless `AURORA_GROUND_COVER` is set (`1`, or a density such as
+//! `0.5` or `2`). While it is on, the weather's shelter map and terrain
+//! heights are kept (renderer.rs `rain_shelter`, the viewer's
+//! `update_rain_ground`), and after the shelter map the terrain is drawn
+//! once more from straight above into the ground map (`fs_ground_map`,
+//! shaders/ground_cover.wgsl): its colour as drawn, the "pixel below" each
+//! tuft. `vs_ground_cover` then grows one tuft a cell of a grid fixed in
+//! the world (cells `SPACING` apart within `REACH` of the camera), of the
+//! kind and colour the map says, in a pass of its own before scene pass B
+//! (it writes the depth, as deep snow without its prepass).
+//!
+//! Prototype limits: it casts no shadow, is not in the depth prepass (no
+//! ambient occlusion, reflections nor motion vectors of its own), and every
+//! cell runs its vertex shader (a compute pass culling the cells first
+//! would draw only the tufts that grow).
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+/// The ground map's texels a side: the shelter map's 80 m at about 8 cm.
+pub const MAP_PX: u32 = 1024;
+/// The ground map's format: linear colour, encoded (alpha 1 on terrain).
+pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// A cell's side (m): 256 / 0.32 = 800 cells a region, so that the grid
+/// keeps its cells when the region coordinates move by a region.
+pub const SPACING: f32 = 0.32;
+/// How far tufts grow from the camera (m), inside the shelter map's 40 m.
+pub const REACH: f32 = 36.0;
+/// The vertices of one tuft's draw (ground_cover.wgsl `GC_PARTS` parts of
+/// `GC_PART_VERTICES`).
+pub const VERTICES: u32 = 5 * 18;
+
+/// shaders/ground_cover.wgsl as built (`AURORA_SHADER_RELOAD` reads the
+/// checkout's instead).
+pub(crate) const WGSL: &str = include_str!("shaders/ground_cover.wgsl");
+
+/// `AURORA_GROUND_COVER`: the density (1 the default look), None when off.
+pub fn density() -> Option<f32> {
+    static DENSITY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *DENSITY.get_or_init(|| parse_density(std::env::var("AURORA_GROUND_COVER").ok().as_deref()))
+}
+
+/// Whether the ground cover is on (`AURORA_GROUND_COVER`).
+pub fn enabled() -> bool {
+    density().is_some()
+}
+
+fn parse_density(v: Option<&str>) -> Option<f32> {
+    let v = v?.trim();
+    if v.is_empty() || v == "0" || v.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    match v.parse::<f32>() {
+        Ok(d) if d.is_finite() && d > 0.0 => Some(d.min(4.0)),
+        _ => Some(1.0),
+    }
+}
+
+/// ground_cover.wgsl `GroundCoverU`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Uniform {
+    vp: [[f32; 4]; 4],
+    grid: [f32; 4],
+    origin: [i32; 4],
+}
+
+/// The grid around `camera`: its first cell and how many a side (the cells
+/// within `REACH` of it, whole).
+pub fn grid(camera: Vec3) -> ([i32; 2], u32) {
+    let side = (REACH / SPACING).ceil() as i32 + 1;
+    let centre = [(camera.x / SPACING).floor() as i32, (camera.y / SPACING).floor() as i32];
+    ([centre[0] - side, centre[1] - side], (side * 2 + 1) as u32)
+}
+
+pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("ground cover"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 20,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 21,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// The ground map, its depth and the draw's uniform.
+pub struct GroundCover {
+    map_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// The view-projection the map was last drawn with, None until it is.
+    drawn: Option<Mat4>,
+}
+
+impl GroundCover {
+    pub fn new(device: &wgpu::Device) -> GroundCover {
+        let target = |label, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: MAP_PX,
+                        height: MAP_PX,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let map_view = target(
+            "ground cover map",
+            MAP_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let depth_view = target(
+            "ground cover map depth",
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ground cover"),
+            size: std::mem::size_of::<Uniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ground cover"),
+            layout: &layout(device),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(&map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: uniform.as_entire_binding(),
+                },
+            ],
+        });
+        GroundCover {
+            map_view,
+            depth_view,
+            uniform,
+            bind_group,
+            drawn: None,
+        }
+    }
+
+    /// The map's target and its depth, to draw it with `vp` (the shelter
+    /// map's view-projection this frame).
+    pub fn map_targets(&mut self, vp: Mat4) -> [&wgpu::TextureView; 2] {
+        self.drawn = Some(vp);
+        [&self.map_view, &self.depth_view]
+    }
+
+    /// This frame's uniform: the grid around `camera`, the map as last
+    /// drawn. Returns the cells to draw (0: nothing to draw yet).
+    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: Vec3, density: f32) -> u32 {
+        let Some(vp) = self.drawn else {
+            return 0;
+        };
+        let (origin, side) = grid(camera);
+        let u = Uniform {
+            vp: vp.to_cols_array_2d(),
+            grid: [SPACING, REACH, density, 1.0],
+            origin: [origin[0], origin[1], side as i32, 0],
+        };
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        side * side
+    }
+
+    pub fn bind_group(&self) -> &wgpu::BindGroup {
+        &self.bind_group
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn density_parses_on_off_and_values() {
+        assert_eq!(parse_density(None), None);
+        assert_eq!(parse_density(Some("")), None);
+        assert_eq!(parse_density(Some("0")), None);
+        assert_eq!(parse_density(Some("off")), None);
+        assert_eq!(parse_density(Some("1")), Some(1.0));
+        assert_eq!(parse_density(Some("0.5")), Some(0.5));
+        assert_eq!(parse_density(Some("9")), Some(4.0));
+        assert_eq!(parse_density(Some("yes")), Some(1.0));
+    }
+
+    #[test]
+    fn grid_covers_the_reach_around_the_camera() {
+        let camera = Vec3::new(128.3, 40.9, 22.0);
+        let (origin, side) = grid(camera);
+        let lo = origin[0] as f32 * SPACING;
+        let hi = (origin[0] + side as i32) as f32 * SPACING;
+        assert!(lo <= camera.x - REACH && hi >= camera.x + REACH);
+        let lo = origin[1] as f32 * SPACING;
+        let hi = (origin[1] + side as i32) as f32 * SPACING;
+        assert!(lo <= camera.y - REACH && hi >= camera.y + REACH);
+    }
+}

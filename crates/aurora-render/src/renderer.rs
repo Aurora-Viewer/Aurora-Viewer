@@ -1802,6 +1802,11 @@ struct Pipelines {
     /// Aurora Weather's debris (debris.rs, `vs_debris`): cards and points
     /// tested against the depth, their edges a hashed alpha test.
     debris: wgpu::RenderPipeline,
+    /// The ground cover prototype (ground_cover.rs, `vs_ground_cover`):
+    /// tufts grown from the ground map, writing the depth.
+    ground_cover: wgpu::RenderPipeline,
+    /// Its ground map: the terrain's colour from above (`fs_ground_map`).
+    ground_map: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
     /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
@@ -3346,6 +3351,8 @@ pub(crate) struct Backend {
     fog: Option<crate::fog::Fog>,
     /// Aurora Weather's debris (debris.rs): made while it is on.
     debris: Option<crate::debris::Debris>,
+    /// The ground cover prototype (ground_cover.rs): made once it is drawn.
+    ground_cover: Option<crate::ground_cover::GroundCover>,
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
@@ -4625,11 +4632,12 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
 /// where the device has the barycentrics.
 pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
     let src = format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         common_shader_for(paths),
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
-        include_str!("shaders/debris.wgsl")
+        include_str!("shaders/debris.wgsl"),
+        crate::water_shader_source(&["ground_cover.wgsl"], crate::ground_cover::WGSL)
     );
     let mut src = crate::blend_exact::scene_source(src, features);
     if features.contains(wgpu::Features::SHADER_BARYCENTRICS) {
@@ -5306,7 +5314,7 @@ impl Backend {
     fn rain_shelter(&self, f: &FrameParams) -> bool {
         !f.scene_paused
             && (rain_drops(f.rain, f.rain_look.quality) > 0
-                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some()))
+                || !f.cutout && (self.rain_wet.active() || self.fog_shelter || f.debris.is_some() || crate::ground_cover::enabled()))
     }
 
     /// How many of the frame's first lights have their projector shadows
@@ -8050,6 +8058,7 @@ impl Backend {
             rt_now: false,
             fog: None,
             debris: None,
+            ground_cover: None,
             debris_last: None,
             debris_dt: 0.0,
             fog_terms: None,
@@ -10181,6 +10190,41 @@ impl Backend {
                 ..shadow_desc("rain shelter terrain", Some("fs_shadow_terrain"))
             },
         );
+        // the ground cover's ground map (ground_cover.rs): the terrain's
+        // colour from above, the topmost kept
+        let ground_map = batch.add(
+            &module,
+            &shadow_pl,
+            PipeDesc {
+                vs: "vs_shadow_terrain",
+                format: Some(crate::ground_cover::MAP_FORMAT),
+                depth_format: Some(wgpu::TextureFormat::Depth32Float),
+                depth_compare: wgpu::CompareFunction::Less,
+                depth_bias: level,
+                ..shadow_desc("ground cover map", Some("fs_ground_map"))
+            },
+        );
+        // the tufts: the scene's groups and the ground map's
+        let ground_cover_layout = crate::ground_cover::layout(device);
+        let ground_cover_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ground cover"),
+            bind_group_layouts: &[
+                Some(frame_layout),
+                Some(records_layout),
+                Some(tex_layout),
+                Some(&ground_cover_layout),
+            ],
+            immediate_size: 0,
+        });
+        let ground_cover = batch.add(
+            &module,
+            &ground_cover_pl,
+            PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                ..base("ground cover", "vs_ground_cover", "fs_ground_cover")
+            },
+        );
         // (a height map too: no bias; both faces, the nearest kept)
         let shore = batch.add(
             &module,
@@ -10300,6 +10344,8 @@ impl Backend {
             water_crest_mist: water_crest_mist.resolve(&mut done),
             rain: rain.resolve(&mut done),
             debris: debris.resolve(&mut done),
+            ground_cover: ground_cover.resolve(&mut done),
+            ground_map: ground_map.resolve(&mut done),
             rain_wet: rain_wet.resolve(&mut done),
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
@@ -19931,6 +19977,53 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
             }
         }
+        // ---- the ground cover's ground map (ground_cover.rs): the shelter
+        // map's terrain again, from above, its colour; then this frame's
+        // grid around the camera
+        if shelter_drawn_now
+            && !f.cutout
+            && crate::ground_cover::enabled()
+            && let Some((k, vp)) = self.rain_shelter_map(f)
+        {
+            let gc = self
+                .ground_cover
+                .get_or_insert_with(|| crate::ground_cover::GroundCover::new(&self.device));
+            let [map, depth] = gc.map_targets(vp);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ground cover map"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: map,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(1, &self.records_bind_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.set_vertex_buffer(0, scene.vertices.slice(..));
+            pass.set_vertex_buffer(1, scene.skin.slice(..));
+            pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.set_bind_group(3, &self.shadow_bind_groups[CASCADES + k], &[]);
+            draw(&mut pass, &self.pipelines.ground_map, rg.spot_terrain[k]);
+        }
+        let ground_cover_cells = match (&mut self.ground_cover, crate::ground_cover::density()) {
+            (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => gc.prepare(&self.queue, f.camera_pos, density),
+            _ => 0,
+        };
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the
         // shelter map it lands on), before the scene that draws it
         // (not between a photo's tiles: the particles would move across
@@ -20925,6 +21018,18 @@ impl Backend {
                 pass.set_pipeline(&self.pipelines.snow_mesh);
                 // twice: an edge's lower side and its upper one
                 pass.draw(0..mesh.vertices(), 0..2);
+            }
+            // the ground cover prototype (ground_cover.rs): its tufts, as
+            // deep snow without its prepass (writing the depth, the frame
+            // group without it), under what pass B draws over them
+            if ground_cover_cells > 0
+                && let Some(gc) = &self.ground_cover
+            {
+                let mut pass = begin_scene_b(&mut encoder, &self.targets, "ground cover", false, true);
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_bind_group(3, gc.bind_group(), &[]);
+                pass.set_pipeline(&self.pipelines.ground_cover);
+                pass.draw(0..crate::ground_cover::VERTICES, 0..ground_cover_cells);
             }
             let last = !split && !st_on;
             // the water over the wet ground: the reflections and the wet

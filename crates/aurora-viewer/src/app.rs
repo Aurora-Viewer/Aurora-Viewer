@@ -16491,7 +16491,9 @@ impl App {
         // (the terrain under the weather: not while the 3D drawing is paused,
         // which draws none of it, `FrameParams::scene_paused`)
         if !fp.scene_paused {
-            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining);
+            // (and while the ground cover prototype grows on it)
+            let ground_cover = aurora_render::ground_cover::enabled();
+            self.scene.update_rain_ground(&self.world, fp.camera_pos, raining || ground_cover);
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
