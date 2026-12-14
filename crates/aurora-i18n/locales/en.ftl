@@ -7168,7 +7168,7 @@ ui-inventory-dialogs-replace-links-none = No item of this kind matches the filte
 ui-inventory-dialogs-replace-links-refused = This item cannot replace these links: choose an item of the same kind, outside the Trash and the Library.
 ui-inventory-dialogs-replace-links-delete-only = Delete links only
 ui-inventory-dialogs-replace-links-delete-to = Delete the links to "{ $value0 }"
-ui-inventory-dialogs-replace-links-delete-help = Every link to this item is deleted, with nothing in its place, except those in the Current Outfit folder. The item itself stays.
+ui-inventory-dialogs-replace-links-delete-help = Every link to this item is deleted, with nothing in its place, except those in the Current Outfit folder and in the Trash. The item itself stays.
 ui-inventory-dialogs-replace-links-delete-found = { $count ->
     [one] { $number } link found
    *[other] { $number } links found

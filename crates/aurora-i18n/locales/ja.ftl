@@ -7073,7 +7073,7 @@ ui-inventory-dialogs-replace-links-none = フィルター条件に一致する�
 ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ゴミ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
 ui-inventory-dialogs-replace-links-delete-only = リンクのみ削除
 ui-inventory-dialogs-replace-links-delete-to = 「{ $value0 }」へのリンクを削除
-ui-inventory-dialogs-replace-links-delete-help = このアイテムへのリンクを、「現在のアウトフィット」フォルダ内のものを除いてすべて削除し、代わりのリンクは作成しません。アイテム自体は残ります。
+ui-inventory-dialogs-replace-links-delete-help = このアイテムへのリンクを、「現在のアウトフィット」フォルダとごみ箱内のものを除いてすべて削除し、代わりのリンクは作成しません。アイテム自体は残ります。
 ui-inventory-dialogs-replace-links-delete-found = { $count ->
     [one] { $number }件のリンクが見つかりました
    *[other] { $number }件のリンクが見つかりました
