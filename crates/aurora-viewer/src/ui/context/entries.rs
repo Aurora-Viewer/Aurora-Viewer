@@ -352,14 +352,19 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.separator();
         derender_items(ui, id, aurora_i18n::tr!("ui-context-derender"), true);
-        // never on our own objects, nor a group's (world/owner_derender.rs)
-        owner_derender_submenu(
-            ui,
-            id,
-            true,
-            aurora_i18n::tr!("ui-context-derender-owner-objects"),
-            !o.owned && !o.no_owner_rule,
-        );
+        // on our own objects the narrower rule; never on a group's
+        // (world/owner_derender.rs)
+        if o.owned {
+            own_derender_submenu(ui, id, true);
+        } else {
+            owner_derender_submenu(
+                ui,
+                id,
+                true,
+                aurora_i18n::tr!("ui-context-derender-owner-objects"),
+                !o.no_owner_rule,
+            );
+        }
         particles_submenu(ui, f);
     });
     ui.separator();
@@ -1073,6 +1078,23 @@ fn owner_derender_submenu(ui: &mut Builder, id: Uuid, object: bool, label: &str,
     });
 }
 
+/// "Everything I own" (world/owner_derender.rs, `Mine`), an Aurora entry:
+/// our objects rezzed now, until the next teleport, to see the land under
+/// them. Temporary only: no blacklist choice.
+fn own_derender_submenu(ui: &mut Builder, id: Uuid, object: bool) {
+    ui.submenu("eye-closed", aurora_i18n::tr!("ui-context-derender-my-objects"), true, |ui| {
+        ui.item(
+            "eye-off",
+            aurora_i18n::tr!("ui-context-derender-temporarily"),
+            CtxAction::DerenderOwner {
+                id,
+                permanent: false,
+                object,
+            },
+        );
+    });
+}
+
 /// "Save as" (Export Menu) on the prim `id`: Collada and OBJ open the
 /// export window, which shows what the rights let through
 /// (Object.EnableExport only asks for a selection). Backup waits for its
@@ -1114,6 +1136,7 @@ fn self_menu(ui: &mut Builder, f: &Facts, id: Uuid) {
         CtxAction::ToggleFly,
     );
     ui.item("camera-filled", aurora_i18n::tr!("ui-context-reset-camera"), CtxAction::ResetCamera);
+    own_derender_submenu(ui, id, false);
     ui.item("code", aurora_i18n::tr!("ui-context-script-information"), CtxAction::ScriptInfo(id));
     ui.item(
         "photo-filled",

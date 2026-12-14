@@ -150,10 +150,14 @@ fn date_text(secs: i64) -> String {
 }
 
 /// The type column: an owner rule's row (world/owner_derender.rs) says
-/// what it hides.
+/// what it hides; the rule on our own objects is the one of kind Object.
 fn type_text(e: &Entry, id: RowId) -> &'static str {
     if id.flag == OWNER_ROW {
-        aurora_i18n::tr!("blacklist-owner-objects")
+        if matches!(e.kind, Kind::Object) {
+            aurora_i18n::tr!("blacklist-my-objects")
+        } else {
+            aurora_i18n::tr!("blacklist-owner-objects")
+        }
     } else {
         kind_label(row_kind(e, id))
     }
@@ -544,6 +548,15 @@ mod tests {
         list.remove_rows(&[RowId { id, flag: OWNER_ROW }]);
         assert!(!list.has_row(RowId { id, flag: OWNER_ROW }));
         assert!(list.has_row(RowId::whole(id)));
+        // the rule on our own objects says so, and is temporary
+        let me = Uuid::from_u128(6);
+        list.owners.add_mine(me, entry("Me", 3, true), []);
+        let shown = list_rows(&list, "me", None, &every());
+        assert_eq!(shown.len(), 1);
+        assert_eq!(type_text(shown[0].1, shown[0].0), aurora_i18n::tr!("blacklist-my-objects"));
+        assert!(!shown[0].1.permanent);
+        list.remove_rows(&[RowId { id: me, flag: OWNER_ROW }]);
+        assert!(!list.has_row(RowId { id: me, flag: OWNER_ROW }));
     }
 
     #[test]

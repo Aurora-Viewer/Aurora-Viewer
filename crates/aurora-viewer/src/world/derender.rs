@@ -561,6 +561,13 @@ impl Derender {
                     local_id: u.parent_id,
                 })
                 .map(|h| h.by)
+        } else if u.parent_id == 0
+            && !u.is_avatar()
+            && let Some(me) = self.owners.mine_of(&u.full_id)
+        {
+            // one of our own objects the rule on them hid (owner_derender.rs,
+            // `Mine`): its next updates, and its return from a parked region
+            Some(super::owner_derender::hider(me))
         } else if !u.is_avatar() && !self.owners.is_empty() && !super::owner_derender::never_ruled(u.update_flags) {
             // a root object of an owner rule's resident, known from this
             // update (a sound or particles name the owner) or from its

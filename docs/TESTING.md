@@ -4639,7 +4639,7 @@ To check with these scenarios:
 | `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
 | `AURORA_DEMO_PHYSICS=1\|still\|off\|classic\|rock` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
-| `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat\|owner` | A resident's Inspect, Derender and the Asset blacklist window |
+| `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat\|owner\|mine` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
 | `AURORA_DEMO_DISPLAYNAME="<name>"` | Display name change (simulated) |
@@ -5414,7 +5414,12 @@ tests do not establish that this report uses an invalid joint or index.
   them at frame 740: their owners are read (ObjectSelect / ObjectDeselect)
   and all eight vanish; four more arrive at frame 770 and vanish once read.
   The window lists Nova as "Everything they own" at frame 800, and
-  removing the rule at frame 900 brings all twelve back.
+  removing the rule at frame 900 brings all twelve back. `mine` makes the
+  same cubes ours (OBJECT_YOU_OWNER): our avatar's "Everything I own ›
+  Derender temporarily" at frame 740 hides the first eight at once, with
+  nothing read; the four rezzed at frame 770 stay; the window lists the
+  rule as "Everything I own, until the next teleport" at frame 800, and
+  Clear temporary (a teleport's) at frame 900 brings the eight back.
   By hand: blacklist something, quit and relaunch the demo: it stays
   away until removed in World › Asset blacklist. Screenshots with
   `AURORA_FPS_LIMIT=60`, `AURORA_DEMO_CAMERA=close,830,330,40` (on the
