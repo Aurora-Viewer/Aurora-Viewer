@@ -351,8 +351,13 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.separator();
         derender_items(ui, id, aurora_i18n::tr!("ui-context-derender"), true);
-        // never on our own objects (world/owner_derender.rs)
-        owner_derender_submenu(ui, id, aurora_i18n::tr!("ui-context-derender-owner-objects"), !o.owned);
+        // never on our own objects, nor a group's (world/owner_derender.rs)
+        owner_derender_submenu(
+            ui,
+            id,
+            aurora_i18n::tr!("ui-context-derender-owner-objects"),
+            !o.owned && !o.no_owner_rule,
+        );
         particles_submenu(ui, f);
     });
     ui.separator();

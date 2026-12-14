@@ -192,6 +192,10 @@ pub struct ObjectFacts {
     /// The agent owns the rezzed linkset itself (`owns_rezzed`): "Show in
     /// inventory" is on its menu.
     pub owned: bool,
+    /// OBJECT_YOU_OWNER on the root, or no owner at all to name (OBJECT_ANY_OWNER
+    /// unset), or deeded to a group (OBJECT_GROUP_OWNED): "Everything from this
+    /// owner" has no resident to act on (world/owner_derender.rs).
+    pub no_owner_rule: bool,
     /// RLVa `@showinv`: "Show in inventory" is greyed out
     /// (enable_object_show_original, llviewermenu.cpp).
     pub inventory_hidden: bool,
@@ -278,6 +282,7 @@ impl ObjectFacts {
                 .iter()
                 .any(|&f| has(f, flags::OBJECT_MODIFY) || has(f, flags::OBJECT_YOU_OWNER) || !has(f, flags::OBJECT_ANY_OWNER)),
             unlink: family.len() > 1 && has(root, flags::OBJECT_MODIFY),
+            no_owner_rule: you_own || !has(root, flags::OBJECT_ANY_OWNER) || has(root, flags::OBJECT_GROUP_OWNED),
             ..ObjectFacts::default()
         }
     }

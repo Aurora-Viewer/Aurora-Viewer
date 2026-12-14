@@ -226,6 +226,10 @@ impl World {
         // what came back while "Show Friends Only" is on goes out again,
         // before the scene sees it (the restore bypasses the update filter)
         self.friends_only_filter_present();
+        // and what an owner rule hides (owner_derender.rs), those whose
+        // owner is not known yet read
+        let owned = self.owner_pass(Some(handle));
+        self.take_out_owned(&owned);
         let restored = started.elapsed();
         let events = p.events.len();
         for ev in p.events {
