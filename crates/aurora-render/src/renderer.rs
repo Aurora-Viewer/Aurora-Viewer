@@ -3061,6 +3061,10 @@ pub(crate) struct Backend {
     /// The last change of the window's size: frame generation pauses while
     /// it keeps changing (`frame_gen::resize_settled`).
     frame_gen_resized: Option<std::time::Instant>,
+    /// A resize found Streamline's lock busy: frame generation's feature
+    /// of the old size is still to be given back, asked again each frame
+    /// (`dlss::fg_let_go`).
+    fg_resize_owed: bool,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -7427,6 +7431,7 @@ impl Backend {
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
+            fg_resize_owed: false,
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -11108,7 +11113,7 @@ impl Backend {
             // the upscaler's viewport before it had its own (made again,
             // memory allowing, once the size holds)
             if !self.external && !self.lost.get() {
-                crate::dlss::fg_let_go(&self.device, &self.queue, "the window resized");
+                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, "the window resized");
             }
         }
         self.config.width = width;
@@ -14441,7 +14446,8 @@ impl Backend {
         };
         // frame generation's feature, kept while it is only paused, goes
         // once it is off, its images were refused, the render targets were
-        // short of memory, or the window's DLSS failed (before the returns
+        // short of memory, the window's DLSS failed, or a resize found
+        // Streamline's lock busy (before the returns
         // below: they wait for memory it may hold; it is made again,
         // memory allowing, once DLSS and its images are back). Never on a
         // lost device: that renderer goes
@@ -14454,11 +14460,15 @@ impl Backend {
                 Some("its images refused by the video memory")
             } else if crate::dlss::fg_dropped() {
                 Some("the window's DLSS failed")
+            } else if self.fg_resize_owed {
+                Some("the window resized")
             } else {
                 None
             };
-            if let Some(why) = why {
-                crate::dlss::fg_let_go(&self.device, &self.queue, why);
+            if let Some(why) = why
+                && crate::dlss::fg_let_go(&self.device, &self.queue, why)
+            {
+                self.fg_resize_owed = false;
             }
         }
         // (before the skip: a frame without a surface image, as in a resize,

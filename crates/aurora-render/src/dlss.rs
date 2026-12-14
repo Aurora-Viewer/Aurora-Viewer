@@ -2065,14 +2065,17 @@ mod imp {
     /// another workspace) and through a DLSS made again at the same size.
     /// Each frame of the window while one holds; nothing to do, nothing
     /// locked, once given back. Never from a renderer on a lost device.
-    pub(crate) fn fg_let_go(device: &wgpu::Device, queue: &wgpu::Queue, why: &'static str) {
+    /// False when Streamline's lock was busy: nothing was done, and the
+    /// caller asks again next frame (a resize, renderer.rs
+    /// `fg_resize_owed`).
+    pub(crate) fn fg_let_go(device: &wgpu::Device, queue: &wgpu::Queue, why: &'static str) -> bool {
         if !FG_VIEWPORT.load(Ordering::Relaxed) {
             FG_HELD.store(false, Ordering::Relaxed);
             FG_DROP.store(false, Ordering::Relaxed);
-            return;
+            return true;
         }
         let Some(lib) = sl::loaded() else {
-            return;
+            return true;
         };
         // (never waited for: a thread left inside a Streamline call on a
         // lost device may hold it for good, `let_go`; tried again next
@@ -2080,25 +2083,26 @@ mod imp {
         let mut held = match STARTED.try_lock() {
             Ok(held) => held,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::WouldBlock) => return false,
         };
         // (a start of another device: its flags and viewport are its own,
         // left as they are; a lost one's viewport goes with it, `end`)
         if held.as_ref().is_some_and(|st| !same(&st.device, device)) {
-            return;
+            return true;
         }
         FG_VIEWPORT.store(false, Ordering::Relaxed);
         FG_HELD.store(false, Ordering::Relaxed);
         FG_DROP.store(false, Ordering::Relaxed);
         let Some(st) = held.as_mut().filter(|st| !st.lost.get()) else {
-            return;
+            return true;
         };
         let Some(fg) = st.fg.take() else {
-            return;
+            return true;
         };
         let (start, lost) = (st.start, st.lost.clone());
         drop(held);
         fg_free_after(queue, lib, start, lost, fg, why);
+        true
     }
 
     /// The lock, also after a panic under it (the state is plain values).
@@ -7976,7 +7980,9 @@ mod imp {
         false
     }
 
-    pub(crate) fn fg_let_go(_: &wgpu::Device, _: &wgpu::Queue, _: &'static str) {}
+    pub(crate) fn fg_let_go(_: &wgpu::Device, _: &wgpu::Queue, _: &'static str) -> bool {
+        true
+    }
 
     pub(crate) fn fg_dropped() -> bool {
         false
