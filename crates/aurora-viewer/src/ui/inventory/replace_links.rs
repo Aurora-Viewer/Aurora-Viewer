@@ -5,8 +5,8 @@
 //     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/floater_linkreplace.xml,
 //   newview/skins/default/xui/en/notifications.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     originally the sources' LICENSE (LGPL 2.1)
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -548,11 +548,13 @@ fn delete_footer(
     actions: &mut Vec<InvAction>,
     done: &mut bool,
 ) {
+    // the links found, the Current Outfit's included (the help text says
+    // they stay), in the words of a deletion
     let status = if st.fetch_all {
-        aurora_i18n::tr!("ui-inventory-dialogs-loading-all-folders-before-replacing").to_owned()
+        aurora_i18n::tr!("ui-inventory-dialogs-loading-all-folders-before-deleting").to_owned()
     } else {
         aurora_i18n::tr!(
-            "ui-inventory-dialogs-replace-links-found",
+            "ui-inventory-dialogs-replace-links-delete-found",
             count = picker.links,
             number = aurora_i18n::integer(picker.links as i64)
         )
