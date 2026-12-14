@@ -1411,6 +1411,34 @@ fn panic_location(line: &str) -> Option<String> {
         .then(|| format!("{file}:{row}:{column}"))
 }
 
+/// A line of a panic's message that `Stack::parse` would read as part of
+/// the stack: a walk line, a later panic's header, a fault or a section
+/// heading. The panic hook writes such a line indented (`quoted_message`),
+/// so a message never ends, starts or replaces the stack written after it.
+fn reserved_line(line: &str) -> bool {
+    ["Stack walk: ", "Rust panic: ", "Fault: "]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+        || matches!(line, "Native stack (modules):" | "Modules:")
+}
+
+/// A panic's message as the hook writes it to `panic.txt`: each line
+/// `Stack::parse` reads (`reserved_line`) is indented by two spaces, the
+/// others stay as they are.
+pub(super) fn quoted_message(message: &str) -> String {
+    let mut out = String::with_capacity(message.len() + 8);
+    for (index, line) in message.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if reserved_line(line.strip_suffix('\r').unwrap_or(line)) {
+            out.push_str("  ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The operating system's error number named by the message of the first
 /// panic of `panic.txt`: `Os { code: 10022, kind: … }` when the panic
 /// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
@@ -2299,6 +2327,29 @@ mod tests {
 
     /// `panic.txt` is appended to: a background panic can leave the viewer
     /// running until a second one.
+    #[test]
+    fn a_panic_message_s_marker_lines_are_quoted_and_leave_the_stack_whole() {
+        let message = "panicked at a.rs:1:2:\ncontext\nStack walk: finished\nStack walk: started\nRust panic: earlier\nFault: aurora_viewer+0x9\nNative stack (modules):\nModules:\r\nlast line";
+        let stack = "Stack walk: started\nNative stack (modules):\n00: aurora_viewer+0x2000\n01: aurora_viewer+0x3000\nModules:\naurora_viewer code=1\nStack walk: finished\n";
+        let quoted = quoted_message(message);
+        assert!(
+            quoted.starts_with("panicked at a.rs:1:2:\ncontext\n  Stack walk: finished\n  Stack walk: started\n"),
+            "{quoted}"
+        );
+        assert!(quoted.ends_with("\n  Modules:\r\nlast line"), "{quoted}");
+        let parsed = Stack::parse(&format!("Rust panic: {quoted}\n{stack}"));
+        assert_eq!(parsed.walk, Walk::Ended(WalkEnd::Finished));
+        assert_eq!(parsed.frames, ["aurora_viewer+0x2000", "aurora_viewer+0x3000"]);
+        assert_eq!(parsed.modules.len(), 1);
+        assert_eq!(parsed.fault, None);
+        // Written as it stands, the message would end the stack before it began.
+        let raw = Stack::parse(&format!("Rust panic: {message}\n{stack}"));
+        assert!(raw.frames.is_empty(), "{:?}", raw.frames);
+        // A message with no such line is written unchanged.
+        let plain = "panicked at a.rs:1:2:\nboom (os error 5)";
+        assert_eq!(quoted_message(plain), plain);
+    }
+
     #[test]
     fn only_the_first_panic_s_frames_and_walk_are_read() {
         let first = "Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\nNative stack (modules):\n00: aurora_viewer+0x1000\nModules:\naurora_viewer code=1\nStack walk: stopped early (frame in no module)\n";
