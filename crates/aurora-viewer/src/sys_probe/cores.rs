@@ -125,8 +125,11 @@ pub fn frame_thread_turn() {
         if GIVEN.with(std::cell::Cell::get) == want {
             return;
         }
-        GIVEN.with(|g| g.set(want));
-        win::keep_current_on_reserved(want == 1);
+        // (remembered once Windows took it: a refusal is tried again at the
+        // next turn)
+        if win::keep_current_on_reserved(want == 1) {
+            GIVEN.with(|g| g.set(want));
+        }
     }
 }
 
@@ -143,8 +146,10 @@ pub fn on_efficient_core() -> Option<bool> {
     }
 }
 
-/// Whether the calling thread runs on a core kept for the frame; `None`
-/// when no core is kept.
+/// Whether the calling thread runs on one of the cores designated for the
+/// frame; `None` when none are. In `alt`'s seconds of the system's choice
+/// it still answers for those cores: where the system put the thread, the
+/// comparison's reference.
 pub fn on_reserved_core() -> Option<bool> {
     #[cfg(windows)]
     {
@@ -202,7 +207,8 @@ fn efficiency_table(processors: &[Processor]) -> Option<Vec<Vec<bool>>> {
 
 /// The logical processors of `cores` performance cores, the last ones (the
 /// first core takes most of the system's interrupts); `None` when the
-/// processor has fewer than `cores` + 4 cores, too few to give some away.
+/// processor has fewer than `cores` + 4 cores, too few to give some away,
+/// or fewer than `cores` performance cores (a firmware can turn some off).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn reserved_processors(processors: &[Processor], cores: usize) -> Option<Vec<Processor>> {
     let best = processors.iter().map(|p| p.class).max()?;
@@ -215,7 +221,10 @@ fn reserved_processors(processors: &[Processor], cores: usize) -> Option<Vec<Pro
     let mut fast: Vec<(u16, u8)> = processors.iter().filter(|p| p.class == best).map(|p| (p.group, p.core)).collect();
     fast.sort_unstable();
     fast.dedup();
-    let kept = &fast[fast.len().saturating_sub(cores)..];
+    if fast.len() < cores {
+        return None;
+    }
+    let kept = &fast[fast.len() - cores..];
     Some(processors.iter().filter(|p| kept.contains(&(p.group, p.core))).copied().collect())
 }
 
@@ -226,12 +235,34 @@ mod win {
     use windows_sys::Win32::Foundation::HANDLE;
 
     /// The background threads' handles (as integers, to be shared between
-    /// threads); never closed, the pools live as long as the process.
+    /// threads); each leaves the list and is closed when its thread ends.
     static THREADS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+    /// A background thread's registration: its handle leaves [`THREADS`]
+    /// and is closed when the thread ends (a pool dropped, as in the
+    /// tests).
+    struct Registration(usize);
+
+    impl Drop for Registration {
+        fn drop(&mut self) {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            let mut threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
+            threads.retain(|&h| h != self.0);
+            // SAFETY: the handle was opened by `register` and is closed
+            // once, here, under the lock, after it left the list `apply_all`
+            // reads.
+            unsafe { CloseHandle(self.0 as HANDLE) };
+        }
+    }
+
+    thread_local! {
+        static REGISTERED: std::cell::RefCell<Option<Registration>> = const { std::cell::RefCell::new(None) };
+    }
 
     pub fn register() {
         use windows_sys::Win32::System::Threading::{GetCurrentThreadId, OpenThread, THREAD_SET_LIMITED_INFORMATION};
-        if reserved().is_none() {
+        // (once a thread: a jobs thread also joins pnj2k's pool)
+        if reserved().is_none() || REGISTERED.with(|r| r.borrow().is_some()) {
             return;
         }
         // SAFETY: `GetCurrentThreadId` has no precondition; `OpenThread`
@@ -241,10 +272,13 @@ mod win {
             log::warn!("frame cores: a background thread could not be opened");
             return;
         }
-        let mut threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
-        // (under the lock: a change of `alt` then reaches it too)
-        set_cpu_sets(handle, kept_now().then(pool_ids));
-        threads.push(handle as usize);
+        {
+            let mut threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
+            // (under the lock: a change of `alt` then reaches it too)
+            set_cpu_sets(handle, kept_now().then(pool_ids));
+            threads.push(handle as usize);
+        }
+        REGISTERED.with(|r| *r.borrow_mut() = Some(Registration(handle as usize)));
     }
 
     pub fn apply_all(kept: bool) {
@@ -255,29 +289,30 @@ mod win {
     }
 
     /// The calling thread (the main or the render thread) on the kept
-    /// processors, or on any again.
-    pub fn keep_current_on_reserved(kept: bool) {
+    /// processors, or on any again; whether Windows took it.
+    pub fn keep_current_on_reserved(kept: bool) -> bool {
         use windows_sys::Win32::System::Threading::GetCurrentThread;
         static IDS: OnceLock<Vec<u32>> = OnceLock::new();
         let ids = IDS.get_or_init(|| reserved().as_ref().map(|r| r.iter().map(|p| p.id).collect()).unwrap_or_default());
         // SAFETY: `GetCurrentThread` has no precondition; it returns the
         // calling thread's pseudo-handle, always valid for that thread.
         let current = unsafe { GetCurrentThread() };
-        set_cpu_sets(current, kept.then_some(ids.as_slice()));
+        set_cpu_sets(current, kept.then_some(ids.as_slice()))
     }
 
-    /// The thread on those CPU sets only, or on any core again (`None`).
-    fn set_cpu_sets(handle: HANDLE, ids: Option<&[u32]>) {
+    /// The thread on those CPU sets only, or on any core again (`None`);
+    /// false when Windows refused it.
+    fn set_cpu_sets(handle: HANDLE, ids: Option<&[u32]>) -> bool {
         use windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets;
         let (ptr, len) = match ids {
-            Some([]) => return,
+            Some([]) => return true,
             Some(ids) => (ids.as_ptr(), ids.len() as u32),
             None => (std::ptr::null(), 0),
         };
         // SAFETY: the handle allows THREAD_SET_LIMITED_INFORMATION (an
-        // opened thread's, never closed, or the calling thread's
-        // pseudo-handle); `len` ids are read from `ptr`, which outlives the
-        // call.
+        // opened thread's, closed only once it left `THREADS`, or the
+        // calling thread's pseudo-handle); `len` ids are read from `ptr`,
+        // which outlives the call.
         let ok = unsafe { SetThreadSelectedCpuSets(handle, ptr, len) };
         if ok == 0 {
             static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -288,10 +323,12 @@ mod win {
                 );
             }
         }
+        ok != 0
     }
 
     /// The logical processors kept for the frame; `None` when no core is
-    /// kept (AURORA_FRAME_CORES, a processor of one kind, too few cores).
+    /// kept (AURORA_FRAME_CORES, a processor of one kind, too few cores,
+    /// the process's affinity restricted).
     pub fn reserved() -> &'static Option<Vec<Processor>> {
         static RESERVED: OnceLock<Option<Vec<Processor>>> = OnceLock::new();
         RESERVED.get_or_init(|| {
@@ -299,6 +336,12 @@ mod win {
             let processors = processors();
             if !mode.keeps(efficient_table().is_some()) {
                 log::info!("frame cores: none kept, every thread where the system puts it ({mode:?}, AURORA_FRAME_CORES)");
+                return None;
+            }
+            // (someone chose the viewer's cores, a tool or Task Manager: the
+            // kept cores might be outside them, and the choice is theirs)
+            if affinity_restricted() {
+                log::info!("frame cores: none kept, the process's affinity is restricted ({mode:?}, AURORA_FRAME_CORES)");
                 return None;
             }
             let reserved = reserved_processors(processors, KEPT_CORES);
@@ -312,6 +355,19 @@ mod win {
             }
             reserved
         })
+    }
+
+    /// Whether the process may run on fewer processors than the system has.
+    /// (A process whose threads span several processor groups reads both
+    /// masks as zero: not restricted.)
+    fn affinity_restricted() -> bool {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+        let (mut process, mut system) = (0usize, 0usize);
+        // SAFETY: `GetCurrentProcess` has no precondition and returns a
+        // pseudo-handle always valid for this process; the call only writes
+        // the two masks it is given.
+        let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) };
+        ok != 0 && process != system
     }
 
     /// The CPU set ids the background pools run on: every one but the kept
@@ -501,6 +557,27 @@ mod tests {
             .map(|p| p.number)
             .collect();
         assert_eq!(numbers, [8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn two_performance_cores_are_needed() {
+        // one performance core with two threads, six efficiency cores
+        let mut one: Vec<Processor> = (0..2).map(|n| cpu(n, 0, 1)).collect();
+        one.extend((2..8).map(|n| cpu(n, n - 1, 0)));
+        assert_eq!(
+            reserved_processors(&one, KEPT_CORES),
+            None,
+            "both frame threads would share one core"
+        );
+        // two performance cores and four efficiency cores: both kept
+        let mut two: Vec<Processor> = (0..4).map(|n| cpu(n, n / 2, 1)).collect();
+        two.extend((4..8).map(|n| cpu(n, n - 2, 0)));
+        let numbers: Vec<u8> = reserved_processors(&two, KEPT_CORES)
+            .expect("six cores")
+            .iter()
+            .map(|p| p.number)
+            .collect();
+        assert_eq!(numbers, [0, 1, 2, 3]);
     }
 
     #[test]

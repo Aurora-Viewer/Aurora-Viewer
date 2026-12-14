@@ -18102,8 +18102,10 @@ What the inventory must show with these scenarios:
   textures load (a busy region, a turn of the camera), and compare the
   loading time with `AURORA_DEMO_STREAM` (with `j2k=<folder>`: `demo
   stream: loaded in … s`; without it: `demo stream: fully loaded in …
-  s`). The log says once what is kept (`frame cores:`). Windows only:
-  elsewhere the variable changes nothing.
+  s`). The log says once what is kept (`frame cores:`), and nothing is
+  kept when the process's affinity is restricted (a tool or Task Manager
+  chose its cores) or the processor has fewer than two performance cores.
+  Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
   (`allocator.rs`). The choice holds for the whole run, read before
@@ -18712,7 +18714,9 @@ parts, against the scene without weather. `--scenes` picks some,
   laps of the frame (`-` for none). Where cores are kept for the frame
   (`AURORA_FRAME_CORES`), `cores:` also gives `main_r=`, the share of the
   main thread's laps that ended on one of them, and a `slow frame:` line
-  `off_r:`, the laps that ended off them.
+  `off_r:`, the laps that ended off them; with `alt`, the `xmode=old`
+  seconds give them too, against the same cores: where the system put the
+  main thread.
 
 ### Network
 
