@@ -510,6 +510,9 @@ impl ProbeManager {
         let step = |last: Option<Instant>, at: Instant| last.map(|t| at.duration_since(t).as_secs_f32()).unwrap_or(0.0).min(0.25);
         let dt = step(self.last_frame, now);
         self.last_frame = Some(now);
+        // (never back: a photo's later parts in a frozen world hold an
+        // older instant, which would count the time since twice)
+        let fade_now = self.last_fade.map_or(fade_now, |t| t.max(fade_now));
         let fade_dt = step(self.last_fade, fade_now);
         self.last_fade = Some(fade_now);
         if self.pass.is_none() && self.last_scan.is_none_or(|t| now.duration_since(t) >= SCAN_PERIOD) {
@@ -1222,9 +1225,13 @@ mod tests {
         // the world's instant held (Freeze world), the fades' clock going on
         m.update(&scene, &world, Vec3::ZERO, 0.0, start, start + tick);
         assert!((m.probes[&cell_key(0)].fade - 0.1).abs() < 1e-3, "{}", m.probes[&cell_key(0)].fade);
-        // a photo's later part: both clocks held, the fade too
-        m.update(&scene, &world, Vec3::ZERO, 0.0, start, start + tick);
+        // a photo's later part: the frozen world's older instant, the fade
+        // holds
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start, start);
         assert!((m.probes[&cell_key(0)].fade - 0.1).abs() < 1e-3, "{}", m.probes[&cell_key(0)].fade);
+        // drawn live again 10 ms on: those 10 ms, counted once
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start, start + Duration::from_millis(110));
+        assert!((m.probes[&cell_key(0)].fade - 0.11).abs() < 1e-3, "{}", m.probes[&cell_key(0)].fade);
     }
 
     /// The default probe and `n` local probes, all captured at `start`.
