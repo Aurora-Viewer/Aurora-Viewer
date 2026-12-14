@@ -476,13 +476,18 @@ impl Updater {
         // Stable chosen and given up again while a check ran: nothing was
         // asked, and a settings file restored or reset later asks nothing.
         // Beta then Stable again during a check leaves the updater on
-        // Stable: the question it asked runs once the check is over.
+        // Stable: the question it asked runs once the check is over, unless
+        // that check found a newer stable version, which answers it (and a
+        // download of it is kept).
         if settings.update_channel == self.channel && self.back_to_stable_asked {
             if self.channel != Channel::Stable {
                 self.back_to_stable_asked = false;
             } else if !self.busy() {
                 self.back_to_stable_asked = false;
-                self.check_with(runtime, false, true);
+                let newer_found = matches!(self.state, State::Offer | State::Ready) && self.release.as_ref().is_some_and(|r| !r.downgrade);
+                if !newer_found {
+                    self.check_with(runtime, false, true);
+                }
             }
         }
         // Joining the Beta channel shows its newest beta now; leaving it
@@ -1215,6 +1220,31 @@ mod tests {
         settings.update_channel = Channel::Stable;
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(!updater.back_to_stable_asked && !updater.open);
+    }
+
+    #[test]
+    fn beta_then_stable_again_during_a_download_keeps_the_newer_stable_it_found() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        settings.update_channel = Channel::Stable;
+        updater.release = Some(release("v0.9.16", false));
+        // Beta, then Stable again, while the newer stable downloads
+        updater.state = State::Downloading(Progress::default());
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        settings.update_channel = Channel::Stable;
+        updater.back_to_stable_asked = true;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        // downloaded: the newer stable answers the question, no check drops it
+        updater.state = State::Ready;
+        let generation = updater.generation;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked);
+        assert_eq!(updater.generation, generation, "no check started");
+        assert!(matches!(updater.state, State::Ready) && updater.release.as_ref().is_some_and(|r| r.version == "0.9.16"));
     }
 
     #[test]
