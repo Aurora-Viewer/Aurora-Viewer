@@ -162,6 +162,13 @@ impl OutputThread {
         }
     }
 
+    /// An output thread that never runs (tests: an engine whose command
+    /// queue nothing drains).
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self { ctl: None, handle: None }
+    }
+
     /// Updates the voice-only output request without replacing voice sinks.
     pub(crate) fn set_voice_device(&self, name: Option<String>) {
         if let Some(tx) = &self.ctl {

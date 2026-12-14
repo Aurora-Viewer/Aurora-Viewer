@@ -940,7 +940,7 @@ pub(crate) enum Command {
 }
 
 /// Upper bound on simultaneous world voices (extra requests are dropped).
-const MAX_WORLD: usize = 48;
+const MAX_WORLD: usize = crate::MAX_WORLD_VOICES;
 
 /// Upper bound on simultaneous one-shot clips (extra requests are dropped).
 const MAX_CLIPS: usize = 64;
