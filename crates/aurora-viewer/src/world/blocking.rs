@@ -420,7 +420,17 @@ impl World {
                     worn = true;
                     break;
                 }
+                if o.parent_id == 0 {
+                    break;
+                }
                 idx = self.objects.parent_of(o);
+                if idx.is_none() {
+                    // the ancestry leaves the store (a parent not arrived
+                    // yet at a crossing): fail closed as worn, so a
+                    // worn-only sound block still silences it
+                    worn = true;
+                    break;
+                }
             }
             if worn { 1 } else { 2 }
         };
@@ -658,6 +668,30 @@ mod tests {
             position: glam::Vec3::ZERO,
             message: String::new(),
         }
+    }
+
+    #[test]
+    fn a_worn_only_sound_block_still_matches_while_the_wearer_is_missing() {
+        use crate::world::derender::{Entry, Kind};
+        let (mut w, child, _root) = worn_world();
+        let owner = w.agent_id;
+        let asset = Uuid::from_u128(71);
+        w.derender.add_sound(
+            owner,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry resolves");
+        // the parent (and with it the wearer) leaves the store: the
+        // ancestry is unresolved, and the worn-only block still matches
+        let idx = w.objects.index_of_uuid(&child).unwrap();
+        w.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry is unresolved");
     }
 
     #[test]
