@@ -2951,7 +2951,8 @@ scripts); `contents-move-plain` shows the case without scripts.
 inventory: the copyable one goes at once, the two no-copy ones share one
 warning that lists them. Screenshot
 at 670. The user's warning choices still apply. `contents-delete` (#5411)
-selects two items at 260 and presses Delete at 270: the DeleteItems question
+selects two items at frame 645 and presses Delete at frame 655 (with the
+default `AURORA_DEMO_BUILD_FRAME`): the DeleteItems question
 ("Delete the 2 selected items?", permanent, "Do not show again") opens and
 nothing leaves the object until Delete is pressed in it (with Preferences'
 "Ask before moving items to Trash or deleting them from an object" off, the
@@ -3362,8 +3363,10 @@ No real L$ and no connection to a grid.
 - `open-multi` (#1410): the Open window receives Ctrl+A at frame 420;
   every contents row is selected together. Ctrl/Shift clicks, a selected-row
   drag or its Copy/Move menu act on the selection; Delete (key or menu) asks
-  the DeleteItems question first and, once confirmed, removes the selected
-  entries, only on a modifiable object; Cancel or Escape keeps them selected. The list accepts inventory selections
+  the DeleteItems question first while Preferences' "Ask before moving items
+  to Trash or deleting them from an object" is on (off, the entries go at
+  once) and, once confirmed, removes the selected entries, only on a
+  modifiable object; Cancel or Escape keeps them selected. The list accepts inventory selections
   and folders, including when empty; a refused entry refuses the entire drop.
 - `open-copy`, `open-replace`, `open-add` (#1103): after `open`, the
   window's "Copy to inventory" at frame 420 (`replace` / `add`: the "Copy
