@@ -2369,6 +2369,17 @@ fn footer_bar(
                 && (draft.pending.is_some() || e.preview_pending || e.preview_not_before.is_some()))
     });
     let checking = checking || demo_checks(imports).as_deref() == Some("analyzing");
+    // the shown item's cards already spin for its work (Land impact for its
+    // price, "Checked for you" for its shape): the footer spins only for an
+    // item off screen, a batch's (one spinner per job, round 14 grid test)
+    let shown = imports.active.filter(|_| imports.tab != Tab::Permissions);
+    let busy_elsewhere = selected.iter().any(|e| {
+        Some(e.id) != shown
+            && matches!(&e.source, Some(Source::Mesh(draft))
+                if draft.quote.is_none()
+                    && (draft.pending.is_some()
+                        || draft.prepared.is_none() && (e.preview_pending || e.preview_not_before.is_some())))
+    });
     let total = imports.total(prices);
     let unquoted: Vec<Uuid> = meshes.iter().filter(|(_, quoted, _)| !quoted).map(|(id, ..)| *id).collect();
     ui.horizontal_centered(|ui| {
@@ -2501,7 +2512,7 @@ fn footer_bar(
                 // something is happening: a spinner beside it while the
                 // shape is checked or the price asked (human request,
                 // 2026-12-07)
-                if checking || calculating {
+                if (checking || calculating) && busy_elsewhere {
                     ui.add_space(4.0);
                     let (spin, response) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
                     egui::Spinner::new().size(18.0).color(p.violet_light).paint_at(ui, spin);

@@ -1001,7 +1001,9 @@ fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
     }
     assert_eq!(quotes(&actions), 0, "no request while the preview rebuilds");
     let output = f.frame(Vec::new()).0;
-    text_position(&output, aurora_i18n::tr!("import-li-asking"));
+    // the shape is rebuilt first: the card says what comes next, "Checked
+    // for you" spins for the shape
+    text_position(&output, aurora_i18n::tr!("import-li-asking-after-shape"));
     f.imports.entries[0].preview_not_before = None;
     let mut actions = Vec::new();
     for _ in 0..4 {
@@ -1304,6 +1306,71 @@ fn a_press_that_could_not_make_its_level_lighter_is_not_offered_again_and_the_co
             .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == action)),
         "no press that would change nothing"
     );
+}
+
+#[test]
+fn the_price_request_has_one_line_on_the_land_impact_card_with_its_cancel() {
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_with(2.31));
+    }
+    f.settle();
+    f.click_row(id);
+    f.settle();
+    let has = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+    };
+    // the shape is ready, the request is with Second Life
+    let generation = f.imports.entries[0].preview_generation;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.invalidate_quote();
+        draft.prepared = Some(Arc::new(crate::imports::mesh::prepare(draft).expect("shape")));
+        draft.pending = Some((Uuid::new_v4(), generation));
+    }
+    let output = f.frame(Vec::new()).0;
+    assert!(has(&output, aurora_i18n::tr!("import-li-asking")));
+    assert!(!has(&output, aurora_i18n::tr!("import-li-asking-after-shape")));
+    // the shape is being made first: "Checked for you" spins, the card waits
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        let pending = draft.pending;
+        draft.invalidate();
+        draft.pending = pending;
+    }
+    let output = f.frame(Vec::new()).0;
+    assert!(has(&output, aurora_i18n::tr!("import-li-asking-after-shape")));
+    assert!(!has(&output, aurora_i18n::tr!("import-li-asking")));
+    assert!(has(&output, aurora_i18n::tr!("import-check-analyzing")), "the shape's own line");
+    // Cancel on that line stops the request
+    let pos = text_position(&output, aurora_i18n::tr!("common-cancel")) + Vec2::new(4.0, 4.0);
+    for pressed in [true, false] {
+        f.frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert!(draft.pending.is_none() && !draft.auto_quote, "nothing asked any more");
 }
 
 #[test]

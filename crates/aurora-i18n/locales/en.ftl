@@ -18297,6 +18297,7 @@ import-check-joints-fix = Turn it off
 import-check-joints-done = Joint positions off: it follows each wearer's own skeleton
 import-check-joints-left = Joint positions move bones
 import-li-asking = Asking Second Life for the new figures…
+import-li-asking-after-shape = Second Life is asked for the new figures once the shape is ready.
 import-li-fix-less = { $delta } less than before the fix
 import-li-fix-more = { $delta } more than before the fix
 import-li-fix-same = The same as before the fix

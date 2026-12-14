@@ -140,24 +140,15 @@ pub(in crate::imports::ui) fn show(
 ) {
     let id = entry.id;
     let from_live = entry.from_live;
+    let shaping = super::super::type_cards::shaping(entry);
     let Some(Source::Mesh(draft)) = &mut entry.source else { return };
     let old = draft.options.clone();
     let before_lod = draft.preview_lod;
     let mut changed = false;
-    if draft.pending.is_some() {
-        ui.horizontal(|ui| {
-            ui.spinner();
-            let progress = draft.progress.load(std::sync::atomic::Ordering::Relaxed);
-            if progress > 0 {
-                ui.label(aurora_i18n::tr!("import-analysis-progress", percent = progress));
-            }
-            if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-                draft.invalidate();
-            }
-        });
-    }
+    // the price's progress and its Cancel are on the Land impact card's
+    // line, the shape's in "Checked for you" (one spinner per job)
     let triangles = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
-    changed |= super::impact::show(ui, p, id, draft, triangles);
+    changed |= super::impact::show(ui, p, id, draft, triangles, shaping);
     card(
         ui,
         p,

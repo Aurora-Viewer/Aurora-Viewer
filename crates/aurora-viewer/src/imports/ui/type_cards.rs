@@ -843,13 +843,7 @@ pub(super) fn checks_card(
         .collect();
     // a mesh whose shape is still being made: the bad triangles and the
     // price wait for it (human request, 2026-12-07)
-    let analyzing = match &entry.source {
-        Some(Source::Mesh(draft)) => {
-            demo_analyzing
-                || draft.prepared.is_none() && (draft.pending.is_some() || entry.preview_pending || entry.preview_not_before.is_some())
-        }
-        _ => false,
-    };
+    let analyzing = demo_analyzing && matches!(entry.source, Some(Source::Mesh(_))) || shaping(entry);
     let progress = match &entry.source {
         Some(Source::Mesh(draft)) => draft.progress.load(std::sync::atomic::Ordering::Relaxed),
         _ => 0,
@@ -937,6 +931,15 @@ fn check_face(p: &Palette) -> egui::Color32 {
 
 /// While a mesh's shape is made: a spinner, what waits for it, and how far
 /// it is when the worker says.
+/// A mesh whose shape (its levels, its collision shape) is still being
+/// made, for its preview or for its price: "Checked for you" says so with
+/// its progress, the one spinner of that work (one spinner per job, human
+/// request, round 14 grid test).
+pub(super) fn shaping(entry: &Entry) -> bool {
+    matches!(&entry.source, Some(Source::Mesh(draft))
+        if draft.prepared.is_none() && (draft.pending.is_some() || entry.preview_pending || entry.preview_not_before.is_some()))
+}
+
 fn analyzing_row(ui: &mut egui::Ui, p: &Palette, progress: u32) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), egui::Sense::hover());
@@ -1031,7 +1034,7 @@ fn tip_fix_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response
 }
 
 /// Leaving a tip as it is: words alone, lit on hover.
-fn tip_text_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+pub(super) fn tip_text_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
     let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), p.muted).size().x;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width + 16.0, 26.0), egui::Sense::click());

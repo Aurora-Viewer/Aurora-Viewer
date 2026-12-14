@@ -65,7 +65,7 @@ const TILE: f32 = 54.0;
 /// from; the Download tile opens one bar of the four levels; a fix on one
 /// line. The foot is the (i) by the title. True when a fix changed a level
 /// (the preview rebuilds).
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, triangles: usize) -> bool {
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, triangles: usize, shaping: bool) -> bool {
     let memory = egui::Id::unique(("import_land_impact_fix", id));
     let mut applied: Vec<Applied> = ui.ctx().data(|data| data.get_temp(memory)).unwrap_or_default();
     let fresh = draft.quote.as_ref().map(|quote| &quote.data);
@@ -144,8 +144,24 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
-                    egui::Spinner::new().size(12.0).color(p.violet_light).paint_at(ui, rect);
-                    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-asking")).small().color(p.muted)).wrap());
+                    // while the shape is made, "Checked for you" spins with
+                    // its progress: here only what comes next
+                    let words = if shaping {
+                        super::super::studio::paint_icon(ui, "hourglass-filled", rect, p.muted);
+                        aurora_i18n::tr!("import-li-asking-after-shape")
+                    } else {
+                        egui::Spinner::new().size(12.0).color(p.violet_light).paint_at(ui, rect);
+                        aurora_i18n::tr!("import-li-asking")
+                    };
+                    ui.add(egui::Label::new(RichText::new(words).small().color(p.muted)).wrap());
+                    if super::super::type_cards::tip_text_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+                        // stops the request where it is: the figures stay
+                        // from before, Calculate price asks again
+                        if draft.pending.is_some() {
+                            draft.invalidate();
+                        }
+                        draft.auto_quote = false;
+                    }
                 });
             } else if let Some(error) = draft.quote_error.as_deref().filter(|_| stale) {
                 // the new figures could not be worked out: say why, beside

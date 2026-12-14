@@ -18014,6 +18014,7 @@ import-check-joints-fix = オフにする
 import-check-joints-done = ジョイント位置オフ: 装着した人の骨格に従います
 import-check-joints-left = ジョイント位置がボーンを動かします
 import-li-asking = Second Life に新しい数値を問い合わせています…
+import-li-asking-after-shape = 形状の準備ができ次第、Second Lifeに新しい値を問い合わせます。
 import-li-fix-less = 修正前より { $delta } 少なくなりました
 import-li-fix-more = 修正前より { $delta } 多くなりました
 import-li-fix-same = 修正前と同じです

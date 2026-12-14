@@ -18303,6 +18303,7 @@ import-check-joints-fix = Les désactiver
 import-check-joints-done = Positions des articulations désactivées : il suit le squelette de chacun
 import-check-joints-left = Les positions des articulations déplacent des os
 import-li-asking = Demande des nouveaux chiffres à Second Life…
+import-li-asking-after-shape = Second Life sera interrogé pour les nouveaux chiffres dès que la forme sera prête.
 import-li-fix-less = { $delta } de moins qu’avant la correction
 import-li-fix-more = { $delta } de plus qu’avant la correction
 import-li-fix-same = Identique à avant la correction

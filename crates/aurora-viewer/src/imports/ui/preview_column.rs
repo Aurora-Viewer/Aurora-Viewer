@@ -802,7 +802,9 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         "cube-3d-sphere",
     );
     let _ = response;
-    if entry.preview_pending || entry.preview_not_before.is_some() {
+    // the view rebuilt alone; while the shape is made, "Checked for you"
+    // says so (one spinner per job)
+    if (entry.preview_pending || entry.preview_not_before.is_some()) && !super::type_cards::shaping(entry) {
         ui.put(
             egui::Rect::from_min_size(egui::pos2(rect.right() - 30.0, rect.top() + TOOLS_ROOM), Vec2::splat(14.0)),
             egui::Spinner::new().size(14.0),

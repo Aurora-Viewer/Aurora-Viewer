@@ -290,7 +290,9 @@ pub(super) fn preview(
     }
     let canvas_rect = response.rect;
     response.on_hover_text(aurora_i18n::tr!("import-preview-camera-help"));
-    if entry.preview_pending || entry.preview_not_before.is_some() {
+    // the view rebuilt alone; while the shape is made, "Checked for you"
+    // says so (one spinner per job)
+    if (entry.preview_pending || entry.preview_not_before.is_some()) && !super::type_cards::shaping(entry) {
         // in the column, under its floating tools
         let top = if column { 56.0 } else { 2.0 };
         ui.put(
