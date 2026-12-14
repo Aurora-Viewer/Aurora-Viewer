@@ -121,8 +121,18 @@ impl TextBuffer for Buffer<'_> {
         let step = if remainder == 0 { TAB_SIZE } else { remainder };
         // Like Firestorm, only remove a complete pseudo-tab: never eat code
         // or join lines just to reach a stop. Literal tabs delete atomically.
-        let count = if spaces >= step { step } else { 1 };
-        self.source.delete_selected_ccursor_range([cursor - count, cursor])
+        // Anything else goes back one whole character, an emoji with its
+        // selectors and joiners included, like Alchemy (#5753, graphemes.rs).
+        let start = if spaces >= step {
+            cursor - step
+        } else {
+            CCursor::new(super::graphemes::previous(self.source, cursor.index))
+        };
+        self.source.delete_selected_ccursor_range([start, cursor])
+    }
+    fn delete_next_char(&mut self, cursor: CCursor) -> CCursor {
+        let end = CCursor::new(super::graphemes::next(self.source, cursor.index));
+        self.source.delete_selected_ccursor_range([cursor, end])
     }
     fn replace_with(&mut self, text: &str) {
         self.source.replace_with(text);
@@ -143,22 +153,38 @@ pub(crate) fn edit_scoped<R>(
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> (R, bool) {
     let changed = super::editing::keyboard(ui, id, source, scope);
-    let active = ui.memory(|m| m.has_focus(id))
+    let focused = ui.memory(|m| m.has_focus(id));
+    let active = focused
         && ui.input(|i| {
             i.events.iter().any(|event| {
                 insertion(event).is_some()
                     || matches!(
                         event,
                         Event::Key {
-                            key: egui::Key::Backspace,
+                            key: egui::Key::Backspace | egui::Key::Delete,
                             pressed: true,
                             ..
                         }
                     )
             })
         });
+    // egui moves the cursor one code point at a time: put it back on the
+    // edge of the character it lands in (#5753, graphemes.rs)
+    let before = focused
+        .then(|| egui::TextEdit::load_state(ui.ctx(), id))
+        .flatten()
+        .and_then(|state| state.cursor.char_range())
+        .map(|range| range.primary);
+    let back_key = focused && ui.input(|i| i.events.iter().any(super::graphemes::moves_back));
+    let align = |ui: &egui::Ui, source: &str| {
+        if focused {
+            super::graphemes::align_cursor(ui.ctx(), id, source, before, back_key);
+        }
+    };
     if !active {
-        return (show(ui, source), changed);
+        let result = show(ui, source);
+        align(ui, source);
+        return (result, changed);
     }
     // egui 0.36 has no insertion callback for Return / Tab. Route those keys
     // through a private per-frame token, expanded at the actual cursor after
@@ -206,6 +232,7 @@ pub(crate) fn edit_scoped<R>(
             }
         }
     });
+    align(ui, source);
     (result, changed)
 }
 

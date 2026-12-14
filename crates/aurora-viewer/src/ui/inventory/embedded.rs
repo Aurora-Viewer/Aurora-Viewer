@@ -808,6 +808,67 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_moves_and_deletes_whole_emoji_like_alchemy() {
+        // #5753: 🏵️ is U+1F3F5 U+FE0F and 👩‍💻 is U+1F469 U+200D U+1F4BB;
+        // egui stepped one code point at a time, so Backspace removed only
+        // the invisible selector and a click landed inside the emoji
+        let ctx = egui::Context::default();
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        let id = egui::Id::unique("note");
+        let mut source = Notecard::default();
+        let place = |text: &mut String, sample: &str, at: usize| {
+            *text = sample.to_owned();
+            let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+            state.store(&ctx, id);
+            ctx.memory_mut(|m| m.request_focus(id));
+        };
+        let at = || {
+            egui::TextEdit::load_state(&ctx, id)
+                .and_then(|state| state.cursor.char_range())
+                .expect("cursor")
+                .primary
+                .index
+                .0
+        };
+        let mut text = String::new();
+        for _ in 0..3 {
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+        }
+        for sample in ["x\u{1F3F5}\u{FE0F}y", "x\u{1F469}\u{200D}\u{1F4BB}y"] {
+            let end = sample.chars().count() - 1; // before the y
+            place(&mut text, sample, end);
+            frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);
+            assert_eq!(text, "xy", "Backspace removes the whole emoji");
+            assert_eq!(at(), 1);
+            place(&mut text, sample, 1);
+            frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Delete, false)]);
+            assert_eq!(text, "xy", "Delete removes the whole emoji");
+            // the arrows step over it, both ways
+            place(&mut text, sample, 1);
+            frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::ArrowRight, false)]);
+            assert_eq!(at(), end);
+            frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::ArrowLeft, false)]);
+            assert_eq!(at(), 1);
+            // a cursor left inside it (a click on its invisible stop) goes to
+            // its edge, and typing lands after the emoji
+            place(&mut text, sample, 2);
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+            assert_eq!(at(), end);
+            frame(&ctx, &mut source, &mut text, true, vec![egui::Event::Text(" ".into())]);
+            assert_eq!(text, sample.replace('y', " y"));
+        }
+        // a character of one code point still steps by one
+        place(&mut text, "x\u{1D400}\u{1D401}y", 3);
+        frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);
+        assert_eq!(text, "x\u{1D400}y");
+        // and Backspace after spaces still removes a whole pseudo-tab
+        place(&mut text, "a       b", 8);
+        frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);
+        assert_eq!(text, "a   b");
+    }
+
+    #[test]
     fn tab_indents_the_note_and_keeps_the_focus_like_firestorm() {
         // #5462: Tab moved the focus out of the note
         let ctx = egui::Context::default();
