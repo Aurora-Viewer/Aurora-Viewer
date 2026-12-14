@@ -32,6 +32,7 @@
 //! shading's read come with the ray-tracing module (TASKS.md, "Real-time
 //! global illumination").
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, UVec2, UVec3, Vec2, Vec3};
@@ -162,6 +163,7 @@ fn gi_note(kind: u32) {}
 fn gi_note_add(kind: u32, n: u32) {}
 fn gi_count_start(pass_index: u32, group: vec3<u32>) {}
 fn gi_count_flush() {}
+fn gi_note_candidate(c: RayIntersection) {}
 fn gi_probe_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> bool {
     return unblocked(origin, dir, reach, false);
 }
@@ -862,7 +864,7 @@ impl GiVolume {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi update"),
             source: wgpu::ShaderSource::Wgsl(update_source().into()),
         });

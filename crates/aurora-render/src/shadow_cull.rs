@@ -528,7 +528,7 @@ mod tests {
     /// casters are out of the far cascades when the pixels choose theirs.
     #[test]
     fn cascade_planes_hold_what_reads_each_cascade() {
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         assert!(src.contains(&format!("let band = (end - start) * {BLEND_BAND:?};")));
         let eye = Vec3::new(120.0, 130.0, 25.0);
         let view = ReceiverView {

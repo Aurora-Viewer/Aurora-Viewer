@@ -175,6 +175,9 @@ pub fn rr_untraced() -> bool {
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// vs_sky is at reverse-Z zero. Only samples left clear by the scene prepass
+// need the sky; when scene A clears depth itself, every sample passes.
+pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -1240,6 +1243,11 @@ struct Targets {
     water_mask: wgpu::TextureView,
     scene_copy_tex: wgpu::Texture,
     scene_copy: wgpu::TextureView,
+    /// The scene again after the wet ground, ice and snow of pass B, for the
+    /// moving water alone: a crest that rises over a low floor refracts the
+    /// floor as wet as around it, not as `scene_copy` has it, dry (#4565).
+    /// Made on its first use (while it rains or snow lies, with waves).
+    water_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// G-buffer (normal, roughness, metallic) for SSR.
     gbuf_msaa: Option<wgpu::TextureView>,
     gbuf: Option<wgpu::TextureView>,
@@ -1309,6 +1317,94 @@ fn blend_runs(sided: &[bool], range: std::ops::Range<u32>) -> impl Iterator<Item
             start += 1;
         }
         Some((from..start, double_sided))
+    })
+}
+
+/// Raw alpha test, before lighting, rez effects or legacy glare. The
+/// fringe colour pass rejects >= 0.5. Its depth pass and glow do not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Coverage {
+    All,
+    Half,
+    Opaque,
+    Fringe,
+}
+
+impl Coverage {
+    fn accepts(self, face: RiggedCoverage) -> bool {
+        use RiggedCoverage::*;
+        match self {
+            Self::All => true,
+            Self::Half => face != Fringe,
+            Self::Opaque => matches!(face, Opaque | UniformOpaque),
+            Self::Fringe => !matches!(face, UniformHalf | UniformOpaque),
+        }
+    }
+}
+
+// `fs_blend` with split 2 discards the half-covered texels. If even one
+// reserved full-alpha texel was lost, keep every fringe draw from then
+// on, including views which replay no writes of their own.
+const FRINGE_CONSTANTS: &[(&str, f64)] = &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)];
+
+fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage {
+    if lost.iter().copied().any(RiggedCoverage::fixed_alpha) {
+        lost_fixed_alpha.store(true, Ordering::Relaxed);
+    }
+    if lost_fixed_alpha.load(Ordering::Relaxed) {
+        Coverage::All
+    } else {
+        Coverage::Fringe
+    }
+}
+
+/// A face which fails the shader's coverage test never writes a
+/// sample. Trim the ends of each run, and split around a gap only if it
+/// saves a substantial draw. Alternating tints on small hair cards must
+/// not turn a single indirect call into thousands of calls.
+fn covered_runs<'a>(
+    mut run: std::ops::Range<u32>,
+    coverage: &'a [RiggedCoverage],
+    test: Coverage,
+    draws: &'a [DrawCmd],
+) -> impl Iterator<Item = std::ops::Range<u32>> + 'a {
+    const MIN_INDICES: u32 = 3 * 16_384;
+    let check = test != Coverage::All && run.end as usize <= coverage.len().min(draws.len());
+    if check {
+        while run.start < run.end && !test.accepts(coverage[run.start as usize]) {
+            run.start += 1;
+        }
+        while run.start < run.end && !test.accepts(coverage[run.end as usize - 1]) {
+            run.end -= 1;
+        }
+    }
+    std::iter::from_fn(move || {
+        if run.is_empty() {
+            return None;
+        }
+        let start = run.start;
+        if check {
+            let mut i = start + 1;
+            while i < run.end {
+                if test.accepts(coverage[i as usize]) {
+                    i += 1;
+                    continue;
+                }
+                let hole = i;
+                let mut indices = 0u32;
+                // The last face passed the test above.
+                while i < run.end && !test.accepts(coverage[i as usize]) {
+                    indices = indices.saturating_add(draws[i as usize].index_count);
+                    i += 1;
+                }
+                if indices >= MIN_INDICES {
+                    run.start = i;
+                    return Some(start..hole);
+                }
+            }
+        }
+        run.start = run.end;
+        Some(start..run.end)
     })
 }
 
@@ -1485,6 +1581,9 @@ struct Pipelines {
     /// occlusion's depth.
     pre_contact_normal: SidedPipelines,
     pre_sky_layer: SidedPipelines,
+    /// The furthest of the rigged ones, for the image's lower half
+    /// (rt_shadows.rs `LayerTargets`), on a device that can trace.
+    pre_far_layer: Option<SidedPipelines>,
     /// The blended texels solid to the eye (`SCREEN_SOLID_ALPHA`), drawn
     /// first: the solid depth is copied from the result, and `pre_contact`
     /// reads it.
@@ -1561,7 +1660,21 @@ struct Ssao {
 }
 
 struct GpuTimer {
+    /// The frame's timestamps; on Metal its slot's own set (`slot_sets`).
     query_set: wgpu::QuerySet,
+    /// Metal: one set per readback slot, resolved only once the GPU has
+    /// finished that slot's frame. A blit right after the last pass, in the
+    /// same command buffer, read the end-of-fragment sample before the GPU
+    /// wrote it: the frame's end was the frame before's, earlier than its
+    /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
+    /// elsewhere: Vulkan orders the copy after the passes.
+    slot_sets: Vec<wgpu::QuerySet>,
+    /// Metal: the slots whose frame is submitted, with the GPU's word that
+    /// it is done (`Queue::on_submitted_work_done`).
+    awaiting: Vec<(usize, Arc<AtomicBool>)>,
+    /// Metal: the slots resolved into their readback by this frame's
+    /// commands, mapped once it is submitted.
+    resolved: Vec<usize>,
     resolve: wgpu::Buffer,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
@@ -1583,9 +1696,17 @@ struct GpuTimer {
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
-    /// Marks between and inside passes are written
-    /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
+    /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
+    /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
+    /// sample only at a pass's boundaries: a mark between passes is the end
+    /// of the pass before it (the Metal backend of `Aurora-Viewer/wgpu`),
+    /// and those inside a pass take the mark before them
+    /// ([`fill_unwritten_marks`]), so a pass's time goes whole to one
+    /// element.
+    pass_marks: bool,
+    /// The marks each slot's frame wrote (bit per timestamp).
+    slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
@@ -1628,6 +1749,14 @@ struct GpuTimer {
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
+    /// Whether each readback slot's frame drew its probe captures one pass
+    /// a frame (`ProbeFrame::split`), and the probe face it captured.
+    slot_probe: [std::cell::Cell<(bool, Option<ProbeFaceTag>)>; 3],
+    /// The last measured frame's probe face and its times.
+    last_probe: Option<ProbeFaceTimes>,
+    /// The probe captures' times, logged by variant of
+    /// `AURORA_PROBE_SPLIT`.
+    probe_faces: crate::probes::FaceProfile,
     compare: PrepassCompare,
     /// DLSS frame generation's GPU work, after the frame's last timestamp
     /// (its copies, the generation, the interface mix and the copies for
@@ -1641,6 +1770,10 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// AURORA_PROFILE: two timestamps around each frame's whole submit,
+    /// for the GPU time outside its passes (gpu_outside.rs); with the
+    /// marks, off Metal (its timestamps are read per slot, later).
+    span: Option<crate::gpu_outside::SpanTimer>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1700,7 +1833,10 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 47;
+const GPU_MARKS: u32 = 50;
+/// Where a frame's span timestamps (gpu_outside.rs) are in its readback
+/// buffer: after the frame's timestamps and frame generation's two.
+const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1825,6 +1961,13 @@ const MARK_FAR_BEGIN: u32 = 46;
 /// scene pass A; written every frame.
 const MARK_SNOW_DEPTH_BEGIN: u32 = 47;
 const MARK_SNOW_END: u32 = 48;
+/// Inside the reflection probe's range (`MARK_WATER_AIR_END` to
+/// `MARK_REFL_END`): after the probe's shadow map, after the radiance
+/// face, after the irradiance face (the filtering follows); written every
+/// frame, empty spans when the frame captures no face.
+const MARK_PROBE_SHADOW_END: u32 = 49;
+const MARK_PROBE_RADIANCE_END: u32 = 50;
+const MARK_PROBE_IRRADIANCE_END: u32 = 51;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1835,6 +1978,14 @@ const GPU_EFFECT_PARTS: [&[(u32, u32)]; 4] = [
     &[(MARK_WATER_AIR_END, MARK_REFL_END)],
     &[(MARK_SNOW_END, MARK_COPY_END)],
     &[(MARK_COPY_END, MARK_WET_BEGIN)],
+];
+/// The reflection probe's range in parts (`RenderStats::gpu_probe`): its
+/// shadow map, the radiance face, the irradiance face, the filtering.
+const GPU_PROBE_PARTS: [(u32, u32); 4] = [
+    (MARK_WATER_AIR_END, MARK_PROBE_SHADOW_END),
+    (MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END),
+    (MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END),
+    (MARK_PROBE_IRRADIANCE_END, MARK_REFL_END),
 ];
 /// What `GpuElement::Weather` is made of (`RenderStats::gpu_weather`): the
 /// shelter map, the wetness and footprints memories, the wet ground (with
@@ -1861,6 +2012,83 @@ const GPU_WEATHER: [(u32, u32); 8] = [
     (MARK_FOG_BEGIN, MARK_FOG_END),
     (MARK_DEBRIS_BEGIN, MARK_FOG_BEGIN),
 ];
+/// The frame's timestamps in the order the GPU writes them (every mark
+/// is written each frame, empty spans included), with the stochastic
+/// transparency off; on, its marks come between `MARK_GLOW_END` and
+/// `MARK_BLEND_END`, inside the same element.
+const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
+    0,
+    MARK_SHADOW_BEGIN,
+    MARK_SHADOW_C0_END,
+    MARK_SHADOW_C1_END,
+    MARK_SHELTER_BEGIN,
+    MARK_SHELTER_END,
+    MARK_SHADOWS_END,
+    MARK_WEATHER_MEMORY_BEGIN,
+    MARK_WEATHER_MEMORY_END,
+    MARK_SNOW_DEPTH_BEGIN,
+    MARK_DEPTH_END,
+    MARK_SSAO_END,
+    MARK_TRACE_BEGIN,
+    MARK_CONTACT_END,
+    MARK_SOFT_END,
+    MARK_WATER_AIR_BEGIN,
+    MARK_WATER_AIR_END,
+    MARK_PROBE_SHADOW_END,
+    MARK_PROBE_RADIANCE_END,
+    MARK_PROBE_IRRADIANCE_END,
+    MARK_REFL_END,
+    MARK_SCENE_BEGIN,
+    MARK_WATER_INTERFACE_END,
+    MARK_DEPTH_MSAA_END,
+    MARK_AURORA_END,
+    MARK_CLOUDS_END,
+    MARK_DEBRIS_BEGIN,
+    MARK_FOG_BEGIN,
+    MARK_FOG_END,
+    MARK_SKY_END,
+    MARK_TERRAIN_END,
+    MARK_OBJECTS_END,
+    MARK_FAR_BEGIN,
+    MARK_SCENE_A_END,
+    MARK_SNOW_END,
+    MARK_COPY_END,
+    MARK_WET_BEGIN,
+    MARK_SSR_END,
+    MARK_WATER_END,
+    MARK_GLOW_END,
+    MARK_BLEND_END,
+    MARK_RAIN_BEGIN,
+    MARK_RAIN_END,
+    MARK_ST_BEGIN,
+    MARK_ST_ALPHA_END,
+    MARK_ST_DEPTH_END,
+    MARK_ST_ACCUM_END,
+    MARK_ST_COMPOSITE_END,
+    MARK_SCENE_END,
+    MARK_BLOOM_BEGIN,
+    MARK_BLOOM_END,
+    1,
+];
+
+/// Without the marks inside passes (Apple GPUs, `GpuTimer::pass_marks`):
+/// each timestamp the frame did not write (bit clear in `written`), or one
+/// earlier than the mark before it, takes the mark before it in
+/// [`MARK_ORDER`]. A pass's time then goes whole to the element its range
+/// ends in (`scene a` to the objects, `scene b` to the blended faces), and
+/// no stale value of an earlier frame is read.
+fn fill_unwritten_marks(ts: &mut [u64; GPU_TIMESTAMPS as usize], written: u64) {
+    let mut last = ts[0];
+    for &m in &MARK_ORDER {
+        let at = ts[m as usize];
+        if written & 1 << m != 0 && at >= last && at != u64::MAX {
+            last = at;
+        } else {
+            ts[m as usize] = last;
+        }
+    }
+}
+
 /// GPU time ranges `(from, to)` of each kind of element, in
 /// [`GpuElement::ALL`] order; together they cover the whole frame.
 const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
@@ -1910,12 +2138,18 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
 ];
 
 impl GpuTimer {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> GpuTimer {
-        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("frame timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count: GPU_TIMESTAMPS,
-        });
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, metal: bool) -> GpuTimer {
+        let new_set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("frame timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: GPU_TIMESTAMPS,
+            })
+        };
+        let slot_sets: Vec<wgpu::QuerySet> = if metal { (0..3).map(|_| new_set()).collect() } else { Vec::new() };
+        let query_set = slot_sets.first().cloned().unwrap_or_else(new_set);
+        let marks = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let pass_marks = marks && device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("timestamp resolve"),
             size: GPU_TIMESTAMPS as u64 * 8,
@@ -1938,7 +2172,7 @@ impl GpuTimer {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
+                        size: crate::readback::readback_size(SPAN_AT + crate::gpu_outside::SPAN_BYTES),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -1959,9 +2193,12 @@ impl GpuTimer {
             last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
-            marks: device
-                .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
+            marks,
+            pass_marks,
+            slot_written: Default::default(),
+            slot_sets,
+            awaiting: Vec::new(),
+            resolved: Vec::new(),
             last_elements: None,
             last_shadow_parts: None,
             last_depth: None,
@@ -1976,6 +2213,9 @@ impl GpuTimer {
             st_n: 0,
             last_st: None,
             slot_st: Default::default(),
+            slot_probe: Default::default(),
+            last_probe: None,
+            probe_faces: Default::default(),
             last_effects: None,
             last_weather: None,
             slot_prepass: Default::default(),
@@ -1984,6 +2224,7 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
@@ -1992,7 +2233,18 @@ impl GpuTimer {
         for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
-                    let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    if self.marks && !self.pass_marks {
+                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+                    if let Some(span) = &mut self.span
+                        && let Some(frame) = span.slot_frame[slot].get()
+                        && ts[1] > ts[0]
+                    {
+                        let at = SPAN_AT as usize;
+                        span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
+                    }
+
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
                     self.last_fg = self.slot_fg[slot].get().then(|| {
@@ -2055,6 +2307,16 @@ impl GpuTimer {
                                 }
                             }
                             self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
+                            let (split, tag) = self.slot_probe[slot].get();
+                            self.last_probe = tag.map(|tag| ProbeFaceTimes {
+                                tag,
+                                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
+                            });
+                            // (the timer runs without AURORA_PROFILE too, for the
+                            // performance window)
+                            if profile() {
+                                self.probe_faces.add_frame(split, self.last_probe);
+                            }
                             self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
                             if msaa_prepass() == MsaaPrepass::Alternate {
                                 let mut times = [0.0; COMPARE_KEYS.len()];
@@ -2071,6 +2333,9 @@ impl GpuTimer {
                 ready.store(false, Ordering::Release);
             }
         }
+        if let Some(span) = &mut self.span {
+            span.finish_harvest(self.period_ns, profile_frames());
+        }
     }
 
     /// Index of a free readback buffer for this frame, if any.
@@ -2079,6 +2344,9 @@ impl GpuTimer {
             let idx = (self.next + i) % self.readback.len();
             if !self.readback[idx].2 {
                 self.next = (idx + 1) % self.readback.len();
+                if let Some(set) = self.slot_sets.get(idx) {
+                    self.query_set = set.clone();
+                }
                 return Some(idx);
             }
         }
@@ -2436,6 +2704,9 @@ struct FrameGroups {
     a: wgpu::BindGroup,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
+    /// `b` with `Targets::water_copy` as the scene: the water drawn over
+    /// the wet ground (there while that copy is).
+    b_water: Option<wgpu::BindGroup>,
     /// The blended faces that write the scene depth as they are drawn: `a`
     /// with the occlusion's depth, which their faint texels read to know
     /// whether they lie on the surface it was made for (common.wgsl
@@ -2545,8 +2816,14 @@ pub(crate) struct Backend {
     /// history, made apart, in `taa_bytes`.
     target_bytes: Option<(u64, u64)>,
     taa_bytes: u64,
+    /// Since when `Targets::water_copy` has gone unused (the scene dry, no
+    /// water drawn): released after `WATER_COPY_IDLE`.
+    water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
+    /// egui's textures video memory refused, kept to be made again
+    /// (ui_textures.rs); moved with `egui`.
+    ui_textures: crate::ui_textures::UiTextures,
     ui_blur: Option<crate::ui_blur::Blur>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
@@ -2709,6 +2986,8 @@ pub(crate) struct Backend {
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
+    /// `CullCounts::seq` of the last counts read for the probe's statistics.
+    probe_counts_seq: u64,
     groups: FrameGroups,
     gbuf_group: Option<wgpu::BindGroup>,
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
@@ -2820,9 +3099,13 @@ pub(crate) struct Backend {
     /// The world's labels, drawn behind what the scene has in front of
     /// them (label_depth.rs).
     label_depth: crate::label_depth::LabelDepth,
+    /// The meshes of the interface kept on the GPU between frames (the
+    /// objects of the mini-map, ui_kept.rs).
+    ui_kept: crate::ui_kept::UiKept,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
+    skin_products: crate::skin_products::Prepare,
     /// The scene moved as a whole (`FramePacket::motion_cut`) and no frame
     /// was submitted since: the next one takes its matrices as the previous.
     motion_cut: bool,
@@ -3022,6 +3305,9 @@ pub(crate) struct Backend {
     /// The texture table's slots whose texture writes could not be made
     /// since the last result (write_staging.rs `Staged::lost`).
     lost_textures: Vec<u32>,
+    /// Once the fixed texels failed to upload we cannot assume their
+    /// alpha is one, even after handing the lost slots back for a retry.
+    lost_fixed_alpha: Arc<AtomicBool>,
     /// The surfaces of the interface's windows outside the viewer's
     /// (outside.rs); the window's renderer alone has any.
     outside: crate::outside::Surfaces,
@@ -3156,6 +3442,8 @@ struct XrWorld {
 pub(crate) struct BackendInit {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Shared by every camera and replacement backend using this table.
+    pub lost_fixed_alpha: Arc<AtomicBool>,
     /// None in a kept seed (`Backend::seed_of`): the window's surface of
     /// the moment is put in when a renderer is made from it, since
     /// `renew_surface` can replace it.
@@ -3182,6 +3470,11 @@ pub(crate) struct BackendInit {
     /// The flags the instance was made with (the sample mask shader's debug
     /// information follows them).
     pub instance_flags: wgpu::InstanceFlags,
+    /// The settings the first frames are drawn with, as far as known: the
+    /// pipelines of the start are compiled for them, so that the settings
+    /// applied next need no second set. The rest of the renderer is made
+    /// for the defaults, and follows with the first `apply_settings`.
+    pub start: RenderSettings,
     /// The scene's buffers at the start (first records bind group).
     pub scene: SceneGpu,
     pub anim_clock: crate::tex_anim::AnimClock,
@@ -3603,17 +3896,59 @@ fn begin_scene_b<'a>(
     last: bool,
     write_depth: bool,
 ) -> wgpu::RenderPass<'a> {
-    begin_scene_b_on(encoder, t, label, last, write_depth, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss))
+    begin_scene_b_on(
+        encoder,
+        t,
+        label,
+        last,
+        write_depth.then_some(wgpu::StoreOp::Store),
+        t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+    )
+}
+
+/// [`begin_scene_b`], not writing the depth, multisampled resolving into
+/// `into` when given (`Targets::water_copy`), whatever `last` says.
+fn begin_scene_b_into<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    t: &Targets,
+    label: &'static str,
+    last: bool,
+    into: Option<&'a wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
+    match (&t.color_msaa, into) {
+        (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: msaa,
+                depth_slice: None,
+                resolve_target: Some(into),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }),
+        _ => begin_scene_b(encoder, t, label, last, false),
+    }
 }
 
 /// [`begin_scene_b`] on another depth attachment of the same size and
-/// samples (`Targets::blend_layers`).
+/// samples. The private depth of `Targets::blend_layers` is used only
+/// inside this pass and overwritten in full before the next use.
 fn begin_scene_b_on<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     t: &Targets,
     label: &'static str,
     last: bool,
-    write_depth: bool,
+    depth_store: Option<wgpu::StoreOp>,
     depth: &wgpu::TextureView,
 ) -> wgpu::RenderPass<'a> {
     let (view, resolve) = match &t.color_msaa {
@@ -3638,9 +3973,9 @@ fn begin_scene_b_on<'a>(
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
-            depth_ops: write_depth.then_some(wgpu::Operations {
+            depth_ops: depth_store.map(|store| wgpu::Operations {
                 load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
+                store,
             }),
             stencil_ops: None,
         }),
@@ -3693,23 +4028,42 @@ fn soft_wanted(s: &RenderSettings) -> bool {
     soft_path(s) && s.shadow_resolution > 0
 }
 
-/// The optional paths of common.wgsl that the settings `s` decide on this
-/// device (shader_paths.rs [`ShaderPaths::SETTINGS`]): the soft shadows'
-/// ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun shadows'
-/// (`shadow_resolution` above 0; the frame's own flag,
-/// `FrameParams::shadows`, comes from the same shadow quality). A path a
-/// frame never takes still costs the object shaders registers when it is
+/// The optional paths of common.wgsl that the settings `s` draw with, where
+/// `traced` is what they trace on this device (`rt_shadows::traced`): those
+/// they decide (shader_paths.rs [`ShaderPaths::SETTINGS`]), the soft
+/// shadows' ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun
+/// shadows' (`shadow_resolution` above 0; the frame's own flag,
+/// `FrameParams::shadows`, comes from the same shadow quality); and those
+/// the frames are about to use, compiled before one does: the screen's
+/// passes', the enhanced water's, the probes' (every view of the world has
+/// the default one). A start compiles these and no others (`Backend::make`):
+/// the sea's path, which few have on, was half of what a first start
+/// compiled (#6165). A path a frame never takes also costs the object shaders registers when it is
 /// compiled in: on an integrated GPU, where they already spill, folding the
 /// ray tracer's and the sun shadows' paths at Medium took the frame from
 /// 28.9 to 34.8 fps (Intel Arrow Lake, 2026-12-03, TASKS.md "Integrated
 /// GPUs"). A change of any path builds the pipelines again on their worker,
 /// as a change of MSAA samples does: the frames keep the set of before until
 /// the new one is ready.
-fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
-    ShaderPaths::NONE
+fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
+    ShaderPaths::PROBE
         .with(ShaderPaths::SOFT, soft_path(s))
-        .with(ShaderPaths::TRACED, traced_path(device, external, s))
+        .with(ShaderPaths::TRACED, traced_path(traced, s))
         .with(ShaderPaths::SHADOW, s.shadow_resolution > 0)
+        .with(
+            ShaderPaths::SCREEN,
+            s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced != RayTracing::default(),
+        )
+        .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+}
+
+/// The MSAA samples the scene is drawn with under `aa`, on a device that has
+/// the counts of `supported`.
+fn scene_samples(supported: &[u32], aa: AntiAliasing) -> u32 {
+    match aa {
+        AntiAliasing::Msaa(n) => supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
+        _ => 1,
+    }
 }
 
 /// Whether the scene's pipelines carry the ray tracer's path for `s`: the
@@ -3718,15 +4072,15 @@ fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> 
 /// drawn (`rt_now` traces only then). Off, the shaders are compiled without
 /// it: the traced bits of the frame (common.wgsl `traced_mode`,
 /// `local_traced`, the sun's traced mask in `sun_shadow`) are never set then.
-fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> bool {
-    crate::rt_shadows::traced(device, external, s.ray_tracing).shadows && s.shadow_resolution > 0
+fn traced_path(traced: RayTracing, s: &RenderSettings) -> bool {
+    traced.shadows && s.shadow_resolution > 0
 }
 
 /// The optional shader paths (shader_paths.rs) the frames use through a
 /// pass drawn with the frame uniform `u`: the runtime tests of common.wgsl
 /// and object.wgsl each path is ANDed into. The settings' paths (the soft
 /// and sun shadows, the ray tracer's) are not noted: the settings decide
-/// them (`settings_paths`). A reflection pass skips some of them; they
+/// them (`paths_of`). A reflection pass skips some of them; they
 /// count anyway, which only keeps a path compiled.
 fn paths_used(u: &FrameU) -> ShaderPaths {
     let mode = u.light_sets.mode;
@@ -4332,6 +4686,13 @@ fn rt_snow_on(secs: u64) -> bool {
 }
 
 impl RainWet {
+    /// Whether the memory changes how the ground looks: wet, or snow lying
+    /// where it may settle ("Snow settles" off hides it, env.wgsl
+    /// `snow_hidden`).
+    fn on_ground(&self, snow_settles: bool) -> bool {
+        self.soak > RAIN_WET_DRY || self.level > RAIN_WET_DRY || (snow_settles && self.snow > RAIN_WET_DRY)
+    }
+
     fn active(&self) -> bool {
         // a fresh start (`step.z` -1: every cell new) is drawn even while
         // all is still dry: skipped, the next frame was no longer fresh and
@@ -4935,6 +5296,10 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
+/// How long `Targets::water_copy` is kept unused before it is let go: a
+/// shower that stops and starts again does not make it anew each time.
+const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
 fn extra<T>(
@@ -5148,6 +5513,8 @@ struct Impostors {
     sprites: wgpu::Buffer,
     capture_opaque: wgpu::RenderPipeline,
     capture_blend: wgpu::RenderPipeline,
+    /// The blended faces' fainter texels, blended over the picture.
+    capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
@@ -5156,15 +5523,104 @@ struct Impostors {
     sprite_still: Option<wgpu::RenderPipeline>,
 }
 
-/// The impostors' capture (opaque, blended) and card (colour, depth alone,
-/// still) pipelines.
+/// `AURORA_IMPOSTOR_AB`'s value read (docs/TESTING.md): the seconds of each
+/// half of its alternation, 5 when they are no positive number; infinite for
+/// `on` (the first state for the whole launch), negative infinite for `off`
+/// (the second).
+fn impostor_ab_seconds(asked: &str) -> f32 {
+    match asked.trim() {
+        "on" => f32::INFINITY,
+        "off" => f32::NEG_INFINITY,
+        given => given.parse::<f32>().ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(5.0),
+    }
+}
+
+/// Whether `elapsed` seconds into an alternation of `seconds` each half are
+/// in its second half, where an impostor's picture leaves the faint texels
+/// of its blended faces out.
+fn impostor_ab_faint_off(seconds: f32, elapsed: f32) -> bool {
+    seconds == f32::NEG_INFINITY || (elapsed / seconds) as u64 % 2 == 1
+}
+
+/// `AURORA_IMPOSTOR_AB=<seconds>|on|off` (docs/TESTING.md), a diagnosis: the
+/// launch alternates the impostors' pictures between keeping the faint
+/// texels of their blended faces and leaving them out, so that real hair is
+/// seen with and without them in one session. Whether they are out now;
+/// false without the variable, which is read once and writes no setting.
+fn impostor_ab_off() -> bool {
+    static AB: std::sync::OnceLock<Option<(f32, Instant)>> = std::sync::OnceLock::new();
+    static OFF: AtomicBool = AtomicBool::new(false);
+    let Some((seconds, since)) = *AB.get_or_init(|| {
+        let seconds = impostor_ab_seconds(&std::env::var("AURORA_IMPOSTOR_AB").ok()?);
+        log::info!("impostor ab: the pictures' faint texels, {seconds} s each half");
+        Some((seconds, Instant::now()))
+    }) else {
+        return false;
+    };
+    let off = impostor_ab_faint_off(seconds, since.elapsed().as_secs_f32());
+    if OFF.swap(off, Ordering::Relaxed) != off {
+        log::info!("impostor ab: faint texels {}", if off { "left out" } else { "kept" });
+    }
+    off
+}
+
+#[cfg(test)]
+mod impostor_ab_tests {
+    use super::{impostor_ab_faint_off, impostor_ab_seconds};
+
+    #[test]
+    fn the_value_gives_the_seconds_of_each_half() {
+        assert_eq!(impostor_ab_seconds("12"), 12.0);
+        assert_eq!(impostor_ab_seconds(" 2.5 "), 2.5);
+        // no positive number: five seconds
+        for asked in ["", "1", "yes", "0", "-3", "nan", "inf"] {
+            let want = if asked == "1" { 1.0 } else { 5.0 };
+            assert_eq!(impostor_ab_seconds(asked), want, "{asked:?}");
+        }
+        assert_eq!(impostor_ab_seconds("on"), f32::INFINITY);
+        assert_eq!(impostor_ab_seconds("off"), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_faint_texels_are_out_in_every_second_half() {
+        for (elapsed, off) in [(0.0, false), (4.9, false), (5.1, true), (9.9, true), (10.1, false), (15.1, true)] {
+            assert_eq!(impostor_ab_faint_off(5.0, elapsed), off, "{elapsed} s");
+        }
+        // `on` never leaves them out, `off` always does
+        for elapsed in [0.0, 7.0, 1.0e6] {
+            assert!(!impostor_ab_faint_off(f32::INFINITY, elapsed));
+            assert!(impostor_ab_faint_off(f32::NEG_INFINITY, elapsed));
+        }
+    }
+}
+
+/// The impostors' capture (opaque, blended, the blended faces' fainter
+/// texels) and card (colour, depth alone, still) pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     Option<wgpu::RenderPipeline>,
 );
+
+/// [`ImpostorPipelines`] in the batch that makes them.
+type ImpostorSlots = (
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    Option<pipeline_batch::Slot>,
+);
+
+/// What the impostors' pipelines are made of.
+struct ImpostorParts {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    capture_layout: wgpu::PipelineLayout,
+}
 
 /// The pipelines that depend on the MSAA samples, SSR and the G-buffer's
 /// format, compiled on a worker thread when one of them changes (#1722,
@@ -5241,17 +5697,8 @@ struct RtBuild {
 }
 
 impl Impostors {
-    fn new(
-        device: &wgpu::Device,
-        frame_layout: &wgpu::BindGroupLayout,
-        records_layout: &wgpu::BindGroupLayout,
-        tex_layout: &wgpu::BindGroupLayout,
-        samples: u32,
-        gbuf: Option<wgpu::TextureFormat>,
-        albedo: bool,
-        paths: ShaderPaths,
-    ) -> Impostors {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("impostor atlas"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -5271,7 +5718,10 @@ impl Impostors {
                     count: None,
                 },
             ],
-        });
+        })
+    }
+
+    fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, pipelines: ImpostorPipelines) -> Impostors {
         let atlas = Self::make_atlas(device, 1);
         let bind_group = Self::bind_atlas(device, &layout, &atlas);
         let tile = wgpu::Extent3d {
@@ -5308,17 +5758,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = Self::make_pipelines(
-            device,
-            &layout,
-            frame_layout,
-            records_layout,
-            tex_layout,
-            samples,
-            gbuf,
-            albedo,
-            paths,
-        );
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5331,6 +5771,7 @@ impl Impostors {
             sprites,
             capture_opaque,
             capture_blend,
+            capture_faint,
             sprite,
             sprite_depth,
             sprite_still,
@@ -5421,6 +5862,7 @@ impl Impostors {
         (
             self.capture_opaque,
             self.capture_blend,
+            self.capture_faint,
             self.sprite,
             self.sprite_depth,
             self.sprite_still,
@@ -5438,29 +5880,41 @@ impl Impostors {
         )
     }
 
-    fn make_pipelines(
+    /// What the pipelines are made of, `layout` being [`Self::layout`].
+    fn parts(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         frame_layout: &wgpu::BindGroupLayout,
         records_layout: &wgpu::BindGroupLayout,
         tex_layout: &wgpu::BindGroupLayout,
+        paths: ShaderPaths,
+    ) -> ImpostorParts {
+        ImpostorParts {
+            module: crate::shader_prune::create_shader_module(device, "impostors", &Self::shader_source(device.features(), paths)),
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("impostors"),
+                bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(layout)],
+                immediate_size: 0,
+            }),
+            // the pictures do not read the atlas they are copied into
+            capture_layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("impostor capture"),
+                bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
+                immediate_size: 0,
+            }),
+        }
+    }
+
+    /// The pipelines added to the scene's `batch`: one after another on the
+    /// making thread once that batch was done, the two pictures' alone took
+    /// 11 s of a first start.
+    fn describe<'a>(
+        batch: &pipeline_batch::Batch<'a>,
+        parts: &'a ImpostorParts,
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        paths: ShaderPaths,
-    ) -> ImpostorPipelines {
-        let module = crate::shader_prune::create_shader_module(device, "impostors", &Self::shader_source(device.features(), paths));
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("impostors"),
-            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(layout)],
-            immediate_size: 0,
-        });
-        // the pictures do not read the atlas they are copied into
-        let capture_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("impostor capture"),
-            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
-            immediate_size: 0,
-        });
+    ) -> ImpostorSlots {
         let desc = |label: &'static str, vs: &'static str, fs: &'static str, vb: Vb, samples: u32, gbuf| PipeDesc {
             label,
             vs,
@@ -5484,24 +5938,32 @@ impl Impostors {
             unclipped_depth: false,
         };
         // pictures: alpha 1 where the avatar covers the tile
-        let capture_opaque = make_pipeline(
-            device,
-            &module,
-            &capture_pl,
+        let capture_opaque = batch.add(
+            &parts.module,
+            &parts.capture_layout,
             desc("impostor capture", "vs_main", "fs_impostor_capture", Vb::Mesh, 1, None),
         );
-        let capture_blend = make_pipeline(
-            device,
-            &module,
-            &capture_pl,
+        let capture_blend = batch.add(
+            &parts.module,
+            &parts.capture_layout,
             desc("impostor capture blend", "vs_main", "fs_impostor_capture_blend", Vb::Mesh, 1, None),
+        );
+        // their fainter texels over the picture: tested against the depth
+        // of the solid ones, without one of their own
+        let capture_faint = batch.add(
+            &parts.module,
+            &parts.capture_layout,
+            PipeDesc {
+                blend: Some(premultiplied()),
+                depth_write: false,
+                ..desc("impostor capture faint", "vs_main", "fs_impostor_capture_faint", Vb::Mesh, 1, None)
+            },
         );
         // cards in scene pass A (its sample count and SSR G-buffer); the scene
         // alpha holds the glow: color only
-        let sprite = make_pipeline(
-            device,
-            &module,
-            &pl,
+        let sprite = batch.add(
+            &parts.module,
+            &parts.layout,
             PipeDesc {
                 write_mask: wgpu::ColorWrites::COLOR,
                 ..desc(
@@ -5516,10 +5978,9 @@ impl Impostors {
         );
         // their depth alone for the contact shadows and TAA (single sample,
         // no color)
-        let sprite_depth = make_pipeline(
-            device,
-            &module,
-            &pl,
+        let sprite_depth = batch.add(
+            &parts.module,
+            &parts.layout,
             PipeDesc {
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
@@ -5531,10 +5992,9 @@ impl Impostors {
         // not written); the normal cleared too, so the motion input takes
         // those pixels for ones the prepass left (dlss_motion.wgsl)
         let sprite_still = albedo.then(|| {
-            make_pipeline(
-                device,
-                &module,
-                &pl,
+            batch.add(
+                &parts.module,
+                &parts.layout,
                 PipeDesc {
                     format: Some(crate::gtao::NORMAL_FORMAT),
                     write_mask: wgpu::ColorWrites::ALL,
@@ -5543,7 +6003,7 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still)
+        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
     }
 }
 
@@ -5844,6 +6304,7 @@ impl Backend {
         let BackendInit {
             device,
             queue,
+            lost_fixed_alpha,
             surface,
             window,
             external,
@@ -5864,6 +6325,7 @@ impl Backend {
             tex_layout,
             tex_layout_entries,
             instance_flags,
+            start,
             scene,
             anim_clock,
             lost,
@@ -5925,8 +6387,20 @@ impl Backend {
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
-        if !external {
-            crate::present::configure_main(&surface, &device, &config);
+        // A surface whose first configuration wgpu refused must never be
+        // drawn: wgpu would panic at the first frame's `get_current_texture`
+        // (present.rs `try_configure`, #5341). The start stops with the
+        // reason instead: the message of a renderer that could not start, or
+        // after a device-lost recovery, the close it already makes for one.
+        // A device lost meanwhile stays a loss, which the recovery tries
+        // again: a loss alone passes the check (wgpu reports it to the
+        // device-lost callback, not to the error scope) and is met later in
+        // the start, as before; a refusal that came with one returns the
+        // loss here (`lost_at_start`).
+        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+            lost_at_start(&lost, &surface)?;
+            log::error!("presentation: the window's surface: {why}");
+            return Err(RenderError::Surface(why));
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -6340,7 +6814,7 @@ impl Backend {
                 },
                 count: None,
             },
-            // the avatars' wet memory (enhanced water's wet look)
+            // the avatars' wet memory and prepared skinning matrices
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
                 visibility: wgpu::ShaderStages::VERTEX,
@@ -6588,21 +7062,21 @@ impl Backend {
                     && gbuf_features.flags.sample_count_supported(*n)
             })
             .collect();
-        let msaa_samples = if msaa_supported.contains(&4) { 4 } else { 1 };
         let settings = RenderSettings::default();
-        // every path at the start, those of the settings too: the first
-        // frames draw whatever they use, and a set without some paths is
-        // compiled once the frames and the settings say which
-        // (`paths_wanted`). A device whose compiler refuses such a set
-        // (Apple's on an M5) keeps this one.
-        let shader_paths = ShaderPaths::ALL;
+        // the pipelines of the settings the first frames draw with, once:
+        // compiled for the defaults with every path, they were compiled
+        // again for the settings, then again without the paths no frame
+        // took (46 s before the first window of a new build instead of
+        // 13, #6165)
+        let msaa_samples = scene_samples(&msaa_supported, start.aa);
+        let mut shader_paths = ShaderPaths::at_start(paths_of(crate::rt_shadows::traced(&device, external, start.ray_tracing), &start));
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
         } else {
             Vec::new()
         };
-        let gbuf_pipelines = gbuf_wanted(&device, external, &gbuf_wide, &settings, msaa_samples);
+        let gbuf_pipelines = gbuf_wanted(&device, external, &gbuf_wide, &start, msaa_samples);
         let bloom = crate::bloom::Bloom::new(&device, &post_layout);
         // what the stochastic transparency is made from, the first frame the
         // method is on (`make_st`): nothing of it exists before
@@ -6628,21 +7102,39 @@ impl Backend {
                 scene_groups: vec![frame_entries.clone(), records_entries.clone(), tex_layout_entries.clone()],
             }
         };
-        let rr = rr_wanted(&device, &lost, external, &settings);
-        let pipelines = Self::make_pipelines(
-            &device,
-            &frame_layout,
-            &records_layout,
-            &tex_layout,
-            &shadow_layout,
-            [&post_layout, &bloom.post_layout],
-            &gbuf_layout,
-            msaa_samples,
-            format,
-            gbuf_drawn(gbuf_pipelines, rr),
-            rr,
-            shader_paths,
-        );
+        // (asking starts DLSS, which the main thread's stack may not hold)
+        let rr =
+            start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
+        let impostor_layout = Impostors::layout(&device);
+        let make = |paths| {
+            Self::make_pipelines(
+                &device,
+                &frame_layout,
+                &records_layout,
+                &tex_layout,
+                &shadow_layout,
+                [&post_layout, &bloom.post_layout],
+                &gbuf_layout,
+                &impostor_layout,
+                msaa_samples,
+                format,
+                gbuf_drawn(gbuf_pipelines, rr),
+                rr,
+                paths,
+            )
+        };
+        let failed_before = pipelines_failed();
+        let (mut pipelines, mut impostor_pipelines) = make(shader_paths);
+        // (as a set that fails later, `apply_settings`)
+        let keep_all = shader_paths != ShaderPaths::ALL && pipelines_failed() != failed_before && !lost.get();
+        if keep_all {
+            log::warn!(
+                "pipelines with the shader paths {} failed to compile at the start: every path kept from now on",
+                shader_paths.names()
+            );
+            shader_paths = ShaderPaths::ALL;
+            (pipelines, impostor_pipelines) = make(shader_paths);
+        }
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
         lost_at_start(&lost, &surface)?;
@@ -6760,32 +7252,26 @@ impl Backend {
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
+        let ui_kept = crate::ui_kept::UiKept::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
+        let skin_products = crate::skin_products::Prepare::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
         let lights_debug = crate::rt_shadows::lights_diag()
             .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
         // (the test modes from the start; the setting's when it is first on)
         let frame_gen =
             crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
-        let impostors = Impostors::new(
-            &device,
-            &frame_layout,
-            &records_layout,
-            &tex_layout,
-            msaa_samples,
-            gbuf_drawn(gbuf_pipelines, rr),
-            rr,
-            shader_paths,
-        );
+        let impostors = Impostors::new(&device, impostor_layout, impostor_pipelines);
         let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles"),
             size: 4096 * std::mem::size_of::<ParticleInstance>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let timer = timestamps.then(|| GpuTimer::new(&device, &queue));
+        let metal = adapter.get_info().backend == wgpu::Backend::Metal;
+        let timer = timestamps.then(|| GpuTimer::new(&device, &queue, metal));
 
         let mut r = Backend {
             device,
@@ -6813,8 +7299,10 @@ impl Backend {
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
+            water_copy_idle: None,
             surface_srgb,
             egui,
+            ui_textures: Default::default(),
             ui_blur: None,
             oom,
             seed: None,
@@ -6898,6 +7386,7 @@ impl Backend {
             hud_depth: None,
             probes,
             probe_irr_faces: 0,
+            probe_counts_seq: 0,
             groups,
             gbuf_group: None,
             ssao_groups: None,
@@ -6959,8 +7448,10 @@ impl Backend {
             fit_idle: 0,
             fit_lit: false,
             label_depth,
+            ui_kept,
             impostors,
             motion_history,
+            skin_products,
             motion_cut: true,
             motion_kept: false,
             cull_cpu: Vec::new(),
@@ -6974,7 +7465,7 @@ impl Backend {
             rr_latched: false,
             settings_applied: false,
             shader_paths,
-            path_use: PathUse::new(Instant::now()),
+            path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
@@ -7040,6 +7531,7 @@ impl Backend {
                 staging
             },
             lost_textures: Vec::new(),
+            lost_fixed_alpha,
             outside: Default::default(),
         };
         r.rebuild_bind_groups();
@@ -7097,7 +7589,7 @@ impl Backend {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: scene.avatar_wet.as_entire_binding(),
+                    resource: scene.skin_products.vertex_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -7366,12 +7858,13 @@ impl Backend {
         shadow_layout: &wgpu::BindGroupLayout,
         post_layouts: [&wgpu::BindGroupLayout; 2],
         gbuf_layout: &wgpu::BindGroupLayout,
+        impostor_layout: &wgpu::BindGroupLayout,
         samples: u32,
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
-    ) -> Pipelines {
+    ) -> (Pipelines, ImpostorPipelines) {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
@@ -7380,6 +7873,7 @@ impl Backend {
         // (without the code the paths compiled out leave dead; `read`: for
         // the folded sets' own fragment modules)
         let (module, read) = crate::shader_prune::create_shader_module_read(device, "scene", &src);
+        let impostor_parts = Impostors::parts(device, impostor_layout, frame_layout, records_layout, tex_layout, paths);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
@@ -7418,7 +7912,27 @@ impl Backend {
         };
         let g = |fs: &'static str, fs_g: &'static str| if ssr { fs_g } else { fs };
         // compiled together once every one is described (pipeline_batch.rs)
+        // what only the G-buffer's readers have of their own, made before the
+        // batch they are in: one after another outside it, the three took
+        // 9 s of a first start
+        let rain_wet_g_layout = ssr.then(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rain wet ground (G-buffer)"),
+                bind_group_layouts: &[Some(frame_layout), None, Some(tex_layout), Some(gbuf_layout)],
+                immediate_size: 0,
+            })
+        });
+        let ssr_parts = ssr.then(|| {
+            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ssr"),
+                bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
+                immediate_size: 0,
+            });
+            (crate::shader_prune::create_shader_module(device, "ssr", &src), layout)
+        });
         let batch = pipeline_batch::Batch::default();
+        let impostors = Impostors::describe(&batch, &impostor_parts, samples, gbuf, albedo);
         let pipe = |d: PipeDesc| batch.add(&module, &scene_layout, d);
         // the main view's heaviest pipelines, described once more for the
         // sets compiled for the frame's switches (pipeline_fold.rs)
@@ -7464,7 +7978,7 @@ impl Backend {
                 vb: Vb::None,
                 cull: None,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: SKY_DEPTH_COMPARE,
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
@@ -7563,21 +8077,26 @@ impl Backend {
             "water interface depth clamp: {}",
             if hardware_water_depth { "hardware" } else { "portable" }
         );
-        let water = pipe(PipeDesc {
+        let water_pipe = |d: PipeDesc| {
+            fold.note_water(&module, &scene_layout, d);
+            pipe(d)
+        };
+        let [water_label, unclipped_label] = pipeline_fold::WATER_LABELS;
+        let water = water_pipe(PipeDesc {
             cull: None,
             blend: Some(premultiplied()),
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             unclipped_depth: hardware_water_depth,
-            ..base("water", "vs_water", "fs_water")
+            ..base(water_label, "vs_water", "fs_water")
         });
         let water_unclipped = (!hardware_water_depth).then(|| {
-            pipe(PipeDesc {
+            water_pipe(PipeDesc {
                 cull: None,
                 blend: Some(premultiplied()),
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::Greater,
-                ..base("portable water depth clamp", "vs_water_unclipped", "fs_water_unclipped")
+                ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
@@ -7701,7 +8220,7 @@ impl Backend {
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::GreaterEqual,
-            constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)],
+            constants: FRINGE_CONSTANTS,
             ..base("blend rigged fringe", "vs_main", "fs_blend")
         });
         // `RiggedBlendDepth::Layers` (#1300): after an object's fringes,
@@ -8069,16 +8588,10 @@ impl Backend {
         // and the bindless textures (group 2: the lying snow's detail; the
         // pipeline is invalid without them, and every frame that sets it
         // fails)
-        let rain_wet_g = ssr.then(|| {
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("rain wet ground (G-buffer)"),
-                bind_group_layouts: &[Some(frame_layout), None, Some(tex_layout), Some(gbuf_layout)],
-                immediate_size: 0,
-            });
-            make_pipeline(
-                device,
+        let rain_wet_g = rain_wet_g_layout.as_ref().map(|layout| {
+            batch.add(
                 &module,
-                &pl,
+                layout,
                 PipeDesc {
                     vb: Vb::None,
                     cull: None,
@@ -8394,19 +8907,11 @@ impl Backend {
             depth_bias: OVERLAY_DEPTH_BIAS,
             ..base("fit lab body coverage", "vs_part_mask", "fs_fit_body")
         });
-        let ssr_pipes = ssr.then(|| {
-            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
-            let m = crate::shader_prune::create_shader_module(device, "ssr", &src);
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ssr"),
-                bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
-                immediate_size: 0,
-            });
+        let ssr_pipes = ssr_parts.as_ref().map(|(module, layout)| {
             let composite = |label: &'static str, fs: &'static str| {
-                make_pipeline(
-                    device,
-                    &m,
-                    &pl,
+                batch.add(
+                    module,
+                    layout,
                     PipeDesc {
                         vb: Vb::None,
                         cull: None,
@@ -8567,6 +9072,19 @@ impl Backend {
         });
         let pre_sky_layer =
             std::array::from_fn(|side| pre_n("rt sky layer", "vs_depth_mask_normal", "fs_sky_layer", blend_cull(side != 0)));
+        let pre_far_layer = device.features().contains(crate::rt_shadows::FEATURES).then(|| {
+            std::array::from_fn(|side| {
+                pipe(PipeDesc {
+                    cull: blend_cull(side != 0),
+                    samples: 1,
+                    format: Some(crate::gtao::NORMAL_FORMAT),
+                    write_mask: wgpu::ColorWrites::ALL,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    constants: &[("FAR_LAYER", 1.0)],
+                    ..base("rt far layer", "vs_depth_mask_normal", "fs_sky_layer")
+                })
+            })
+        });
         let pre_solid_normal = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 cull: blend_cull(side != 0),
@@ -8886,7 +9404,7 @@ impl Backend {
             },
         );
         let mut done = batch.run(device);
-        Pipelines {
+        let pipelines = Pipelines {
             fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
@@ -8983,6 +9501,7 @@ impl Backend {
             pre_contact: pre_contact.resolve(&mut done),
             pre_contact_normal: pre_contact_normal.resolve(&mut done),
             pre_sky_layer: pre_sky_layer.resolve(&mut done),
+            pre_far_layer: pre_far_layer.map(|p| p.resolve(&mut done)),
             pre_solid: pre_solid.resolve(&mut done),
             pre_solid_normal: pre_solid_normal.resolve(&mut done),
             fsr_blend_normal: fsr_blend_normal.resolve(&mut done),
@@ -9016,7 +9535,17 @@ impl Backend {
             pick_mask_2s: pick_mask_2s.resolve(&mut done),
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
-        }
+        };
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
+        let impostors = (
+            capture_opaque.resolve(&mut done),
+            capture_blend.resolve(&mut done),
+            capture_faint.resolve(&mut done),
+            sprite.resolve(&mut done),
+            sprite_depth.resolve(&mut done),
+            sprite_still.resolve(&mut done),
+        );
+        (pipelines, impostors)
     }
 
     fn make_ssao(device: &wgpu::Device) -> Ssao {
@@ -9309,6 +9838,7 @@ impl Backend {
             water_mask,
             scene_copy_tex,
             scene_copy,
+            water_copy: None,
             gbuf_msaa,
             gbuf,
             albedo_msaa,
@@ -9716,6 +10246,26 @@ impl Backend {
                 soft,
                 snow_mark,
             ),
+            b_water: t.water_copy.as_ref().map(|(_, copy)| {
+                mk(
+                    "frame b, water over the wet ground",
+                    frame_buffer,
+                    ao,
+                    water,
+                    mirror,
+                    copy,
+                    &t.depth_ss,
+                    occlusion,
+                    contact,
+                    glass,
+                    il,
+                    open,
+                    true,
+                    true,
+                    soft,
+                    snow_mark,
+                )
+            }),
             refl: [
                 mk(
                     "frame water reflection",
@@ -10165,7 +10715,7 @@ impl Backend {
         let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
         log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
         self.pipeline_build = None;
-        let scene = Self::make_pipelines(
+        let (scene, impostors) = Self::make_pipelines(
             &self.device,
             &self.frame_layout,
             &self.records_layout,
@@ -10173,19 +10723,9 @@ impl Backend {
             &self.shadow_layout,
             [&self.post_layout, &self.bloom.post_layout],
             &self.gbuf_layout,
+            &self.impostors.layout,
             samples,
             self.config.format,
-            gbuf,
-            false,
-            paths,
-        );
-        let impostors = Impostors::make_pipelines(
-            &self.device,
-            &self.impostors.layout,
-            &self.frame_layout,
-            &self.records_layout,
-            &self.tex_layout,
-            samples,
             gbuf,
             false,
             paths,
@@ -10369,6 +10909,9 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+        }
         self.rlva_spheres = None;
         self.rlva_scaled = None;
         self.selection = None;
@@ -10404,6 +10947,13 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
+        // the water's scene copy let go before the new set is asked for (the
+        // new set has none; the next wet frame makes it again): a full-size
+        // texture would otherwise take room the set may need
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+            self.water_copy_idle = None;
+        }
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -10580,10 +11130,7 @@ impl Backend {
     /// Apply quality settings (rebuilds pipelines / targets only when
     /// needed). The anisotropy belongs to the scene's texture table.
     pub fn apply_settings(&mut self, s: RenderSettings) {
-        let samples = match s.aa {
-            AntiAliasing::Msaa(n) => self.msaa_supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
-            _ => 1,
-        };
+        let samples = scene_samples(&self.msaa_supported, s.aa);
         let paths = self.paths_wanted(&s);
         let albedo = self.rr_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
@@ -10700,7 +11247,7 @@ impl Backend {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 log::error!("the pipeline worker stopped: compiling them on the render thread");
                 self.pipeline_build = None;
-                let scene = Self::make_pipelines(
+                let (scene, impostors) = Self::make_pipelines(
                     &self.device,
                     &self.frame_layout,
                     &self.records_layout,
@@ -10708,19 +11255,9 @@ impl Backend {
                     &self.shadow_layout,
                     [&self.post_layout, &self.bloom.post_layout],
                     &self.gbuf_layout,
+                    &self.impostors.layout,
                     samples,
                     self.config.format,
-                    gbuf_drawn(gbuf, albedo),
-                    albedo,
-                    paths,
-                );
-                let impostors = Impostors::make_pipelines(
-                    &self.device,
-                    &self.impostors.layout,
-                    &self.frame_layout,
-                    &self.records_layout,
-                    &self.tex_layout,
-                    samples,
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
@@ -10733,18 +11270,14 @@ impl Backend {
     }
 
     /// The optional shader paths the scene's pipelines should have
-    /// (shader_paths.rs): those the frames used within the hold, those the
-    /// settings `s` decide (`settings_paths`), and those the settings turn
-    /// on, compiled before a frame draws with them (a photo's settings are
-    /// applied, and their pipelines waited for, before its frames:
-    /// `settings_applied`). Every path during the first hold and once a set
+    /// (shader_paths.rs): those the frames used within the hold, and those
+    /// the settings `s` draw with (`paths_of`), compiled before a frame
+    /// does (a photo's settings are applied, and their pipelines waited
+    /// for, before its frames: `settings_applied`). Every path once a set
     /// failed (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
-        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing) != RayTracing::default();
-        self.path_use.wanted(Instant::now())
-            | settings_paths(&self.device, self.external, s)
-                .with(ShaderPaths::SCREEN, s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced)
-                .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        self.path_use.wanted(Instant::now()) | paths_of(traced, s)
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -10777,7 +11310,7 @@ impl Backend {
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let failed_before = pipelines_failed();
-            let scene = Self::make_pipelines(
+            let (scene, impostors) = Self::make_pipelines(
                 &device,
                 frame,
                 records,
@@ -10785,19 +11318,9 @@ impl Backend {
                 shadow,
                 [post, bloom],
                 gbuf_layout,
+                impostor,
                 samples,
                 format,
-                gbuf_drawn(gbuf, albedo),
-                albedo,
-                paths,
-            );
-            let impostors = Impostors::make_pipelines(
-                &device,
-                impostor,
-                frame,
-                records,
-                tex,
-                samples,
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
@@ -10980,8 +11503,8 @@ impl Backend {
                     // workers (pipeline_batch.rs), or memory
                     let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
-                    let (made, refused) = crate::gpu_alloc::scoped_error(&device, || Reloaded {
-                        scene: Self::make_pipelines(
+                    let (made, refused) = crate::gpu_alloc::scoped_error(&device, || {
+                        let (scene, impostors) = Self::make_pipelines(
                             &device,
                             frame,
                             records,
@@ -10989,18 +11512,22 @@ impl Backend {
                             shadow,
                             [post, bloom],
                             gbuf_layout,
+                            impostor,
                             samples,
                             format,
                             drawn,
                             albedo,
                             paths,
-                        ),
-                        impostors: Impostors::make_pipelines(&device, impostor, frame, records, tex, samples, drawn, albedo, paths),
-                        water: worker_water.shaders(&device),
-                        stochastic: stochastic
-                            .as_ref()
-                            .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
-                        changed: candidate.changed.clone(),
+                        );
+                        Reloaded {
+                            scene,
+                            impostors,
+                            water: worker_water.shaders(&device),
+                            stochastic: stochastic
+                                .as_ref()
+                                .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
+                            changed: candidate.changed.clone(),
+                        }
                     });
                     match refused {
                         Some(report) => Err(crate::shader_reload::device_failure(&report)),
@@ -11085,7 +11612,10 @@ impl Backend {
         rebuilt: Option<(u32, Option<wgpu::TextureFormat>, Pipelines, ImpostorPipelines)>,
     ) {
         let pipelines_dirty = rebuilt.is_some();
+        // (the first settings: what the start made is the defaults', on the
+        // pipelines of those it was given)
         let mut targets_dirty = pipelines_dirty
+            || !self.settings_applied
             || s.render_scale_percent != self.settings.render_scale_percent
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
@@ -11799,7 +12329,7 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         log::info!("presentation: the window's surface made again for DLSS frame generation");
         true
     }
@@ -11880,7 +12410,7 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -11968,7 +12498,7 @@ impl Backend {
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
         }
     }
@@ -11989,7 +12519,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is left to it (`Presenter::end`), and its
@@ -12013,7 +12543,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         true
     }
 
@@ -12574,6 +13104,8 @@ impl Backend {
                 ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            crate::ui_kept::flatten(&mut ui.primitives);
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -12687,6 +13219,10 @@ impl Backend {
         // traced indirect light reads it
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
             rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
+        }
+        // and so does its screen-space one
+        if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
+            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -12942,17 +13478,19 @@ impl Backend {
         self.vr.started();
         // Keep the desktop egui texture atlas current, even though the headset has no UI.
         let mirror_ui = packet.ui.take().map(|mut ui| {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             ui.textures_delta.clear();
             ui.retain_vr_hint();
-            ui.tessellate()
+            let mut ui = ui.tessellate();
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+            ui
         });
         packet.lists.strip_viewer_overlays();
         let mut other_lists = DrawLists::default();
@@ -13017,7 +13555,13 @@ impl Backend {
                 gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
             }
         };
-        let desktop_size = (packet.surface.width, packet.surface.height);
+        // minimised, the mirror gets 0 x 0 and draws nothing: like the
+        // desktop frames, it must not recreate the swapchain at the old size
+        let desktop_size = if packet.surface.minimised {
+            (0, 0)
+        } else {
+            (packet.surface.width, packet.surface.height)
+        };
         apply(&mut packet, 0);
         apply(&mut other, 1);
         packet.hover = None;
@@ -13093,7 +13637,9 @@ impl Backend {
             &self.queue,
             &self.lost,
             &mut self.egui,
+            &self.ui_textures,
             &mut self.previews,
+            &mut self.ui_kept,
             second_view,
             self.look_thumbs.as_ref(),
             index,
@@ -13338,6 +13884,7 @@ impl Backend {
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
         init.vsync = self.vsync;
+        init.start = settings;
         init.scene = scene.clone();
         // (the new one configures the window: sl-ngx's presenter, which
         // owns it, stopped first; the new one starts its own. One that
@@ -13373,6 +13920,7 @@ impl Backend {
             Ok(mut fresh) if !fresh.remake => {
                 log::info!("renderer: made again, whole ({took} ms)");
                 fresh.egui.0 = self.egui.0.take();
+                fresh.ui_textures = std::mem::take(&mut self.ui_textures);
                 fresh.outside = std::mem::take(&mut self.outside);
                 // (a set still compiling is the new one's to wait for: the
                 // old one's drop would hold this frame for it)
@@ -13382,6 +13930,9 @@ impl Backend {
                 // (the memory was full: the second camera's picture stays
                 // within what it was let have)
                 fresh.second_budget = self.second_budget.clone();
+                // (what was refused before stays remembered: the water's
+                // copy still waits on it, `Refusals::required_quiet`)
+                fresh.oom.keep_required(&self.oom);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -13391,7 +13942,14 @@ impl Backend {
                 self.oom.targets_failed(Instant::now());
             }
             // (a lost device, which ends the viewer: egui's renderer stays
-            // here, nothing is made on the lost device)
+            // here, nothing is made on the lost device; or the window's
+            // swapchain refused, `try_configure_main`: this one stays and a
+            // later try configures it again. The surface was configured
+            // before, so wgpu reports a refusal to the device's handler, never
+            // the panic of a first configuration; except a surface DLSS frame
+            // generation made again on Wayland, `remake_surface`, which
+            // `stop_fg_presenter` configures unchecked: not guarded yet,
+            // TASKS.md)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
@@ -13599,15 +14157,16 @@ impl Backend {
             && snapshot.is_none();
 
         // egui textures first, so they are never lost on a skipped frame
+        // (a refused one is made again later, ui_textures.rs)
         if let Some(ui) = &mut egui_frame {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             // applied: egui's debug builds refuse to drop a delta that is not
             ui.textures_delta.clear();
         }
@@ -13641,6 +14200,7 @@ impl Backend {
         );
         writes.replay(&mut sink);
         let mut staged = sink.finish_staged();
+        let fringe_test = fringe_after_uploads(&self.lost_fixed_alpha, &staged.lost);
         crate::write_staging::merge_slots(&mut self.lost_textures, std::mem::take(&mut staged.lost));
         let replay_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
         let upload_cmds = frame_uploads.take_commands();
@@ -13719,9 +14279,11 @@ impl Backend {
         let t_acquire = Instant::now();
         // Linux: with sl-ngx's presenter, the frame is drawn into its ring
         // and handed over at its end, no window image acquired (never on a
-        // lost device: the ring is not made or waited on)
+        // lost device: the ring is not made or waited on; nor while
+        // minimised, where the window has no image to give: the frame is
+        // skipped, as the desktop's)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -13791,10 +14353,12 @@ impl Backend {
             // every frame of a drag. It starts again once the size holds.
             // The test modes always run.
             // (a swapchain the pacing thread found out of date: configured
-            // again here, the thread that owns the surface)
-            if crate::present::take_main_outdated() && !self.external {
+            // again here, the thread that owns the surface; not while
+            // minimised, where it cannot be made: left for the restore, and
+            // frame generation is off until then)
+            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
                 // (with TAA or FSR: DLSS has its own frame generation)
@@ -13804,6 +14368,7 @@ impl Backend {
                     && !external_output
                     && !self.external
                     && !self.vr.state().engaged()
+                    && !surface.minimised
                     && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
@@ -13833,6 +14398,11 @@ impl Backend {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
             Some(FrameTarget::Offscreen(target))
+        } else if surface.minimised {
+            // minimised: no image to ask for. The swapchain cannot be
+            // created at 0 x 0, and recreating it at the old size is out of
+            // spec and waits for the GPU each time.
+            None
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
@@ -13979,6 +14549,12 @@ impl Backend {
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
         // before the HUD attachments, the rest after them
+        // a texture egui-wgpu does not hold: its meshes left out before the
+        // labels and the glass take theirs, not warned about at every frame
+        // (ui_textures.rs)
+        if let Some(ui) = ui.as_mut() {
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+        }
         let labels_end = ui.as_mut().map_or(0, |ui| crate::ui_world::take_end(&mut ui.primitives));
         let blur_boundary = ui.as_mut().and_then(|ui| crate::ui_blur::take_boundary(&mut ui.primitives));
         if let Some(ui) = ui.as_ref().filter(|_| blur_boundary.is_some()) {
@@ -14666,7 +15242,8 @@ impl Backend {
         if light_skip_off_now(light_skip, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x800;
         }
-        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth draws every
+        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth and the
+        // coverage-limited rigged passes (covered_runs) draw every
         // blended face of the view, those of which it keeps no texel too
         // (#5563), as before, or five seconds in ten: the image must not
         // change, only its cost (common.wgsl DEPTH_FACE_CULL_OFF, object.wgsl
@@ -15015,18 +15592,33 @@ impl Backend {
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
-        // the shadows off among them, would compile a set no scene is drawn
-        // with)
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
+        let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
+        let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
         let folded = self.pipelines.fold.frame(
             &self.device,
+            &self.lost,
             &mut self.pipeline_workers,
             &fold_words,
             pipelines_settled,
             self.settings.shader_fold,
         );
         let folded = folded.as_deref();
+        // the water's own set (the pass that draws it reads this buffer too)
+        let water_words = pipeline_fold::WaterWords {
+            level: main.cam_up[3],
+            eye: main.camera_pos[2],
+            rain: main.rain[0],
+            rain_look_w: main.rain_look[3],
+        };
+        let folded_water = self.pipelines.fold.frame_water(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            (!lists.water.is_empty()).then_some(&water_words),
+            pipelines_settled,
+            self.settings.shader_fold,
+        );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -15057,7 +15649,7 @@ impl Backend {
             }
             // the sun stops at the roofs (display_cube_face, generateSunShadow)
             if !c.sky_only && irr_capture && f.shadows {
-                if c.face == 0 {
+                if c.first {
                     let vp = crate::probes::shadow_matrix(c.origin, f.sun_dir);
                     self.probe_shadow_vp = vp;
                     probe_shadow_now = Some(vp);
@@ -15079,10 +15671,10 @@ impl Backend {
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
-            if c.face == 0 {
+            if c.first {
                 self.probe_irr_faces = 0;
             }
-            if irr_capture {
+            if irr_capture && c.pass.irradiance() {
                 irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
@@ -15314,7 +15906,8 @@ impl Backend {
                 previous_camera: self.prev_view_proj.is_some(),
             };
             let normals = self.gtao_normals_now.then_some(f.view);
-            let reproj = crate::gtao::reprojection(f.view, prev);
+            let lit = self.gtao.lit(t, self.cube_step.is_some());
+            let reproj = lit.reprojection(f.view, prev);
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
@@ -15331,6 +15924,9 @@ impl Backend {
                 params: [500.0, samples, 200.0, 0.3],
             };
             self.queue.write_buffer(&self.ssao.buffer, 0, bytemuck::bytes_of(&u));
+        }
+        if self.snapshot_window.is_none() {
+            self.gtao.release_screen();
         }
 
         // ---- particles
@@ -15457,7 +16053,7 @@ impl Backend {
             let start = cpu.len() as u64 * std::mem::size_of::<DrawIndexedIndirect>() as u64;
             cpu.extend(l.iter().map(|c| {
                 let mut d = DrawIndexedIndirect::from(c);
-                if crate::gpu_cull::bound_cpu_draw(&mut d, index_limit) {
+                if crate::gpu_cull::bound_cpu_draw(&mut d, index_limit, scene.record_slots) {
                     cpu_clamped.set(cpu_clamped.get() + 1);
                 }
                 d
@@ -15678,7 +16274,7 @@ impl Backend {
         if cpu_clamped.get() > 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             let n = cpu_clamped.get();
-            ONCE.call_once(|| log::warn!("indirect draws: {n} CPU-built draws had an index range past the index buffer and were skipped"));
+            ONCE.call_once(|| log::warn!("indirect draws: skipped {n} CPU-built draws beyond the index or draw record buffer"));
         }
         let needed = (self.indirect_cpu.len() * std::mem::size_of::<DrawIndexedIndirect>()) as u64;
         if needed > self.indirect.size() {
@@ -15735,6 +16331,17 @@ impl Backend {
             stats.shadow.triangles = c.shadow_triangles;
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
+            // what the probe capture of the frame counted drew, once per
+            // readback
+            if c.seq != self.probe_counts_seq && c.flags & frame_flags::PROBE != 0 {
+                let counts = ProbeCounts {
+                    draws: c.bins[BIN_PROBE],
+                    shadow_draws: c.bins[BIN_PROBE_SHADOW],
+                    triangles: c.probe_triangles,
+                };
+                stats.probe_counts = Some(counts);
+            }
+            self.probe_counts_seq = c.seq;
             stats.triangles += c.triangles as u64;
             stats.occluded = occl.then_some(self.occlusion.last_hidden + c.hidden);
             stats.visible_objects = Some(c.visible_objects);
@@ -15786,6 +16393,15 @@ impl Backend {
         }
 
         let timer_slot = self.timer.as_mut().and_then(|t| t.slot());
+        // (AURORA_PROFILE: the GPU time before and after the passes,
+        // gpu_outside.rs; the frame's first command buffer)
+        let span_begin = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => t.span.as_ref().map(|span| {
+                span.slot_frame[slot].set(None);
+                span.begin(&self.device)
+            }),
+            _ => None,
+        };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
@@ -15828,6 +16444,24 @@ impl Backend {
             );
         }
 
+        // With CPU culling this can be the first measured GPU work.
+        let ts = if scene.skin_products.groups != 0 && take_first() {
+            self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: None,
+            })
+        } else {
+            None
+        };
+        self.skin_products.dispatch(
+            &self.device,
+            &mut encoder,
+            (&scene.skin_products, self.motion_now),
+            scene.records_key,
+            (&scene.palettes, &scene.prev_palettes, &scene.skin_binds),
+            ts,
+        );
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -15870,21 +16504,31 @@ impl Backend {
                     crate::selection::selection_viewport(pass, size, true);
                 }
             };
-        let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool]| {
+        let coverage = if main.light_sets.mode[3] & 0x1000 == 0 {
+            lists.blend_coverage.as_slice()
+        } else {
+            &[]
+        };
+        let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool], test| {
             let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
             for (run, double_sided) in blend_runs(sided, first..first + r.1) {
-                draw(
-                    pass,
-                    &pipes[usize::from(double_sided)],
-                    (r.0 + u64::from(run.start - first) * stride, run.end - run.start),
-                );
+                for part in covered_runs(run, coverage, test, &lists.blend) {
+                    draw(
+                        pass,
+                        &pipes[usize::from(double_sided)],
+                        (r.0 + u64::from(part.start - first) * stride, part.end - part.start),
+                    );
+                }
             }
         };
+        let draw_covered = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first, test| {
+            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided, test);
+        };
         let draw_sided = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first| {
-            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided);
+            draw_covered(pass, pipes, r, first, Coverage::All);
         };
         let draw_under = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r| {
-            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided);
+            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided, Coverage::All);
         };
         let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
             if r.1 > 0 {
@@ -16014,14 +16658,20 @@ impl Backend {
             .as_ref()
             .filter(|t| t.marks && timer_slot.is_some())
             .map(|t| &t.query_set);
+        let pass_marks = self.timer.as_ref().filter(|t| t.pass_marks).and(marks);
+        // the marks written (bits; 0 and 1 are passes'): without the marks
+        // inside passes, those take the one before them
+        let marks_written = std::cell::Cell::new(0b11u64);
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         let pass_mark = |pass: &mut wgpu::RenderPass, i: u32| {
-            if let Some(q) = marks {
+            if let Some(q) = pass_marks {
                 pass.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         // ---- shadows
@@ -16959,32 +17609,63 @@ impl Backend {
             .map(|t| &t.layer)
             .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
         if let Some(g) = layer {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("translucent lighting receivers"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &g.surface,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &g.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+            let mut draw_layer = |label, color, depth, pipes, range, under| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &g.surface,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: color,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &g.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(depth),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            draw_sided(&mut pass, &self.pipelines.pre_sky_layer, rg.blend, 0);
-            draw_under(&mut pass, &self.pipelines.pre_sky_layer, rg.blend_under);
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let (width, height) = (g.size.0 as f32, g.size.1 as f32);
+                // (reversed depth: the nearest starts from the sky, the
+                // furthest from the eye)
+                let top = if depth > 0.5 { height } else { 0.0 };
+                pass.set_viewport(0.0, top, width, height, 0.0, 1.0);
+                bind_mesh(&mut pass, &self.groups.a);
+                draw_sided(&mut pass, pipes, range, 0);
+                draw_under(&mut pass, pipes, under);
+            };
+            draw_layer(
+                "translucent lighting receivers",
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                0.0,
+                &self.pipelines.pre_sky_layer,
+                rg.blend,
+                rg.blend_under,
+            );
+            // (the rigged ones come first)
+            let rigged = (lists.blend_depth as u32).min(rg.blend.1);
+            if let Some(pipes) = &self.pipelines.pre_far_layer
+                && rt_blend_receiver
+                && rigged + rg.blend_under.1 > 0
+                && !crate::rt_shadows::ab_strands_off()
+            {
+                draw_layer(
+                    "translucent lighting receivers, furthest",
+                    wgpu::LoadOp::Load,
+                    1.0,
+                    pipes,
+                    (rg.blend.0, rigged),
+                    rg.blend_under,
+                );
+            }
         }
         if let (true, Some(rt), Some(t), Some(faces)) = (self.rt_now, &mut self.rt, &self.targets.rt, &rt_faces) {
             let contact = match (self.contact_now, &self.targets.contact) {
@@ -17294,6 +17975,18 @@ impl Backend {
 
         // ---- reflection probe: one cube face (LLReflectionMap::update ->
         // cubeSnapshot), then the radiance filtering after the sixth
+        if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_probe[slot].set((
+                f.probes.split,
+                capture.as_ref().map(|c| ProbeFaceTag {
+                    slot: c.slot,
+                    face: c.face,
+                    pass: c.pass,
+                    first: c.first,
+                    finish: c.finish,
+                }),
+            ));
+        }
         if let Some(c) = &capture {
             if probe_shadow_now.is_some() {
                 let size = crate::probes::SHADOW_SIZE;
@@ -17329,8 +18022,10 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_PROBE_SHADOW, BIN_PROBE_SHADOW);
                 draw(&mut pass, &self.pipelines.shadow_terrain, rg.probe_shadow_terrain);
             }
+            mark(&mut encoder, MARK_PROBE_SHADOW_END);
             // the radiance face, then (a sky with a probe ambiance) the same
-            // face of the irradiance capture
+            // face of the irradiance capture: together, or one a frame
+            // (`CapturePass`)
             let radiance = (
                 self.probes.capture_target(c.face),
                 &self.probes.depth,
@@ -17343,7 +18038,20 @@ impl Backend {
                 &self.groups.refl[8],
                 "probe irradiance capture",
             );
-            for (target, depth, group, label) in std::iter::once(radiance).chain(irr_capture.then_some(irradiance)) {
+            let passes = [
+                (MARK_PROBE_RADIANCE_END, c.pass.radiance().then_some(radiance)),
+                (
+                    MARK_PROBE_IRRADIANCE_END,
+                    (irr_capture && c.pass.irradiance()).then_some(irradiance),
+                ),
+            ];
+            for (end, drawn) in passes {
+                // (every mark is written each frame: an empty span for a
+                // pass not drawn)
+                let Some((target, depth, group, label)) = drawn else {
+                    mark(&mut encoder, end);
+                    continue;
+                };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -17377,16 +18085,24 @@ impl Backend {
                     draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
                     draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
                 }
+                drop(pass);
+                mark(&mut encoder, end);
             }
             if c.finish {
                 self.probes
                     .filter(&mut encoder, c.slot, self.probe_irr_faces == 0x3f, self.settings.hdr);
+            }
+        } else {
+            // (every mark is written each frame: empty spans)
+            for m in [MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END] {
+                mark(&mut encoder, m);
             }
         }
 
         prof.mark("reflections");
         mark(&mut encoder, MARK_REFL_END);
         // ---- impostor pictures, copied into their atlas tile
+        let faint = !impostor_ab_off();
         for (i, (c, (opaque, blend))) in imp_caps.iter().zip(&imp_ranges).enumerate() {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17415,6 +18131,9 @@ impl Backend {
                 bind_mesh(&mut pass, &self.groups.refl[3 + i]);
                 draw(&mut pass, &self.impostors.capture_opaque, *opaque);
                 draw(&mut pass, &self.impostors.capture_blend, *blend);
+                if faint {
+                    draw(&mut pass, &self.impostors.capture_faint, *blend);
+                }
             }
             let tile = c.tile % IMPOSTOR_TILES;
             encoder.copy_texture_to_texture(
@@ -17836,6 +18555,7 @@ impl Backend {
                         skin: &scene.skin,
                         indices: &scene.indices,
                         index_limit,
+                        record_slots: scene.record_slots,
                     },
                 );
             }
@@ -18440,17 +19160,17 @@ impl Backend {
             .unwrap_or(&self.pipelines.blend);
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
-        let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32| {
+        let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
             let mut start = from;
             for i in from..to {
                 if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
                     continue;
                 }
-                draw_sided(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start);
+                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
                 draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
                 start = i + 1;
             }
-            draw_sided(pass, pipe, (b0 + start as u64 * stride, to - start), start);
+            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -18462,7 +19182,7 @@ impl Backend {
                 if exact.is_none() {
                     draw(pass, &self.pipelines.creation_preview, rg.creation_preview);
                 }
-                blended(pass, blend_pipe, rest_from, bn);
+                blended(pass, blend_pipe, rest_from, bn, Coverage::All);
             }
             // the face-select pattern, whatever "Show highlight" gives the
             // halo: LL's renderHighlights calls renderSelectedFaces without
@@ -18526,9 +19246,6 @@ impl Backend {
                     let places = if f.rain_look.snow > 0.0 { 1_200.0 } else { 9_000.0 };
                     pass.draw(0..36, 0..(f.rain.clamp(0.0, 1.0) * places * rain_share(f.rain_look.quality)) as u32);
                 }
-                // beyond the drops' box: the distant rain's layers
-                pass.set_pipeline(&self.pipelines.rain_far);
-                pass.draw(0..3, 0..1);
             }
             // the debris (its GPU time in the drops', `g_drops`)
             if let Some(debris) = debris_draw {
@@ -18544,6 +19261,94 @@ impl Backend {
                 pass.draw(0..6, 0..n_particles);
             }
         };
+        // The moving water over the wet ground, ice or snow refracts a copy
+        // of the scene taken after them (`Targets::water_copy`, #4565): a
+        // crest above a floor just over the water showed it dry, a disc
+        // sweeping over it. Made on first use, with the bind group that
+        // reads it, both checked as an extra: refused or waiting, the water
+        // reads `scene_copy` as before. Made here, after the blend targets,
+        // and not soon after a required target was refused. Released
+        // once the water no longer moves, or after `WATER_COPY_IDLE` unused
+        // (the scene dry again).
+        let water_moves = self.settings.water_effects.flags() & (1 | 16) != 0;
+        let mut water_over_wet =
+            water_moves && !f.cutout && self.rain_wet.active() && self.rain_wet.on_ground(f.rain_look.snow_settles) && rg.water.1 > 0;
+        let now = Instant::now();
+        // (the frame's closures hold `self`: its groups made by field; only
+        // `b_water` is taken from them, the others stay as they are)
+        let frame_groups = |targets: &Targets| {
+            Self::make_frame_groups(
+                &self.device,
+                &self.frame_layout,
+                &self.frame_buffer,
+                &self.refl_buffers,
+                &self.shadow_view,
+                &self.probe_shadow_view,
+                &self.shadow_sampler,
+                &self.lin_clamp,
+                &self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,
+                &self.stars,
+                &self.milky_way,
+                self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                self.fog.as_ref().map(|f| f.ground_view()),
+                self.aurora_map.as_ref().map(|m| &m.view),
+            )
+        };
+        if water_over_wet {
+            self.water_copy_idle = None;
+        } else if self.targets.water_copy.is_some() {
+            let since = *self.water_copy_idle.get_or_insert(now);
+            if !water_moves || now.duration_since(since) >= WATER_COPY_IDLE {
+                self.targets.water_copy = None;
+                self.groups.b_water = None;
+                self.water_copy_idle = None;
+            }
+        }
+        // (not for `WATER_COPY_IDLE` after a required target was refused:
+        // the copy may have been what left it no room)
+        if water_over_wet
+            && self.targets.water_copy.is_none()
+            && self.oom.water_copy_ready(now)
+            && self.oom.required_quiet(now, WATER_COPY_IDLE)
+        {
+            let size = self.targets.scene_copy_tex.size();
+            let device = self.device.clone();
+            let (copy, copy_refused) = crate::gpu_alloc::scoped(&device, || {
+                make_view(
+                    &device,
+                    "water's scene copy",
+                    size.width,
+                    size.height,
+                    HDR_FORMAT,
+                    1,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
+            self.targets.water_copy = Some(copy);
+            // (a refused copy is bound by nothing: its groups would only
+            // fail again)
+            let (groups, groups_refused) = if copy_refused {
+                (None, false)
+            } else {
+                crate::gpu_alloc::scoped(&device, || frame_groups(&self.targets).b_water)
+            };
+            // (a lost device's refusals are the device-loss path's)
+            let refused = ((copy_refused || groups_refused) && !self.lost.get()) || crate::gpu_alloc::first_use_refused();
+            // (on a wait of its own: the extras after it in the frame, which
+            // may fit where it does not, are not kept waiting by it)
+            if self.oom.water_copy(refused, now) {
+                log::warn!("water's scene copy: out of video memory, drawn without it for now");
+            }
+            if refused {
+                self.targets.water_copy = None;
+            } else {
+                self.groups.b_water = groups;
+            }
+        }
+        water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
@@ -18559,7 +19364,18 @@ impl Backend {
                 // twice: an edge's lower side and its upper one
                 pass.draw(0..mesh.vertices(), 0..2);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
+            let last = !split && !st_on;
+            // the water over the wet ground: the reflections and the wet
+            // pass in a part of their own, then the water's copy of them
+            let water_copy = self
+                .groups
+                .b_water
+                .as_ref()
+                .zip(self.targets.water_copy.as_ref())
+                .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
+            // (multisampled, that part resolves straight into the copy)
+            let into = water_copy.map(|(_, (_, copy))| copy);
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
@@ -18580,14 +19396,30 @@ impl Backend {
                 }
                 pass.draw(0..3, 0..1);
             }
+            // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            let water_pipe = self
-                .pipelines
-                .water_unclipped
-                .as_ref()
-                .filter(|_| water_near)
-                .unwrap_or(&self.pipelines.water);
+            if let Some((water_group, (copy_tex, _))) = water_copy {
+                drop(pass);
+                if self.targets.color_msaa.is_none() {
+                    encoder.copy_texture_to_texture(
+                        self.targets.color_tex.as_image_copy(),
+                        copy_tex.as_image_copy(),
+                        self.targets.scene_copy_tex.size(),
+                    );
+                }
+                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
+                bind_mesh(&mut pass, water_group);
+            }
+            let (water_pipe, water_unclipped) = match &folded_water {
+                Some(set) => (&set.water, set.unclipped.as_ref()),
+                None => (&self.pipelines.water, self.pipelines.water_unclipped.as_ref()),
+            };
+            let water_pipe = water_unclipped.filter(|_| water_near).unwrap_or(water_pipe);
             draw(&mut pass, water_pipe, rg.water);
+            if water_copy.is_some() {
+                // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
             pass_mark(&mut pass, MARK_WATER_END);
             if glow_on {
                 draw(&mut pass, &self.pipelines.glow_max, rg.creation_preview);
@@ -18601,6 +19433,14 @@ impl Backend {
                 }
             }
             pass_mark(&mut pass, MARK_GLOW_END);
+            // beyond the drops' box: the distant rain's layers and veil,
+            // under the blended faces. They take the distance and the
+            // colour of the solid scene: drawn after a soft hair or a
+            // window, they painted what is behind it over it (#4408)
+            if rain_drops > 0 {
+                pass.set_pipeline(&self.pipelines.rain_far);
+                pass.draw(0..3, 0..1);
+            }
             if exact.is_some() {
                 // before the blended faces, which dim it as they dim the
                 // rest of what is drawn
@@ -18671,15 +19511,15 @@ impl Backend {
             if n_depth > 0 {
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend depth", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
-                let pipe = match lists.blend_depth_mode {
-                    RiggedBlendDepth::Write | RiggedBlendDepth::Split => &self.pipelines.blend_depth_fringe_depth,
+                let (pipe, min) = match lists.blend_depth_mode {
+                    RiggedBlendDepth::Write | RiggedBlendDepth::Split => (&self.pipelines.blend_depth_fringe_depth, Coverage::All),
                     RiggedBlendDepth::HalfCovered
                     | RiggedBlendDepth::Layered
                     | RiggedBlendDepth::Runs
                     | RiggedBlendDepth::Layers
-                    | RiggedBlendDepth::Exact => &self.pipelines.blend_depth_mask,
+                    | RiggedBlendDepth::Exact => (&self.pipelines.blend_depth_mask, Coverage::Half),
                 };
-                draw_sided(&mut pass, pipe, rigged, 0);
+                draw_covered(&mut pass, pipe, rigged, 0, min);
             }
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
             bind_mesh(&mut pass, &self.groups.b);
@@ -18752,7 +19592,7 @@ impl Backend {
             if n_depth > 0 {
                 let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
-                draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
             }
         } else if split {
             // (the frame group without the scene copy and the depth: the
@@ -18763,13 +19603,13 @@ impl Backend {
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::HalfCovered => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
-                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
+                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::Layered => {
                     // their colour as the Legacy Viewer draws it, each
@@ -18779,15 +19619,16 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass = begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, true, layers);
+                        let mut pass =
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
                         bind_mesh(&mut pass, &self.groups.blend);
-                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                     }
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
                 }
                 RiggedBlendDepth::Split => {
                     // object by object in their drawing order, what is at
@@ -18801,12 +19642,13 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_solid, from, end);
-                        draw_sided(
+                        blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
+                        draw_covered(
                             &mut pass,
                             &self.pipelines.blend_depth_fringe,
                             (b0 + from as u64 * stride, end - from),
                             from,
+                            fringe_test,
                         );
                         from = end;
                     }
@@ -18819,7 +19661,8 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass = begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, true, layers);
+                        let mut pass =
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
                         bind_mesh(&mut pass, &self.groups.blend);
                         let mut from = 0;
                         for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
@@ -18836,12 +19679,16 @@ impl Backend {
                                 // blurred into a band by the mipmaps cut
                                 // the hair drawn after them in straight
                                 // edges (#2121)
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_opaque, run, from);
-                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
+                                draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
+                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
                             } else {
-                                blended(&mut pass, &self.pipelines.blend_depth_solid, from, end);
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe, run, from);
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                                blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
+                                draw_covered(&mut pass, &self.pipelines.blend_depth_fringe, run, from, fringe_test);
+                                // Only subsequent runs read this temporary
+                                // depth. The last one's colour is complete.
+                                if end < n_depth {
+                                    draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                                }
                             }
                             from = end;
                         }
@@ -18850,25 +19697,26 @@ impl Backend {
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
                 }
                 RiggedBlendDepth::Runs => {
                     // their depth where nearly opaque, then run by run
                     // their colour and their depth where half covered (#935)
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_opaque, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, (b0, n_depth), 0, Coverage::Opaque);
                     let mut from = 0;
                     for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
-                        draw_sided(
+                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
+                        draw_covered(
                             &mut pass,
                             &self.pipelines.blend_depth_mask,
                             (b0 + from as u64 * stride, end - from),
                             from,
+                            Coverage::Half,
                         );
                         from = end;
                     }
@@ -19164,7 +20012,7 @@ impl Backend {
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
-                post_bg = dof.encode(
+                (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
                     &mut encoder,
@@ -19968,6 +20816,12 @@ impl Backend {
                 scale,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            // the meshes kept from frame to frame: drawn from buffers of
+            // their own, uploaded when they change and not every frame
+            self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            // a kept mesh without buffers comes back a mesh of the frame,
+            // the mini-map's with the font atlas (ui_textures.rs)
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
@@ -20240,8 +21094,27 @@ impl Backend {
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
-            encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            t.slot_written[slot].set(marks_written.get());
+            // Metal: read later, once the GPU has finished this frame
+            if t.slot_sets.is_empty() {
+                encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            }
+        }
+        // Metal: the frames the GPU has finished since, read now
+        if let Some(t) = self.timer.as_mut().filter(|t| !t.slot_sets.is_empty()) {
+            let (done, waiting): (Vec<_>, Vec<_>) = t.awaiting.drain(..).partition(|(_, done)| done.load(Ordering::Acquire));
+            t.awaiting = waiting;
+            for (slot, _) in done {
+                encoder.resolve_query_set(&t.slot_sets[slot], 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+                t.resolved.push(slot);
+            }
+        }
+        // (Metal: the ray tracer's timers are read here too, where a read
+        // stands between none of the frame's passes)
+        if let Some(rt) = &mut self.rt {
+            rt.read_timers(&mut encoder);
         }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
@@ -20356,7 +21229,7 @@ impl Backend {
             match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
                 Ok((commands, generated)) => {
                     fg_ran = true;
-                    fg.runs += 1;
+                    fg.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -20391,9 +21264,10 @@ impl Backend {
                     fg_cmds.push(commands);
                 }
                 Err(e) => {
-                    fg.broken();
-                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
-                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    // (the first of a run of failures, then one in 600:
+                    // `runs` does not move while it fails)
+                    if let Some(n) = fg.failed() {
+                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
                     }
                 }
             }
@@ -20471,6 +21345,13 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
+                    && let Some(span) = &t.span
+                    && span_begin.is_some()
+                {
+                    extra_cmds.push(span.end(&self.device, &t.readback[slot].0, SPAN_AT));
+                    span.slot_frame[slot].set(Some(index));
+                }
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
@@ -20498,7 +21379,7 @@ impl Backend {
             &self.lost,
             &self.queue,
             index,
-            upload_cmds.into_iter().chain(extra_cmds).chain(output_transition),
+            span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
         );
         self.gpu_frames.submitted(index, submission);
         #[cfg(windows)]
@@ -20526,14 +21407,35 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        if let (Some(t), Some(slot)) = (&mut self.timer, timer_slot) {
-            let ready = t.readback[slot].1.clone();
-            t.readback[slot].2 = true;
-            t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                if r.is_ok() {
-                    ready.store(true, Ordering::Release);
-                }
+        // Metal: this frame's slot waits for the GPU to finish it; on
+        // Vulkan its copy is in this submission
+        let frame_done = self
+            .timer
+            .as_ref()
+            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
+            .map(|_| {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                done
             });
+        if let Some(t) = &mut self.timer {
+            let mut to_map = std::mem::take(&mut t.resolved);
+            if let Some(slot) = timer_slot {
+                t.readback[slot].2 = true;
+                match frame_done {
+                    Some(done) => t.awaiting.push((slot, done)),
+                    None => to_map.push(slot),
+                }
+            }
+            for slot in to_map {
+                let ready = t.readback[slot].1.clone();
+                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                    if r.is_ok() {
+                        ready.store(true, Ordering::Release);
+                    }
+                });
+            }
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
@@ -20648,12 +21550,13 @@ impl Backend {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
         }
+        prof.mark("present");
         self.lost.poll(&self.device);
         // a click answered by now goes back with this frame's result
         self.depth_pick.harvest_clicks();
         self.drawn_pick.harvest();
         self.part_pick.harvest();
-        prof.mark("present");
+        prof.mark("poll");
         let phase = |step: &str| RENDER_PHASES.iter().position(|p| *p == step);
         stats.cpu_phases[0] = (t0 - t_acquire).as_secs_f32() * 1000.0;
         // the journal's replay is part of "resources"
@@ -20682,8 +21585,15 @@ impl Backend {
         stats.target_bytes_per_pixel = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
-            .map(|(bytes, pixels)| (bytes + self.taa_bytes) as f32 / pixels as f32);
+            .map(|(bytes, pixels)| {
+                // the water's copy, made on first use, which a photo makes again
+                let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
+                    u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
+                });
+                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+            });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
@@ -20695,7 +21605,9 @@ impl Backend {
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
+        stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
             let mut out = format!("gpu={:.3} ", stats.gpu_ms.unwrap_or(0.0));
@@ -20711,6 +21623,20 @@ impl Backend {
                     st[1],
                     st[2],
                     st[3]
+                ));
+            }
+            // the probe face of the frame measured: its slot and face, and
+            // what was drawn of it (`CapturePass`)
+            if let Some(p) = stats.gpu_probe {
+                out.push_str(&format!(
+                    " probe={}/{} pass={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
+                    p.tag.slot,
+                    p.tag.face,
+                    p.tag.pass.name(),
+                    p.ms[0],
+                    p.ms[1],
+                    p.ms[2],
+                    p.ms[3]
                 ));
             }
             log::info!("gpu profile: {out}");
@@ -20801,12 +21727,13 @@ impl Backend {
         Some((buf, w, h, row))
     }
 
-    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, at
-    /// most `timeout`, until the GPU has finished the frames before it, and
-    /// tell the main thread, which then reads the input of the next frame.
-    /// Done here, on the thread that submits and presents: the wait holds
-    /// the device's locks.
-    pub fn finish_frames_before(&self, frame: u64, timeout: Duration) {
+    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not
+    /// past `until` nor, while a queue drains, past the frame's bound
+    /// (`GpuFrames::bound`), until the GPU has finished the frames before
+    /// it, and tell the main thread, which then reads the input of the next
+    /// frame. Done here, on the thread that submits and presents: the wait
+    /// holds the device's locks.
+    pub fn finish_frames_before(&self, frame: u64, until: Instant) {
         // (the wait runs the callbacks of `on_submitted_work_done` too).
         // Not while the GPU is not the limit (pacing.rs `Gate`): this
         // thread takes the next frame at once, as without the pacing
@@ -20817,14 +21744,20 @@ impl Backend {
             return;
         };
         if let Some(index) = self.gpu_frames.before(frame) {
+            // past the bound (a queue that drains): no news
+            let until = self.gpu_frames.bound(frame).map_or(until, |bound| bound.min(until));
+            let timeout = until.saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return;
+            }
             let wait = wgpu::PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(timeout),
             };
             match self.lost.poll_with(&self.device, wait) {
                 Some(Ok(_)) => {}
-                // a GPU that fell behind: no news, the main thread's own
-                // bound lets it go on
+                // a GPU that fell behind, or a queue that drains: no news,
+                // the main thread's own bound lets it go on
                 Some(Err(wgpu::PollError::Timeout)) => return,
                 Some(Err(e)) => log::debug!("frame pacing: {e:?}"),
                 // lost during the wait: nothing more is waited on
@@ -21039,6 +21972,58 @@ mod tests {
     }
 
     #[test]
+    fn the_start_compiles_the_paths_its_settings_draw() {
+        let mut off = RenderSettings {
+            shadow_resolution: 0,
+            ssao: 0,
+            contact_shadows: false,
+            screen_indirect: false,
+            soft_shadows: false,
+            ..Default::default()
+        };
+        off.water_effects.enabled = false;
+        // (the probes are in every view of the world)
+        let untraced = RayTracing::default();
+        assert_eq!(paths_of(untraced, &off), ShaderPaths::PROBE);
+        let with = |set: &dyn Fn(&mut RenderSettings)| {
+            let mut s = off;
+            set(&mut s);
+            paths_of(untraced, &s)
+        };
+        assert_eq!(with(&|s| s.shadow_resolution = 2048), ShaderPaths::PROBE | ShaderPaths::SHADOW);
+        assert_eq!(with(&|s| s.ssao = 1), ShaderPaths::PROBE | ShaderPaths::SCREEN);
+        assert_eq!(with(&|s| s.contact_shadows = true), ShaderPaths::PROBE | ShaderPaths::SCREEN);
+        // the sea only for who has it on (#6165)
+        let mut sea = off;
+        sea.water_effects.enabled = true;
+        sea.water_effects.waves = true;
+        assert!(sea.water_effects.flags() != 0);
+        assert_eq!(paths_of(untraced, &sea), ShaderPaths::PROBE | ShaderPaths::WATER_FX);
+        // traced, with the screen's passes that show it
+        let traced = RayTracing {
+            shadows: true,
+            ..Default::default()
+        };
+        let mut sun = off;
+        sun.shadow_resolution = 2048;
+        assert_eq!(
+            paths_of(traced, &sun),
+            ShaderPaths::PROBE | ShaderPaths::SHADOW | ShaderPaths::TRACED | ShaderPaths::SCREEN
+        );
+        // (nothing is traced with the shadows off)
+        assert!(!paths_of(traced, &off).contains(ShaderPaths::TRACED));
+    }
+
+    #[test]
+    fn the_scene_takes_the_sample_count_the_device_has() {
+        assert_eq!(scene_samples(&[2, 4, 8], AntiAliasing::Msaa(4)), 4);
+        assert_eq!(scene_samples(&[4], AntiAliasing::Msaa(8)), 4);
+        assert_eq!(scene_samples(&[4], AntiAliasing::Msaa(2)), 1);
+        assert_eq!(scene_samples(&[], AntiAliasing::Msaa(4)), 1);
+        assert_eq!(scene_samples(&[2, 4, 8], AntiAliasing::Taa), 1);
+    }
+
+    #[test]
     fn a_pass_takes_the_shader_paths_of_its_features_only() {
         let none: FrameU = bytemuck::Zeroable::zeroed();
         assert_eq!(paths_used(&none), ShaderPaths::NONE);
@@ -21057,7 +22042,7 @@ mod tests {
         assert_eq!(with(&|u| u.light_sets.mode[2] = 3), ShaderPaths::DEBUG);
         assert_eq!(with(&|u| u.light_sets.mode[1] = 1), ShaderPaths::DEBUG);
         assert_eq!(with(&|u| u.light_sets.mode[2] = 0x40_0000), ShaderPaths::DEBUG);
-        // the settings' paths are the settings' (`settings_paths`)
+        // the settings' paths are the settings' (`paths_of`)
         assert_eq!(with(&|u| u.params[2] = 1.0), ShaderPaths::NONE);
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
@@ -21071,9 +22056,9 @@ mod tests {
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {
@@ -21719,61 +22704,38 @@ mod tests {
         assert_eq!((records(&rigged), rest.len()), (vec![1, 2], 0));
     }
 
-    /// The frame's timestamps in the order the GPU writes them (every mark
-    /// is written each frame, empty spans included), with the stochastic
-    /// transparency off; on, its marks come between `MARK_GLOW_END` and
-    /// `MARK_BLEND_END`, inside the same element.
-    const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
-        0,
-        MARK_SHADOW_BEGIN,
-        MARK_SHADOW_C0_END,
-        MARK_SHADOW_C1_END,
-        MARK_SHELTER_BEGIN,
-        MARK_SHELTER_END,
-        MARK_SHADOWS_END,
-        MARK_WEATHER_MEMORY_BEGIN,
-        MARK_WEATHER_MEMORY_END,
-        MARK_SNOW_DEPTH_BEGIN,
-        MARK_DEPTH_END,
-        MARK_SSAO_END,
-        MARK_TRACE_BEGIN,
-        MARK_CONTACT_END,
-        MARK_SOFT_END,
-        MARK_WATER_AIR_BEGIN,
-        MARK_WATER_AIR_END,
-        MARK_REFL_END,
-        MARK_SCENE_BEGIN,
-        MARK_WATER_INTERFACE_END,
-        MARK_DEPTH_MSAA_END,
-        MARK_AURORA_END,
-        MARK_CLOUDS_END,
-        MARK_DEBRIS_BEGIN,
-        MARK_FOG_BEGIN,
-        MARK_FOG_END,
-        MARK_SKY_END,
-        MARK_TERRAIN_END,
-        MARK_OBJECTS_END,
-        MARK_FAR_BEGIN,
-        MARK_SCENE_A_END,
-        MARK_SNOW_END,
-        MARK_COPY_END,
-        MARK_WET_BEGIN,
-        MARK_SSR_END,
-        MARK_WATER_END,
-        MARK_GLOW_END,
-        MARK_BLEND_END,
-        MARK_RAIN_BEGIN,
-        MARK_RAIN_END,
-        MARK_ST_BEGIN,
-        MARK_ST_ALPHA_END,
-        MARK_ST_DEPTH_END,
-        MARK_ST_ACCUM_END,
-        MARK_ST_COMPOSITE_END,
-        MARK_SCENE_END,
-        MARK_BLOOM_BEGIN,
-        MARK_BLOOM_END,
-        1,
-    ];
+    #[test]
+    fn unwritten_marks_take_the_one_before_them() {
+        // the scene's sky, terrain and objects are inside its pass: they
+        // take the fog's end, so the opaque scene's time goes to the objects
+        let mut ts = [999u64; GPU_TIMESTAMPS as usize];
+        let mut written = 0u64;
+        for (k, &m) in MARK_ORDER.iter().enumerate() {
+            if ![MARK_SKY_END, MARK_TERRAIN_END, MARK_OBJECTS_END].contains(&m) {
+                ts[m as usize] = 1000 + 10 * k as u64;
+                written |= 1 << m;
+            }
+        }
+        // a mark earlier than the one before it is not taken either
+        ts[MARK_COPY_END as usize] = 5;
+        fill_unwritten_marks(&mut ts, written);
+        let fog_end = ts[MARK_FOG_END as usize];
+        assert_eq!(
+            [
+                ts[MARK_SKY_END as usize],
+                ts[MARK_TERRAIN_END as usize],
+                ts[MARK_OBJECTS_END as usize]
+            ],
+            [fog_end; 3]
+        );
+        let copy = MARK_ORDER.iter().position(|&m| m == MARK_COPY_END).expect("the copy is a mark");
+        assert_eq!(ts[MARK_COPY_END as usize], ts[MARK_ORDER[copy - 1] as usize]);
+        let objects = GPU_ELEMENTS[3].iter().map(|&(a, b)| ts[b as usize] - ts[a as usize]).sum::<u64>();
+        assert_eq!(
+            objects,
+            ts[MARK_SCENE_A_END as usize] - fog_end + ts[MARK_SCENE_BEGIN as usize] - ts[MARK_REFL_END as usize]
+        );
+    }
 
     /// The steps of `MARK_ORDER` a range covers.
     fn steps(range: (u32, u32)) -> std::ops::Range<usize> {
@@ -21916,6 +22878,149 @@ mod tests {
         // the lights of the frame's list, their falloff kept
         assert_eq!(u.lights[0].color_falloff, [0.1, 0.05, 0.025, 0.75]);
         assert_eq!(u.lights[1].color_falloff, [1.0, 1.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn a_lost_fixed_texel_keeps_fringe_draws_in_all_later_views() {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, TRANSPARENT, WHITE};
+        assert!(FRINGE_CONSTANTS.contains(&("BLEND_SPLIT", 2.0)));
+        for slot in [WHITE, FLAT_NORMAL, BLACK, PLACEHOLDER, MISSING] {
+            let first = Arc::new(AtomicBool::new(false));
+            let second = first.clone();
+            assert_eq!(fringe_after_uploads(&first, &[TRANSPARENT, 8, 900]), Coverage::Fringe);
+            assert_eq!(fringe_after_uploads(&second, &[]), Coverage::Fringe);
+            assert_eq!(fringe_after_uploads(&first, &[15, slot, 7]), Coverage::All);
+            assert_eq!(fringe_after_uploads(&second, &[]), Coverage::All);
+            assert_eq!(fringe_after_uploads(&first, &[TRANSPARENT]), Coverage::All);
+        }
+    }
+
+    #[test]
+    fn only_a_fixed_full_alpha_texel_guarantees_no_fringe_colour() {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, TRANSPARENT, WHITE};
+        let mut rec = DrawRecord::default();
+        for slot in [WHITE, FLAT_NORMAL, BLACK, PLACEHOLDER, MISSING, TRANSPARENT, 7, 8192, u32::MAX] {
+            rec.tex[0] = slot;
+            let fixed = matches!(slot, WHITE | FLAT_NORMAL | BLACK | PLACEHOLDER | MISSING);
+            if fixed {
+                let levels = crate::textures::reserved_levels(slot).unwrap();
+                assert_eq!(levels.len(), 1);
+                assert_eq!((levels[0].0, levels[0].1, levels[0].2[3]), (1, 1, 255));
+            }
+            for alpha in [
+                0.0,
+                0.5_f32.next_down(),
+                0.5,
+                0.95_f32.next_down(),
+                0.95,
+                1.0,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                rec.base_color[3] = alpha;
+                let bound = RiggedCoverage::of(&rec);
+                assert!(Coverage::All.accepts(bound));
+                assert_eq!(Coverage::Fringe.accepts(bound), !fixed || !alpha.is_finite() || alpha < 0.5);
+                assert_eq!(Coverage::Half.accepts(bound), !alpha.is_finite() || alpha >= 0.5);
+                assert_eq!(Coverage::Opaque.accepts(bound), !alpha.is_finite() || alpha >= 0.95);
+                rec.flags[0] |= flags::PORTAL_EFFECT;
+                assert!(Coverage::Fringe.accepts(RiggedCoverage::of(&rec)));
+                rec.flags[0] &= !flags::PORTAL_EFFECT;
+            }
+        }
+        let limits = [
+            RiggedCoverage::UniformHalf,
+            RiggedCoverage::Half,
+            RiggedCoverage::UniformOpaque,
+            RiggedCoverage::Fringe,
+            RiggedCoverage::UniformHalf,
+        ];
+        let draws = [DrawCmd {
+            index_count: 60_000,
+            first_index: 0,
+            base_vertex: 0,
+            record: 0,
+            bounds: [0.; 4],
+        }; 5];
+        assert!(covered_runs(0..5, &limits, Coverage::Fringe, &draws).eq([1..2, 3..4]));
+        assert!(covered_runs(0..5, &limits, Coverage::All, &draws).eq(std::iter::once(0..5)));
+        assert!(covered_runs(0..5, &[], Coverage::Fringe, &draws).eq(std::iter::once(0..5)));
+    }
+
+    #[test]
+    fn rigged_coverage_only_trims_faces_that_cannot_contribute() {
+        use RiggedCoverage::{Fringe, Half, Opaque};
+        for (alpha, expected) in [
+            (0., Fringe),
+            (0.5_f32.next_down(), Fringe),
+            (0.5, Half),
+            (0.95_f32.next_down(), Half),
+            (0.95, Opaque),
+            (1., Opaque),
+            (f32::NAN, Opaque),
+            (f32::NEG_INFINITY, Opaque),
+        ] {
+            let mut rec = DrawRecord::default();
+            rec.tex[0] = 100;
+            rec.base_color[3] = alpha;
+            assert_eq!(RiggedCoverage::of(&rec), expected);
+            rec.flags[0] |= flags::PORTAL_EFFECT;
+            assert_eq!(RiggedCoverage::of(&rec), Opaque);
+        }
+        let limits = [Opaque, Fringe, Half, Fringe, Opaque, Fringe, Half, Fringe];
+        let face = DrawCmd {
+            index_count: 3,
+            first_index: 0,
+            base_vertex: 0,
+            record: 0,
+            bounds: [0.; 4],
+        };
+        let mut draws = [face; 8];
+        assert!(covered_runs(1..8, &limits, Coverage::All, &draws).eq(std::iter::once(1..8)));
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws).eq(std::iter::once(2..7)));
+        assert!(covered_runs(1..8, &limits, Coverage::Opaque, &draws).eq(std::iter::once(4..5)));
+        assert!(covered_runs(5..8, &limits, Coverage::Opaque, &draws).next().is_none());
+        assert!(covered_runs(1..8, &limits[..7], Coverage::Half, &draws).eq(std::iter::once(1..8)));
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws[..7]).eq(std::iter::once(1..8)));
+        draws[3].index_count = 3 * 16_384;
+        draws[5].index_count = u32::MAX;
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws).eq([2..3, 4..5, 6..7]));
+        draws[3].index_count -= 3;
+        assert!(covered_runs(0..8, &limits, Coverage::Half, &draws).eq([0..5, 6..7]));
+        assert!(covered_runs(0..8, &limits, Coverage::Opaque, &draws).eq([0..1, 4..5]));
+        // A nonzero offset and a gap made of several smaller faces.
+        // A glow boundary inside the gap must preserve the same indices
+        // in the colour pass and leave the glow draw at index 4.
+        let panel = [Half, Fringe, Opaque, Half, Fringe, Half, Opaque, Fringe];
+        let mut garment = [face; 8];
+        garment[3].index_count = 16_383;
+        garment[4].index_count = 16_386;
+        garment[5].index_count = 16_383;
+        assert!(covered_runs(2..7, &panel, Coverage::Opaque, &garment).eq([2..3, 6..7]));
+        assert!(covered_runs(2..5, &panel, Coverage::Opaque, &garment).eq(std::iter::once(2..3)));
+        assert!(covered_runs(5..7, &panel, Coverage::Opaque, &garment).eq(std::iter::once(6..7)));
+        garment[4].index_count -= 3;
+        assert!(covered_runs(2..7, &panel, Coverage::Opaque, &garment).eq(std::iter::once(2..7)));
+        let sides = [false, true, true, false, false, false, true, true];
+        for from in 0..=8 {
+            for to in from..=8 {
+                for test in [Coverage::All, Coverage::Half, Coverage::Opaque, Coverage::Fringe] {
+                    let mut visible = Vec::new();
+                    for (run, side) in blend_runs(&sides, from..to) {
+                        for part in covered_runs(run.clone(), &limits, test, &draws) {
+                            assert!(part.start >= run.start && part.end <= run.end && !part.is_empty());
+                            for i in part {
+                                assert_eq!(side, sides[i as usize]);
+                                if test.accepts(limits[i as usize]) {
+                                    visible.push(i);
+                                }
+                            }
+                        }
+                    }
+                    assert!(visible.into_iter().eq((from..to).filter(|&i| test.accepts(limits[i as usize]))));
+                }
+            }
+        }
     }
 
     #[test]
@@ -22399,21 +23504,23 @@ mod tests {
                 center + offset,
             )
         };
-        const LIP_BANK: u32 = SKELETON + 212;
-        // the sparse live morph bank: per vertex (first entry, count), then
-        // two entries per vertex, weighed by columns 4 and 5; column 15 says
-        // the part moves
+        const LIP_BANK: u32 = SKELETON + crate::types::PALETTE_STRIDE;
+        // Keep the bank clear of the weights. The prepass traverses both
+        // entries, while the scene reaches the same active delta through
+        // the mask, skipping one inactive entry and one absent target.
         let mut bank: Vec<[f32; 4]> = Vec::new();
-        let entries = 4 * LIP_BANK as usize + vertices.len();
-        for i in 0..vertices.len() {
-            bank.push([(entries + 4 * i) as f32, 2.0, 0.0, 0.0]);
+        let entries = 4 * LIP_BANK as usize + 2 * vertices.len();
+        for mask in [0, 0b101] {
+            for i in 0..vertices.len() {
+                bank.push([(entries + 4 * i) as f32, 2.0, mask as f32, 0.0]);
+            }
         }
         for vertex in &vertices {
             bank.extend([[0.02, 0.0, vertex.pos[0] * 0.09, 4.0], [0.0, 0.01, 0.0, 0.0]]);
             bank.extend([[0.0, -0.03, 0.02, 5.0], [0.0; 4]]);
         }
         let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); LIP_BANK as usize + bank.len().div_ceil(4)];
-        palettes[(SKELETON + LIVE_MORPH_WEIGHTS) as usize] = [[0.0; 4], [0.7, 0.3, 0.0, 0.0], [0.0; 4], [0.0, 0.0, 0.0, 1.0]];
+        palettes[(SKELETON + LIVE_MORPH_WEIGHTS) as usize] = [[0.0; 4], [0.0, 0.3, 0.0, 0.0], [0.0; 4], [0.0, 0.0, 0.0, 4.0]];
         for (i, v) in bank.iter().enumerate() {
             palettes[LIP_BANK as usize + i / 4][i % 4] = *v;
         }
@@ -22429,7 +23536,14 @@ mod tests {
         palettes[(SKELETON + SKELETON_ANCHOR + 1) as usize] = rigid(Vec3::new(-0.8, 0.7, 0.4), -1.1).to_cols_array_2d();
         let binds: Vec<SkinBind> = (0..4)
             .map(|j| SkinBind {
-                inverse_bind: Mat4::from_translation(Vec3::new(0.004 * j as f32, 0.0, -0.002)).to_cols_array_2d(),
+                // Nontrivial products catch a compute pass that contracts
+                // multiplies and adds where the invariant vertex path rounds.
+                inverse_bind: Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.932, 1.028, 0.994),
+                    Quat::from_euler(glam::EulerRot::ZXY, 0.13, 0.023 * j as f32, -0.06),
+                    Vec3::new(0.004 * j as f32, 0.005, -0.002),
+                )
+                .to_cols_array_2d(),
                 joint: [j, 0, 0, 0],
             })
             .collect();
@@ -22449,7 +23563,10 @@ mod tests {
             // worn prim placed by its attachment point's anchor
             record(local, [flags::ANCHORED, SKELETON + SKELETON_ANCHOR + 1, 0, 0]),
             // terrain patch (drawn with vs_terrain by the scene pass)
-            record(place(Vec3::new(0.1, 0.4, -0.9), 0.1) * Mat4::from_scale(Vec3::splat(3.0)), [0; 4]),
+            record(
+                place(Vec3::new(0.1, 0.4, -0.9), 0.1) * Mat4::from_scale(Vec3::splat(3.0)),
+                [flags::TERRAIN, 0, 0, 0],
+            ),
             // Lip morphs must have exactly the same depth in both vertex passes.
             DrawRecord {
                 anim: [0, 4 * LIP_BANK, vertices.len() as u32, 15],
@@ -22461,9 +23578,34 @@ mod tests {
         ];
         const TERRAIN: u32 = 4;
         let storage = wgpu::BufferUsages::STORAGE;
-        let records_buf = buffer("records", bytemuck::cast_slice(&records), storage);
         let palettes_buf = buffer("palettes", bytemuck::cast_slice(&palettes), storage);
         let binds_buf = buffer("skin binds", bytemuck::cast_slice(&binds), storage);
+        // Force a growth before the shared product range. Compare the
+        // original vertex products in the prepass against the compute
+        // products in the colour pass, including the anchored and live
+        // morph faces. A single bit in depth can open a hole.
+        let mut products = crate::skin_products::Products::new(&device);
+        for i in 1..=4 {
+            let mut other = record(Mat4::IDENTITY, [flags::SKINNED, i, 0, 0]);
+            products.attach(&mut other, 256);
+        }
+        let mut prepared = records;
+        for rec in &mut prepared {
+            products.attach(rec, 4);
+        }
+        assert_ne!(prepared[1].identity[2], 0);
+        assert_eq!(prepared[1].identity[2], prepared[2].identity[2]);
+        let records_buf = buffer("records", bytemuck::cast_slice(&prepared), storage);
+        prepared[5].anim[1] += vertices.len() as u32;
+        let prepared_buf = buffer("prepared records", bytemuck::cast_slice(&prepared), storage);
+        let mut writes = crate::writes::GpuWrites::default();
+        assert!(products.flush(&device, &mut writes, true) > 0);
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        let product_frame = products.frame();
+        // Suspend the same ranges for the prepass. No products have been
+        // calculated yet, so the vertex must fall back to the original path.
+        products.direct = true;
+        let direct_frame = products.frame();
 
         let depth = |label: &str| {
             make_view(
@@ -22479,7 +23621,7 @@ mod tests {
         };
         let (prepass_depth, scene_depth) = (depth("prepass"), depth("scene"));
         let (pre, main, terrain) = (pipeline("vs_depth"), pipeline("vs_main"), pipeline("vs_terrain"));
-        let groups = |p: &wgpu::RenderPipeline| {
+        let groups = |p: &wgpu::RenderPipeline, draw_records: &wgpu::Buffer, skin: &crate::skin_products::Frame| {
             fn entry(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
                 wgpu::BindGroupEntry {
                     binding,
@@ -22495,14 +23637,33 @@ mod tests {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &p.get_bind_group_layout(1),
-                    entries: &[entry(0, &records_buf), entry(1, &palettes_buf), entry(2, &binds_buf)],
+                    entries: &[
+                        entry(0, draw_records),
+                        entry(1, &palettes_buf),
+                        entry(2, &binds_buf),
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: skin.vertex_binding(),
+                        },
+                    ],
                 }),
             ]
         };
         let mut encoder = device.create_command_encoder(&Default::default());
-        let draws: [(&wgpu::TextureView, [&wgpu::RenderPipeline; 2]); 2] =
-            [(&prepass_depth, [&pre, &pre]), (&scene_depth, [&main, &terrain])];
-        for (target, [objects, ground]) in draws {
+        let draws = [
+            (&prepass_depth, [&pre, &pre], &records_buf, &direct_frame),
+            (&scene_depth, [&main, &terrain], &prepared_buf, &product_frame),
+        ];
+        let mut prepare = crate::skin_products::Prepare::new(&device);
+        for (target, [objects, ground], draw_records, skin) in draws {
+            prepare.dispatch(
+                &device,
+                &mut encoder,
+                (skin, false),
+                (0, 0),
+                (&palettes_buf, &palettes_buf, &binds_buf),
+                None,
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[],
@@ -22523,7 +23684,7 @@ mod tests {
             pass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint16);
             for r in 0..records.len() as u32 {
                 let p = if r == TERRAIN { ground } else { objects };
-                let [g0, g1] = groups(p);
+                let [g0, g1] = groups(p, draw_records, skin);
                 pass.set_pipeline(p);
                 pass.set_bind_group(0, &g0, &[]);
                 pass.set_bind_group(1, &g1, &[]);
@@ -22659,8 +23820,8 @@ mod tests {
     /// the specular anti-aliasing widened.
     #[test]
     fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
-        let object = include_str!("shaders/object.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
         assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
         for line in [
             "s.roughness = m.own_roughness;",

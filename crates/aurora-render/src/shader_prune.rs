@@ -897,6 +897,19 @@ pub(crate) fn staged(
     (module.functions.len(), words)
 }
 
+/// The names of the functions one entry point keeps as a backend gets it for
+/// a pipeline that sets `constants` (naga's own preparation).
+#[cfg(test)]
+pub(crate) fn functions_of(module: &naga::Module, stage: naga::ShaderStage, entry: &str, constants: &[(&str, f64)]) -> Vec<String> {
+    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(module)
+        .unwrap_or_else(|e| panic!("the module is not valid: {e:?}"));
+    let constants = constants.iter().map(|(name, value)| (name.to_string(), *value)).collect();
+    let (module, _) = naga::back::pipeline_constants::process_overrides(module, &info, Some((stage, entry)), &constants)
+        .unwrap_or_else(|e| panic!("{entry}: {e}"));
+    module.functions.iter().filter_map(|(_, f)| f.name.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1521,13 +1534,27 @@ mod tests {
             "impostor_color",
             "terrain_color",
             "terrain_pbr_shaded",
+            "water_particle_color",
+            "snow_cover",
         ] {
             let n = copies(&module, named(name).1, wave, &mut known);
             assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
         }
         // and so the fragments they shade: an opaque face, an impostor's
-        // card, the terrain, a particle
-        for name in ["fs_opaque", "fs_mask", "fs_impostor", "fs_terrain", "fs_terrain_pbr", "fs_particle"] {
+        // card, the terrain, a particle, the sea's spray (above and under
+        // the surface) and the rain's wet ground with its snow
+        for name in [
+            "fs_opaque",
+            "fs_mask",
+            "fs_impostor",
+            "fs_terrain",
+            "fs_terrain_pbr",
+            "fs_particle",
+            "fs_water_particle",
+            "fs_water_particle_under",
+            "fs_rain_wet",
+            "fs_rain_wet_g",
+        ] {
             let entry = module
                 .entry_points
                 .iter()
