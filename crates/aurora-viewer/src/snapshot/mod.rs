@@ -542,6 +542,20 @@ pub fn world_frame(window: (u32, u32), render_percent: u32) -> (u32, u32) {
     )
 }
 
+/// The size no pass of a photo of `size` is planned under: the world frame at
+/// the render scale ([`world_frame`]). With the interface or the HUDs
+/// (`overlays`), which only a photo drawn in one pass shows, a photo no larger
+/// than the window keeps the window's size: split, it would be saved without
+/// them.
+pub fn pass_floor(size: (u32, u32), window: (u32, u32), render_percent: u32, overlays: bool) -> (u32, u32) {
+    let pixels = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+    if overlays && pixels(size) <= pixels(window) {
+        window
+    } else {
+        world_frame(window, render_percent)
+    }
+}
+
 /// Bytes a photo pass takes beyond its render targets, for each pixel: its
 /// own output texture (8-bit RGBA) and the buffer it is read back into.
 pub const PASS_OUTPUT_BYTES: u64 = 8;

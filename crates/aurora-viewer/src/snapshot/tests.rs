@@ -961,6 +961,19 @@ fn a_tight_card_at_half_scale_plans_passes_of_the_live_frame() {
 }
 
 #[test]
+fn a_window_sized_photo_with_overlays_keeps_the_windows_floor() {
+    let window = (3840, 2126);
+    // without the interface or the HUDs: the world frame, whatever the size
+    assert_eq!(pass_floor(window, window, 50, false), (1920, 1063));
+    // with them: one pass, as they are lost in parts
+    assert_eq!(pass_floor(window, window, 50, true), window);
+    let floor = pass_floor(window, window, 50, true);
+    assert_eq!(pass_pixels(0, 361, floor), 3840 * 2126);
+    // larger than the window: drawn in parts without them in any case
+    assert_eq!(pass_floor((7680, 4252), window, 50, true), (1920, 1063));
+}
+
+#[test]
 fn a_refused_pass_splits_below_the_live_frame() {
     // render scale 100 % on a 4K window: the live frame is the window
     let window = (3840, 2126);
