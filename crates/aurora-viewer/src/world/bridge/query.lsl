@@ -1,4 +1,4 @@
-// Aurora LSL Bridge query and posing-consent services v1.47: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query and posing-consent services v1.47: Firestorm's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
@@ -27,7 +27,7 @@ string gGrantedText;
 string gStopped;
 integer gPaired;
 float gNextHello;
-// OpenCollar and LockMeister AO control, from the Legacy Viewer's bridge
+// OpenCollar and LockMeister AO control, from Firestorm's bridge
 // (EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt: aoListenOC, aoState,
 // integrationCheckOC/LM and the listen handler, originally LGPL 2.1). The
 // movement controller relays its two switches here (BridgeIntegrationOC/LM);

@@ -1449,7 +1449,7 @@ pub struct Settings {
     /// Seconds a message toast stays (NotificationToastLifeTime, 30).
     pub im_toast_seconds: f32,
     /// Seconds a notify tip stays: a friend's online / offline toast in the
-    /// Legacy Viewer's toasts, and a scripted attachment's AO notice in
+    /// Firestorm's toasts, and a scripted attachment's AO notice in
     /// Aurora's center (NotificationTipToastLifeTime, 10, its slider 1–30).
     pub tip_toast_seconds: f32,
     /// Tell the resident when a scripted attachment pauses, resumes or
