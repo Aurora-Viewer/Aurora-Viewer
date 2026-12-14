@@ -237,6 +237,13 @@ fn forced_budget() -> Option<u64> {
     })
 }
 
+/// The budget frame generation's gate admits by: AURORA_VRAM_BUDGET_MB
+/// (`forced`) when it is lower than the driver's, to test the refusal, never
+/// when it is higher (its feature would be made where the driver has no room).
+fn gate_budget(forced: Option<u64>, driver: u64) -> u64 {
+    forced.map_or(driver, |forced| forced.min(driver))
+}
+
 /// How long a higher budget must hold before it is given out (module).
 pub const BUDGET_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -614,25 +621,22 @@ impl VideoMemoryProbe {
     /// quarter second. A blocked query keeps the previous conservative
     /// budget; None until the first reading or when none is available.
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
-        self.read_began(device).map(|(memory, _, _)| memory)
+        let (budget, usage, shared_budget, _, _) = self.sampler.read_began()?;
+        Some(VideoMemory {
+            budget: forced_budget().unwrap_or(budget),
+            usage,
+            allocated: allocated(device),
+            shared_budget,
+        })
     }
 
-    /// [`Self::read`], with when the driver query of its sample began and
-    /// wgpu's bytes allocated as it ran (frame generation's gate, dlss.rs
-    /// `fg_memory`; None but on Linux with DLSS).
-    pub fn read_began(&self, device: &wgpu::Device) -> Option<(VideoMemory, std::time::Instant, Option<u64>)> {
-        let (budget, usage, shared_budget, began, then) = self.sampler.read_began()?;
-        let budget = forced_budget().unwrap_or(budget);
-        Some((
-            VideoMemory {
-                budget,
-                usage,
-                allocated: allocated(device),
-                shared_budget,
-            },
-            began,
-            then,
-        ))
+    /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
+    /// (`gate_budget`), the usage, when the driver query of the sample
+    /// began and wgpu's bytes allocated as it ran (None without them: but on
+    /// Linux with DLSS). No driver call.
+    pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
+        let (budget, usage, _, began, then) = self.sampler.read_began()?;
+        Some((gate_budget(forced_budget(), budget), usage, began, then?))
     }
 
     /// The tightest headroom of the last [`BUDGET_WINDOW`], in bytes: the
@@ -777,6 +781,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn gate_budget_takes_a_lower_override_only() {
+        assert_eq!(gate_budget(None, 8_000 * MB), 8_000 * MB);
+        assert_eq!(gate_budget(Some(2_000 * MB), 8_000 * MB), 2_000 * MB);
+        assert_eq!(gate_budget(Some(32_000 * MB), 8_000 * MB), 8_000 * MB);
+    }
 
     #[test]
     fn a_blocked_driver_query_cannot_block_cached_reads_or_shutdown() {

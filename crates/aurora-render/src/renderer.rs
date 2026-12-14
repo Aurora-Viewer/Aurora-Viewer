@@ -14581,9 +14581,15 @@ impl Backend {
         // (and runs on it: through the presenter, or the prototype's two
         // presents; not where the video memory refused its images)
         let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
-        // (not while its feature is held for video memory: none is made)
+        // (not while its feature is held for video memory: none is made;
+        // nor while a resize's release is owed: the evaluate below is
+        // skipped, the frame as drawn)
         if window_frame {
-            crate::dlss_fg::set_running(fg_linux && !crate::dlss::fg_held_for_memory());
+            crate::dlss_fg::set_running(crate::dlss_fg::runs_on_frame(
+                fg_linux,
+                crate::dlss::fg_held_for_memory(),
+                self.fg_resize_owed,
+            ));
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
         let t0 = Instant::now();

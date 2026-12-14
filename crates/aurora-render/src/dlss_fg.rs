@@ -49,6 +49,13 @@ pub(crate) fn set_running(on: bool) {
     RUNNING.store(on, Ordering::Relaxed);
 }
 
+/// Whether the window frame counts frame generation running: on it
+/// (`on`), and neither held for video memory (no feature made) nor owed a
+/// resize's release (its evaluate skipped, the frame as drawn).
+pub(crate) fn runs_on_frame(on: bool, held_for_memory: bool, resize_owed: bool) -> bool {
+    on && !held_for_memory && !resize_owed
+}
+
 /// DLSS frame generation runs in the window, under Fifo (the crash
 /// report names it).
 pub fn running() -> bool {
@@ -940,7 +947,17 @@ const FAILURES_LOGGED_EVERY: u64 = 600;
 
 #[cfg(test)]
 mod tests {
-    use super::{FAILURES_LOGGED_EVERY, Failures};
+    use super::{FAILURES_LOGGED_EVERY, Failures, runs_on_frame};
+
+    /// A frame held for video memory, or owed a resize's release, does not
+    /// count frame generation running (the crash report's `dlss-fg`).
+    #[test]
+    fn running_not_while_held_or_owed() {
+        assert!(runs_on_frame(true, false, false));
+        assert!(!runs_on_frame(false, false, false));
+        assert!(!runs_on_frame(true, true, false));
+        assert!(!runs_on_frame(true, false, true));
+    }
 
     /// The first failure of a run is logged, then one in 600, never the
     /// frames between: 3 lines for 1,476 failures in a row, not 1,476.

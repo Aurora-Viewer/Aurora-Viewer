@@ -2190,8 +2190,7 @@ impl Renderer {
         // on its first frame
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         {
-            let free = self.video_memory.read_began(&self.device);
-            crate::dlss::fg_memory(free.and_then(|(m, began, then)| Some((m.budget, m.usage, began, then?))));
+            crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
         let packet = FramePacket {
             output,
