@@ -642,7 +642,9 @@ impl FarTerrain {
             self.adding = false;
             match survey.filter(|_| epoch == self.epoch + self.survey_epoch) {
                 Some(survey) => {
-                    self.rounds.kept(place);
+                    let at = (place.1.1 * survey::SQUARES + place.1.0) as usize;
+                    let has = survey.parts.get(at).copied().unwrap_or(0);
+                    self.rounds.kept(place, has);
                     self.changed.remove(&place);
                     self.pictured.insert(place);
                     crate::demo::far_terrain::dump(place.0, &survey);

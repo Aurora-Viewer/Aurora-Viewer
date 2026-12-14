@@ -65,8 +65,10 @@ pub const PRINTS_EVERY: Duration = Duration::from_secs(5);
 /// (ui/minimap/prims.rs): all of it in the object's update, nothing to
 /// download. The shares are added, in any order.
 pub fn object_print(global: (f64, f64), z: f32, scale: [f32; 3], turn: [f32; 4], shape: u64) -> u64 {
-    // q and -q are the same turn
-    let sign = if turn[3] < 0.0 { -1.0 } else { 1.0 };
+    // q and -q are the same turn: the first of w, x, y, z that is not
+    // zero is made positive (w alone leaves a half turn two ways)
+    let lead = [turn[3], turn[0], turn[1], turn[2]].into_iter().find(|v| *v != 0.0).unwrap_or(1.0);
+    let sign = if lead < 0.0 { -1.0 } else { 1.0 };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let values = [
         global.0.round() as i64,
@@ -865,9 +867,19 @@ impl Rounds {
         self.tries.get(&place).is_none_or(|t| *t < PATIENCE)
     }
 
-    /// A square's survey was kept.
-    pub fn kept(&mut self, place: Place) {
+    /// A square's survey was kept, with `has` the parts of it the region's
+    /// survey now holds: a part surveyed this session that it no longer
+    /// holds (dropped because the square's objects changed, or the region
+    /// started over) is surveyed again once in range, not only after
+    /// `MAPS_AGAIN`.
+    pub fn kept(&mut self, place: Place, has: u16) {
         self.tries.remove(&place);
+        if let Some((_, done)) = self.done.get_mut(&place) {
+            *done &= has;
+            if *done == 0 {
+                self.done.remove(&place);
+            }
+        }
     }
 
     /// A square whose objects changed since it was surveyed: it is surveyed
@@ -1337,6 +1349,11 @@ mod tests {
             object_print((256_010.2, 256_020.1), 22.3, [1.0, 2.0, 3.0], [-0.0, -0.0, -0.0, -1.0], cube),
             "-q"
         );
+        // a half turn (w = 0) is the same turn whichever way it is written
+        let half = |q: [f32; 4]| object_print((256_010.2, 256_020.1), 22.3, [1.0, 2.0, 3.0], q, cube);
+        assert_eq!(half([0.0, 1.0, 0.0, 0.0]), half([-0.0, -1.0, -0.0, 0.0]), "half turn, -q");
+        assert_eq!(half([0.0, 0.0, 1.0, 0.0]), half([0.0, 0.0, -1.0, -0.0]), "half turn about z, -q");
+        assert_ne!(half([0.0, 1.0, 0.0, 0.0]), half([0.0, 0.0, 1.0, 0.0]), "another axis");
         assert_ne!(p, object_print((256_013.0, 256_020.1), 22.3, [1.0, 2.0, 3.0], still, cube), "moved");
         assert_ne!(
             p,
@@ -1390,7 +1407,7 @@ mod tests {
         };
         let (tag, ..) = asked(&mut rounds, 0).expect("asked");
         assert!(rounds.back(tag, start + Duration::from_secs(61)).is_some());
-        rounds.kept(place);
+        rounds.kept(place, u16::MAX);
         // (the file is gone, yet this session surveyed it moments ago)
         assert!(asked(&mut rounds, 62).is_none(), "done this session");
         rounds.forget((1000, 1000));
@@ -1499,7 +1516,7 @@ mod tests {
                 assert!(t < 200, "never asked again");
             };
         }
-        rounds.kept(place);
+        rounds.kept(place, u16::MAX);
         assert!(rounds.tries.is_empty());
         // the fresh parts of a kept region, none once it is stale
         let six = MAPS_AGAIN;
@@ -1537,5 +1554,18 @@ mod tests {
         rounds.not_ready(tag, start + Duration::from_secs(20));
         let (_, other, _) = rounds.next(&a(22)).expect("another square meanwhile");
         assert_ne!(other, nearest);
+    }
+
+    #[test]
+    fn parts_the_survey_no_longer_holds_are_asked_again_this_session() {
+        let (place, now) = (((1000, 1000), (1, 2)), Instant::now());
+        let mut rounds = Rounds::default();
+        rounds.done.insert(place, (now, 0b1111));
+        // the square's objects changed: the survey kept only the parts
+        // pictured since
+        rounds.kept(place, 0b0011);
+        assert_eq!(rounds.done.get(&place).map(|d| d.1), Some(0b0011));
+        rounds.kept(place, 0);
+        assert!(!rounds.done.contains_key(&place), "nothing left: as if never surveyed");
     }
 }

@@ -174,6 +174,14 @@ impl MapSurveys {
         });
     }
 
+    /// Another grid (its map server changed): every picture goes, and the
+    /// ones being made are let go.
+    pub fn forget_all(&mut self) {
+        self.shown.clear();
+        self.wanted.clear();
+        self.decoding.clear();
+    }
+
     /// A region forgotten (Saved regions › Forget): its picture goes at
     /// once, and one being made is let go.
     pub fn forget(&mut self, cell: Cell) {
@@ -414,5 +422,31 @@ mod tests {
         maps.update(&ctx);
         assert!(maps.shown.get(&cell).is_some_and(|s| Arc::ptr_eq(&s.from, &new)));
         assert!(maps.decoding.is_empty());
+    }
+
+    #[test]
+    fn another_grid_lets_go_of_every_picture() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut maps = super::MapSurveys::default();
+        maps.set_on(true);
+        let cell = (1000, 1000);
+        let image = || Some(egui::ColorImage::filled([4, 4], egui::Color32::BLACK)); // theme-guard: content — a test image
+        maps.decoding.insert(cell, 1);
+        maps.tx
+            .send((cell, 1, Arc::new(super::RegionSurvey::blank()), image()))
+            .expect("open channel");
+        maps.update(&ctx);
+        assert!(maps.shown.contains_key(&cell));
+        maps.decoding.insert(cell, 2);
+        maps.tx
+            .send((cell, 2, Arc::new(super::RegionSurvey::blank()), image()))
+            .expect("open channel");
+        maps.forget_all();
+        maps.update(&ctx);
+        assert!(
+            maps.shown.is_empty() && maps.decoding.is_empty(),
+            "nothing of the other grid is drawn"
+        );
     }
 }

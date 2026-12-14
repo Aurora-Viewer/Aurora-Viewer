@@ -166,6 +166,8 @@ impl MapTiles {
             self.tiles.clear();
             self.pictures.clear();
             self.queue.clear();
+            // (another grid: the pictures of this one's regions go too)
+            self.surveys.forget_all();
             self.base_url = url;
         }
         self.rt = Some(rt.clone());

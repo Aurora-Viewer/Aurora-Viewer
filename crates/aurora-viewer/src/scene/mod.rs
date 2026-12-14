@@ -5997,7 +5997,7 @@ impl Scene {
             // shape that will never come (a mesh that failed to download, a
             // sculpt map that is unavailable: the same tests as the avatars'
             // loading, scene/loading.rs)
-            if wait && g.geom.is_none() && g.stand_in.is_none() {
+            if wait && g.geom.is_none() {
                 let coming = match g.wanted_geom {
                     None => false,
                     Some(k) if self.geom_failed(&k) => false,
