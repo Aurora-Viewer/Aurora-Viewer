@@ -7816,9 +7816,13 @@ mod imp {
                     return Some(Ok(Fg::Held(old, why)));
                 }
                 fg.live = true;
-                // (a new feature has no frame before: a reset)
+                // (a new feature has no frame before: a reset; and the
+                // crash reports count it running from here, a hold lifted
+                // or not: the window frame said "held" before this
+                // evaluate, and NVIDIA's library crashed making it)
                 if making {
                     constants.reset = sl::TRUE;
+                    crate::dlss_fg::set_running(true);
                 }
                 let handle = sl::ViewportHandle::new(fg.id);
                 // counted from inside the lock (a wait on it is no setup

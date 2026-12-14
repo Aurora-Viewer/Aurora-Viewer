@@ -3063,7 +3063,7 @@ pub(crate) struct Backend {
     frame_gen_resized: Option<std::time::Instant>,
     /// A resize found Streamline's lock busy: frame generation's feature
     /// of the old size is still to be given back, asked again each frame
-    /// (`dlss::fg_let_go`).
+    /// (`dlss::fg_let_go`), and not evaluated until it is.
     fg_resize_owed: bool,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
@@ -21278,9 +21278,19 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
-                // (not made for want of video memory: the frame as drawn,
-                // said once by `dlss::fg_room_for`)
+            // (not while the old size's feature is still owed back, its
+            // release having found Streamline busy: this evaluate would
+            // make the new size's on the old viewport, and the release
+            // that follows would give that one back)
+            let evaluated = if self.fg_resize_owed {
+                Ok(None)
+            } else {
+                dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
+            };
+            match evaluated {
+                // (not made for want of video memory, said once by
+                // `dlss::fg_room_for`, or a resize's release owed: the
+                // frame as drawn)
                 Ok(None) => {}
                 Ok(Some((commands, generated))) => {
                     fg_ran = true;
