@@ -318,8 +318,9 @@ pub fn ready() -> bool {
     INDEX.get().is_some()
 }
 
-/// The index, waiting for the scan: for tests, never for the viewer's frame.
-#[cfg(test)]
+/// The index, waiting for the scan: for the macOS test, never for the
+/// viewer's frame.
+#[cfg(all(test, target_os = "macos"))]
 pub fn wait() -> &'static Index {
     start();
     INDEX.get_or_init(build)
