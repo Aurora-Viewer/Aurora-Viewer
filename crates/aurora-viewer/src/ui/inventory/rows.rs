@@ -141,6 +141,8 @@ pub struct PlainTree {
     revision: u64,
     saved: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
+    /// The rows' last rebuild (`view::rebuild_stamp`).
+    stamp: u64,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
     pub tiles: usize,
@@ -271,6 +273,7 @@ impl PlainTree {
         if self.key == Some(key) {
             return false;
         }
+        self.stamp = super::view::rebuild_stamp();
         self.rows.clear();
         self.order.clear();
         self.listed_open.clear();
@@ -470,6 +473,11 @@ impl PlainTree {
         }
     }
 
+    /// The last rebuild of the rows (`view::rebuild_stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The row of a folder or an item (not of a placeholder).
     pub fn position(&self, id: Uuid) -> Option<usize> {
         self.rows
@@ -589,15 +597,17 @@ pub(super) fn scroll(
     if navigated && let Some(index) = listed(st, st.selected) {
         offset = Some(keyboard::scroll_offset(st, index, height_of_row, pitch, height));
     }
+    let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, height);
     if let Some(index) = listed(st, st.reveal) {
         // Bring it in sight; the row centres itself once drawn.
-        offset = Some((index as f32 * pitch - height / 2.0).max(0.0));
+        offset = Some((index as f32 * pitch - height / 2.0).clamp(0.0, end));
     }
     // "Copy to inventory"'s folder moved by its items keeps its place on
     // screen, when nothing above set the offset
-    let pinned = super::pin_copied_folder(st, |st, id| listed(st, Some(id)), pitch);
+    let stamp = st.plain.stamp();
+    let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), pitch);
     if offset.is_none() {
-        offset = pinned;
+        offset = pinned.map(|offset| offset.min(end));
     }
     let mut area = list_scroll(ui, height);
     if let Some(offset) = offset {

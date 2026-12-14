@@ -614,8 +614,17 @@ impl PendingSelect {
 /// a folder already out of sight is not brought back.
 struct CopiedPin {
     since: PendingSelect,
-    /// The list it was listed in last frame, and its row there.
-    row: Option<(ListKey, usize)>,
+}
+
+/// The copied folder's row in the list drawn last, followed from the moment
+/// it waits (`PendingSelect`): a batch of items landing in the very frame its
+/// selection is made still finds the row it had on screen. Found again only
+/// when the list is rebuilt (`stamp`, `view::rebuild_stamp`).
+#[derive(Clone, Copy)]
+struct CopiedRow {
+    key: ListKey,
+    stamp: u64,
+    index: Option<usize>,
 }
 
 /// The folder a window opened by "Show in a new window" (false) or "Open in
@@ -942,6 +951,7 @@ pub struct InventoryUi {
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
     copied_pin: Option<CopiedPin>,
+    copied_row: Option<CopiedRow>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1442,6 +1452,7 @@ impl InventoryUi {
     pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
         self.pending_select = Some(PendingSelect::of(self, id));
         self.copied_pin = None;
+        self.copied_row = None;
         self.reveal_item(inv, id);
     }
 
@@ -1515,7 +1526,6 @@ impl InventoryUi {
             self.selection.insert(id);
             self.copied_pin = Some(CopiedPin {
                 since: PendingSelect::of(self, id),
-                row: None,
             });
         }
         self.visible.clear();
@@ -2337,11 +2347,7 @@ fn item_response(
         st.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, st, id);
     }
-    if st.reveal == Some(it.id) {
-        scroll_to_row(ui, &r, egui::Align::Center);
-        st.reveal = None;
-        st.reveal_path.clear();
-    }
+    revealed_row(ui, &r, st, it.id);
     if r.double_clicked() {
         context::double_click(inv, id, st, prefs, facts, actions);
     }
@@ -2465,11 +2471,7 @@ fn folder_response(
         state.select(ui, id, r.secondary_clicked());
         reveal_clicked_row(ui, &r, state, id);
     }
-    if state.reveal == Some(id) {
-        scroll_to_row(ui, &r, egui::Align::Center);
-        state.reveal = None;
-        state.reveal_path.clear();
-    }
+    revealed_row(ui, &r, state, id);
     super::menu::context_menu(&r, p, |ui| context::show(ui, p, inv, id, state, prefs, facts, actions));
     r
 }
@@ -2583,6 +2585,22 @@ fn created_folder(change: &Mutation) -> Option<Uuid> {
         aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
         _ => None,
     })
+}
+
+/// The revealed row, once drawn: centred, and the reveal done. The list's
+/// offset already brought it in sight; "Copy to inventory"'s folder takes no
+/// scroll animation on top, since one still running when its first items
+/// land (up to egui's 0.3 s) would pull the list back from the place
+/// `pin_copied_folder` keeps it at.
+fn revealed_row(ui: &egui::Ui, row: &egui::Response, st: &mut InventoryUi, id: Uuid) {
+    if st.reveal != Some(id) {
+        return;
+    }
+    if !st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+        scroll_to_row(ui, row, egui::Align::Center);
+    }
+    st.reveal = None;
+    st.reveal_path.clear();
 }
 
 fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
@@ -2809,15 +2827,16 @@ fn search_scroll(
         let pitch = row_height + ui.spacing().item_spacing.y;
         scroll = scroll.vertical_scroll_offset(keyboard::scroll_offset(st, index, row_height, pitch, height));
     }
+    let pitch = row_height + ui.spacing().item_spacing.y;
+    let end = list_end(0..total, pitch, ui.spacing().item_spacing.y, height);
     if let Some(index) = st.reveal.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
-        let pitch = row_height + ui.spacing().item_spacing.y;
-        scroll = scroll.vertical_scroll_offset((index as f32 * pitch - height / 2.0).max(0.0));
+        scroll = scroll.vertical_scroll_offset((index as f32 * pitch - height / 2.0).clamp(0.0, end));
     }
     // a restored place, the keys and a reveal set the offset first
-    let pitch = row_height + ui.spacing().item_spacing.y;
-    let pinned = pin_copied_folder(st, |st, id| st.result_tree.order.iter().position(|row| *row == id), pitch);
+    let stamp = st.result_tree.stamp();
+    let pinned = pin_copied_folder(st, stamp, |st, id| st.result_tree.order.iter().position(|row| *row == id), pitch);
     if let Some(offset) = pinned.filter(|_| !restored && !navigated) {
-        scroll = scroll.vertical_scroll_offset(offset);
+        scroll = scroll.vertical_scroll_offset(offset.min(end));
     }
     let out = if total == 0 {
         scroll.show(ui, |ui| {
@@ -3248,22 +3267,43 @@ fn list(
     rows::scroll(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, show_root)
 }
 
+/// The farthest offset a list of `rows` spaced by `pitch` allows in a place
+/// `height` high. An offset given past it is not clamped by egui but sprung
+/// back, and the speed of that spring carries on over the offsets given the
+/// next frames (`pin_copied_folder`).
+fn list_end(rows: std::ops::Range<usize>, pitch: f32, spacing: f32, height: f32) -> f32 {
+    (rows.len() as f32 * pitch - spacing - height).max(0.0)
+}
+
 /// The offset that keeps the copied folder where it was on screen
-/// (`CopiedPin`), `index` giving its row in the list drawn this frame and
-/// `pitch` the rows' spacing: only when it moved in the same list since last
-/// frame, its row then in sight, and nothing revealed meanwhile. Records the
-/// row for the next frame in every case.
-fn pin_copied_folder(st: &mut InventoryUi, index: impl Fn(&InventoryUi, Uuid) -> Option<usize>, pitch: f32) -> Option<f32> {
-    let id = st.copied_pin.as_ref()?.since.id;
-    let now = st.last_list.map(|(_, key)| key).zip(index(st, id));
-    let (revealed, viewport) = (st.reveal.is_some(), st.list_viewport);
-    let pin = st.copied_pin.as_mut()?;
-    let (old_key, old) = std::mem::replace(&mut pin.row, now)?;
-    let (key, new) = now?;
-    if old_key != key || old == new || revealed {
+/// (`CopiedPin`), `index` finding its row in the list drawn this frame
+/// (rebuilt as `stamp`) and `pitch` the rows' spacing: only when it moved in
+/// the same list since last frame, its row then in sight, and nothing
+/// revealed meanwhile. While it still waits, and in every case, its row is
+/// recorded for the next frame (`CopiedRow`), searched for only when the
+/// list was rebuilt.
+fn pin_copied_folder(st: &mut InventoryUi, stamp: u64, index: impl Fn(&InventoryUi, Uuid) -> Option<usize>, pitch: f32) -> Option<f32> {
+    let id = match (&st.copied_pin, &st.pending_select) {
+        (Some(pin), _) => pin.since.id,
+        (None, Some(pending)) => pending.id,
+        (None, None) => return None,
+    };
+    let key = st.last_list.map(|(_, key)| key)?;
+    let previous = st.copied_row.take();
+    let index = match previous {
+        Some(row) if row.key == key && row.stamp == stamp => row.index,
+        _ => index(st, id),
+    };
+    st.copied_row = Some(CopiedRow { key, stamp, index });
+    let previous = previous.filter(|_| st.copied_pin.is_some())?;
+    let (old, new) = (previous.index?, index?);
+    if previous.key != key || old == new || st.reveal.is_some() {
         return None;
     }
-    let (offset, height) = viewport?;
+    // where the list really was: its offset runs past the end while egui
+    // eases a scroll there
+    let shown = st.list_shown?;
+    let (offset, height) = (shown.offset.clamp(0.0, shown.max), st.list_viewport?.1);
     let centre = (old as f32 + 0.5) * pitch;
     (offset..offset + height)
         .contains(&centre)

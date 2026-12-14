@@ -2168,64 +2168,18 @@ mod tests {
     /// out of sight and the list stays where the user put it.
     #[test]
     fn a_copied_folder_stays_in_sight_while_its_items_move_it() {
-        use super::super::RECENT_TAB;
-        use aurora_net::inventory::{InvFolder, InvItem};
-
-        for (tab, folders_by_name, wheel) in [(0, false, false), (0, true, false), (RECENT_TAB, false, false), (0, false, true)] {
+        for (tab, folders_by_name, wheel) in [
+            (0, false, false),
+            (0, true, false),
+            (super::super::RECENT_TAB, false, false),
+            (0, false, true),
+        ] {
             let case = format!("tab {tab}, folders by name {folders_by_name}, wheel {wheel}");
-            let mut h = Harness::new(950.0);
-            let root = h.inv.root;
-            let now = view::now();
-            h.prefs.sort.folders_by_name = folders_by_name;
-            h.prefs.explorer.view = view::ExplorerView::List;
-            super::super::set_tab(&mut h.st, &h.prefs, tab);
-            // 160 folders of one item each: the first half dated half an hour
-            // ago, the second three hours ago (both recent)
-            let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
-            h.inv.created_folders(
-                (0..160)
-                    .map(|n| InvFolder {
-                        id: sample(n),
-                        parent: root,
-                        name: format!("Sample folder {n:03}"),
-                        type_default: -1,
-                        ..Default::default()
-                    })
-                    .collect(),
-            );
-            h.inv.add_items(
-                (0..160)
-                    .map(|n| InvItem {
-                        id: Uuid::from_u128(30_000_000 + n),
-                        parent: sample(n),
-                        name: format!("Sample notecard {n:03}"),
-                        asset_type: 7,
-                        inv_type: 7,
-                        owner: h.facts.agent,
-                        created_at: now - if n < 80 { 1_800 } else { 10_800 },
-                        ..Default::default()
-                    })
-                    .collect(),
-            );
-            h.frames(4);
-            let folder = Uuid::from_u128(10_000_000);
-            h.inv.created_folders(vec![InvFolder {
-                id: folder,
-                parent: root,
-                name: "ZZ Copied object".into(),
-                type_default: -1,
-                ..Default::default()
-            }]);
-            h.st.show_copied_folder(&h.inv, folder);
-            let row = |h: &Harness| {
-                if tab == RECENT_TAB {
-                    h.st.result_tree.order.iter().position(|id| *id == folder)
-                } else {
-                    h.st.flat.position(folder)
-                }
-            };
+            let mut h = copied_folder_harness(tab, folders_by_name);
+            let (folder, now) = (COPIED, view::now());
             let mut last_row = None;
-            for (batch, (range, date)) in [(0..0, 0), (0..20, now - 7_200), (20..40, now)].into_iter().enumerate() {
+            // nothing yet, then a batch three quarters of an hour old, then one just made
+            for (batch, date) in [None, Some(now - 2_700), Some(now)].into_iter().enumerate() {
                 if wheel && batch == 2 {
                     let over = h.st.list_shown.expect("the list").rect.center();
                     h.run(vec![
@@ -2241,38 +2195,24 @@ mod tests {
                     h.frames(20);
                     assert!(h.st.copied_pin.is_none(), "{case}: the wheel ends the pin");
                 }
-                if !range.is_empty() {
-                    h.inv.server_updated(
-                        vec![],
-                        range
-                            .map(|n| InvItem {
-                                id: Uuid::from_u128(40_000_000 + n),
-                                parent: folder,
-                                name: format!("Copied notecard {n:03}"),
-                                asset_type: 7,
-                                inv_type: 7,
-                                owner: h.facts.agent,
-                                created_at: date,
-                                ..Default::default()
-                            })
-                            .collect(),
-                    );
+                if let Some(date) = date {
+                    copied_batch(&mut h, batch, date);
                 }
                 h.frames(20);
                 assert_eq!(h.st.tab, tab, "{case}");
-                if tab == RECENT_TAB && batch == 0 {
+                if tab == super::super::RECENT_TAB && batch == 0 {
                     // an empty folder is not recent: still waiting
-                    assert_eq!(row(&h), None, "{case}");
+                    assert_eq!(copied_row(&h, tab), None, "{case}");
                     assert_ne!(h.st.selected, Some(folder), "{case}");
                     continue;
                 }
                 assert_eq!(h.st.selected, Some(folder), "{case}, batch {batch}");
-                let now_row = row(&h).expect("the folder is listed");
+                let now_row = copied_row(&h, tab).expect("the folder is listed");
                 if let Some(last) = last_row {
                     if folders_by_name {
                         assert_eq!(now_row, last, "{case}: by name, the folder keeps its row");
                     } else {
-                        assert!(last >= now_row + 30, "{case}, batch {batch}: moved up {last} -> {now_row}");
+                        assert!(last >= now_row + 40, "{case}, batch {batch}: moved up {last} -> {now_row}");
                     }
                 }
                 last_row = Some(now_row);
@@ -2283,6 +2223,124 @@ mod tests {
                     assert!(shown, "{case}, batch {batch}: the folder is in sight at row {now_row}");
                 }
             }
+        }
+    }
+
+    /// The same with the batches landing on consecutive frames, the first of
+    /// them in the very frame the waiting selection is made (the frame after
+    /// the folder's row is first drawn): the row it had on screen is known
+    /// from before the list is rebuilt, and the folder stays in sight frame
+    /// after frame.
+    #[test]
+    fn a_copied_folder_stays_in_sight_when_batches_land_on_consecutive_frames() {
+        for tab in [0, super::super::RECENT_TAB] {
+            let mut h = copied_folder_harness(tab, false);
+            let (folder, now) = (COPIED, view::now());
+            if tab == super::super::RECENT_TAB {
+                // what lists it on Recent Items: older than every other folder
+                copied_batch(&mut h, 0, now - 9_000);
+            }
+            for frame in 0.. {
+                assert!(frame < 40, "tab {tab}: the folder's row is drawn");
+                h.run(vec![]);
+                if h.st.visible.contains(&folder) {
+                    break;
+                }
+            }
+            assert!(h.st.pending_select.is_some(), "tab {tab}: selected next frame");
+            let mut last = copied_row(&h, tab).expect("listed");
+            for (batch, date) in [(1, now - 2_700), (2, now)] {
+                copied_batch(&mut h, batch, date);
+                h.run(vec![]);
+                assert_eq!(h.st.selected, Some(folder), "tab {tab}, batch {batch}");
+                let row = copied_row(&h, tab).expect("listed");
+                assert!(last >= row + 40, "tab {tab}, batch {batch}: moved up {last} -> {row}");
+                assert!(h.st.visible.contains(&folder), "tab {tab}, batch {batch}: in sight at row {row}");
+                last = row;
+            }
+            h.frames(5);
+            assert!(h.st.visible.contains(&folder), "tab {tab}: still in sight");
+        }
+    }
+
+    const COPIED: Uuid = Uuid::from_u128(10_000_000);
+
+    /// Aurora's list view on `tab`, sorted by date, with 180 folders of one
+    /// item each in three tiers (half an hour, an hour and a half, three
+    /// hours old: all recent), then "Copy to inventory"'s empty folder,
+    /// waiting to be selected.
+    fn copied_folder_harness(tab: usize, folders_by_name: bool) -> Harness {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let mut h = Harness::new(950.0);
+        let root = h.inv.root;
+        let now = view::now();
+        h.prefs.sort.folders_by_name = folders_by_name;
+        h.prefs.explorer.view = view::ExplorerView::List;
+        super::super::set_tab(&mut h.st, &h.prefs, tab);
+        let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+        h.inv.created_folders(
+            (0..180)
+                .map(|n| InvFolder {
+                    id: sample(n),
+                    parent: root,
+                    name: format!("Sample folder {n:03}"),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        h.inv.add_items(
+            (0..180)
+                .map(|n| InvItem {
+                    id: Uuid::from_u128(30_000_000 + n),
+                    parent: sample(n),
+                    name: format!("Sample notecard {n:03}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: h.facts.agent,
+                    created_at: now - [1_800, 5_400, 10_800][(n / 60) as usize],
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        h.frames(4);
+        h.inv.created_folders(vec![InvFolder {
+            id: COPIED,
+            parent: root,
+            name: "ZZ Copied object".into(),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, COPIED);
+        h
+    }
+
+    /// Twenty of the copied items arriving, dated `date`.
+    fn copied_batch(h: &mut Harness, batch: usize, date: i64) {
+        let first = 40_000_000 + 20 * batch as u128;
+        h.inv.server_updated(
+            vec![],
+            (first..first + 20)
+                .map(|n| aurora_net::inventory::InvItem {
+                    id: Uuid::from_u128(n),
+                    parent: COPIED,
+                    name: format!("Copied notecard {n}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: h.facts.agent,
+                    created_at: date,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+
+    /// The copied folder's row in the list `tab` shows.
+    fn copied_row(h: &Harness, tab: usize) -> Option<usize> {
+        if tab == super::super::RECENT_TAB {
+            h.st.result_tree.order.iter().position(|id| *id == COPIED)
+        } else {
+            h.st.flat.position(COPIED)
         }
     }
 
