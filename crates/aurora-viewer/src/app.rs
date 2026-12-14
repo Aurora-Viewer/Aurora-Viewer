@@ -23925,6 +23925,8 @@ impl App {
                         }
                         PlacesAction::StopConfirmingTeleports => self.stop_confirming_teleports(),
                         PlacesAction::Edit(change) => self.apply_inventory_action(ui::inventory::InvAction::Edit(change)),
+                        PlacesAction::CreateLegacyFolder(change) => self.edit_places_folder(change),
+                        PlacesAction::Notice(reason) => self.apply_inventory_action(ui::inventory::InvAction::Notice(reason)),
                         PlacesAction::Inventory(request) => {
                             let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
                             for action in ui::places::legacy_inventory::execute(

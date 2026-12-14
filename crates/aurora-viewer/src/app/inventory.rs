@@ -416,18 +416,18 @@ impl App {
     }
 
     pub(super) fn submit_inventory_change(&mut self, change: aurora_net::inventory::operations::Mutation) {
-        self.submit_inventory_edit(change, None, Uuid::nil(), Undo::Skip);
+        self.submit_inventory_edit(change, None, Uuid::nil(), Undo::Skip, None);
     }
 
     pub(super) fn submit_marketplace_paste(&mut self, change: aurora_net::inventory::operations::Mutation, cut: bool, editor: Uuid) {
         self.inventory_ui.consume_clipboard = cut;
-        self.submit_inventory_edit(change, None, editor, Undo::Skip);
+        self.submit_inventory_edit(change, None, editor, Undo::Skip, None);
     }
 
     pub(super) fn submit_inventory_delete(&mut self, deletion: ui::inventory::DeleteRequest) {
         self.inventory_ui.consume_clipboard = false;
         let editor = deletion.selection.window();
-        self.submit_inventory_edit(deletion.change, Some(deletion.selection), editor, Undo::Record);
+        self.submit_inventory_edit(deletion.change, Some(deletion.selection), editor, Undo::Record, None);
     }
 
     /// Ctrl+Z / Ctrl+Y and the menus' Undo and Redo (`undo` false for a
@@ -446,7 +446,7 @@ impl App {
             worn: &worn,
         };
         match self.world.inventory.plan_history(undo, &rules_of, named) {
-            Ok((change, step)) => self.submit_inventory_edit(change, None, editor, Undo::Step(undo, step)),
+            Ok((change, step)) => self.submit_inventory_edit(change, None, editor, Undo::Step(undo, step), None),
             Err(reason) => self.inventory_pane(editor).message = reason,
         }
     }
@@ -460,6 +460,7 @@ impl App {
         selection: Option<ui::inventory::DeleteSelection>,
         editor: Uuid,
         undo: Undo,
+        places_folder: Option<Uuid>,
     ) {
         // a "+" New Folder's marks go with this change only, sent or not
         let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
@@ -484,6 +485,9 @@ impl App {
             change.copies.len()
         );
         self.inventory_ui.begin_mutation(request, &change);
+        if let Some(requested) = places_folder {
+            self.places_ui.expect_legacy_folder(request, requested);
+        }
         let inv = &mut self.world.inventory;
         let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &change);
         inv.trash_origins.begin(request, moves);
@@ -511,6 +515,30 @@ impl App {
     /// An inventory change, after the listings' questions; `drag` when it
     /// comes from a drop on a folder.
     pub(super) fn edit_inventory(&mut self, change: aurora_net::inventory::operations::Mutation, drag: bool, editor: Uuid) {
+        self.edit_inventory_with_places_selection(change, drag, editor, None);
+    }
+
+    pub(super) fn edit_places_folder(&mut self, change: aurora_net::inventory::operations::Mutation) {
+        use aurora_net::inventory::operations::Operation;
+
+        if !self.inventory_ui.external_edit_ready() {
+            self.world
+                .system_message(aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish"));
+            return;
+        }
+        if let [Operation::Folder { id, .. }] = change.operations.as_slice() {
+            let requested = *id;
+            self.edit_inventory_with_places_selection(change, false, Uuid::nil(), Some(requested));
+        }
+    }
+
+    fn edit_inventory_with_places_selection(
+        &mut self,
+        change: aurora_net::inventory::operations::Mutation,
+        drag: bool,
+        editor: Uuid,
+        places_folder: Option<Uuid>,
+    ) {
         // the clipboard is shared by both panes: the main window holds it
         let cut = std::mem::take(&mut self.inventory_ui.consume_clipboard);
         if let Some(change) = self
@@ -518,7 +546,7 @@ impl App {
             .guard_inventory_change(&self.world.inventory, change, cut, drag, editor)
         {
             self.inventory_ui.consume_clipboard = cut;
-            self.submit_inventory_edit(change, None, editor, Undo::Record);
+            self.submit_inventory_edit(change, None, editor, Undo::Record, places_folder);
         }
     }
 
@@ -1068,6 +1096,8 @@ impl App {
         // once the inventory holds it
         let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
         self.world.inventory.changed(request, result.is_ok(), &created);
+        self.places_ui
+            .finish_legacy_folder_creation(request, &self.world.inventory, |id| created.get(&id).copied());
         match result {
             Ok(reply) => {
                 if crate::world::appearance::cof(&self.world.inventory).is_some_and(|id| self.inventory_ui.pending_refresh.contains(&id)) {

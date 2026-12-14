@@ -1858,22 +1858,29 @@ impl PlacesUi {
 /// A modal asking for a name: Some(true) on OK / Enter, Some(false) on
 /// Cancel / Escape.
 pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
+    name_dialog_with_acceptance(ctx, p, id, prompt, name, true)
+}
+
+pub(super) fn name_dialog_with_acceptance(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &str,
+    prompt: &str,
+    name: &mut String,
+    ready: bool,
+) -> Option<bool> {
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
         crate::ui::widgets::dialog_text(ui, egui::RichText::new(prompt).size(12.5).color(p.ink));
         ui.add_space(6.0);
-        let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
-        r.request_focus();
-        if r.lost_focus() && widgets::enter_pressed(ui) {
-            done = Some(!name.trim().is_empty());
-        }
+        ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
                 done = Some(false);
             }
-            let ok = ui.add_enabled_ui(!name.trim().is_empty(), |ui| {
+            let ok = ui.add_enabled_ui(ready && !name.trim().is_empty(), |ui| {
                 widgets::primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(80.0, 24.0))
             });
             if ok.inner.clicked() {
