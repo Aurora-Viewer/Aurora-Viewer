@@ -16,6 +16,8 @@ struct Harness {
     time: f64,
     classic: bool,
     open: bool,
+    /// The saved music streams.
+    streams: Vec<String>,
 }
 impl Harness {
     fn new(classic: bool) -> Self {
@@ -46,6 +48,7 @@ impl Harness {
             time: 0.0,
             classic,
             open: true,
+            streams: Vec::new(),
         };
         for _ in 0..3 {
             harness.frame(vec![]);
@@ -70,7 +73,7 @@ impl Harness {
                     &HashMap::new(),
                     &HashMap::new(),
                     None,
-                    &mut Vec::new(),
+                    &mut self.streams,
                     true,
                     self.classic,
                     &mut self.open,
@@ -575,4 +578,30 @@ fn the_stream_watch_waits_for_the_parcel_answer() {
     harness.world.land.sel.as_mut().expect("sel").properties += 1;
     harness.frame(vec![]);
     assert!(harness.land.last_music_url.is_none());
+}
+
+/// The rejected-stream check compares the region's answer, not the stage:
+/// a stream B staged after A was saved does not make A look rejected.
+#[test]
+fn a_stream_staged_after_save_does_not_reject_the_saved_one() {
+    let a = "http://radio.example/a";
+    let mut harness = Harness::new(false);
+    harness.streams = vec![a.into()];
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = a.into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/b".into());
+    // the region takes A
+    let sel = harness.world.land.sel.as_mut().expect("sel");
+    Arc::make_mut(sel.parcel.as_mut().expect("parcel")).music_url = a.into();
+    sel.properties += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none(), "answered");
+    assert_eq!(harness.streams, vec![a.to_owned()]);
 }
