@@ -507,6 +507,20 @@ pub mod window_size;
 #[path = "demo_worn.rs"]
 pub mod worn;
 
+/// The demo's base floor at `(x, y)`: the plaza top inside its disc
+/// (140,130, radius 12 m, boundary included), else the terrain. The
+/// one calculation both `floor_at` and the foot trace platform top
+/// build on, so the two cannot disagree at the boundary.
+fn base_floor(x: f32, y: f32) -> f32 {
+    let (cx, cy) = (140.0, 130.0);
+    let terrain = height(x, y);
+    if (x - cx).hypot(y - cy) <= 12.0 {
+        terrain.max(height(cx, cy) + 0.35)
+    } else {
+        terrain
+    }
+}
+
 /// Walkable floor of the demo (plaza top, else the terrain), for the
 /// offline movement stand-in.
 pub fn floor_at(x: f32, y: f32) -> f32 {
@@ -514,13 +528,7 @@ pub fn floor_at(x: f32, y: f32) -> f32 {
     if let Some(floor) = neon_room::floor_under(x, y) {
         return floor;
     }
-    let (cx, cy) = (140.0, 130.0);
-    let terrain = height(x, y);
-    let base = if (x - cx).hypot(y - cy) <= 12.0 {
-        terrain.max(height(cx, cy) + 0.35)
-    } else {
-        terrain
-    };
+    let base = base_floor(x, y);
     // AURORA_DEMO_FOOT_TRACES: the sphere platform under the start,
     // where it stands over the base floor (in a gap of the upper
     // layer the lower spheres sit under the plaza top, and the plaza
@@ -528,6 +536,23 @@ pub fn floor_at(x: f32, y: f32) -> f32 {
     match foot_traces_floor(x, y) {
         Some(floor) => base.max(floor),
         None => base,
+    }
+}
+
+#[cfg(test)]
+mod foot_traces_floor_tests {
+    use super::*;
+
+    /// (128,130) is exactly 12 m from the plaza centre (140,130): the
+    /// boundary belongs to the plaza in both calculations, or the
+    /// spawn centre (platform top + a standing half height) lands
+    /// under the floor there.
+    #[test]
+    fn the_platform_top_takes_the_plaza_at_its_boundary() {
+        let floor = base_floor(128.0, 130.0);
+        assert_eq!(floor, height(140.0, 130.0) + 0.35);
+        assert!((foot_traces_top(128.0, 130.0) - (floor.max(20.0) + 0.9)).abs() < 1e-4);
+        assert!(foot_traces_top(128.0, 130.0) + 0.84 >= floor);
     }
 }
 
@@ -763,16 +788,11 @@ fn foot_traces_floor(x: f32, y: f32) -> Option<f32> {
 }
 
 #[allow(clippy::too_many_arguments)]
-/// The top of the foot trace platform at `(sx, sy)`: above the plaza
-/// slab when it covers the point (a disc at 140,130, radius 12 m, top at
-/// its height + 0.35), so the spheres stand clear of it.
+/// The top of the foot trace platform at `(sx, sy)`: a standing
+/// platform over the base floor there, so the spheres stand clear of
+/// the plaza slab where it covers the point.
 fn foot_traces_top(sx: f32, sy: f32) -> f32 {
-    let plaza = if (sx - 140.0).powi(2) + (sy - 130.0).powi(2) < 144.0 {
-        height(140.0, 130.0) + 0.35
-    } else {
-        f32::NEG_INFINITY
-    };
-    height(sx, sy).max(20.0).max(plaza) + 0.9
+    base_floor(sx, sy).max(20.0) + 0.9
 }
 
 fn prim(
