@@ -41,6 +41,11 @@ impl History {
         self.entries.values()
     }
 
+    /// The row of voice `id`, if logged.
+    pub fn get(&self, id: u64) -> Option<&Entry> {
+        self.entries.get(&id)
+    }
+
     pub fn sync(&mut self, playing: impl Iterator<Item = Entry>, now: Instant) {
         let mut active = HashSet::new();
         for entry in playing {
