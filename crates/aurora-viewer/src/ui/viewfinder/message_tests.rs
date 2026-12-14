@@ -41,3 +41,20 @@ fn a_long_message_after_a_short_one_stays_on_one_line() {
     frame(long);
     assert_eq!(rows(&frame(long), long), 1);
 }
+
+/// A line said during an upload (a refused file dialog, an error) is not
+/// replaced by the upload's progress, written again every frame, until its
+/// time is over.
+#[test]
+fn a_said_line_waits_over_the_progress() {
+    let mut vf = Viewfinder::default();
+    vf.busy("Uploading", 1.0);
+    assert_eq!(vf.message.as_ref().map(|m| m.0.as_str()), Some("Uploading"));
+    vf.say("A file dialog is already open", false, 1.1);
+    vf.busy("Uploading", 1.2);
+    vf.busy("Uploading", 3.0);
+    assert_eq!(vf.message.as_ref().map(|m| m.0.as_str()), Some("A file dialog is already open"));
+    // its time over, the progress comes back
+    vf.busy("Uploading", 3.8);
+    assert_eq!(vf.message.as_ref().map(|m| m.0.as_str()), Some("Uploading"));
+}

@@ -2945,7 +2945,7 @@ LUT_3D_SIZE {n}
             let busy = self.photo_busy_line();
             if let Some((_, what)) = &busy {
                 let now = ctx.input(|i| i.time);
-                self.snapshots.vf.message = Some((what.clone(), false, now + 0.3));
+                self.snapshots.vf.busy(what, now);
             } else if quality_note {
                 // the photo quality lowered for the video memory: said once
                 let now = ctx.input(|i| i.time);
