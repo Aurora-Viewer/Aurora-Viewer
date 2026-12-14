@@ -172,7 +172,8 @@ struct Playing {
 /// up: the Second Life viewer's postponed attached sounds wait this long
 /// for their object (`PostponedSoundData::MAXIMUM_PLAY_DELAY`,
 /// indra/newview/llviewermessage.cpp). At a region crossing an object —
-/// or its parent — can be a few packets behind its sound.
+/// or its parent — can be a few packets behind its sound. A one-shot
+/// (`llPlaySound`) waits out [`ONE_SHOT_PATIENCE`] instead.
 const OBJECT_MISSING_GRACE: Duration = Duration::from_secs(15);
 
 /// Sound of an object (LLAudioSourceVO).
@@ -186,8 +187,8 @@ struct Source {
     /// llPlaySound queue (LL_SOUND_FLAG_QUEUE): next sound once this one ends.
     queued: Option<Uuid>,
     playing: Option<Playing>,
-    /// A loop whose object is currently absent or unplaced (since): it
-    /// waits out [`OBJECT_MISSING_GRACE`] instead of being deleted.
+    /// A sound whose object is currently absent or unplaced (since): it
+    /// waits out its grace instead of being deleted.
     missing_since: Option<Instant>,
 }
 
@@ -913,27 +914,30 @@ impl SoundManager {
             let Some((idx, pos, hud)) = pos_of(id) else {
                 // No transform: the object is absent, or in the store but
                 // unplaced (its parent or wearer has not arrived yet — at a
-                // region crossing packets arrive split over frames). A
-                // one-shot is over either way; a loop waits out the missing
-                // object (the Second Life viewer's postponed attached
-                // sounds) instead of being deleted for good, then resumes
-                // when the object is placed again.
-                if s.flags & FLAG_LOOP == 0 {
-                    gone.push((*id, "its object is gone"));
-                    continue;
-                }
-                // only a loop that was playing or waiting to play waits
-                // out the missing object: one stopped on purpose (the
-                // Sound explorer) stays stopped when the object returns
+                // region crossing packets arrive split over frames). The
+                // sound waits out the missing object (the Second Life
+                // viewer's postponed attached sounds) instead of being
+                // deleted for good, then starts when the object is placed
+                // again: a loop for [`OBJECT_MISSING_GRACE`], a one-shot
+                // (`llPlaySound`, queued one included) for its patience —
+                // a packet ahead of its object must not lose the sound.
+                // Only a sound that was playing or waiting to play waits:
+                // one stopped on purpose (the Sound explorer) stays
+                // stopped when the object returns.
                 let waiting = s.playing.is_some() || s.pending.is_some();
                 if let Some(p) = s.playing.take() {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
-                if waiting {
+                if waiting && s.pending.is_none() {
                     s.pending = Some(now);
                 }
+                let grace = if s.flags & FLAG_LOOP != 0 {
+                    OBJECT_MISSING_GRACE
+                } else {
+                    ONE_SHOT_PATIENCE
+                };
                 let since = *s.missing_since.get_or_insert(now);
-                if now.duration_since(since) >= OBJECT_MISSING_GRACE {
+                if now.duration_since(since) >= grace {
                     gone.push((*id, "its object stayed missing"));
                 }
                 continue;
@@ -1878,8 +1882,8 @@ mod tests {
     }
 
     /// The wait is bounded: a loop whose object never arrives is dropped
-    /// after the grace, and a one-shot for a missing object still goes at
-    /// once (issue #3023).
+    /// after the grace, a one-shot (`llPlaySound`) packet ahead of its
+    /// object after its patience (issue #3023).
     #[test]
     fn a_loop_whose_object_never_arrives_is_dropped_after_the_grace() {
         let world = hud_world();
@@ -1903,10 +1907,60 @@ mod tests {
         assert!(sounds.sources.contains_key(&missing), "still within the grace");
         sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(1));
         assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
-        let oneshot = Uuid::from_u128(9877);
-        sounds.set_attached(None, oneshot, asset, 0.6, 0);
-        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(2));
-        assert!(!sounds.sources.contains_key(&oneshot), "a one-shot needs no grace");
+        let missing_oneshot = Uuid::from_u128(9877);
+        sounds.set_attached(None, missing_oneshot, asset, 0.6, 0);
+        let asked = now + OBJECT_MISSING_GRACE + Duration::from_secs(2);
+        sounds.update(None, &world, &listener, asked);
+        assert!(
+            sounds.sources.contains_key(&missing_oneshot),
+            "a one-shot packet ahead of its object waits"
+        );
+        sounds.update(None, &world, &listener, asked + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        assert!(!sounds.sources.contains_key(&missing_oneshot), "dropped once the patience expires");
+    }
+
+    /// A playing one-shot (`llPlaySound`) whose object is briefly
+    /// unplaced at a crossing (a child prim before its parent) waits
+    /// instead of being deleted: its voice stops, the sound and its
+    /// queued next sound survive, and it starts again when the parent
+    /// is back.
+    #[test]
+    fn a_playing_oneshot_whose_parent_has_not_arrived_waits() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        assert_ne!(parent_id, 0);
+        let first = Uuid::from_u128(47);
+        let second = Uuid::from_u128(48);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, first, 0.6, 0);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].playing.is_some(), "the one-shot plays");
+        sounds.set_attached(None, child, second, 0.6, FLAG_QUEUE);
+        assert_eq!(sounds.sources[&child].queued, Some(second));
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0, "unplaced stops the voice");
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_none() && s.pending.is_some(), "the one-shot waits unplaced");
+        assert_eq!(s.queued, Some(second), "the queued sound survives");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_some() && s.sound == first, "the one-shot starts again once placed");
+        assert_eq!(s.queued, Some(second));
     }
 
     /// A loop stopped on purpose (the Sound explorer) is not restarted by
