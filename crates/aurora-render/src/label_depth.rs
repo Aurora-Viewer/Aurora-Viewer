@@ -511,7 +511,11 @@ impl LabelDepth {
                 cache: None,
             })
         };
-        let framebuffer = if format.is_srgb() { "linear_framebuffer" } else { "gamma_framebuffer" };
+        let framebuffer = if format.is_srgb() {
+            "linear_framebuffer"
+        } else {
+            "gamma_framebuffer"
+        };
         let pipeline = make(
             "labels",
             &[Some(&layout), Some(&texture_layout)],
@@ -990,12 +994,7 @@ mod tests {
             })
             .expect("the shader's Locals");
         assert_eq!(span as usize, std::mem::size_of::<Locals>());
-        let offset = |name: &str| {
-            members
-                .iter()
-                .find(|m| m.name.as_deref() == Some(name))
-                .map(|m| m.offset as usize)
-        };
+        let offset = |name: &str| members.iter().find(|m| m.name.as_deref() == Some(name)).map(|m| m.offset as usize);
         assert_eq!(offset("jitter"), Some(std::mem::offset_of!(Locals, jitter)));
         assert_eq!(offset("dithering"), Some(std::mem::offset_of!(Locals, dithering)));
         assert_eq!(offset("history"), Some(std::mem::offset_of!(Locals, history)));
