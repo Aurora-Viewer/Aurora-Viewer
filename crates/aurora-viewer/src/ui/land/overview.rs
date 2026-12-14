@@ -610,7 +610,9 @@ fn picture_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel
             icon_at(ui, "mountain-filled", rect.center() - vec2(0.0, 20.0), 40.0, p.muted_dim);
         }
     }
-    s.texture.drop_target_slot_copy_transfer(ui, rect, can_change_picture(v), 1);
+    // nothing changes the parcel while "View as" previews it
+    let can_drop = s.view_as.is_none() && can_change_picture(v);
+    s.texture.drop_target_slot_copy_transfer(ui, rect, can_drop, 1);
 
     let width = rect.width() - 2.0 * PAD;
     let rows = if size == Size::Compact { 2 } else { 4 };

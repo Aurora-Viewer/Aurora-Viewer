@@ -12376,6 +12376,7 @@ ui-land-m-holds-experiences = 訪問者に作用できるスクリプト。
 ui-land-m-holds-environment = 空と水。
 ui-land-m-holds-ownership = 売却、譲渡、放棄。
 ui-land-m-save-first = 先に変更を保存するか破棄してください。
+ui-land-m-day-elsewhere = 保存されていません：昼夜サイクルは現在いるリージョンの土地でのみ変更できます。
 ui-land-m-review-save = { $n } 件の変更を保存しますか？
 ui-land-m-access-allowed-only = 許可リストのみ
 ui-land-m-cap-visitors = 訪問者

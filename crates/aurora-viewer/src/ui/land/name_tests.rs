@@ -358,3 +358,108 @@ fn a_new_page_closes_the_dialogs() {
     harness.click(aurora_i18n::tr!("ui-land-overview-tab"));
     assert!(harness.land.dialog.is_none());
 }
+
+impl Harness {
+    /// Stage a description on Manage, as its field would.
+    fn stage_description(&mut self) {
+        self.land.page = Page::Manage;
+        self.frame(vec![]);
+        let real = self.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+        self.land.stage.follow(Some((10, 7)));
+        self.land.stage.update(&real, |u| u.desc = "Quiet".into());
+        self.frame(vec![]);
+    }
+
+    fn updates(&mut self) -> usize {
+        self.world
+            .land
+            .take_commands()
+            .iter()
+            .filter(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::Update { .. })))
+            .count()
+    }
+}
+
+/// Closed from the top bar or a menu with changes not saved: the review
+/// asks first, as for the title bar's close. The viewer's own close
+/// (RLVa) does not ask, and the changes wait.
+#[test]
+fn closing_with_changes_asks_first_whatever_closes_it() {
+    let mut harness = Harness::new(false);
+    harness.stage_description();
+    harness.close();
+    assert!(harness.open, "kept open for the review");
+    assert!(harness.land.review && harness.land.closing);
+    assert_eq!(harness.updates(), 0);
+    harness.land.review = false;
+    harness.land.closing = false;
+    harness.land.force_close();
+    harness.close();
+    assert!(!harness.open);
+    assert!(!harness.land.review);
+    assert_eq!(harness.updates(), 0);
+}
+
+/// A day change the region refuses is staged again, and the bottom bar
+/// does not call it saved; one for a parcel outside the agent's region is
+/// not sent.
+#[test]
+fn a_refused_day_change_stays_to_save() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_none(), "sent");
+    assert!(harness.land.undo.is_some());
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Failed("no".into());
+    harness.frame(vec![]);
+    assert_eq!(harness.land.stage.day, Some(((24.0, 0.0), (6.0, 0.0))));
+    assert!(harness.land.undo.is_none(), "nothing else was saved");
+    // after a crossing the same parcel id is another region's
+    harness.world.main_region = Some(11);
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_some(), "kept, with the reason");
+    assert!(harness.land.save_refused);
+}
+
+/// A new environment source (the region's, or a setting applied) drops
+/// the day change staged for the old one.
+#[test]
+fn a_new_environment_source_drops_the_staged_day() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.frame(vec![]);
+    harness
+        .world
+        .land
+        .environment(|local_id| LandCommand::EnvironmentReset { local_id });
+    harness.frame(vec![]);
+    assert!(harness.land.stage.day.is_none());
+}
+
+/// FIRE-29157's check (a stream the region answers with another URL
+/// leaves the saved streams) watches a music URL only once Save sent it.
+#[test]
+fn a_staged_stream_is_watched_only_once_saved() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.discard_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none());
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    assert_eq!(harness.land.last_music_url, Some((7, "http://radio.example/a".into())));
+}

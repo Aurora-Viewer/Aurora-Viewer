@@ -438,6 +438,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     }
     if let Some(kind) = import {
         s.file_job = Some(super::files::open(kind));
+        s.file_for = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
     }
     poll_files(s, world);
 }
@@ -453,7 +454,14 @@ pub(super) fn poll_files(s: &mut LandUi, world: &mut World) {
                     path = path.to_string()
                 )));
             }
-            super::files::Done::Opened(kind, text) => import_list(s, world, kind, &text),
+            super::files::Done::Opened(kind, text) => {
+                let here = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
+                if here.is_some() && std::mem::take(&mut s.file_for) == here {
+                    import_list(s, world, kind, &text);
+                } else {
+                    log::info!("land: an import for another parcel was dropped");
+                }
+            }
             super::files::Done::Failed(e) => s.dialog = Some(Dialog::Message(e)),
             super::files::Done::Cancelled => {}
         }

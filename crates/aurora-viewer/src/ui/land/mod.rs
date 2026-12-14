@@ -328,6 +328,13 @@ pub struct LandUi {
     put_back: Vec<settings::Setting>,
     /// "Put back" on the experiences: their lists as they were.
     restore_experiences: bool,
+    /// The window was closed by the viewer, not by the user (RLVa
+    /// @showloc): no review first, the staged changes wait for the next
+    /// opening.
+    forced_close: bool,
+    /// The last "Save" was refused (a day change for a parcel outside the
+    /// agent's region): the bottom bar says why.
+    save_refused: bool,
     /// The review sheet is open; it opened because the window was closing.
     review: bool,
     closing: bool,
@@ -392,6 +399,10 @@ pub struct LandUi {
     blocked_exp_sel: Option<Uuid>,
     /// Day length / offset being dragged (hours), committed on release.
     env_drag: Option<(f32, f32)>,
+    /// A saved day change waiting for the region's answer (the parcel, and
+    /// the change as staged): refused, it is staged again and leaves the
+    /// undo, so the bottom bar never says "Saved" for it.
+    day_wait: Option<((RegionHandle, i32), ((f32, f32), (f32, f32)))>,
     /// "Custom" was chosen: the app opens the day cycle editor on the
     /// parcel's day (taken once).
     pub custom_day: bool,
@@ -413,6 +424,9 @@ pub struct LandUi {
     pub buy_land_holds: bool,
     /// Export / import file dialog running.
     file_job: Option<files::Job>,
+    /// The parcel an import was started for: it goes to that parcel's
+    /// list only.
+    file_for: Option<(RegionHandle, i32)>,
     /// Offline demo: the region answers LandResources.
     demo: bool,
     /// "Script info" (LLFloaterScriptLimits).
@@ -724,6 +738,22 @@ impl LandUi {
     ) -> bool {
         let mut streams_changed = false;
         self.band_source = None;
+        let forced = std::mem::take(&mut self.forced_close);
+        if !*open
+            && self.was_open
+            && !classic
+            && !forced
+            && (self.has_staged(world) || (self.page == Page::Manage && self.view_as.is_none() && self.name.text != self.name.base))
+        {
+            // closed with changes not saved (the top bar's button, a menu):
+            // the review asks first, as for the title bar's close; a name
+            // being typed on Manage joins the stage below
+            *open = true;
+            self.page = Page::Manage;
+            self.view_as = None;
+            self.review = true;
+            self.closing = true;
+        }
         if !*open {
             if self.was_open {
                 self.commit_name(world);
@@ -774,6 +804,10 @@ impl LandUi {
         let shown_as = (self.page, self.view_as);
         if staging {
             world.land.lend_stage(std::mem::take(&mut self.stage));
+            if self.closing {
+                // the name typed when the window was asked to close
+                self.commit_name(world);
+            }
             if self.demo_changes > 0 && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
                 world.land.update(|u| u.landing_type = 0);
                 world.land.update(|u| u.flags |= aurora_net::parcel_flags::CREATE_OBJECTS);
@@ -944,6 +978,11 @@ impl LandUi {
         streams_changed
     }
 
+    /// The viewer closes the window (RLVa @showloc refused it): no review.
+    pub fn force_close(&mut self) {
+        self.forced_close = true;
+    }
+
     /// Changes staged in Manage, lent or not.
     fn has_staged(&self, world: &World) -> bool {
         !world.land.capture.as_ref().unwrap_or(&self.stage).is_empty()
@@ -957,24 +996,72 @@ impl LandUi {
             self.stage.lists = 0;
             self.stage.restore_lists = false;
             self.stage.experiences = None;
+            self.stage.pending_lists = None;
         }
         manage::tidy(&mut self.stage);
+        if std::mem::take(&mut world.land.env_source_changed) {
+            // timing made for the source the parcel no longer has
+            self.stage.day = None;
+            self.env_drag = None;
+            self.day_wait = None;
+        }
+        if let Some((target, day)) = self.day_wait {
+            let sel = world.land.sel.as_ref();
+            let here = sel.and_then(|s| s.local_id().map(|id| (s.handle, id)));
+            match sel.map(|s| &s.env) {
+                _ if here != Some(target) => self.day_wait = None,
+                Some(crate::world::land::EnvState::Ready(_)) => self.day_wait = None,
+                Some(crate::world::land::EnvState::Failed(_)) => {
+                    self.day_wait = None;
+                    self.stage.follow(Some(target));
+                    if self.stage.day.is_none() {
+                        self.stage.day = Some(day);
+                    }
+                    if let Some((undo, _)) = self.undo.as_mut() {
+                        undo.day = None;
+                        if undo.is_empty() {
+                            self.undo = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         if std::mem::take(&mut self.discard_now) {
             world.land.discard_stage(&self.stage);
             self.stage = Default::default();
             self.clean_time = Draft::default();
             self.env_drag = None;
         }
+        if self.stage.is_empty() {
+            self.save_refused = false;
+        }
         if std::mem::take(&mut self.save_now) {
             let stage = std::mem::take(&mut self.stage);
-            if let Some(undo) = world.land.save_stage(&stage) {
+            let day_now = match world.land.sel.as_ref().map(|s| &s.env) {
+                Some(crate::world::land::EnvState::Ready(env)) => Some(environment::day_hours(Some(env), None)),
+                _ => None,
+            };
+            let saved = world.land.save_stage(&stage, world.main_region, day_now);
+            self.save_refused = saved.is_none();
+            if saved.is_none() {
+                // nothing went out: the changes stay, with the reason
+                self.stage = stage;
+            } else if let Some(undo) = saved {
+                self.day_wait = stage.target.zip(stage.day);
                 self.undo = (!undo.is_empty()).then_some((undo, time));
+                // FIRE-29157: a stream the region answers with another URL
+                // leaves the saved streams; only once it was really sent
+                if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
+                    self.last_music_url = Some((local_id, url.to_owned()));
+                    self.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.revision);
+                }
             }
         }
         if std::mem::take(&mut self.undo_now)
             && let Some((undo, _)) = self.undo.take()
         {
-            world.land.save_stage(&undo);
+            world.land.save_stage(&undo, world.main_region, None);
         }
     }
 

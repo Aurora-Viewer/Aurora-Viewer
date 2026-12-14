@@ -84,12 +84,13 @@ const SEARCH_PAUSE: f64 = 0.45;
 pub(super) struct ListUndo {
     /// The parcel the lists belong to (region, local id).
     pub parcel: (aurora_net::RegionHandle, i32),
-    /// The list changed (`AL_ACCESS` or `AL_BAN`), the residents the change
-    /// touched and their entries before it: Undo puts back only those, in
-    /// the list as it is then (a reply that came meanwhile is kept).
-    pub kind: u32,
+    /// The residents the change touched and their entries in each list
+    /// before it (a ban takes the resident off Always allowed, an allow off
+    /// the bans): Undo puts back only those, in the lists as they are then
+    /// (a reply that came meanwhile is kept).
     pub touched: Vec<Uuid>,
-    pub before: Vec<AccessEntry>,
+    pub access: Vec<AccessEntry>,
+    pub bans: Vec<AccessEntry>,
     /// What was done, for the bottom bar.
     pub words: String,
     /// Until when (egui time) it can be undone.
@@ -177,7 +178,10 @@ pub(super) fn show(
         s.list_undo = None;
     }
     footer(ui, p, s, world, foot, now_t);
-    super::access::poll_files(s, world);
+    // an import finished while previewing waits for the preview to end
+    if !preview {
+        super::access::poll_files(s, world);
+    }
 }
 
 /// The bottom bar: what the page's changes do, or the last change and Undo.
@@ -209,13 +213,23 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
                 .clicked()
                     && let Some(sel) = world.land.sel.as_mut()
                 {
-                    if undo.kind == AL_BAN {
-                        sel.bans = undone(&sel.bans, &undo);
-                    } else {
-                        sel.access = undone(&sel.access, &undo);
+                    // each list the change touched, back as it was for
+                    // those residents, and sent only if it differs
+                    let access = undone(&sel.access, &undo.touched, &undo.access);
+                    let bans = undone(&sel.bans, &undo.touched, &undo.bans);
+                    let mut which = 0;
+                    if !same(&access, &sel.access) {
+                        sel.access = access;
+                        which |= AL_ACCESS;
+                    }
+                    if !same(&bans, &sel.bans) {
+                        sel.bans = bans;
+                        which |= AL_BAN;
                     }
                     sel.revision += 1;
-                    world.land.send_lists(undo.kind);
+                    if which != 0 {
+                        world.land.send_lists(which);
+                    }
                     s.list_undo = None;
                 }
             });
@@ -227,30 +241,35 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
 }
 
 /// Keep the two lists as they are now, before a change `words` says.
-fn remember(s: &mut LandUi, world: &World, kind: u32, touched: &[Uuid], words: String, now_t: f64) {
+fn remember(s: &mut LandUi, world: &World, touched: &[Uuid], words: String, now_t: f64) {
     let Some(sel) = world.land.sel.as_ref() else {
         return;
     };
     let Some(local) = sel.local_id() else {
         return;
     };
-    let list = if kind == AL_BAN { &sel.bans } else { &sel.access };
+    let of = |list: &[AccessEntry]| list.iter().filter(|e| touched.contains(&e.id)).cloned().collect();
     s.list_undo = Some(ListUndo {
         parcel: (sel.handle, local),
-        kind,
         touched: touched.to_vec(),
-        before: list.iter().filter(|e| touched.contains(&e.id)).cloned().collect(),
+        access: of(&sel.access),
+        bans: of(&sel.bans),
         words,
         until: now_t + UNDO_SECS,
     });
 }
 
-/// `list` with the change of `undo` taken back: the residents it touched
-/// leave, and those that were there come back as they were.
-fn undone(list: &[AccessEntry], undo: &ListUndo) -> Vec<AccessEntry> {
-    let mut out: Vec<AccessEntry> = list.iter().filter(|e| !undo.touched.contains(&e.id)).cloned().collect();
-    out.extend(undo.before.iter().cloned());
+/// `list` with a change taken back: the residents it touched leave, and
+/// their entries from before (`before`) come back as they were.
+fn undone(list: &[AccessEntry], touched: &[Uuid], before: &[AccessEntry]) -> Vec<AccessEntry> {
+    let mut out: Vec<AccessEntry> = list.iter().filter(|e| !touched.contains(&e.id)).cloned().collect();
+    out.extend(before.iter().cloned());
     out
+}
+
+/// Whether two lists hold the same entries, in any order.
+fn same(a: &[AccessEntry], b: &[AccessEntry]) -> bool {
+    a.len() == b.len() && a.iter().all(|e| b.iter().any(|f| f.id == e.id && f.time == e.time))
 }
 
 /// A list's card: its head (what the list does, how many it holds of the
@@ -449,18 +468,11 @@ fn list_card(
     if let Some(id) = taken {
         let (name, _) = names(world, &id);
         if ban {
-            remember(s, world, AL_BAN, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
+            remember(s, world, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
             let time = ban_time(s.ban_pick, v.now);
             super::access::add_banned(world, &[id], time);
         } else {
-            remember(
-                s,
-                world,
-                AL_ACCESS,
-                &[id],
-                aurora_i18n::tr!("ui-land-p-did-allow", name = name),
-                now_t,
-            );
+            remember(s, world, &[id], aurora_i18n::tr!("ui-land-p-did-allow", name = name), now_t);
             super::access::add_allowed(world, &[id]);
         }
     }
@@ -569,7 +581,6 @@ fn list_card(
         remember(
             s,
             world,
-            kind,
             &remove,
             aurora_i18n::tr!("ui-land-p-did-remove", count = remove.len() as i64),
             now_t,
@@ -617,6 +628,7 @@ fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, k
         can_add,
     ) {
         s.file_job = Some(super::files::open(kind));
+        s.file_for = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
     }
 }
 
@@ -1363,27 +1375,19 @@ mod tests {
             time,
             flags: 0,
         };
-        // 2 removed (it had a time), then the list's reply brought 3 and 4
-        let undo = ListUndo {
-            parcel: (1, 1),
-            kind: AL_BAN,
-            touched: vec![Uuid::from_u128(2)],
-            before: vec![e(2, 50)],
-            words: String::new(),
-            until: 0.0,
-        };
-        let now = vec![e(1, 0), e(3, 0), e(4, 0)];
-        let ids: Vec<(u128, i32)> = undone(&now, &undo).iter().map(|e| (e.id.as_u128(), e.time)).collect();
-        assert_eq!(ids, vec![(1, 0), (3, 0), (4, 0), (2, 50)]);
-        // 5 added: it leaves, the rest stays
-        let undo = ListUndo {
-            touched: vec![Uuid::from_u128(5)],
-            before: Vec::new(),
-            ..undo
-        };
-        let now = vec![e(1, 0), e(5, 0), e(6, 0)];
-        let ids: Vec<u128> = undone(&now, &undo).iter().map(|e| e.id.as_u128()).collect();
-        assert_eq!(ids, vec![1, 6]);
+        let ids = |l: &[AccessEntry]| -> Vec<(u128, i32)> { l.iter().map(|e| (e.id.as_u128(), e.time)).collect() };
+        // 2 (banned with a time) removed, then the reply brought 3 and 4
+        let two = [Uuid::from_u128(2)];
+        assert_eq!(
+            ids(&undone(&[e(1, 0), e(3, 0), e(4, 0)], &two, &[e(2, 50)])),
+            vec![(1, 0), (3, 0), (4, 0), (2, 50)]
+        );
+        // 5 allowed, then banned: the ban leaves, the allowed entry comes back
+        let five = [Uuid::from_u128(5)];
+        assert_eq!(ids(&undone(&[e(1, 0), e(5, 0), e(6, 0)], &five, &[])), vec![(1, 0), (6, 0)]);
+        assert_eq!(ids(&undone(&[e(7, 0)], &five, &[e(5, 0)])), vec![(7, 0), (5, 0)]);
+        assert!(same(&[e(1, 0), e(2, 3)], &[e(2, 3), e(1, 0)]));
+        assert!(!same(&[e(1, 0)], &[e(1, 9)]));
     }
 
     #[test]

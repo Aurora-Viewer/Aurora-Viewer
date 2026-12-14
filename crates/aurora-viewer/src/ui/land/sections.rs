@@ -1012,9 +1012,8 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
         let music = super::sound::normalize_url(&u);
         s.music_url.base = music.clone();
         s.music_url.text = music.clone();
-        world.land.update(|u| u.music_url = music.clone());
-        s.last_music_url = Some((parcel.local_id, music));
-        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.revision);
+        // staged: Save records it as sent (FIRE-29157's check), not here
+        world.land.update(|u| u.music_url = music);
     }
 
     heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-media"));

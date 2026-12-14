@@ -80,6 +80,32 @@ fields! {
     OBSCURE_MOAP = 28 => obscure_moap,
 }
 
+/// Flag bits that make one choice together (voice, building, object entry,
+/// scripts, access, the sale): one changed stages the whole group, so that
+/// a manager's change to the other bit before "Save" cannot turn the choice
+/// reviewed into another one. `Setting::covers` groups them the same way.
+pub const BIT_GROUPS: [u32; 6] = {
+    use aurora_net::parcel_flags as pf;
+    [
+        pf::ALLOW_VOICE_CHAT | pf::USE_ESTATE_VOICE_CHAN,
+        pf::CREATE_OBJECTS | pf::CREATE_GROUP_OBJECTS,
+        pf::ALLOW_ALL_OBJECT_ENTRY | pf::ALLOW_GROUP_OBJECT_ENTRY,
+        pf::ALLOW_OTHER_SCRIPTS | pf::ALLOW_GROUP_SCRIPTS,
+        pf::USE_ACCESS_LIST | pf::USE_ACCESS_GROUP,
+        pf::FOR_SALE | pf::SELL_PARCEL_OBJECTS,
+    ]
+};
+
+/// The fields that make one value together, the same way.
+pub const FIELD_GROUPS: [u64; 6] = [
+    field::PASS_PRICE | field::PASS_HOURS,
+    field::USER_LOCATION | field::USER_LOOK_AT,
+    field::ANY_AV_SOUNDS | field::GROUP_AV_SOUNDS,
+    field::MEDIA_WIDTH | field::MEDIA_HEIGHT,
+    field::SALE_PRICE | field::AUTH_BUYER,
+    field::MEDIA_URL | field::MEDIA_CURRENT_URL,
+];
+
 /// The staged changes of one parcel.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stage {
@@ -99,6 +125,9 @@ pub struct Stage {
     /// blocked), and the AL_* bits of the lists changed since.
     pub experiences: Option<(Vec<Uuid>, Vec<Uuid>)>,
     pub lists: u32,
+    /// The experience lists as edited (allowed, blocked), put back over a
+    /// reload of the selection until they are saved or dropped.
+    pub pending_lists: Option<(Vec<Uuid>, Vec<Uuid>)>,
     /// An undo: the lists of `experiences` are sent, not the selection's.
     pub restore_lists: bool,
 }
@@ -166,6 +195,24 @@ impl Stage {
         self.bits |= db;
         self.staged.flags = (self.staged.flags & !db) | (u.flags & db);
         self.bits &= self.staged.flags ^ self.base.flags;
+        // a group with a change in it is staged whole (its other members
+        // as they are now); one set back whole leaves
+        for g in FIELD_GROUPS {
+            let new = g & !self.fields;
+            if self.fields & g != 0 && new != 0 {
+                copy(&mut self.base, &real_u, new);
+                copy(&mut self.staged, &u, new);
+                self.fields |= g;
+            }
+        }
+        for g in BIT_GROUPS {
+            let new = g & !self.bits;
+            if self.bits & g != 0 && new != 0 {
+                self.base.flags = (self.base.flags & !new) | (real_u.flags & new);
+                self.staged.flags = (self.staged.flags & !new) | (u.flags & new);
+                self.bits |= g;
+            }
+        }
     }
 
     /// Put back the fields and bits of a setting.
@@ -187,26 +234,33 @@ impl Stage {
     }
 
     /// The changes of the stage as an undo: the same fields and bits back
-    /// to what they were, against `real` (the parcel just saved).
-    pub fn inverse(&self, real: &ParcelInfo) -> Stage {
+    /// to the values the save replaces, `real` (the parcel as it is just
+    /// before the save, a change another manager made meanwhile included),
+    /// and the day back to `day_now` (the parcel's, when known).
+    pub fn inverse(&self, real: &ParcelInfo, day_now: Option<(f32, f32)>) -> Stage {
         let mut undo = Stage {
             target: self.target,
             ..Stage::default()
         };
+        let before = ParcelUpdate::from_parcel(real);
         // the parcel after the save is the base of the undo
-        let saved = self.apply(&ParcelUpdate::from_parcel(real));
-        undo.base = saved.clone();
-        undo.staged = self.was(&saved);
+        undo.base = self.apply(&before);
+        undo.staged = before;
         undo.fields = self.fields;
         undo.bits = self.bits;
-        undo.clean_time = self.clean_time.map(|(was, now)| (now, was));
-        undo.day = self.day.map(|(was, now)| (now, was));
+        undo.clean_time = self.clean_time.map(|(_, now)| (now, real.other_clean_time));
+        undo.day = self.day.map(|(was, now)| (now, day_now.unwrap_or(was)));
         if self.lists != 0 {
             undo.experiences = self.experiences.clone();
             undo.lists = self.lists;
             undo.restore_lists = true;
         }
         undo
+    }
+
+    /// The music URL the stage sends, if it changes it.
+    pub fn music_url(&self) -> Option<&str> {
+        (self.fields & field::MUSIC_URL != 0).then_some(self.staged.music_url.as_str())
     }
 
     /// Whether any of `fields` / `bits` is staged.
@@ -303,11 +357,46 @@ mod tests {
         st.set_clean_time(0, 60);
         let mut saved = real.clone();
         super::super::land::apply_update(&mut saved, &st.apply(&ParcelUpdate::from_parcel(&real)));
-        let undo = st.inverse(&saved);
+        let undo = st.inverse(&real, None);
         let back = undo.apply(&ParcelUpdate::from_parcel(&saved));
         assert_eq!(back.desc, "");
         assert_ne!(back.flags & pf::ALLOW_FLY, 0);
         assert_eq!(undo.clean_time, Some((60, 0)));
+    }
+
+    /// The undo puts back what the save replaced: another manager's value
+    /// of the same field, not the one seen while editing.
+    #[test]
+    fn the_undo_puts_back_what_the_save_replaced() {
+        let real = parcel();
+        let mut st = Stage::default();
+        st.update(&real, |u| u.desc = "B".into());
+        let mut now = real.clone();
+        now.desc = "C".into();
+        now.other_clean_time = 30;
+        st.set_clean_time(0, 60);
+        let undo = st.inverse(&now, None);
+        assert_eq!(undo.apply(&ParcelUpdate::from_parcel(&now)).desc, "C");
+        assert_eq!(undo.clean_time, Some((60, 30)));
+    }
+
+    /// One bit of a choice changed stages the whole choice: another
+    /// manager's estate voice cannot turn "parcel only" into estate voice.
+    #[test]
+    fn a_choice_is_staged_whole() {
+        let mut real = parcel();
+        real.flags &= !(pf::ALLOW_VOICE_CHAT | pf::USE_ESTATE_VOICE_CHAN);
+        let mut st = Stage::default();
+        st.update(&real, |u| u.flags |= pf::ALLOW_VOICE_CHAT);
+        let voice = pf::ALLOW_VOICE_CHAT | pf::USE_ESTATE_VOICE_CHAN;
+        assert_eq!(st.bits & voice, voice);
+        let mut other = real.clone();
+        other.flags |= pf::USE_ESTATE_VOICE_CHAN;
+        let sent = st.apply(&ParcelUpdate::from_parcel(&other));
+        assert_eq!(sent.flags & voice, pf::ALLOW_VOICE_CHAT);
+        // set back whole: no change left
+        st.update(&real, |u| u.flags &= !pf::ALLOW_VOICE_CHAT);
+        assert!(st.is_empty());
     }
 
     #[test]

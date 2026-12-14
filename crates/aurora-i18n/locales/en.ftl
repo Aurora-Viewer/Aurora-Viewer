@@ -12554,6 +12554,7 @@ ui-land-m-holds-experiences = Scripts that can act on visitors.
 ui-land-m-holds-environment = Sky and water.
 ui-land-m-holds-ownership = Sell, deed or abandon.
 ui-land-m-save-first = Save or discard your changes first.
+ui-land-m-day-elsewhere = Not saved: the day cycle changes only for land in the region you are in.
 ui-land-m-review-save = { $n ->
     [one] Save { $n } change?
    *[other] Save { $n } changes?

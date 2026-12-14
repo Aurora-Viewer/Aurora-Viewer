@@ -43,6 +43,7 @@ use crate::world::land::{EnvState, powers};
 use crate::world::land_stage::Stage;
 use aurora_net::ParcelInfo;
 use aurora_net::land::{OS_LEASED, ParcelUpdate};
+use aurora_net::parcel_flags as pf;
 use egui::{Color32, CornerRadius, Rect, Sense, Shape, Vec2, pos2, vec2};
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -309,14 +310,34 @@ pub(super) fn changed_settings(stage: &Stage) -> Vec<Setting> {
     Setting::ALL.into_iter().filter(|s| s.changed(stage)).collect()
 }
 
-/// Drop what no setting shows: a flag the panels always send the same way
-/// (ALLOW_LANDMARK, USE_BAN_LIST…) left alone in the stage once the
-/// setting that wrote it was put back.
+/// The flags a panel sends the same way along with its settings, as the
+/// reference viewers' onCommitAny do (LLPanelLandOptions: landmarks
+/// allowed, publish off; LLPanelLandAccess: the ban list on), and the
+/// settings they go with.
+const RIDE_ALONG: [(u32, &[Setting]); 2] = {
+    use Setting::*;
+    [
+        (
+            pf::ALLOW_LANDMARK | pf::ALLOW_PUBLISH,
+            &[InSearch, Rating, Fly, Build, ObjectEntry, Scripts, Terrain, Safe, Push],
+        ),
+        (pf::USE_BAN_LIST, &[Access, Age, Payment, Passes]),
+    ]
+};
+
+/// Keep in the stage only what a staged setting shows, and the flags that
+/// ride along with it: a flag one control set along the way leaves with
+/// that setting, and is never sent unreviewed with another one.
 pub(super) fn tidy(stage: &mut Stage) {
-    if changed_settings(stage).is_empty() {
-        stage.fields = 0;
-        stage.bits = 0;
+    let changed = changed_settings(stage);
+    let (fields, mut bits) = changed.iter().map(|s| s.covers()).fold((0, 0), |(f, b), (cf, cb)| (f | cf, b | cb));
+    for (extra, with) in RIDE_ALONG {
+        if with.iter().any(|s| changed.contains(s)) {
+            bits |= extra;
+        }
     }
+    stage.fields &= fields;
+    stage.bits &= bits;
 }
 
 /// Everything a page of Manage draws with this frame: the parcel as shown
@@ -1172,7 +1193,10 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
         words(ui, aurora_i18n::tr!("ui-land-m-foot-locked"), p.muted);
         return;
     }
-    if count > 0 {
+    if count > 0 && s.save_refused {
+        widgets::glyph(ui, "alert-triangle-filled", p.danger, 14.0);
+        words(ui, aurora_i18n::tr!("ui-land-m-day-elsewhere"), p.ink);
+    } else if count > 0 {
         words(ui, &aurora_i18n::tr!("ui-land-m-foot-changes", n = count as i64), p.ink);
     } else if saved {
         widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
@@ -1507,5 +1531,27 @@ mod tests {
         assert!(!st.is_empty(), "the landmark bit is left");
         tidy(&mut st);
         assert!(st.is_empty());
+    }
+
+    /// A flag set along the way by the access controls leaves with them
+    /// when they are put back, even while another change keeps the stage.
+    #[test]
+    fn a_ride_along_flag_leaves_with_its_setting() {
+        use aurora_net::parcel_flags as pf;
+        let real = ParcelInfo {
+            local_id: 1,
+            ..Default::default()
+        };
+        let mut st = Stage::default();
+        st.update(&real, |u| {
+            u.flags |= pf::DENY_AGEUNVERIFIED | pf::USE_BAN_LIST;
+            u.desc = "Quiet".into();
+        });
+        tidy(&mut st);
+        assert_ne!(st.bits & pf::USE_BAN_LIST, 0, "sent with the age rule");
+        st.update(&real, |u| u.flags &= !pf::DENY_AGEUNVERIFIED);
+        tidy(&mut st);
+        assert_eq!(changed_settings(&st), vec![Setting::Description]);
+        assert_eq!(st.bits, 0);
     }
 }

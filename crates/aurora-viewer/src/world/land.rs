@@ -625,6 +625,10 @@ pub struct Land {
     /// draws: `update` and the experience lists go there instead of out
     /// (`land_stage.rs`).
     pub capture: Option<super::land_stage::Stage>,
+    /// The parcel's environment source was just changed (reset to the
+    /// region's, or a setting applied): a staged day change, made for the
+    /// old source, is dropped by the Aurora About Land.
+    pub env_source_changed: bool,
     out: Vec<NetCommand>,
 }
 
@@ -1171,6 +1175,7 @@ impl Land {
         {
             stage.follow(sel.parcel.as_ref().map(|p| (sel.handle, p.local_id)));
             stage.lists |= xp;
+            stage.pending_lists = Some((sel.allowed_experiences.clone(), sel.blocked_experiences.clone()));
             let which = which & !xp;
             if which != 0 {
                 self.send_lists(which);
@@ -1205,13 +1210,27 @@ impl Land {
     /// staged fields and bits, then auto return, the day and the experience
     /// lists. The undo of what was sent, or None when the selection is
     /// another parcel.
-    pub fn save_stage(&mut self, stage: &super::land_stage::Stage) -> Option<super::land_stage::Stage> {
+    ///
+    /// `agent_region`: the environment requests go to the agent's region
+    /// (its ExtEnvironment capability, with the parcel's local id), so a
+    /// stage with a day change is refused for a parcel of another region
+    /// (left by a crossing). `day_now`: the parcel's day as it is, for the
+    /// undo.
+    pub fn save_stage(
+        &mut self,
+        stage: &super::land_stage::Stage,
+        agent_region: Option<RegionHandle>,
+        day_now: Option<(f32, f32)>,
+    ) -> Option<super::land_stage::Stage> {
         let sel = self.sel.as_ref()?;
         let real = sel.parcel.clone()?;
         if stage.target != Some((sel.handle, real.local_id)) {
             return None;
         }
-        let undo = stage.inverse(&real);
+        if stage.day.is_some() && agent_region != Some(sel.handle) {
+            return None;
+        }
+        let undo = stage.inverse(&real, day_now);
         if stage.fields != 0 || stage.bits != 0 {
             self.send_update(stage.apply(&ParcelUpdate::from_parcel(&real)));
         }
@@ -1253,10 +1272,23 @@ impl Land {
     /// experience lists as they are until one of them changes, to put them
     /// back on "Discard".
     pub fn lend_stage(&mut self, mut stage: super::land_stage::Stage) {
-        let sel = self.sel.as_ref();
-        stage.follow(sel.and_then(|s| s.parcel.as_ref().map(|p| (s.handle, p.local_id))));
+        let sel = self.sel.as_mut();
+        let target = sel.as_ref().and_then(|s| s.parcel.as_ref().map(|p| (s.handle, p.local_id)));
+        stage.follow(target);
         if stage.lists == 0 {
-            stage.experiences = sel.map(|s| (s.allowed_experiences.clone(), s.blocked_experiences.clone()));
+            stage.experiences = sel.as_ref().map(|s| (s.allowed_experiences.clone(), s.blocked_experiences.clone()));
+        } else if let Some(sel) = sel
+            && target.is_some()
+            && target == stage.target
+            && let Some((allowed, blocked)) = stage.pending_lists.clone()
+            && (sel.allowed_experiences != allowed || sel.blocked_experiences != blocked)
+        {
+            // the lists as edited, over a reload of the selection (the
+            // same parcel selected again) that brought them back as the
+            // server has them
+            sel.allowed_experiences = allowed;
+            sel.blocked_experiences = blocked;
+            sel.revision += 1;
         }
         self.capture = Some(stage);
     }
@@ -1300,6 +1332,12 @@ impl Land {
         {
             sel.env = EnvState::Loading;
             let cmd = c(local_id);
+            if matches!(cmd, LandCommand::EnvironmentReset { .. } | LandCommand::EnvironmentApply { .. }) {
+                self.env_source_changed = true;
+                if let Some(stage) = self.capture.as_mut() {
+                    stage.day = None;
+                }
+            }
             self.send(cmd);
         }
     }
@@ -1900,13 +1938,13 @@ mod tests {
         // another manager renames the parcel before Save
         let p = land.sel.as_mut().and_then(|s| s.parcel.as_mut()).expect("parcel");
         Arc::make_mut(p).name = "B".into();
-        let undo = land.save_stage(&stage).expect("same parcel");
+        let undo = land.save_stage(&stage, Some(7), None).expect("same parcel");
         let sent = updates(&mut land);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].name, "B");
         assert_eq!(sent[0].flags & (pf::ALLOW_FLY | pf::CREATE_OBJECTS), pf::CREATE_OBJECTS);
         // the undo: fly back, the rest as it is now
-        land.save_stage(&undo).expect("same parcel");
+        land.save_stage(&undo, Some(7), None).expect("same parcel");
         let sent = updates(&mut land);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].name, "B");
@@ -1932,7 +1970,43 @@ mod tests {
             },
             |u| u.flags = 0,
         );
-        assert!(land.save_stage(&other).is_none());
+        assert!(land.save_stage(&other, Some(7), None).is_none());
         assert!(updates(&mut land).is_empty());
+        // a day change for a parcel of a region left by a crossing is
+        // refused whole: the environment request would reach the parcel of
+        // that local id in the region entered
+        land.lend_stage(Stage::default());
+        let mut day = land.capture.take().expect("lent");
+        day.update(land.sel.as_ref().and_then(|s| s.parcel.as_deref()).expect("parcel"), |u| {
+            u.desc = "d".into()
+        });
+        day.set_day((24.0, 0.0), (6.0, 0.0));
+        assert!(land.save_stage(&day, Some(8), None).is_none());
+        assert!(land.take_commands().is_empty());
+        assert!(land.save_stage(&day, Some(7), None).is_some());
+    }
+
+    /// The experience lists as edited stay over a reload of the same parcel
+    /// (the ground menu's About Land), until they are saved.
+    #[test]
+    fn edited_experience_lists_outlive_a_reload() {
+        use crate::world::land_stage::Stage;
+        let mut land = Land::default();
+        let mut sel = Selection::new(7, (0.0, 0.0, 4.0, 4.0));
+        sel.parcel = Some(Arc::new(ParcelInfo {
+            local_id: 3,
+            ..Default::default()
+        }));
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        sel.allowed_experiences = vec![a, b];
+        land.sel = Some(sel);
+        land.lend_stage(Stage::default());
+        land.sel.as_mut().expect("sel").allowed_experiences.retain(|x| *x != a);
+        land.send_lists(aurora_net::land::AL_ALLOW_EXPERIENCE);
+        let stage = land.capture.take().expect("lent");
+        // the reload brings the list back as the server has it
+        land.sel.as_mut().expect("sel").allowed_experiences = vec![a, b];
+        land.lend_stage(stage);
+        assert_eq!(land.sel.as_ref().expect("sel").allowed_experiences, vec![b]);
     }
 }
