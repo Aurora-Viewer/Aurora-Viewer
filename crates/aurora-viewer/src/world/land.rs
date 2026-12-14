@@ -1857,4 +1857,68 @@ mod tests {
         }
         assert_eq!(land.sel.as_ref().map(|s| s.bans.len()), Some(2));
     }
+
+    /// The Aurora About Land's Save: nothing leaves while the stage is lent,
+    /// then one update built from the parcel as it is at save time (another
+    /// manager's rename kept), its undo puts back only what was staged, and
+    /// a stage for another parcel sends nothing.
+    #[test]
+    fn a_saved_stage_sends_one_update_merged_with_the_parcel_of_now() {
+        use crate::world::land_stage::Stage;
+        use aurora_net::parcel_flags as pf;
+        let mut land = Land::default();
+        let mut sel = Selection::new(7, (0.0, 0.0, 4.0, 4.0));
+        sel.parcel = Some(Arc::new(ParcelInfo {
+            local_id: 3,
+            name: "A".into(),
+            flags: pf::ALLOW_FLY | pf::CREATE_OBJECTS,
+            ..Default::default()
+        }));
+        land.sel = Some(sel);
+        let updates = |land: &mut Land| -> Vec<aurora_net::land::ParcelUpdate> {
+            land.take_commands()
+                .into_iter()
+                .filter_map(|c| match c {
+                    NetCommand::Land(LandCommand::Update { update, .. }) => Some(*update),
+                    _ => None,
+                })
+                .collect()
+        };
+        land.lend_stage(Stage::default());
+        land.update(|u| u.flags &= !pf::ALLOW_FLY);
+        assert!(updates(&mut land).is_empty(), "staged, not sent");
+        let stage = land.capture.take().expect("lent");
+        // another manager renames the parcel before Save
+        let p = land.sel.as_mut().and_then(|s| s.parcel.as_mut()).expect("parcel");
+        Arc::make_mut(p).name = "B".into();
+        let undo = land.save_stage(&stage).expect("same parcel");
+        let sent = updates(&mut land);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].name, "B");
+        assert_eq!(sent[0].flags & (pf::ALLOW_FLY | pf::CREATE_OBJECTS), pf::CREATE_OBJECTS);
+        // the undo: fly back, the rest as it is now
+        land.save_stage(&undo).expect("same parcel");
+        let sent = updates(&mut land);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].name, "B");
+        assert_eq!(
+            sent[0].flags & (pf::ALLOW_FLY | pf::CREATE_OBJECTS),
+            pf::ALLOW_FLY | pf::CREATE_OBJECTS
+        );
+        // once taken back, a change goes out at once again
+        land.update(|u| u.name = "C".into());
+        assert_eq!(updates(&mut land).len(), 1);
+        // a stage of another parcel is not sent to this one
+        let mut other = Stage::default();
+        other.follow(Some((7, 4)));
+        other.update(
+            &ParcelInfo {
+                local_id: 4,
+                ..Default::default()
+            },
+            |u| u.flags = 0,
+        );
+        assert!(land.save_stage(&other).is_none());
+        assert!(updates(&mut land).is_empty());
+    }
 }

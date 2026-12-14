@@ -187,6 +187,16 @@ pub(super) fn choices(parcel: &ParcelInfo, role: Role, officers_known: bool) -> 
 }
 
 /// The same parcel seen by someone without any right on it.
+/// The pages of the window as `shown` sees it: People only for who may
+/// manage something there, never for a visitor (the user's choice: not
+/// even greyed out).
+fn pages_for(shown: &View) -> Vec<Page> {
+    Page::ALL
+        .into_iter()
+        .filter(|pg| *pg != Page::People || role(shown) != Role::Visitor)
+        .collect()
+}
+
 pub(super) fn as_visitor(v: &View) -> View {
     View {
         agent: Uuid::max(),
@@ -947,11 +957,7 @@ pub(super) fn show(
         (Some(Preview::Officer), powers) => as_officer(v, powers.unwrap_or(0)),
         _ => v.clone(),
     };
-    // People and objects for who may manage something there
-    let pages: Vec<Page> = Page::ALL
-        .into_iter()
-        .filter(|pg| *pg != Page::People || role(&shown) != Role::Visitor)
-        .collect();
+    let pages = pages_for(&shown);
     if !pages.contains(&s.page) {
         s.page = Page::Overview;
     }
@@ -1074,6 +1080,21 @@ mod tests {
             ..view(leased(Uuid::from_u128(5), group), me, Vec::new())
         };
         assert!(!as_visitor(&god).can(powers::LAND_OPTIONS), "a god previews without its level");
+    }
+
+    #[test]
+    fn people_is_for_who_manages_only() {
+        let (me, group) = (Uuid::from_u128(1), Uuid::from_u128(9));
+        let owner = view(leased(me, group), me, Vec::new());
+        assert!(pages_for(&owner).contains(&Page::People));
+        let officer = view(leased(group, group), me, vec![member(group, powers::LAND_OPTIONS)]);
+        assert!(pages_for(&officer).contains(&Page::People));
+        assert!(
+            !pages_for(&as_visitor(&owner)).contains(&Page::People),
+            "the owner's visitor preview"
+        );
+        let others = view(leased(Uuid::from_u128(5), group), me, Vec::new());
+        assert_eq!(pages_for(&others), vec![Page::Overview, Page::Manage]);
     }
 
     /// The officers' view is offered on a group's land only, to its owners,
