@@ -16193,7 +16193,16 @@ impl App {
 
         self.poll_outfit_photo(&gfx.renderer);
         if let Some(request) = self.inventory_images.capture.take() {
-            if self.scene_capture_pending
+            if !gfx.renderer.can_capture() {
+                // a surface that cannot be read back never answers: refused
+                // before anything is staged, so the world's overlays stay
+                // and the other captures are not held behind it
+                self.inventory_images.staged = false;
+                self.finish_inventory_image(
+                    request,
+                    Some(aurora_i18n::tr!("app-inventory-thumbnail-snapshot-unavailable").into()),
+                );
+            } else if self.scene_capture_pending
                 || self.inventory_images.capturing.is_some()
                 || self.inventory_images.auto_capture_pending
                 // Bug report form (disabled, see main.rs):
@@ -21530,7 +21539,11 @@ impl App {
                 }
                 let tg = crate::frame_profile::step("tags_bubbles", tg);
                 self.name_tags = if bare {
-                    self.name_tag_visibility.clear();
+                    // an item's picture lasts a frame or two: the temporary
+                    // tags keep their timers, and come back as they were
+                    if held || filming {
+                        self.name_tag_visibility.clear();
+                    }
                     Vec::new()
                 } else {
                     ui::hud::draw(
