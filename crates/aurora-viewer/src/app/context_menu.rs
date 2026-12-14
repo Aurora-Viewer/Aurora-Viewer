@@ -104,7 +104,7 @@ impl App {
         // an avatar name tag opens its avatar's menu, as a click on the
         // avatar; its point is the avatar, not the air at the tag ("Zoom"
         // frames the avatar, like handle_look_at_selection)
-        if let Some((idx, point, _)) = self.scene.hud_edit_pick(&self.world, (x, y)) {
+        if let Some((idx, point, _)) = self.scene.hud_menu_pick(&self.world, (x, y), self.build.open) {
             // (a HUD does not need the depth of the world behind it)
             let ray = self.gfx.as_ref().and_then(|g| g.renderer.cursor_ray(x, y));
             self.object_menu_pick(Some(idx), ray, None, Vec::new(), false);
