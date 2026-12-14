@@ -13116,13 +13116,13 @@ impl App {
                 Some(ui::context::Target::Avatar { attachment, .. }) => *attachment,
                 _ => None,
             };
-            self.scene.paused_skeletons.extend(crate::build::anim_pause::menu_paused_skeletons(
-                &self.world,
-                &self.settings.build,
-                menu_attachment,
-            ));
-            // and what an open Inspect window holds (LLFloaterInspect keeps the selection)
-            if self.inspect_ui.open {
+            self.scene
+                .paused_skeletons
+                .extend(crate::build::anim_pause::menu_paused_skeletons(&self.world, menu_attachment));
+            // and what an open Inspect window holds (LLFloaterInspect keeps the
+            // selection); not "Inspect avatar", Aurora's own window on all that
+            // is worn, which has no counterpart there and leaves the avatar moving
+            if self.inspect_ui.open && self.inspect_ui.subject == ui::inspect::Subject::Objects {
                 self.scene
                     .paused_skeletons
                     .extend(crate::build::anim_pause::held_skeletons(&self.world, &self.inspect_ui.roots));

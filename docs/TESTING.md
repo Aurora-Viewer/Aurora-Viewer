@@ -4248,7 +4248,9 @@ access to a grid.
 - `freeze-other`: the same backpack on the chest of the resident nearest
   to us, who dances from frame 600; at 700 the menu of that backpack opens
   (the target a right click on it gives, set directly so it does not depend
-  on where the camera finds the resident) and it closes at 1000. That
+  on where the camera finds the resident, and set again if the window
+  manager's first move or resize closes it: the log says so) and it closes
+  at 1000. That
   resident stands still while the menu is open, on our screen only; our
   avatar is not paused. Add `AURORA_DEMO_CROWD=6`: the demo's own residents
   can be grey silhouettes, which show no attachment. The log writes

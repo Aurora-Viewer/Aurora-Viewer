@@ -21,16 +21,15 @@
 //! selection is dropped — the avatar wearing it pauses its animations, and an
 //! animated object pauses its own skeleton (an animated attachment pauses
 //! both). The pause is local: nothing is sent, other viewers see the avatar
-//! move as before. A pause held by a selection alone catches up with the
-//! animations on release, in every mode (`Controller::set_pause_catches_up`).
-//! HUD attachments do not pause anything
+//! move as before. On release the animations resume where they stopped
+//! (LLMotionController::unpauseAllMotions only clears the flag). HUD attachments do not pause anything
 //! (LLSelectMgr::getSelectTypeForObject gives them SELECT_TYPE_HUD).
 use std::collections::HashSet;
 
 use aurora_prim::extra::EXTENDED_MESH_ANIMATED;
 use uuid::Uuid;
 
-use super::{BuildSettings, SelectType, passes_select_filters, select_type};
+use super::{SelectType, select_type};
 use crate::world::World;
 use crate::world::objects::ObjKey;
 
@@ -64,18 +63,16 @@ pub fn paused_skeletons(world: &World, selection: &[ObjKey]) -> HashSet<Uuid> {
 /// the menu is open (LLToolPie::handleRightClickPick ->
 /// LLToolSelect::handleObjectSelection, temp_select), so its wearer stands
 /// still on our screen only, as [`paused_skeletons`] does for a selection.
-/// LLSelectMgr::canSelectObject refuses it under "Select only my objects" /
-/// "Select only movable objects", and then nobody pauses.
-pub fn menu_paused_skeletons(world: &World, s: &BuildSettings, attachment: Option<Uuid>) -> HashSet<Uuid> {
+/// The select filters do not apply: under temp_select,
+/// LLToolSelect::handleObjectSelection turns them off and forces the
+/// selection (LLSelectMgr::canSelectObject returns on mForceSelection).
+pub fn menu_paused_skeletons(world: &World, attachment: Option<Uuid>) -> HashSet<Uuid> {
     let Some(idx) = attachment.and_then(|id| world.objects.index_of_uuid(&id)) else {
         return HashSet::new();
     };
     let Some(key) = world.objects.get(idx).map(|o| o.key) else {
         return HashSet::new();
     };
-    if !passes_select_filters(world, s, idx) {
-        return HashSet::new();
-    }
     paused_skeletons(world, &[key])
 }
 
@@ -233,12 +230,11 @@ mod tests {
     fn a_menu_on_someone_elses_attachment_pauses_its_wearer_only() {
         let mut world = world();
         let (wearer, attachment) = worn_by_other(&mut world);
-        let s = BuildSettings::default();
-        assert_eq!(menu_paused_skeletons(&world, &s, Some(attachment)), HashSet::from([wearer]));
+        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer]));
         // menu closed, or opened on the avatar's body: nobody
-        assert!(menu_paused_skeletons(&world, &s, None).is_empty());
+        assert!(menu_paused_skeletons(&world, None).is_empty());
         // an object that is gone pauses nobody
-        assert!(menu_paused_skeletons(&world, &s, Some(Uuid::from_u128(0xDEAD))).is_empty());
+        assert!(menu_paused_skeletons(&world, Some(Uuid::from_u128(0xDEAD))).is_empty());
     }
 
     #[test]
@@ -247,28 +243,23 @@ mod tests {
         let (wearer, attachment) = worn_by_other(&mut world);
         let idx = world.objects.index_of_uuid(&attachment).unwrap();
         world.objects.get_mut(idx).unwrap().extra.extended_mesh_flags = Some(EXTENDED_MESH_ANIMATED);
-        let s = BuildSettings::default();
-        assert_eq!(
-            menu_paused_skeletons(&world, &s, Some(attachment)),
-            HashSet::from([wearer, attachment])
-        );
+        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer, attachment]));
     }
 
     #[test]
-    fn select_filters_that_refuse_the_attachment_pause_nobody() {
-        // LLSelectMgr::canSelectObject: SelectOwnedOnly, SelectMovableOnly
+    fn select_filters_do_not_stop_the_menu_pause() {
+        // the menu's temporary selection is forced past every filter
+        // (LLToolSelect::handleObjectSelection, temp_select); the filters live
+        // in BuildSettings and menu_paused_skeletons does not read them
         let mut world = world();
-        let (_, attachment) = worn_by_other(&mut world);
-        let owned = BuildSettings {
-            select_owned_only: true,
-            ..BuildSettings::default()
-        };
-        assert!(menu_paused_skeletons(&world, &owned, Some(attachment)).is_empty());
-        let movable = BuildSettings {
-            select_movable_only: true,
-            ..BuildSettings::default()
-        };
-        assert!(menu_paused_skeletons(&world, &movable, Some(attachment)).is_empty());
+        let (wearer, attachment) = worn_by_other(&mut world);
+        let owner = world
+            .objects
+            .get(world.objects.index_of_uuid(&attachment).unwrap())
+            .unwrap()
+            .owner_id;
+        assert_ne!(owner, world.agent_id, "someone else's object, refused by Select only my objects");
+        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer]));
     }
 
     #[test]

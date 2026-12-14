@@ -404,8 +404,17 @@ impl App {
                 });
             }
             // the menu a right click on their backpack opens (world_menu):
-            // a scripted click would depend on where the camera finds them
-            700 => {
+            // a scripted click would depend on where the camera finds them.
+            // Held open until 1000: a native move or resize of the window
+            // closes every menu (menu::dismiss_on_window_change), which some
+            // Linux window managers send as the demo starts
+            700..1000 if self.context_menu.is_none() => {
+                if self.frame_count > 700 {
+                    log::info!(
+                        "demo worn freeze-other: frame {} menu closed by the UI, opened again",
+                        self.frame_count
+                    );
+                }
                 if let Some(attachment) = backpack {
                     self.context_menu = Some(ui::context::ContextMenu {
                         pos: egui::pos2(400.0, 300.0),
