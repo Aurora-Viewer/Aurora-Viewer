@@ -7861,9 +7861,11 @@ impl App {
         // the auto weather over it, for what the user lets it decide
         self.update_auto_weather(&chosen);
         self.auto_weather.apply(&mut chosen);
-        rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
-        // arrived at a snowy place: its snow lies at once
-        if self.auto_weather.take_fill() && self.weather_now.snow_settles {
+        let held = self.world.rlva.has("setenv");
+        rlva::rlva_hold_weather(&mut self.weather_now, chosen, held);
+        // arrived at a snowy place: its snow lies at once (not while @setenv
+        // holds the weather: the hold decides what lies)
+        if self.auto_weather.take_fill() && !held && self.weather_now.snow_settles {
             log::info!("auto weather: a snowy place, its snow laid");
             self.env_ui.weather_fill = true;
         }
@@ -7903,7 +7905,12 @@ impl App {
             ))
         });
         let (length_s, offset_s) = self.world.eep.day_timing();
-        let (sun_height, shadow, haze) = self.auto_sky_seen;
+        let (sun_height, mut shadow, mut haze) = self.auto_sky_seen;
+        if self.world.eep.has_local() {
+            // a personal sky is the user's look, not the place's: the
+            // place's clouds and haze count as a plain sky's
+            (shadow, haze) = (0.0, 0.7);
+        }
         let inputs = auto::Inputs {
             unix,
             day: auto::model::SkyDay { length_s, offset_s },
@@ -7913,6 +7920,7 @@ impl App {
             // (EEP haze runs 0..4 or so; 0.7 is the default sky's)
             sky_haze: (haze / 2.0).clamp(0.0, 1.0),
             arrived: std::mem::take(&mut self.auto_weather_arrived),
+            forecast_wanted: self.env_ui.weather_open,
         };
         self.auto_weather.update(on, &chosen.auto, chosen, &inputs, dt);
     }
@@ -13197,7 +13205,7 @@ impl App {
         self.update_native_movelock();
         self.update_movement();
         let weather_was_on = self.weather_now.enabled;
-        self.update_weather_now();
+        timed!("auto_weather", self.update_weather_now());
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);

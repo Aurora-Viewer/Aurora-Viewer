@@ -474,10 +474,11 @@ pub(crate) struct Head<'a> {
 
 /// A card: its icon and title, its switch on the right of the title
 /// (`head`), then its rows, given whether that switch is on. A click on
-/// its title folds it to that row (unfolds it again): the state is egui's
-/// (`CollapsingState`, by the card's icon), kept like a collapsible
-/// section's. Folded, its rows still run, unseen and inert, so that what
-/// they do with the switch's state (`w.x = on`) holds.
+/// its title folds it to that row (unfolds it again), greyed or not: the
+/// state is egui's (`CollapsingState`, by the card's icon and title, two
+/// cards sharing an icon), kept like a collapsible section's. Folded, its
+/// rows still run, unseen and inert, so that what they do with the
+/// switch's state (`w.x = on`) holds.
 pub(crate) fn card<R>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -491,7 +492,7 @@ pub(crate) fn card<R>(
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         // (by the card alone, wherever it is laid out: a card moves between
         // columns as the window is resized)
-        let id = egui::Id::unique(("weather_card", icon));
+        let id = egui::Id::unique(("weather_card", icon, title));
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
         let mut on = true;
         ui.horizontal(|ui| {
@@ -508,7 +509,14 @@ pub(crate) fn card<R>(
             let fold = ui
                 .interact(title_row.rect, id.with("fold"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if fold.clicked() {
+            // a greyed card (its effect off, or Aurora's) folds all the
+            // same: a disabled Ui reports no click, so it is read here
+            let greyed_hover = !ui.is_enabled() && ui.rect_contains_pointer(title_row.rect);
+            if greyed_hover {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let greyed_click = greyed_hover && ui.input(|i| i.pointer.primary_clicked());
+            if fold.clicked() || greyed_click {
                 state.toggle(ui);
             }
             if let Some(head) = head {
@@ -524,9 +532,12 @@ pub(crate) fn card<R>(
         let shown = state.show_body_unindented(ui, |ui| rows.take().map(|rows| rows(ui, on)));
         match (shown.and_then(|r| r.inner), rows.take()) {
             (Some(out), _) => out,
-            // folded: the rows unseen, taking no room and no input
+            // folded: the rows unseen, taking no room and no input. They are
+            // laid out far off the screen: an invisible widget still answers
+            // the pointer in egui (hover, a disabled one's tooltip), and here
+            // it would lie over the next card
             (None, Some(rows)) => {
-                let at = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 0.0));
+                let at = egui::Rect::from_min_size(egui::pos2(-1.0e6, -1.0e6), Vec2::new(ui.available_width(), 0.0));
                 let mut hidden = ui.new_child(egui::UiBuilder::new().max_rect(at).invisible());
                 rows(&mut hidden, on)
             }
@@ -684,12 +695,16 @@ fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Aut
         }
     });
     // its switch used (turned on, it draws: the main switch with it, as a
-    // preset does)
+    // preset does; turned off, the main switch goes back off if it turned
+    // it on, so that the window's own weather does not start in its place)
     if on != shown_on {
         w.auto.on = on;
         w.auto.switched = true;
         if on {
+            w.auto.main_was_off = !w.enabled;
             w.enabled = true;
+        } else if std::mem::take(&mut w.auto.main_was_off) {
+            w.enabled = false;
         }
     }
 }
@@ -732,8 +747,8 @@ fn day_icon(p: &Palette, d: &crate::weather::auto::forecast::Day) -> (&'static s
         ("cloud-rain", p.indigo_light)
     } else {
         match d.day_type {
-            DayType::Clear => ("sun", p.amber),
-            DayType::Fair => ("cloud", p.violet_pale),
+            DayType::Clear => ("sun-filled", p.amber),
+            DayType::Fair => ("cloud-filled", p.violet_pale),
             _ => ("cloud-filled", p.muted),
         }
     }
@@ -777,6 +792,18 @@ fn forecast_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, f: &cr
             forecast_days(ui, p, f, f_unit);
         },
     );
+}
+
+/// About the width of a graph label ("29 km/h", "10 PM") at 100 %.
+const LABEL_W: f32 = 46.0;
+
+/// Every how many hours the graph labels its values, and its times (an
+/// even number, from midnight), for `px_per_hour` across and labels
+/// `label_w` wide.
+fn label_strides(px_per_hour: f32, label_w: f32) -> (i64, i64) {
+    let value = (label_w / px_per_hour.max(1.0)).ceil().max(1.0) as i64;
+    let even = value.max(2);
+    (value, even + even % 2)
 }
 
 /// The graph of the hours ahead: `tab` 0 the temperature (a line over an
@@ -855,35 +882,39 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
         painter.add(egui::Shape::mesh(mesh));
         painter.add(egui::Shape::line(line, Stroke::new(2.0, color)));
     }
-    // values every hour, times every two
+    // values every hour and times every two where there is room, fewer in
+    // a narrow window (a label is about "29 km/h" wide); one by an end is
+    // drawn inward, not cut
     let font = egui::FontId::proportional(ENDS_SIZE);
+    let span_h = ((points[points.len() - 1].unix - points[0].unix) / 3600.0).max(1.0) as f32;
+    let (value_every, time_every) = label_strides(plot.width() / span_h, LABEL_W * crate::ui::fonts::scale(ui.ctx()));
+    let align = |x: f32| {
+        let half = 0.5 * LABEL_W * crate::ui::fonts::scale(ui.ctx());
+        if x - rect.left() < half {
+            egui::Align2::LEFT_BOTTOM
+        } else if rect.right() - x < half {
+            egui::Align2::RIGHT_BOTTOM
+        } else {
+            egui::Align2::CENTER_BOTTOM
+        }
+    };
     for (i, pt) in points.iter().enumerate() {
-        let on_hour = (pt.unix.rem_euclid(3600.0)) < 1.0;
-        if !on_hour {
+        if pt.unix.rem_euclid(3600.0) >= 1.0 {
             continue;
         }
+        let hour = (pt.unix / 3600.0).round() as i64;
         let x = x_of(i);
-        let text = match tab {
-            0 => degrees(pt.temperature, fahrenheit),
-            1 => chance_text(pt.chance),
-            _ => wind_speed(pt.wind, fahrenheit),
-        };
-        let y = y_of(values[i]) - 3.0;
-        painter.text(
-            egui::pos2(x, y.min(plot.bottom() - 3.0)),
-            egui::Align2::CENTER_BOTTOM,
-            text,
-            font.clone(),
-            p.muted,
-        );
-        if pt.unix.rem_euclid(7200.0) < 1.0 {
-            painter.text(
-                egui::pos2(x, rect.bottom()),
-                egui::Align2::CENTER_BOTTOM,
-                slt_time(pt.unix),
-                font.clone(),
-                p.muted,
-            );
+        if hour.rem_euclid(value_every) == 0 {
+            let text = match tab {
+                0 => degrees(pt.temperature, fahrenheit),
+                1 => chance_text(pt.chance),
+                _ => wind_speed(pt.wind, fahrenheit),
+            };
+            let y = y_of(values[i]) - 3.0;
+            painter.text(egui::pos2(x, y.min(plot.bottom() - 3.0)), align(x), text, font.clone(), p.muted);
+        }
+        if hour.rem_euclid(time_every) == 0 {
+            painter.text(egui::pos2(x, rect.bottom()), align(x), slt_time(pt.unix), font.clone(), p.muted);
         }
     }
     // the moment under the pointer
@@ -1902,6 +1933,7 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
                     w.apply_preset(preset);
                     // a preset is the user's weather: Aurora no longer decides
                     w.auto.on = false;
+                    w.auto.main_was_off = false;
                 }
             }
             for (i, saved) in w.saved.iter().enumerate() {
@@ -1918,6 +1950,7 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         if let Some(i) = pick {
             w.apply_saved(i);
             w.auto.on = false;
+            w.auto.main_was_off = false;
         }
         if let Some(i) = forget {
             w.saved.remove(i);
@@ -2410,6 +2443,37 @@ mod tests {
     /// Every icon the window draws is embedded: a name that is not (an
     /// outline name of a filled-only icon) draws nothing.
     #[test]
+    fn the_graph_labels_fewer_hours_in_a_narrow_window() {
+        // wide: every hour, times every two
+        assert_eq!(label_strides(60.0, LABEL_W), (1, 2));
+        // the narrowest window (about 26 px an hour): every second hour
+        assert_eq!(label_strides(26.0, LABEL_W), (2, 2));
+        assert_eq!(label_strides(14.0, LABEL_W), (4, 4));
+        assert_eq!(label_strides(17.0, LABEL_W), (3, 4));
+    }
+
+    #[test]
+    fn every_forecast_day_has_an_icon() {
+        use crate::weather::auto::forecast::Day;
+        let p = crate::theme::Theme::default().palette();
+        for day_type in [DayType::Clear, DayType::Fair, DayType::Cloudy, DayType::Unsettled, DayType::Stormy] {
+            for (snow, thunder, chance) in [(false, false, 0.0), (false, false, 0.8), (false, true, 0.8), (true, false, 0.8)] {
+                let d = Day {
+                    start: 0.0,
+                    day_type,
+                    high: 10.0,
+                    low: 2.0,
+                    chance,
+                    snow,
+                    thunder,
+                };
+                let (icon, _) = day_icon(&p, &d);
+                assert!(crate::ui::icons::embedded(icon), "{day_type:?}: icon {icon:?} is not embedded");
+            }
+        }
+    }
+
+    #[test]
     fn every_icon_of_the_window_exists() {
         let src = include_str!("weather_window.rs");
         let mut checked = 0;
@@ -2525,7 +2589,7 @@ mod tests {
         let mut height = 0.0;
         for _ in 0..3 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let id = egui::Id::unique(("weather_card", "mist"));
+                let id = egui::Id::unique(("weather_card", "mist", "Fog"));
                 let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
                 state.set_open(!folded);
                 state.store(ui.ctx());

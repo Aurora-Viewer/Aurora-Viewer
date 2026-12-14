@@ -773,7 +773,7 @@ pub fn weather_at(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, sun
     let lulls = gusts * 0.45;
     let temperature = temperature(place.grid_km, unix, climate, sun, cover, intensity);
     // snow
-    let snowy_place = climate.snowy >= 0.5 || owner_snow || climate.snow_line.is_some_and(|line| place.ground_m >= line);
+    let snowy_place = climate.snowy >= 0.5 || owner_snow || climate.snow_line_now().is_some_and(|line| place.ground_m >= line);
     let snow = match limits.snow {
         SnowRule::Never => false,
         SnowRule::SnowyPlaces => snowy_place,

@@ -49,6 +49,9 @@ pub struct AutoSettings {
     /// longer turns it on (`WeatherSettings::take_over`).
     #[serde(skip)]
     pub switched: bool,
+    /// The main switch was off when the auto mode turned it on: turning
+    /// the auto mode off turns it off again.
+    pub main_was_off: bool,
 }
 
 impl Default for AutoSettings {
@@ -65,6 +68,7 @@ impl Default for AutoSettings {
             wetness: 0.5,
             fahrenheit: false,
             switched: false,
+            main_was_off: false,
         }
     }
 }
@@ -114,6 +118,9 @@ pub struct Inputs {
     /// A teleport just ended: the new place's weather is taken at once
     /// (behind the teleport screen).
     pub arrived: bool,
+    /// The Forecast card is on screen (the Weather window open): the
+    /// forecast is made only then.
+    pub forecast_wanted: bool,
 }
 
 /// The weather drawn now, eased toward the model's.
@@ -155,9 +162,11 @@ pub struct AutoWeather {
     /// (`set_sun_table`): the sun at any time, so that the model's clock
     /// and its forecast take the sky's own sun.
     sun_table: Vec<f32>,
-    /// The forecast for the window, and how long since it was made.
+    /// The forecast for the window, and how long since it was made; the
+    /// next one while a worker makes it.
     forecast: Option<forecast::Forecast>,
     since_forecast: f32,
+    forecast_job: Option<std::sync::mpsc::Receiver<forecast::Forecast>>,
     /// The next update takes the model's weather at once.
     snap: bool,
     /// Until when (grid time) the place's climate is taken as measured,
@@ -227,11 +236,62 @@ impl AutoWeather {
     /// Move on by `dt` seconds. `on`: the main switch and the auto mode are
     /// on; `manual`: the window's own weather in effect, which the auto
     /// weather starts from when it is turned on.
+    /// The forecast, for the window while it is open: made on a worker (a
+    /// thousand model evaluations or so, too many for the frame), every
+    /// half a minute, at once after a snap, or once the clock went well past
+    /// it (sped up for a demo).
+    fn update_forecast(&mut self, place: Place, inputs: &Inputs, limits: &Limits, observed: Sun, starting: bool, dt: f32) {
+        use std::sync::mpsc::TryRecvError;
+        if !inputs.forecast_wanted {
+            self.forecast = None;
+            self.forecast_job = None;
+            return;
+        }
+        if self.snap {
+            // another place: the one being made is for the last
+            self.forecast = None;
+            self.forecast_job = None;
+        }
+        if let Some(job) = &self.forecast_job {
+            match job.try_recv() {
+                Ok(f) => {
+                    self.forecast = Some(f);
+                    self.forecast_job = None;
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.forecast_job = None,
+            }
+        }
+        self.since_forecast += dt;
+        let stale = self
+            .forecast
+            .as_ref()
+            .is_none_or(|f| (inputs.unix - f.made_at).abs() > forecast::GRAPH_STEP_S);
+        if starting || self.snap || stale || self.since_forecast >= FORECAST_EVERY {
+            self.since_forecast = 0.0;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (unix, day, climate, limits, table) = (inputs.unix, inputs.day, self.climate, *limits, self.sun_table.clone());
+            rayon::spawn(move || {
+                let sun_at = |t: f64| {
+                    if table.is_empty() {
+                        observed
+                    } else {
+                        forecast::sun_from_table(&table, &day, t)
+                    }
+                };
+                // (the window may have closed meanwhile: nobody to tell)
+                let _ = tx.send(forecast::forecast(&place, unix, &day, &climate, &limits, sun_at));
+            });
+            self.forecast_job = Some(rx);
+        }
+    }
+
     pub fn update(&mut self, on: bool, settings: &AutoSettings, manual: &WeatherSettings, inputs: &Inputs, dt: f32) {
         let Some((handle, place)) = inputs.place.filter(|_| on) else {
             // off: the next start eases in from the window's weather
             self.target = None;
             self.forecast = None;
+            self.forecast_job = None;
             self.region = inputs.place.map(|(h, _)| h);
             return;
         };
@@ -248,6 +308,11 @@ impl AutoWeather {
             // a teleport, or the login with the auto mode on: the place's
             // weather as it is (turned on later, it eases in)
             self.snap |= inputs.arrived || self.region.is_none();
+        }
+        // a crossing in that while (walked on at once): the new place eases
+        // in like after any crossing, not taken at once when measured
+        if !inputs.arrived && self.region.is_some_and(|r| r != handle) {
+            self.fresh_until = self.fresh_until.min(inputs.unix);
         }
         // its ground measured for the first time just after the arrival
         // (its land and textures came behind the teleport screen): its
@@ -314,17 +379,7 @@ impl AutoWeather {
             }
             self.target = Some(target);
         }
-        // the forecast, every half a minute, or once the clock went well
-        // past it (sped up for a demo)
-        self.since_forecast += dt;
-        let stale = self
-            .forecast
-            .as_ref()
-            .is_none_or(|f| (inputs.unix - f.made_at).abs() > forecast::GRAPH_STEP_S);
-        if starting || self.snap || stale || self.since_forecast >= FORECAST_EVERY {
-            self.since_forecast = 0.0;
-            self.forecast = Some(forecast::forecast(&place, inputs.unix, &inputs.day, &self.climate, &limits, sun_at));
-        }
+        self.update_forecast(place, inputs, &limits, observed, starting, dt);
         let Some(target) = self.target else { return };
         if self.snap {
             self.snap = false;
@@ -576,6 +631,7 @@ mod tests {
             sky_cover: 0.2,
             sky_haze: 0.2,
             arrived: false,
+            forecast_wanted: false,
         }
     }
 

@@ -31,8 +31,12 @@ pub struct Climate {
     /// Rain already falls from the place's own particles.
     pub particle_rain: f32,
     /// Snow lies only on the highest ground: from this height above the
-    /// water (m).
+    /// water (m). Kept while it fades out after a crossing:
+    /// `snow_line_now` is the line in effect.
     pub snow_line: Option<f32>,
+    /// How far that line has faded out (0: all there, 1: gone), as the
+    /// climate eases between a place with a line and one without.
+    pub snow_line_fade: f32,
 }
 
 impl Climate {
@@ -40,6 +44,16 @@ impl Climate {
     /// crossing.
     pub fn toward(&self, b: &Climate, t: f32) -> Climate {
         let l = |x: f32, y: f32| x + (y - x) * t;
+        // a snow line eases like the scores: its weight, and its height
+        // where both places have one (`t` is a frame's small step, so a
+        // switch at a threshold of `t` would never come)
+        let weight_of = |c: &Climate| if c.snow_line.is_some() { 1.0 - c.snow_line_fade } else { 0.0 };
+        let weight = l(weight_of(self), weight_of(b));
+        let line = match (self.snow_line, b.snow_line) {
+            (Some(x), Some(y)) => Some(l(x, y)),
+            (x, None) => x,
+            (None, y) => y,
+        };
         Climate {
             snowy: l(self.snowy, b.snowy),
             coast: l(self.coast, b.coast),
@@ -51,9 +65,15 @@ impl Climate {
             sky_haze: l(self.sky_haze, b.sky_haze),
             particle_snow: l(self.particle_snow, b.particle_snow),
             particle_rain: l(self.particle_rain, b.particle_rain),
-            // a line comes and goes with the place once it dominates
-            snow_line: if t >= 0.5 { b.snow_line } else { self.snow_line },
+            snow_line: line.filter(|_| weight > 0.0),
+            snow_line_fade: if weight > 0.0 { 1.0 - weight } else { 0.0 },
         }
+    }
+
+    /// The snow line in effect: a line comes and goes with the place once
+    /// it outweighs the other's.
+    pub fn snow_line_now(&self) -> Option<f32> {
+        self.snow_line.filter(|_| self.snow_line_fade < 0.5)
     }
 
     /// The names of the place for the window (its strongest traits), none
@@ -62,7 +82,7 @@ impl Climate {
         let mut out = Vec::new();
         if self.snowy >= 0.5 || self.particle_snow >= 0.5 {
             out.push(Trait::Snowy);
-        } else if self.snow_line.is_some() {
+        } else if self.snow_line_now().is_some() {
             out.push(Trait::SnowLine);
         }
         if self.island >= 0.5 {
@@ -341,7 +361,41 @@ mod tests {
             ..Default::default()
         };
         let half = a.toward(&b, 0.25);
-        assert!((half.snowy - 0.25).abs() < 1e-6 && half.snow_line.is_none());
+        assert!((half.snowy - 0.25).abs() < 1e-6 && half.snow_line_now().is_none());
         assert_eq!(a.toward(&b, 1.0), b);
+    }
+
+    #[test]
+    fn a_snow_line_comes_and_goes_over_many_small_steps() {
+        // the climate eases a frame at a time (mod.rs: `ease(dt, 173 s)`)
+        let plain = Climate::default();
+        let high = Climate {
+            snow_line: Some(40.0),
+            ..Default::default()
+        };
+        let step = 1.0 - (-1.0f32 / 173.0).exp();
+        let mut c = plain;
+        let mut came = None;
+        for s in 0..600 {
+            c = c.toward(&high, step);
+            if came.is_none() && c.snow_line_now().is_some() {
+                came = Some(s);
+            }
+        }
+        let came = came.expect("the line comes in");
+        assert!((90..150).contains(&came), "after about two minutes, not {came} s");
+        assert_eq!(c.snow_line_now(), Some(40.0));
+        // and goes again
+        for _ in 0..600 {
+            c = c.toward(&plain, step);
+        }
+        assert_eq!(c.snow_line_now(), None);
+        // a higher line where both have one: its height eases
+        let higher = Climate {
+            snow_line: Some(80.0),
+            ..Default::default()
+        };
+        let mid = high.toward(&higher, 0.5);
+        assert_eq!(mid.snow_line_now(), Some(60.0));
     }
 }
