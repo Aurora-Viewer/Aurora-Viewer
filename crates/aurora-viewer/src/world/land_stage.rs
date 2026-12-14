@@ -106,6 +106,23 @@ pub const FIELD_GROUPS: [u64; 6] = [
     field::MEDIA_URL | field::MEDIA_CURRENT_URL,
 ];
 
+/// `now` (a list as the server has it) with the edit from `before` to
+/// `edited` made again: what was taken out leaves, what was added comes in,
+/// another manager's change in between is kept.
+pub fn merged(before: &[Uuid], edited: &[Uuid], now: &[Uuid]) -> Vec<Uuid> {
+    let mut out: Vec<Uuid> = now
+        .iter()
+        .filter(|id| !before.contains(id) || edited.contains(id))
+        .copied()
+        .collect();
+    for id in edited {
+        if !before.contains(id) && !out.contains(id) {
+            out.push(*id);
+        }
+    }
+    out
+}
+
 /// The staged changes of one parcel.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Stage {
@@ -262,10 +279,29 @@ impl Stage {
         // the parcel after the save is the base of the undo
         undo.base = self.apply(&before);
         undo.staged = before;
-        undo.fields = self.fields;
-        undo.bits = self.bits;
-        undo.clean_time = self.clean_time.map(|(_, now)| (now, real.other_clean_time));
-        undo.day = self.day.map(|(was, now)| (now, day_now.unwrap_or(was)));
+        // only what Save changes (a value another manager already set is
+        // not taken back), each group whole
+        let mut fields = self.fields & diff(&undo.base, &undo.staged);
+        for g in FIELD_GROUPS {
+            if fields & g != 0 {
+                fields |= g & self.fields;
+            }
+        }
+        let mut bits = self.bits & (undo.base.flags ^ undo.staged.flags);
+        for g in BIT_GROUPS {
+            if bits & g != 0 {
+                bits |= g & self.bits;
+            }
+        }
+        undo.fields = fields;
+        undo.bits = bits;
+        undo.clean_time = self
+            .clean_time
+            .and_then(|(_, now)| (now != real.other_clean_time).then_some((now, real.other_clean_time)));
+        undo.day = self.day.and_then(|(was, now)| {
+            let back = day_now.unwrap_or(was);
+            (back != now).then_some((now, back))
+        });
         if self.lists != 0 {
             undo.experiences = self.experiences.clone();
             undo.lists = self.lists;
@@ -378,6 +414,27 @@ mod tests {
         assert_eq!(back.desc, "");
         assert_ne!(back.flags & pf::ALLOW_FLY, 0);
         assert_eq!(undo.clean_time, Some((60, 0)));
+    }
+
+    /// A value another manager already set before Save is not in the
+    /// undo: a later change of theirs is not overwritten by it.
+    #[test]
+    fn the_undo_leaves_what_the_save_did_not_change() {
+        let real = parcel();
+        let mut st = Stage::default();
+        st.update(&real, |u| {
+            u.desc = "B".into();
+            u.name = "N".into();
+        });
+        st.set_clean_time(0, 60);
+        let mut now = real.clone();
+        now.desc = "B".into();
+        now.other_clean_time = 60;
+        let undo = st.inverse(&now, None);
+        assert_eq!(undo.fields, field::NAME);
+        assert!(undo.clean_time.is_none());
+        now.desc = "C".into();
+        assert_eq!(undo.apply(&ParcelUpdate::from_parcel(&now)).desc, "C");
     }
 
     /// A group keeps the values its members had when it came in: an

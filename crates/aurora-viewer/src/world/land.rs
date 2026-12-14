@@ -508,6 +508,9 @@ pub struct Selection {
     env_key: Option<(i32, i32)>,
     /// Bumped on every answer, so the floater reloads its fields.
     pub revision: u64,
+    /// Bumped on each ParcelProperties answer only (not the lists, dwell or
+    /// environment): what a check of the parcel's own fields waits for.
+    pub properties: u64,
     /// Rectangle of the request (west, south, east, north), sent again by a
     /// refresh.
     rect: (f32, f32, f32, f32),
@@ -546,6 +549,7 @@ impl Selection {
             env: EnvState::None,
             env_key: None,
             revision: 0,
+            properties: 0,
         }
     }
 
@@ -1043,6 +1047,7 @@ impl Land {
         sel.parcel = Some(info);
         sel.result = result;
         sel.revision += 1;
+        sel.properties += 1;
         if refresh {
             // the parcel itself only: its lists, its traffic and its key are
             // kept (asking for the lists empties them, and the rows selected
@@ -1281,13 +1286,20 @@ impl Land {
             && target.is_some()
             && target == stage.target
             && let Some((allowed, blocked)) = stage.pending_lists.clone()
+            && let Some((was_allowed, was_blocked)) = stage.experiences.clone()
             && (sel.allowed_experiences != allowed || sel.blocked_experiences != blocked)
         {
-            // the lists as edited, over a reload of the selection (the
-            // same parcel selected again) that brought them back as the
-            // server has them
-            sel.allowed_experiences = allowed;
-            sel.blocked_experiences = blocked;
+            // the edit made again over a reload of the selection (the same
+            // parcel selected again), which brought the lists back as the
+            // server has them: another manager's change is kept
+            use super::land_stage::merged;
+            let a = merged(&was_allowed, &allowed, &sel.allowed_experiences);
+            let b = merged(&was_blocked, &blocked, &sel.blocked_experiences);
+            // the reload is the new "before" of the edit
+            stage.experiences = Some((sel.allowed_experiences.clone(), sel.blocked_experiences.clone()));
+            stage.pending_lists = Some((a.clone(), b.clone()));
+            sel.allowed_experiences = a;
+            sel.blocked_experiences = b;
             sel.revision += 1;
         }
         self.capture = Some(stage);
@@ -2022,9 +2034,28 @@ mod tests {
         land.sel.as_mut().expect("sel").allowed_experiences.retain(|x| *x != a);
         land.send_lists(aurora_net::land::AL_ALLOW_EXPERIENCE);
         let stage = land.capture.take().expect("lent");
-        // the reload brings the list back as the server has it
-        land.sel.as_mut().expect("sel").allowed_experiences = vec![a, b];
+        // the reload brings the list back as the server has it, with an
+        // experience another manager added meanwhile
+        let c = Uuid::from_u128(3);
+        land.sel.as_mut().expect("sel").allowed_experiences = vec![a, b, c];
         land.lend_stage(stage);
-        assert_eq!(land.sel.as_ref().expect("sel").allowed_experiences, vec![b]);
+        assert_eq!(land.sel.as_ref().expect("sel").allowed_experiences, vec![b, c]);
+        // Save sends that list
+        let stage = land.capture.take().expect("lent");
+        land.take_commands();
+        land.save_stage(&stage, Some(7), None).expect("same parcel");
+        let sent: Vec<Vec<Uuid>> = land
+            .take_commands()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                NetCommand::Land(LandCommand::AccessListUpdate { flags, entries, .. })
+                    if flags == aurora_net::land::AL_ALLOW_EXPERIENCE =>
+                {
+                    Some(entries.iter().map(|e| e.id).collect())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![vec![b, c]]);
     }
 }

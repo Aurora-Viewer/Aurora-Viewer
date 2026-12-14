@@ -12309,6 +12309,7 @@ ui-land-m-foot-changes = 未保存の変更：{ $n }件
 ui-land-m-foot-locked = ここでは何も変更できません。
 ui-land-m-foot-quiet = 変更は保存すると反映されます。
 ui-land-m-foot-saved = 保存しました
+ui-land-m-foot-waiting = リージョンの応答を待っています…
 ui-land-m-for-sale = 販売中
 ui-land-m-forget-stream = 削除
 ui-land-m-group-says = そのメンバーには下のグループ向けの選択が適用されます。

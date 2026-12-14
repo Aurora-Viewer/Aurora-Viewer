@@ -1181,8 +1181,10 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 8.0;
     let count = e.changed.len();
-    let saved = s.undo.as_ref().is_some_and(|(_, at)| time - at < UNDO_FOR);
-    if s.undo.is_some() && !saved {
+    // a day change waits for the region's answer: not "Saved" before it
+    let waiting = s.day_wait.is_some();
+    let saved = !waiting && s.undo.as_ref().is_some_and(|(_, at)| time - at < UNDO_FOR);
+    if s.undo.is_some() && !saved && !waiting {
         s.undo = None;
     }
     let words = |ui: &mut egui::Ui, text: &str, ink: Color32| {
@@ -1193,7 +1195,11 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
         words(ui, aurora_i18n::tr!("ui-land-m-foot-locked"), p.muted);
         return;
     }
-    if count > 0 && s.save_refused {
+    if count == 0 && waiting {
+        widgets::glyph(ui, "hourglass-filled", p.muted, 14.0);
+        words(ui, aurora_i18n::tr!("ui-land-m-foot-waiting"), p.muted);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    } else if count > 0 && s.save_refused {
         widgets::glyph(ui, "alert-triangle-filled", p.danger, 14.0);
         words(ui, aurora_i18n::tr!("ui-land-m-day-elsewhere"), p.ink);
     } else if count > 0 {

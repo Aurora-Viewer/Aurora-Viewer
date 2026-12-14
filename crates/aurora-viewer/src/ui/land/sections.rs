@@ -843,7 +843,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
     // FIRE-29157: the region answered with another URL than the one we set
     if let Some((local_id, url)) = s.last_music_url.clone()
         && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.revision > s.last_music_rev)
+        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
     {
         if parcel.music_url != url && !url.is_empty() {
             log::warn!("removing stream from saved streams list because it was rejected by the region: {url}");

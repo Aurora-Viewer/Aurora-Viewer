@@ -12487,6 +12487,7 @@ ui-land-m-foot-changes = { $n ->
 ui-land-m-foot-locked = Nothing can be changed here.
 ui-land-m-foot-quiet = Changes apply when you save.
 ui-land-m-foot-saved = Saved
+ui-land-m-foot-waiting = Waiting for the region…
 ui-land-m-for-sale = For sale
 ui-land-m-forget-stream = Forget
 ui-land-m-group-says = Its members get the group choices below.

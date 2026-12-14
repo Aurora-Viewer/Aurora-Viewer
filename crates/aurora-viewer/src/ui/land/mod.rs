@@ -428,6 +428,9 @@ pub struct LandUi {
     /// The parcel an import was started for: it goes to that parcel's
     /// list only.
     file_for: Option<(RegionHandle, i32)>,
+    /// An imported list (its kind, the file's text) that finished during a
+    /// preview, applied once it ends.
+    import_waiting: Option<(u32, String)>,
     /// Offline demo: the region answers LandResources.
     demo: bool,
     /// "Script info" (LLFloaterScriptLimits).
@@ -1031,7 +1034,13 @@ impl LandUi {
             let here = sel.and_then(|s| s.local_id().map(|id| (s.handle, id)));
             match sel.map(|s| &s.env) {
                 _ if here != Some(target) => self.day_wait = None,
-                Some(crate::world::land::EnvState::Ready(_)) => self.day_wait = None,
+                Some(crate::world::land::EnvState::Ready(_)) => {
+                    // saved now: Undo's time starts with the answer
+                    self.day_wait = None;
+                    if let Some((_, at)) = self.undo.as_mut() {
+                        *at = time;
+                    }
+                }
                 Some(crate::world::land::EnvState::Failed(_)) => {
                     self.day_wait = None;
                     self.stage.follow(Some(target));
@@ -1075,7 +1084,7 @@ impl LandUi {
                 // leaves the saved streams; only once it was really sent
                 if let (Some(url), Some((_, local_id))) = (stage.music_url(), stage.target) {
                     self.last_music_url = Some((local_id, url.to_owned()));
-                    self.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.revision);
+                    self.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
                 }
             }
         }

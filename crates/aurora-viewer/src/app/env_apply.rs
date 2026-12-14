@@ -347,11 +347,32 @@ impl App {
         false
     }
 
+    /// The selected parcel is in another region than the agent's (left by
+    /// a crossing): the request goes to the agent's region with only the
+    /// parcel's local id, so it would change the parcel of that id there.
+    /// Refused with the reason.
+    fn parcel_elsewhere(&mut self, title: &str) -> bool {
+        let elsewhere = self
+            .world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| sel.parcel.is_some() && self.world.main_region != Some(sel.handle));
+        if elsewhere {
+            log::warn!("environment: the selected parcel is in another region, not applying");
+            self.env_alert(title, aurora_i18n::tr!("ui-land-env-other-region"));
+        }
+        elsewhere
+    }
+
     /// Where "Apply To Parcel / Region" goes; WLParcelApplyFail when no
     /// parcel can be identified.
     fn apply_target(&mut self, region: bool, title: &str) -> Option<Target> {
         if region {
             return Some(Target::Region);
+        }
+        if self.parcel_elsewhere(title) {
+            return None;
         }
         match self.agent_or_selected_parcel() {
             Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some(Target::Parcel(p.local_id)),
@@ -500,6 +521,10 @@ impl App {
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
         let (context, timing) = (self.day_editor.context, self.day_editor.timing);
+        // refused before the editor closes, so the edit is not lost
+        if matches!(context, DayContext::Parcel(_)) && self.parcel_elsewhere(aurora_i18n::tr!("ui-day-editor-title")) {
+            return;
+        }
         let day = doc.to_llsd();
         let changed = self.day_editor.committed.as_ref() != Some(&day);
         self.day_editor.close();

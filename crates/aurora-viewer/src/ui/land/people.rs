@@ -182,9 +182,7 @@ pub(super) fn show(
     }
     footer(ui, p, s, world, foot, now_t);
     // an import finished while previewing waits for the preview to end
-    if !preview {
-        super::access::poll_files(s, world);
-    }
+    super::access::poll_files(s, world, preview);
 }
 
 /// The bottom bar: what the page's changes do, or the last change and Undo.
@@ -634,7 +632,15 @@ fn list_card(
 /// Import and export of a list (FS:PP's CSV), as two icon buttons.
 fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, kind: u32, list: &[AccessEntry], can_add: bool) {
     let ban = kind == AL_BAN;
-    if widgets::icon_button(ui, p, "file-export", aurora_i18n::tr!("ui-land-access-export"), !list.is_empty()) {
+    // one file job at a time: a second one would drop the first's result
+    let free = s.file_job.is_none() && s.import_waiting.is_none();
+    if widgets::icon_button(
+        ui,
+        p,
+        "file-export",
+        aurora_i18n::tr!("ui-land-access-export"),
+        free && !list.is_empty(),
+    ) {
         let file = if ban { "land_banned_list.csv" } else { "land_access_list.csv" };
         let csv = super::access::export_csv(list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
         s.file_job = Some(super::files::save(file, csv));
@@ -644,7 +650,7 @@ fn file_buttons(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &World, k
         p,
         "file-import",
         aurora_i18n::tr!("ui-land-access-import-a-csv-file-containing-only-valid-uuids-one"),
-        can_add,
+        free && can_add,
     ) {
         s.file_job = Some(super::files::open(kind));
         s.file_for = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));

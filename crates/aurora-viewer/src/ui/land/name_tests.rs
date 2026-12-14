@@ -512,3 +512,45 @@ fn a_name_sent_from_the_header_leaves_the_stage() {
     assert_eq!(harness.updates(), 1);
     assert!(!harness.land.stage.has(crate::world::land_stage::field::NAME, 0));
 }
+
+/// After a Save with a day change, the bottom bar waits for the region's
+/// answer: no "Saved" and no Undo before it.
+#[test]
+fn a_day_change_is_saved_only_once_the_region_answers() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_none(), "no Undo before the answer");
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Ready(crate::world::land::EnvSummary::default());
+    harness.frame(vec![]);
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_some());
+}
+
+/// The rejected-stream watch waits for a ParcelProperties answer: an
+/// unrelated reply (dwell, lists) does not end it.
+#[test]
+fn the_stream_watch_waits_for_the_parcel_answer() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.music_url = "http://radio.example/a".into());
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    harness.land.page = Page::Manage;
+    harness.land.manage_sec = manage::Section::Media;
+    harness.world.land.sel.as_mut().expect("sel").revision += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_some(), "still watched");
+    harness.world.land.sel.as_mut().expect("sel").properties += 1;
+    harness.frame(vec![]);
+    assert!(harness.land.last_music_url.is_none());
+}

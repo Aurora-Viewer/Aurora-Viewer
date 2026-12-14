@@ -12489,6 +12489,7 @@ ui-land-m-foot-changes = { $n ->
 ui-land-m-foot-locked = Rien ne peut être modifié ici.
 ui-land-m-foot-quiet = Les changements s'appliquent à l'enregistrement.
 ui-land-m-foot-saved = Enregistré
+ui-land-m-foot-waiting = En attente de la région…
 ui-land-m-for-sale = À vendre
 ui-land-m-forget-stream = Oublier
 ui-land-m-group-says = Ses membres ont les choix de groupe ci-dessous.
