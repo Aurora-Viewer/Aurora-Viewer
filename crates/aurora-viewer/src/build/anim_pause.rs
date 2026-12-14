@@ -22,7 +22,10 @@
 //! animated object pauses its own skeleton (an animated attachment pauses
 //! both). The pause is local: nothing is sent, other viewers see the avatar
 //! move as before. On release the animations resume where they stopped
-//! (LLMotionController::unpauseAllMotions only clears the flag). HUD attachments do not pause anything
+//! (LLMotionController::unpauseAllMotions only clears the flag), in the
+//! default Legacy timing; Aurora's optional synchronized playback keeps
+//! every motion on the shared clock and catches up after any pause, these
+//! included (`anim::Controller::set_paused`). HUD attachments do not pause anything
 //! (LLSelectMgr::getSelectTypeForObject gives them SELECT_TYPE_HUD).
 use std::collections::HashSet;
 
