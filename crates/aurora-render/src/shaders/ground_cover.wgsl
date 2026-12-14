@@ -60,6 +60,8 @@ const GC_PEBBLE: u32 = 4u;
 // a flower's head and a bush's leaves (cut out in the fragment shader)
 const GC_HEAD: u32 = 5u;
 const GC_LEAVES: u32 = 6u;
+// a flower's heart, in the middle of its petals (GC_HEAD a petal)
+const GC_HEART: u32 = 7u;
 
 struct GroundCoverOut {
     @builtin(position) clip: vec4<f32>,
@@ -354,7 +356,7 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     var variant = h & 0xffu;
     var part_kind = kind;
     let tall = mix(0.7, 1.35, gc_noise(xy / 3.0 + vec2<f32>(5.0)));
-    if (kind == GC_GRASS || (kind == GC_FLOWER && part < 3u)) {
+    if (kind == GC_GRASS || (kind == GC_FLOWER && part < 2u)) {
         // a blade (a flower's leaves: shorter ones); in snow only the
         // tallest few stand out of it
         if (kind == GC_GRASS && part >= 2u + u32(3.0 * (1.0 - k.z) + 0.5)) { return gc_none(); }
@@ -384,33 +386,47 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         let shake = vec2<f32>(sin(t * 9.0 + f32(h & 255u) * 0.1), cos(t * 7.0 + f32((h >> 8u) & 255u) * 0.1));
         let lean = facing * 0.03 + sway * stem * 0.6 + select(facing, away, length(away) > 0.5) * stem * 0.9 * flat + shake * stem * 0.25 * jig;
         let head = vec3<f32>(xy + lean, root_z + stem * grow);
-        if (part == 3u) {
+        if (part == 2u) {
             // the stem
             s = gc_blade(vec3<f32>(xy, root_z), q, corner, facing, lean, stem * grow, 0.012, 0.2);
             part_kind = GC_GRASS;
             colour = vec3<f32>(0.06, 0.12, 0.03);
             snow = 0.0;
         } else {
-            // the head: a disc facing up a little toward the camera, and a
-            // card facing the camera (seen side on, still a flower)
-            if (q == 2u) { return gc_none(); }
+            // the head, turned the way the stem's top points: five petals
+            // rising from its middle into an open cup (flatter or deeper
+            // by the flower), each a quad wider at its tip, its outline cut
+            // in the fragment shader; its facing turns from the cup's axis
+            // at its base to outward at its tip, as if curved; then the
+            // heart, a small disc over them
             let size = (0.035 + 0.03 * gc_rand(&h)) * grow * min(wide, 1.6);
-            let c = gc_corner(corner) * 2.0 - vec2<f32>(1.0);
-            let to_cam = normalize(cam - head);
-            var ax: vec3<f32>;
-            var ay: vec3<f32>;
-            if (q == 0u) {
-                let n = normalize(vec3<f32>(to_cam.xy * 0.35, 1.0));
-                ax = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), n));
-                ay = cross(n, ax);
+            let up = normalize(vec3<f32>(lean * 2.0, max(stem, 1e-3)));
+            let helper = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(up.x) > 0.9);
+            let ax = normalize(cross(helper, up));
+            let ay = cross(up, ax);
+            let c = gc_corner(corner);
+            let idx = (part - 3u) * 3u + q;
+            if (idx < 5u) {
+                let spin = f32((h >> 10u) & 1023u) * 0.0061359;
+                let aj = spin + f32(idx) * 1.2566371;
+                let d = ax * cos(aj) + ay * sin(aj);
+                let w = cross(up, d);
+                let cup = 0.35 + 0.55 * f32((variant >> 1u) & 7u) / 7.0;
+                let tip = d * cos(cup) + up * sin(cup);
+                let half_w = mix(0.14, 0.5, c.y);
+                s.pos = head + up * size * 0.02 + d * size * 0.06 + tip * size * c.y + w * (c.x * 2.0 - 1.0) * half_w * size;
+                var np = normalize(cross(tip, w));
+                if (dot(np, up) < 0.0) { np = -np; }
+                s.normal = normalize(mix(up, np - d * 0.4, c.y));
+                s.uv = vec2<f32>(c.x * 2.0 - 1.0, c.y);
+                part_kind = GC_HEAD;
             } else {
-                ax = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), to_cam) + vec3<f32>(1e-5, 0.0, 0.0));
-                ay = cross(to_cam, ax);
+                let cc = c * 2.0 - vec2<f32>(1.0);
+                s.pos = head + up * size * 0.08 + (ax * cc.x + ay * cc.y) * size * 0.22;
+                s.normal = up;
+                s.uv = cc;
+                part_kind = GC_HEART;
             }
-            s.pos = head + (ax * c.x + ay * c.y) * size;
-            s.normal = normalize(cross(ax, ay));
-            s.uv = c;
-            part_kind = GC_HEAD;
             snow = 0.0;
         }
     } else if (kind == GC_BUSH) {
@@ -502,6 +518,7 @@ fn fs_ground_cover(in: GroundCoverOut, @builtin(front_facing) front: bool) -> @l
     let flat_n = cross(dpdx(in.world), dpdy(in.world));
     let r = length(in.uv);
     let r_aa = max(fwidth(r), 1e-4);
+    let uv_aa = fwidth(in.uv);
     let view = normalize(frame.camera_pos.xyz - in.world);
     var base = in.colour.rgb;
     var n = normalize(in.normal);
@@ -525,18 +542,30 @@ fn fs_ground_cover(in: GroundCoverOut, @builtin(front_facing) front: bool) -> @l
         if (dot(n, view) < 0.0) { n = -n; }
         n = normalize(mix(n, vec3<f32>(0.0, 0.0, 1.0), 0.7));
     } else if (kind == GC_HEAD) {
-        let a = atan2(in.uv.y, in.uv.x);
-        let petals = 5u + variant % 3u;
-        let edge = 0.55 + 0.45 * abs(cos(a * f32(petals) * 0.5));
-        let cover = clamp((edge - r) / r_aa + 0.5, 0.0, 1.0);
+        // a petal: narrow at the heart, round at its tip (pointed on some
+        // flowers), within its quad (half as wide at its base as at its
+        // tip: vs_ground_cover)
+        let y = clamp(in.uv.y, 0.0, 1.0);
+        let pointed = select(0.55, 1.0, (variant & 1u) == 1u);
+        let half = 0.08 + 0.4 * pow(sin(3.14159 * min(pow(y, 0.7), 1.0)), pointed);
+        let quad = mix(0.14, 0.5, y);
+        let edge = half - abs(in.uv.x) * quad;
+        let cover = clamp(edge / max(uv_aa.x * quad + uv_aa.y * 0.5, 1e-4) + 0.5, 0.0, 1.0);
         if (cover <= gc_dither(in.clip.xy)) { discard; }
         let palette = array<vec3<f32>, 6>(
             vec3<f32>(0.85, 0.85, 0.82), vec3<f32>(0.85, 0.65, 0.05), vec3<f32>(0.45, 0.2, 0.65),
             vec3<f32>(0.75, 0.12, 0.10), vec3<f32>(0.25, 0.35, 0.85), vec3<f32>(0.85, 0.45, 0.6));
-        base = palette[(variant >> 2u) % 6u];
-        // its heart
-        base = mix(base, vec3<f32>(0.8, 0.55, 0.05), 1.0 - smoothstep(0.18, 0.26, r));
-        through = 0.4;
+        base = palette[(variant >> 4u) % 6u];
+        // deeper toward the heart, a faint vein down the middle
+        base *= (0.7 + 0.3 * smoothstep(0.0, 0.5, y)) * (1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.08, abs(in.uv.x) * quad)));
+        through = 0.45;
+        if (dot(n, view) < 0.0) { n = -n; }
+    } else if (kind == GC_HEART) {
+        let cover = clamp((1.0 - r) / r_aa + 0.5, 0.0, 1.0);
+        if (cover <= gc_dither(in.clip.xy)) { discard; }
+        // yellow or brown, its florets a fine bumpy grain
+        let hearts = array<vec3<f32>, 3>(vec3<f32>(0.8, 0.55, 0.05), vec3<f32>(0.85, 0.7, 0.1), vec3<f32>(0.25, 0.14, 0.05));
+        base = hearts[(variant >> 2u) % 3u] * (0.85 + 0.15 * sin(in.uv.x * 23.0) * sin(in.uv.y * 23.0));
         if (dot(n, view) < 0.0) { n = -n; }
     } else if (kind == GC_LEAVES) {
         // a cluster of small leaves in the card: a few ellipses in cells
