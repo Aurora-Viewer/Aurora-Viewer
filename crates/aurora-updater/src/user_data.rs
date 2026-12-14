@@ -184,11 +184,18 @@ impl ConfigCopy {
     }
 }
 
-/// Copies the settings folder `from` to the new folder `to` (see
-/// [`copy_entries`]). The copy keeps the folder's own permissions, set once
-/// it is filled (a read-only folder would refuse its files), and stays
-/// writable by its owner, to be replaced or removed later.
+/// Copies the folder `from` to the new folder `to` (see [`copy_entries`]).
+/// Each folder of the copy is made readable by its owner alone, and takes
+/// its source's permissions once it is filled (a read-only folder would
+/// refuse its files): no folder of the copy is ever more open than its
+/// source. It stays writable by its owner, to be replaced or removed later.
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(to)?;
+    }
+    #[cfg(not(unix))]
     fs::create_dir(to)?;
     copy_entries(from, to)?;
     #[cfg(unix)]
@@ -212,8 +219,7 @@ fn copy_entries(from: &Path, to: &Path) -> Result<()> {
         }
         let kind = entry.file_type()?;
         if kind.is_dir() {
-            fs::create_dir(to.join(&name))?;
-            copy_entries(&entry.path(), &to.join(&name))?;
+            copy_tree(&entry.path(), &to.join(&name))?;
         } else if kind.is_file() {
             fs::copy(entry.path(), to.join(&name))?;
         } else {
