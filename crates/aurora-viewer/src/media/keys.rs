@@ -257,10 +257,17 @@ pub fn edit(p: &mut MediaPlugin, letter: Option<char>, code: KeyCode, pressed: b
     if !pressed {
         return false;
     }
-    if (!repeat || edit_repeats(cmd)) && sent(cmd, page_cuts()) {
+    if (!repeat || edit_repeats(cmd)) && page_runs(cmd) {
         p.edit(cmd);
     }
     true
+}
+
+/// Whether an Edit command goes to the page on this system (`sent` with
+/// `page_cuts`): the shortcuts above and the page's right-click menu
+/// (`ui/web_view.rs`), which greys out what the page would not get.
+pub fn page_runs(cmd: EditCommand) -> bool {
+    sent(cmd, page_cuts())
 }
 
 /// Whether a shortcut's command goes to the page: Cut and Copy only where
