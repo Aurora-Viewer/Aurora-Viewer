@@ -4933,7 +4933,8 @@ pub struct MapSettings {
     pub mini_surveyed: bool,
     /// How see-through the object marks are, 0 to 1, over the map server's
     /// tiles and over the viewer's own pictures, which show the objects
-    /// already (Aurora's own: the reference viewers draw them solid, 0).
+    /// already, so fainter there by default (Aurora's own: the reference
+    /// viewers draw them solid, 0).
     pub mini_marks_see_through: f32,
     pub mini_marks_see_through_pictures: f32,
     /// FSNetMapPhysical / FSNetMapScripted / FSNetMapTempOnRez.
@@ -4992,7 +4993,7 @@ impl Default for MapSettings {
             mini_objects: true,
             mini_surveyed: false,
             mini_marks_see_through: 0.5,
-            mini_marks_see_through_pictures: 0.5,
+            mini_marks_see_through_pictures: 0.75,
             mini_physical: false,
             mini_scripted: false,
             mini_temp_on_rez: false,

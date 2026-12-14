@@ -1968,7 +1968,12 @@ impl MiniMap {
                     ui,
                     p,
                     "contrast-filled",
-                    aurora_i18n::tr!("ui-minimap-marks-see-through"),
+                    // (two values, one slider: its tip says which map's)
+                    if on {
+                        aurora_i18n::tr!("ui-minimap-marks-see-through-pictures")
+                    } else {
+                        aurora_i18n::tr!("ui-minimap-marks-see-through-tiles")
+                    },
                     see_through,
                     opts.mini_objects,
                 ) && let Some(value) = launch
