@@ -769,10 +769,11 @@ impl Camera {
     /// pitch, the settings' zoom framing, the boom distance reached (it
     /// eases out of mouselook from `MIN_CAMERA_DISTANCE` with no animation
     /// running) and the position smoothing caught up with its goal.
-    /// Scripted follow adds: the camera at the simulation's own eye and
-    /// focus — after a reset to that camera (`change_to_default` stays in
-    /// Follow) this is the settled state, so a further Escape can cancel a
-    /// pilot instead of resetting forever. Its pitch and orbit are part of
+    /// Scripted follow adds: the camera at the simulation's eye and focus
+    /// as constrained for display — after a reset to that camera
+    /// (`change_to_default` stays in Follow) this is the settled state, so
+    /// a further Escape can cancel a pilot instead of resetting forever.
+    /// Its pitch and orbit are part of
     /// the scripted pose, not offsets a reset removes. Mouselook is never
     /// settled here: Escape leaves it by resetting. Escape uses this to
     /// choose between recentring the camera and cancelling a follow
@@ -801,8 +802,14 @@ impl Camera {
                     && (self.smoothing_last_agent - self.smoothing_goal_agent).length() <= f64::from(ON_AVATAR_TOLERANCE)
             }
             CameraMode::Follow => {
+                // `virtual_position` is the eye `calc_camera_target` handed
+                // the display last frame: the scripted eye after the same
+                // draw-distance clamp and terrain raise (+0.5 m) the
+                // displayed camera gets. Comparing with the raw
+                // `follow.eye` would never settle for a scripted eye at
+                // ground level, which a reset leaves exactly as it is.
                 self.follow_available
-                    && self.position.distance(self.follow.eye) <= ON_AVATAR_TOLERANCE
+                    && self.position.distance(self.virtual_position) <= ON_AVATAR_TOLERANCE
                     && self.target.distance(self.follow.at) <= ON_AVATAR_TOLERANCE
             }
             CameraMode::Mouselook => false,
@@ -5926,6 +5933,16 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         assert_eq!(cam.mode, CameraMode::Follow, "the reset returns to the scripted camera");
         assert!(cam.on_avatar(), "the reset settled back at the scripted pose");
+        // Displayed at terrain + 0.5 m (`calc_camera_target`'s raise,
+        // held in `virtual_position`): the raw scripted eye sits below it,
+        // yet the constrained pose is the settled one a reset keeps.
+        cam.position.z += 0.5;
+        cam.virtual_position = cam.position;
+        assert!(
+            cam.position.distance(cam.follow.eye) > 0.4,
+            "the raw eye is below the displayed one"
+        );
+        assert!(cam.on_avatar(), "settled at the terrain-raised scripted pose");
     }
 
     #[test]
