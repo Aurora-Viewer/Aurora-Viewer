@@ -744,31 +744,7 @@ impl FrameGen {
             log::info!("frame generation: on (MetalFX)");
             // (its frames to files where a folder is given: the only way
             // to look at one, there being no test mode of its own)
-            let (dir, frames_wanted, writer, csv) = files();
-            return Some(FrameGen {
-                mode: Mode::Live,
-                pipelines: None,
-                metalfx: Some(MetalFxGen::default()),
-                frames: None,
-                sized: None,
-                last: None,
-                before_last: None,
-                since_reset: 0,
-                camera: None,
-                mid_start: None,
-                dir,
-                frames_wanted,
-                readbacks: Vec::new(),
-                writer,
-                csv,
-                timer: None,
-                logged_inputs: false,
-                had_motion: None,
-                generated: None,
-                presenter: None,
-                present: true,
-                enabled: true,
-            });
+            return Some(Self::metalfx(files()));
         }
         #[cfg(not(target_os = "macos"))]
         // SAFETY: only whether the device is Vulkan is read.
@@ -786,6 +762,36 @@ impl FrameGen {
         fg.csv = None;
         log::info!("frame generation: on");
         Some(fg)
+    }
+
+    /// MetalFX's frame generation, its files given (the tests give none:
+    /// [`files`] starts `frames.csv` anew in the folder of the
+    /// environment).
+    fn metalfx((dir, frames_wanted, writer, csv): Files) -> FrameGen {
+        FrameGen {
+            mode: Mode::Live,
+            pipelines: None,
+            metalfx: Some(MetalFxGen::default()),
+            frames: None,
+            sized: None,
+            last: None,
+            before_last: None,
+            since_reset: 0,
+            camera: None,
+            mid_start: None,
+            dir,
+            frames_wanted,
+            readbacks: Vec::new(),
+            writer,
+            csv,
+            timer: None,
+            logged_inputs: false,
+            had_motion: None,
+            generated: None,
+            presenter: None,
+            present: true,
+            enabled: true,
+        }
     }
 
     /// The test modes of `AURORA_FG_PROTO` (`present`: shown too).
@@ -918,6 +924,8 @@ impl FrameGen {
                 m.commands = None;
                 m.read = None;
                 m.time = None;
+                // (sizes refused are asked again once it is on)
+                m.maker.ask_again();
             }
             self.generated = None;
             self.camera = None;
@@ -1761,120 +1769,236 @@ mod tests {
         assert_eq!(amd_wanted(true), cfg!(not(target_os = "macos")));
     }
 
-    /// MetalFX's generated frame is read back in the frame that made it,
-    /// after MetalFX's own commands: a result made again in the next frame
-    /// (the window resized, frame generation turned off and on) takes
-    /// nothing from its picture and gives none in its name.
+    /// MetalFX's frame generation on a device that has it, every picture
+    /// wanted (read back, written nowhere, whatever folder the environment
+    /// names); None, said, where MetalFX has none.
     #[cfg(target_os = "macos")]
-    #[test]
-    fn a_generated_frames_picture_is_read_before_its_result_is_made_again_gpu() {
-        let _gpu = crate::test_gpu::lock();
+    fn metalfx_gen() -> Option<(wgpu::Device, wgpu::Queue, FrameGen)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: crate::BACKENDS,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             eprintln!("skipped: no GPU adapter");
-            return;
+            return None;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
         if crate::metalfx_fg::support_on(&device) != crate::MetalFxSupport::Ready {
             eprintln!("skipped: no MetalFX frame interpolation on this system");
-            return;
+            return None;
         }
-        let mut fg = FrameGen::for_setting(&device, &queue, true).expect("MetalFX's frame generation");
-        // one frame of a still camera, the window `side` pixels each way
-        let frame = |fg: &mut FrameGen, index: u64, side: u32| {
-            let texture = |format, usage| {
-                device.create_texture(&wgpu::TextureDescriptor {
-                    label: None,
-                    size: wgpu::Extent3d {
-                        width: side,
-                        height: side,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-            };
-            let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
-            let scene = texture(wgpu::TextureFormat::Bgra8Unorm, attachment | wgpu::TextureUsages::COPY_SRC);
-            let depth = texture(wgpu::TextureFormat::Depth32Float, attachment | wgpu::TextureUsages::TEXTURE_BINDING);
-            let mut encoder = device.create_command_encoder(&Default::default());
-            fg.encode(
-                &device,
-                &queue,
-                &mut encoder,
-                FrameInputs {
-                    index,
-                    scene: &scene,
-                    depth: &depth.create_view(&Default::default()),
-                    motion: None,
-                    render_size: (side, side),
-                    reproj: Mat4::IDENTITY,
-                    proj: Mat4::IDENTITY,
-                    jitter: Vec2::ZERO,
-                    reset: false,
-                    camera_pos: glam::Vec3::ZERO,
-                    view: Mat4::IDENTITY,
-                    time: index as f32 / 60.0,
-                    near: 0.1,
-                    far: 256.0,
-                    fov_y: 1.0,
+        let fg = FrameGen::metalfx((Some(PathBuf::new()), Some((0, u64::MAX / 2)), None, None));
+        Some((device, queue, fg))
+    }
+
+    /// The colour of the scenes [`still_frame`] draws, and its bytes in the
+    /// window's format (BGRA).
+    #[cfg(target_os = "macos")]
+    const SCENE: (wgpu::Color, [u8; 4]) = (
+        wgpu::Color {
+            r: 0.2,
+            g: 0.4,
+            b: 0.8,
+            a: 1.0,
+        },
+        [204, 102, 51, 255],
+    );
+
+    /// One frame of a still camera over a scene of [`SCENE`]'s colour, the
+    /// window `side` pixels each way.
+    #[cfg(target_os = "macos")]
+    fn still_frame(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32) {
+        frame_of(fg, device, queue, index, side, SCENE.0);
+    }
+
+    /// One frame of a still camera over a scene of one colour.
+    #[cfg(target_os = "macos")]
+    fn frame_of(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32, colour: wgpu::Color) {
+        let texture = |format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
                 },
-            );
-            let commands: Vec<_> = std::iter::once(encoder.finish()).chain(fg.take_commands()).collect();
-            queue.submit(commands);
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
         };
-        // frames until one generates: its number
-        let until_made = |fg: &mut FrameGen, next: &mut u64, side: u32| -> u64 {
-            let started = std::time::Instant::now();
-            loop {
-                frame(fg, *next, side);
-                *next += 1;
-                if fg.generated.is_some() {
-                    return *next - 1;
-                }
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(30),
-                    "no frame generated after 30 s"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(2));
+        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let scene = texture(wgpu::TextureFormat::Bgra8Unorm, attachment | wgpu::TextureUsages::COPY_SRC);
+        let depth = texture(wgpu::TextureFormat::Depth32Float, attachment | wgpu::TextureUsages::TEXTURE_BINDING);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &scene.create_view(&Default::default()),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(colour),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        fg.encode(
+            device,
+            queue,
+            &mut encoder,
+            FrameInputs {
+                index,
+                scene: &scene,
+                depth: &depth.create_view(&Default::default()),
+                motion: None,
+                render_size: (side, side),
+                reproj: Mat4::IDENTITY,
+                proj: Mat4::IDENTITY,
+                jitter: Vec2::ZERO,
+                reset: false,
+                camera_pos: glam::Vec3::ZERO,
+                view: Mat4::IDENTITY,
+                time: index as f32 / 60.0,
+                near: 0.1,
+                far: 256.0,
+                fov_y: 1.0,
+            },
+        );
+        let commands: Vec<_> = std::iter::once(encoder.finish()).chain(fg.take_commands()).collect();
+        queue.submit(commands);
+    }
+
+    /// Still frames until one generates: its number.
+    #[cfg(target_os = "macos")]
+    fn until_made(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, next: &mut u64, side: u32) -> u64 {
+        let started = std::time::Instant::now();
+        loop {
+            still_frame(fg, device, queue, *next, side);
+            *next += 1;
+            if fg.generated.is_some() {
+                return *next - 1;
             }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "no frame generated after 30 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// MetalFX's generated frame is read back in the frame that made it,
+    /// after MetalFX's own commands: read before them, the picture is the
+    /// result as it was, not the frame; and a result made again in the next
+    /// frame (the window resized, frame generation turned off and on) takes
+    /// nothing from its picture and gives none in its name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_generated_frames_picture_is_read_before_its_result_is_made_again_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue, mut fg)) = metalfx_gen() else {
+            return;
         };
         // the pictures read in a generated frame's name: their sizes
         let read = |fg: &FrameGen, made: u64| -> Vec<(u32, u32)> {
             let name = format!("live_{made}");
             fg.readbacks.iter().filter(|r| r.name == name).map(|r| r.size).collect()
         };
-        // every picture wanted (read back, written nowhere)
-        fg.frames_wanted = Some((0, u64::MAX / 2));
-        fg.dir = Some(PathBuf::new());
+        // the middle pixel of the picture read in a generated frame's name
+        let middle = |fg: &FrameGen, made: u64| -> [u8; 4] {
+            let name = format!("live_{made}");
+            let r = fg.readbacks.iter().find(|r| r.name == name).expect("its picture");
+            r.buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("the readback"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU");
+            let data = r.buffer.slice(..).get_mapped_range().expect("the mapped readback");
+            let at = ((r.size.1 / 2) * r.row + (r.size.0 / 2) * 4) as usize;
+            let pixel = [data[at], data[at + 1], data[at + 2], data[at + 3]];
+            drop(data);
+            r.buffer.unmap();
+            pixel
+        };
+        let is = |pixel: [u8; 4], colour: [u8; 4]| pixel.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 6);
         let mut next = 0;
-        let made = until_made(&mut fg, &mut next, 256);
+        let made = until_made(&mut fg, &device, &queue, &mut next, 256);
         assert_eq!(read(&fg, made), [(256, 256)], "read in the frame that made it");
+        let pixel = middle(&fg, made);
+        assert!(
+            is(pixel, SCENE.1),
+            "the picture is not the frame MetalFX made of two like scenes: {pixel:?}"
+        );
+        // the whole scene changes colour: MetalFX makes the newer scene of
+        // the two (seen on an Apple M5 Pro, macOS 27.2). Read before its
+        // commands, the picture is the frame made before, of the old colour
+        let other = wgpu::Color {
+            r: 0.8,
+            g: 0.4,
+            b: 0.2,
+            a: 1.0,
+        };
+        frame_of(&mut fg, &device, &queue, next, 256, other);
+        let pixel = middle(&fg, next);
+        assert!(
+            is(pixel, [51, 102, 204, 255]),
+            "live_{next} read before MetalFX wrote it: {pixel:?}"
+        );
+        next += 1;
         // the window resized
-        frame(&mut fg, next, 128);
+        still_frame(&mut fg, &device, &queue, next, 128);
         assert_eq!(
             read(&fg, made),
             [(256, 256)],
             "live_{made} read again, from the result of another size"
         );
         next += 1;
-        let made = until_made(&mut fg, &mut next, 128);
+        let made = until_made(&mut fg, &device, &queue, &mut next, 128);
         assert_eq!(read(&fg, made), [(128, 128)]);
+        let pixel = middle(&fg, made);
+        assert!(is(pixel, SCENE.1), "the picture after the resize is not the frame: {pixel:?}");
         fg.set_enabled(false);
         fg.set_enabled(true);
-        frame(&mut fg, next, 128);
+        still_frame(&mut fg, &device, &queue, next, 128);
         assert_eq!(
             read(&fg, made),
             [(128, 128)],
             "live_{made} read again, from the result made after it was turned off"
         );
+    }
+
+    /// Sizes the viewer refused are asked again once frame generation was
+    /// off and is on: the video memory that refused the interpolation's
+    /// textures, for which it goes off a while (`memory_settled`), can be
+    /// free by then. Kept, the refusal left the window without generated
+    /// frames until it was resized.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_sizes_generate_again_once_it_was_off_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue, mut fg)) = metalfx_gen() else {
+            return;
+        };
+        let mut next = 0;
+        until_made(&mut fg, &device, &queue, &mut next, 256);
+        let m = fg.metalfx.as_mut().expect("MetalFX's");
+        m.interpolation = None;
+        m.maker.refuse((256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm);
+        for _ in 0..3 {
+            still_frame(&mut fg, &device, &queue, next, 256);
+            next += 1;
+        }
+        assert!(
+            fg.metalfx.as_ref().is_some_and(|m| m.interpolation.is_none()),
+            "refused sizes were set up again while frame generation stayed on"
+        );
+        fg.set_enabled(false);
+        fg.set_enabled(true);
+        until_made(&mut fg, &device, &queue, &mut next, 256);
     }
 
     #[test]

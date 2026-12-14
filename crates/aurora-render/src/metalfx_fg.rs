@@ -178,9 +178,16 @@ mod imp {
         }
     }
 
+    /// Said by the renderer's thread alone. A worker only warns: one that
+    /// ends after its renderer went (a GPU lost) would mark the device that
+    /// replaced it, whose [`support_on`] has cleared the mark since.
     fn failed(why: &str) {
-        log::warn!("MetalFX frame interpolation: {why}: no frame generated");
+        warn(why);
         FAILED.store(true, Ordering::Relaxed);
+    }
+
+    fn warn(why: &str) {
+        log::warn!("MetalFX frame interpolation: {why}: no frame generated");
     }
 
     #[repr(C)]
@@ -224,7 +231,9 @@ mod imp {
     /// anew at its sizes.
     #[derive(Default)]
     pub(crate) struct Maker {
-        working: Option<(Sizes, std::sync::mpsc::Receiver<Option<Interpolator>>)>,
+        /// the sizes the worker is at, its answer to come, and whether
+        /// other sizes were asked since it started
+        working: Option<(Sizes, std::sync::mpsc::Receiver<Option<Interpolator>>, bool)>,
         made: Option<(Sizes, Interpolator)>,
         /// sizes MetalFX or the viewer refused: not asked again until
         /// other sizes are
@@ -243,20 +252,28 @@ mod imp {
             format: wgpu::TextureFormat,
         ) -> Option<Interpolator> {
             let sizes = (render, display, format);
-            if let Some((at, rx)) = &self.working {
-                let at = *at;
+            if let Some((at, rx, left)) = &mut self.working {
+                *left |= *at != sizes;
+                let (at, left) = (*at, *left);
                 match rx.try_recv() {
                     Ok(Some(made)) => self.made = Some((at, made)),
-                    Ok(None) => self.refused = Some(at),
+                    // refused for sizes left while they were made: not
+                    // kept, were they come back to since, so that they are
+                    // asked again as after any other sizes
+                    Ok(None) if left => {}
+                    Ok(None) => {
+                        // (the worker has warned of it)
+                        FAILED.store(true, Ordering::Relaxed);
+                        self.refused = Some(at);
+                    }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => failed("its worker thread stopped"),
                 }
                 self.working = None;
             }
             // a refusal lasts while its sizes are the ones asked: others
-            // end it (one that comes late, for sizes left since, too), so
-            // that coming back to them asks again; what refused them, the
-            // video memory or a thread, can be gone
+            // end it, so that coming back to them asks again; what refused
+            // them, the video memory or a thread, can be gone
             if self.refused.is_some_and(|refused| refused != sizes) {
                 self.refused = None;
             }
@@ -280,6 +297,31 @@ mod imp {
         /// no frame is generated until they change.
         pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32), format: wgpu::TextureFormat) {
             self.refused = Some((render, display, format));
+        }
+
+        /// Frame generation went off: a refusal ends with it, and its
+        /// sizes are asked again once it is on. It goes off a while when
+        /// the video memory refused something (frame_gen.rs
+        /// `memory_settled`), this interpolation's textures among them,
+        /// and the memory can be free by then.
+        pub(crate) fn ask_again(&mut self) {
+            self.refused = None;
+        }
+
+        /// A maker whose worker is at the sizes given, and the worker's
+        /// end: what MetalFX answers is sent by hand (tests).
+        #[cfg(test)]
+        pub(crate) fn making(
+            render: (u32, u32),
+            display: (u32, u32),
+            format: wgpu::TextureFormat,
+        ) -> (Self, std::sync::mpsc::Sender<Option<Interpolator>>) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let maker = Self {
+                working: Some(((render, display, format), rx, false)),
+                ..Self::default()
+            };
+            (maker, tx)
         }
 
         fn start(&mut self, device: &wgpu::Device, sizes: Sizes) {
@@ -327,13 +369,13 @@ mod imp {
                         display.1,
                         started.elapsed().as_millis()
                     ),
-                    None => failed(&format!("no interpolator for {render:?} to {display:?}")),
+                    None => warn(&format!("no interpolator for {render:?} to {display:?}")),
                 }
                 // (the renderer gone meanwhile: nobody to receive it)
                 let _ = tx.send(made.map(Interpolator));
             });
             match spawned {
-                Ok(_) => self.working = Some((sizes, rx)),
+                Ok(_) => self.working = Some((sizes, rx, false)),
                 Err(e) => {
                     failed(&format!("its worker thread did not start ({e})"));
                     self.refused = Some(sizes);
@@ -662,6 +704,8 @@ mod imp {
         }
 
         pub(crate) fn refuse(&mut self, _: (u32, u32), _: (u32, u32), _: wgpu::TextureFormat) {}
+
+        pub(crate) fn ask_again(&mut self) {}
     }
 
     pub(crate) enum Interpolation {}
@@ -833,6 +877,68 @@ mod tests {
         assert!(
             made(&mut maker, &device, 256).is_some(),
             "the sizes refused before are still refused after others were asked"
+        );
+    }
+
+    /// A refusal that comes for sizes left while they were being made is
+    /// not kept, were they come back to in the meantime: they are asked
+    /// again, as after any other sizes.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_for_sizes_left_meanwhile_is_not_kept_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let (mut maker, worker) = Maker::making((256, 256), (256, 256), format);
+        assert!(
+            maker.interpolator(&device, (128, 128), (128, 128), format).is_none(),
+            "the worker is still at the first sizes"
+        );
+        worker.send(None).expect("the maker listens");
+        assert!(
+            made(&mut maker, &device, 256).is_some(),
+            "sizes left while they were made, then come back to, are still refused"
+        );
+    }
+
+    /// A refusal shows in Preferences once its maker takes it, not when the
+    /// worker ends: the worker of a renderer gone (a GPU lost) would mark
+    /// the device that replaced it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_shows_once_its_maker_takes_it_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let (mut maker, worker) = Maker::making((256, 256), (256, 256), format);
+        worker.send(None).expect("the maker listens");
+        assert_eq!(support(), crate::MetalFxSupport::Ready, "nothing taken yet");
+        assert!(maker.interpolator(&device, (256, 256), (256, 256), format).is_none());
+        assert_eq!(support(), crate::MetalFxSupport::Failed);
+        // (left as the next test finds it)
+        support_on(&device);
+    }
+
+    /// Frame generation off, a refusal ends: on again, its sizes are asked
+    /// again. The video memory that refused them, for which frame
+    /// generation goes off a while, can be free by then.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_ends_once_frame_generation_was_off_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let mut maker = Maker::default();
+        maker.refuse((256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm);
+        maker.ask_again();
+        assert!(
+            made(&mut maker, &device, 256).is_some(),
+            "the sizes refused before it went off are still refused"
         );
     }
 

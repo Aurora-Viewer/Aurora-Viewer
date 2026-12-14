@@ -1788,7 +1788,8 @@ fn image(cx: &mut Cx) {
     });
     // MetalFX's frame interpolation (aurora_render metalfx_fg.rs), an
     // Aurora addition, experimental, off by default: on a Mac, with any
-    // anti-aliasing; greyed where MetalFX has none (before macOS 26)
+    // anti-aliasing; greyed where MetalFX has none (before macOS 26, or
+    // on a GPU it does not interpolate on)
     if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
         cx.group(tr!("ui-options-frame-generation"), |cx| {
             let usable = cx.st.metalfx_fg != aurora_render::MetalFxSupport::NoDevice;
@@ -1800,7 +1801,7 @@ fn image(cx: &mut Cx) {
             );
             cx.greyed(false);
             if !usable {
-                cx.note(tr!("ui-options-metalfx-fg-needs"));
+                cx.note(tr!("ui-options-metalfx-fg-no-device"));
             } else if cx.st.metalfx_fg == aurora_render::MetalFxSupport::Failed && aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg) {
                 cx.note(tr!("ui-options-metalfx-fg-failed"));
             }
