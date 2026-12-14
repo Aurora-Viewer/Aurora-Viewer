@@ -16,8 +16,8 @@ fn function(source: &str, name: &str) -> String {
 }
 
 fn shader() -> String {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
-    let common = include_str!("shaders/common.wgsl");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let common = crate::common_wgsl();
     let mut source = format!(
         r#"
 const FLAG_SKINNED:u32={skinned}u;
@@ -161,7 +161,7 @@ fn check_part_rasterization(instance: wgpu::Instance) {
             &device,
             &module,
             &pipeline_layout,
-            part_desc(
+            overlay_depth_desc(
                 base,
                 if mask {
                     wgpu::TextureFormat::Rg8Unorm
