@@ -1575,6 +1575,13 @@ impl InventoryUi {
                 self.selected = selected;
                 self.selection = selection;
                 self.keyboard_selection = keyboard;
+                // and a reveal of the folder queued meanwhile (a search
+                // emptied: `controls::after_search`) goes with it; the plain
+                // list goes back to its place from before the search
+                if self.reveal == Some(pin.since.id) {
+                    self.reveal = None;
+                    self.reveal_path.clear();
+                }
             }
         }
         let stale = self.pending_select.as_ref().is_some_and(|pending| pending.changed(self));
@@ -4593,6 +4600,35 @@ mod tests {
                 assert_eq!(st.selection, HashSet::from([other]));
             }
         }
+        // the search that showed it emptied in that frame: the selection
+        // back, and nothing scrolls to the folder or goes into its parent
+        let mut folder_inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        folder_inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: folder_inv.root,
+            ..Default::default()
+        }]);
+        let mut st = InventoryUi {
+            search: "co".into(),
+            selected: Some(other),
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        st.show_copied_folder(&folder_inv, &prefs, folder);
+        st.reveal = None;
+        st.reveal_path.clear();
+        st.visible.push(folder);
+        st.take_visible();
+        st.search.clear();
+        controls::after_search(&folder_inv, &mut st, true);
+        assert_eq!(st.reveal, Some(folder), "the selection revealed");
+        st.drop_stale_pending();
+        assert_eq!(st.selected, Some(other));
+        assert_eq!(st.reveal, None);
+        assert!(st.reveal_path.is_empty());
         // a click in that frame is the user's choice, and stays
         let mut st = InventoryUi {
             selected: Some(other),
