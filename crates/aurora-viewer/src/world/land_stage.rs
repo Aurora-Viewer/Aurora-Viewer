@@ -106,21 +106,46 @@ pub const FIELD_GROUPS: [u64; 6] = [
     field::MEDIA_URL | field::MEDIA_CURRENT_URL,
 ];
 
-/// `now` (a list as the server has it) with the edit from `before` to
-/// `edited` made again: what was taken out leaves, what was added comes in,
-/// another manager's change in between is kept.
-pub fn merged(before: &[Uuid], edited: &[Uuid], now: &[Uuid]) -> Vec<Uuid> {
-    let mut out: Vec<Uuid> = now
-        .iter()
-        .filter(|id| !before.contains(id) || edited.contains(id))
-        .copied()
-        .collect();
-    for id in edited {
-        if !before.contains(id) && !out.contains(id) {
-            out.push(*id);
+/// The edit of the experience lists as a difference (added, removed, for
+/// allowed then blocked): it is made again over whatever the selection
+/// holds, the lists still loading after a reselect included, so another
+/// manager's change is kept and a removal is never lost.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct XpDelta {
+    pub add: [Vec<Uuid>; 2],
+    pub remove: [Vec<Uuid>; 2],
+}
+
+impl XpDelta {
+    /// Fold in the edit that turned `shown` into `now` (list `i`).
+    pub fn fold(&mut self, i: usize, shown: &[Uuid], now: &[Uuid]) {
+        for id in now.iter().filter(|id| !shown.contains(id)) {
+            self.remove[i].retain(|x| x != id);
+            if !self.add[i].contains(id) {
+                self.add[i].push(*id);
+            }
+        }
+        for id in shown.iter().filter(|id| !now.contains(id)) {
+            self.add[i].retain(|x| x != id);
+            if !self.remove[i].contains(id) {
+                self.remove[i].push(*id);
+            }
         }
     }
-    out
+
+    /// `now` with the edit made (list `i`).
+    pub fn apply(&self, i: usize, now: &[Uuid]) -> Vec<Uuid> {
+        let mut out: Vec<Uuid> = now.iter().filter(|id| !self.remove[i].contains(id)).copied().collect();
+        out.extend(self.add[i].iter().filter(|id| !now.contains(id)));
+        out
+    }
+
+    /// `now` with the edit taken back (list `i`).
+    pub fn revert(&self, i: usize, now: &[Uuid]) -> Vec<Uuid> {
+        let mut out: Vec<Uuid> = now.iter().filter(|id| !self.add[i].contains(id)).copied().collect();
+        out.extend(self.remove[i].iter().filter(|id| !now.contains(id)));
+        out
+    }
 }
 
 /// The staged changes of one parcel.
@@ -142,9 +167,11 @@ pub struct Stage {
     /// blocked), and the AL_* bits of the lists changed since.
     pub experiences: Option<(Vec<Uuid>, Vec<Uuid>)>,
     pub lists: u32,
-    /// The experience lists as edited (allowed, blocked), put back over a
-    /// reload of the selection until they are saved or dropped.
-    pub pending_lists: Option<(Vec<Uuid>, Vec<Uuid>)>,
+    /// The edit of the experience lists, made again over a reload of the
+    /// selection until it is saved or dropped, and the lists as last shown
+    /// with it (what the next edit is measured from).
+    pub xp_delta: XpDelta,
+    pub xp_shown: Option<(Vec<Uuid>, Vec<Uuid>)>,
     /// An undo: the lists of `experiences` are sent, not the selection's.
     pub restore_lists: bool,
 }

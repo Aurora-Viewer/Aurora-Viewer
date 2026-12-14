@@ -488,11 +488,33 @@ fn a_refused_undo_stays() {
     harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
     harness.land.save_now = true;
     harness.frame(vec![]);
+    // the region takes the day change
+    harness.world.land.sel.as_mut().expect("sel").env = crate::world::land::EnvState::Ready(crate::world::land::EnvSummary::default());
+    harness.frame(vec![]);
     harness.world.main_region = Some(11);
     harness.land.undo_now = true;
     harness.frame(vec![]);
     assert!(harness.land.undo.is_some());
     assert!(harness.land.save_refused);
+    // the Undo button stays beside the reason
+    let undo = aurora_i18n::tr!("ui-land-m-undo");
+    let out = harness.frame(vec![]);
+    assert!(Harness::button_rect(&out, undo).is_some());
+    // back in the parcel's region, it goes
+    harness.world.main_region = Some(10);
+    harness.world.land.take_commands();
+    harness.land.undo_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.undo.is_none());
+    assert!(!harness.land.save_refused);
+    assert!(
+        harness
+            .world
+            .land
+            .take_commands()
+            .iter()
+            .any(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::EnvironmentUpdate { .. })))
+    );
 }
 
 /// A change sent at once from the header leaves the stage: "Save" does

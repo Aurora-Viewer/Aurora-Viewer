@@ -521,8 +521,14 @@ impl App {
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
         let (context, timing) = (self.day_editor.context, self.day_editor.timing);
-        // refused before the editor closes, so the edit is not lost
-        if matches!(context, DayContext::Parcel(_)) && self.parcel_elsewhere(aurora_i18n::tr!("ui-day-editor-title")) {
+        // refused before the editor closes, so the edit is not lost; the
+        // parcel's region was kept with the editor (About Land may be closed)
+        if self.day_editor.parcel_elsewhere(self.world.main_region) {
+            log::warn!("environment: the edited day's parcel is in another region, not applying");
+            self.env_alert(
+                aurora_i18n::tr!("ui-day-editor-title"),
+                aurora_i18n::tr!("ui-land-env-other-region"),
+            );
             return;
         }
         let day = doc.to_llsd();
@@ -602,6 +608,10 @@ impl App {
         let extended = self.extended_environment();
         self.day_editor.open = true;
         self.day_editor.context = context;
+        self.day_editor.parcel_region = match context {
+            DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
+            _ => None,
+        };
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;
         // onOpen: the sky tracks named by their altitude for a parcel or a region

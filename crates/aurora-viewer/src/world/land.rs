@@ -1180,7 +1180,11 @@ impl Land {
         {
             stage.follow(sel.parcel.as_ref().map(|p| (sel.handle, p.local_id)));
             stage.lists |= xp;
-            stage.pending_lists = Some((sel.allowed_experiences.clone(), sel.blocked_experiences.clone()));
+            let now = (sel.allowed_experiences.clone(), sel.blocked_experiences.clone());
+            let shown = stage.xp_shown.clone().or_else(|| stage.experiences.clone()).unwrap_or_default();
+            stage.xp_delta.fold(0, &shown.0, &now.0);
+            stage.xp_delta.fold(1, &shown.1, &now.1);
+            stage.xp_shown = Some(now);
             let which = which & !xp;
             if which != 0 {
                 self.send_lists(which);
@@ -1235,7 +1239,14 @@ impl Land {
         if stage.day.is_some() && agent_region != Some(sel.handle) {
             return None;
         }
-        let undo = stage.inverse(&real, day_now);
+        let mut undo = stage.inverse(&real, day_now);
+        if stage.lists != 0 && !stage.restore_lists {
+            // the undo sends the lists as they are, the edit taken back
+            undo.experiences = Some((
+                stage.xp_delta.revert(0, &sel.allowed_experiences),
+                stage.xp_delta.revert(1, &sel.blocked_experiences),
+            ));
+        }
         if stage.fields != 0 || stage.bits != 0 {
             self.send_update(stage.apply(&ParcelUpdate::from_parcel(&real)));
         }
@@ -1285,22 +1296,18 @@ impl Land {
         } else if let Some(sel) = sel
             && target.is_some()
             && target == stage.target
-            && let Some((allowed, blocked)) = stage.pending_lists.clone()
-            && let Some((was_allowed, was_blocked)) = stage.experiences.clone()
-            && (sel.allowed_experiences != allowed || sel.blocked_experiences != blocked)
         {
             // the edit made again over a reload of the selection (the same
-            // parcel selected again), which brought the lists back as the
-            // server has them: another manager's change is kept
-            use super::land_stage::merged;
-            let a = merged(&was_allowed, &allowed, &sel.allowed_experiences);
-            let b = merged(&was_blocked, &blocked, &sel.blocked_experiences);
-            // the reload is the new "before" of the edit
-            stage.experiences = Some((sel.allowed_experiences.clone(), sel.blocked_experiences.clone()));
-            stage.pending_lists = Some((a.clone(), b.clone()));
-            sel.allowed_experiences = a;
-            sel.blocked_experiences = b;
-            sel.revision += 1;
+            // parcel selected again: its lists empty while they load, then
+            // as the server has them): another manager's change is kept
+            let a = stage.xp_delta.apply(0, &sel.allowed_experiences);
+            let b = stage.xp_delta.apply(1, &sel.blocked_experiences);
+            if a != sel.allowed_experiences || b != sel.blocked_experiences {
+                sel.allowed_experiences = a.clone();
+                sel.blocked_experiences = b.clone();
+                sel.revision += 1;
+            }
+            stage.xp_shown = Some((a, b));
         }
         self.capture = Some(stage);
     }
@@ -1308,12 +1315,12 @@ impl Land {
     /// Drop the staged changes: the experience lists go back to what they
     /// were (the other changes never left the stage).
     pub fn discard_stage(&mut self, stage: &super::land_stage::Stage) {
-        if let Some((allowed, blocked)) = stage.experiences.clone()
+        if stage.lists != 0
             && let Some(sel) = self.sel.as_mut()
             && sel.parcel.as_ref().map(|p| (sel.handle, p.local_id)) == stage.target
         {
-            sel.allowed_experiences = allowed;
-            sel.blocked_experiences = blocked;
+            sel.allowed_experiences = stage.xp_delta.revert(0, &sel.allowed_experiences);
+            sel.blocked_experiences = stage.xp_delta.revert(1, &sel.blocked_experiences);
             sel.revision += 1;
         }
     }
@@ -2027,35 +2034,42 @@ mod tests {
             local_id: 3,
             ..Default::default()
         }));
-        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         sel.allowed_experiences = vec![a, b];
         land.sel = Some(sel);
         land.lend_stage(Stage::default());
         land.sel.as_mut().expect("sel").allowed_experiences.retain(|x| *x != a);
         land.send_lists(aurora_net::land::AL_ALLOW_EXPERIENCE);
         let stage = land.capture.take().expect("lent");
-        // the reload brings the list back as the server has it, with an
-        // experience another manager added meanwhile
-        let c = Uuid::from_u128(3);
+        // the same parcel selected again: its lists empty while they load,
+        // and a frame of Manage runs before the reply
+        land.sel.as_mut().expect("sel").allowed_experiences.clear();
+        land.lend_stage(stage);
+        assert!(land.sel.as_ref().expect("sel").allowed_experiences.is_empty());
+        let stage = land.capture.take().expect("lent");
+        // the reply, with an experience another manager added meanwhile
         land.sel.as_mut().expect("sel").allowed_experiences = vec![a, b, c];
         land.lend_stage(stage);
         assert_eq!(land.sel.as_ref().expect("sel").allowed_experiences, vec![b, c]);
-        // Save sends that list
+        // Save sends that list, and its undo puts A back
         let stage = land.capture.take().expect("lent");
         land.take_commands();
-        land.save_stage(&stage, Some(7), None).expect("same parcel");
-        let sent: Vec<Vec<Uuid>> = land
-            .take_commands()
-            .into_iter()
-            .filter_map(|cmd| match cmd {
-                NetCommand::Land(LandCommand::AccessListUpdate { flags, entries, .. })
-                    if flags == aurora_net::land::AL_ALLOW_EXPERIENCE =>
-                {
-                    Some(entries.iter().map(|e| e.id).collect())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sent, vec![vec![b, c]]);
+        let undo = land.save_stage(&stage, Some(7), None).expect("same parcel");
+        let sent = |land: &mut Land| -> Vec<Vec<Uuid>> {
+            land.take_commands()
+                .into_iter()
+                .filter_map(|cmd| match cmd {
+                    NetCommand::Land(LandCommand::AccessListUpdate { flags, entries, .. })
+                        if flags == aurora_net::land::AL_ALLOW_EXPERIENCE =>
+                    {
+                        Some(entries.iter().map(|e| e.id).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(sent(&mut land), vec![vec![b, c]]);
+        land.save_stage(&undo, Some(7), None).expect("same parcel");
+        assert_eq!(sent(&mut land), vec![vec![b, c, a]]);
     }
 }

@@ -1204,12 +1204,15 @@ fn footer(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, foot: Rect, preview: Optio
         words(ui, aurora_i18n::tr!("ui-land-m-day-elsewhere"), p.ink);
     } else if count > 0 {
         words(ui, &aurora_i18n::tr!("ui-land-m-foot-changes", n = count as i64), p.ink);
-    } else if saved && s.save_refused {
-        widgets::glyph(ui, "alert-triangle-filled", p.danger, 14.0);
-        words(ui, aurora_i18n::tr!("ui-land-m-undo-elsewhere"), p.ink);
     } else if saved {
-        widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
-        words(ui, aurora_i18n::tr!("ui-land-m-foot-saved"), p.ink);
+        // a refused Undo stays, with the reason, to try again
+        if s.save_refused {
+            widgets::glyph(ui, "alert-triangle-filled", p.danger, 14.0);
+            words(ui, aurora_i18n::tr!("ui-land-m-undo-elsewhere"), p.ink);
+        } else {
+            widgets::glyph(ui, "circle-check-filled", p.teal, 14.0);
+            words(ui, aurora_i18n::tr!("ui-land-m-foot-saved"), p.ink);
+        }
         if widgets::action_button(
             ui,
             p,

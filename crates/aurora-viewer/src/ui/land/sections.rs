@@ -845,7 +845,14 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
         && local_id == parcel.local_id
         && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
     {
-        if parcel.music_url != url && !url.is_empty() {
+        // the region's answer, not the stage shown over it
+        let answered = world
+            .land
+            .sel
+            .as_ref()
+            .and_then(|sel| sel.parcel.as_ref())
+            .map(|p| p.music_url.clone());
+        if answered.is_some_and(|got| got != url) && !url.is_empty() {
             log::warn!("removing stream from saved streams list because it was rejected by the region: {url}");
             streams.retain(|x| *x != url);
             streams_changed = true;

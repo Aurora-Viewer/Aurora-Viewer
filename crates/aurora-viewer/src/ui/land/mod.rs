@@ -1020,7 +1020,8 @@ impl LandUi {
             self.stage.lists = 0;
             self.stage.restore_lists = false;
             self.stage.experiences = None;
-            self.stage.pending_lists = None;
+            self.stage.xp_delta = Default::default();
+            self.stage.xp_shown = None;
         }
         manage::tidy(&mut self.stage);
         if std::mem::take(&mut world.land.env_source_changed) {
@@ -1063,7 +1064,10 @@ impl LandUi {
             self.clean_time = Draft::default();
             self.env_drag = None;
         }
-        if self.stage.is_empty() && self.undo.is_none() {
+        // back in the parcel's region, or nothing left to send: the reason
+        // no longer holds
+        let home = world.land.sel.as_ref().is_some_and(|sel| world.main_region == Some(sel.handle));
+        if home || (self.stage.is_empty() && self.undo.is_none()) {
             self.save_refused = false;
         }
         if std::mem::take(&mut self.save_now) {
