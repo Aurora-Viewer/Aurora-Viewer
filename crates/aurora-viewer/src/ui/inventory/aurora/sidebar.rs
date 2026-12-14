@@ -699,6 +699,43 @@ mod tests {
         assert_eq!(side.open, HashSet::from([id(2), id(3)]));
     }
 
+    /// A tree with a change not written yet lays it over the other tree's
+    /// newer set, instead of writing over it or losing its own.
+    #[test]
+    fn both_trees_changed_in_one_frame_keep_both_changes() {
+        let key = egui::Id::unique("test_shared_both");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.set_open(id(1), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        plain.set_open(id(1), false);
+        plain.set_open(id(3), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+        assert!(plain.is_open(id(2)) && plain.is_open(id(3)) && !plain.is_open(id(1)));
+    }
+
+    /// A folder opened before the tree first read the layout (a search
+    /// result, the Open button) stays open over the restored set.
+    #[test]
+    fn a_folder_opened_before_the_first_read_stays_open() {
+        let key = egui::Id::unique("test_shared_first");
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_persisted(key, HashSet::from([id(1)])));
+        let mut plain = super::super::super::rows::PlainTree::default();
+        plain.set_open(id(4), true);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(1)) && plain.is_open(id(4)));
+        let mut side = Sidebar::default();
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(1), id(4)]));
+    }
+
     /// The column reads the shared set before its frame opens the
     /// ancestors of a folder browsed to, so what the compact list opened
     /// meanwhile stays open (the order of `show`).

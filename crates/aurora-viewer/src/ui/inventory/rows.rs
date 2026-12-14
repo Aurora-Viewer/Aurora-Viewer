@@ -508,30 +508,43 @@ pub struct OpenKeep {
     restored: bool,
     saved: u64,
     seen: u64,
+    /// The open folders as of this tree's last read or write: what it opened
+    /// or closed since is laid over the shared set it reads, so neither a
+    /// newer shared set nor a folder opened before the first read is lost.
+    base: HashSet<Uuid>,
 }
 
 impl OpenKeep {
     pub fn sync(&mut self, ctx: &egui::Context, id: egui::Id, open: &mut HashSet<Uuid>, revision: &mut u64) {
         let turn = id.with("turn");
         let now = ctx.data_mut(|d| d.get_temp::<u64>(turn)).unwrap_or(0);
-        if !self.restored || (self.saved == *revision && now != self.seen) {
-            // first read, or the other tree wrote since: take its folders
+        let mut write = self.saved != *revision;
+        if !self.restored || now != self.seen {
+            // first read, or the other tree wrote since: its folders, with
+            // what this tree opened or closed since its last sync
             if let Some(shared) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
-                *open = shared;
-                *revision = revision.wrapping_add(1);
+                let mut merged = shared.clone();
+                merged.retain(|f| !self.base.contains(f) || open.contains(f));
+                merged.extend(open.difference(&self.base).copied());
+                write = merged != shared;
+                if merged != *open {
+                    *open = merged;
+                    *revision = revision.wrapping_add(1);
+                }
             }
             self.restored = true;
-            self.saved = *revision;
             self.seen = now;
+            self.base = open.clone();
         }
-        if self.saved != *revision {
-            self.saved = *revision;
+        self.saved = *revision;
+        if write {
             let shared = open.clone();
             ctx.data_mut(|d| {
                 d.insert_persisted(id, shared);
                 d.insert_temp(turn, now.wrapping_add(1));
             });
             self.seen = now.wrapping_add(1);
+            self.base = open.clone();
         }
     }
 }
