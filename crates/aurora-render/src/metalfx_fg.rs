@@ -232,7 +232,8 @@ mod imp {
     #[derive(Default)]
     pub(crate) struct Maker {
         /// the sizes the worker is at, its answer to come, and whether
-        /// other sizes were asked since it started
+        /// its request is left since it started: other sizes asked, or
+        /// frame generation off
         working: Option<(Sizes, std::sync::mpsc::Receiver<Option<Interpolator>>, bool)>,
         made: Option<(Sizes, Interpolator)>,
         /// sizes MetalFX or the viewer refused: not asked again until
@@ -257,9 +258,10 @@ mod imp {
                 let (at, left) = (*at, *left);
                 match rx.try_recv() {
                     Ok(Some(made)) => self.made = Some((at, made)),
-                    // refused for sizes left while they were made: not
-                    // kept, were they come back to since, so that they are
-                    // asked again as after any other sizes
+                    // refused for a request left while it was made
+                    // (other sizes asked, frame generation off): not kept,
+                    // were the sizes come back to since, so that they are
+                    // asked again
                     Ok(None) if left => {}
                     Ok(None) => {
                         // (the worker has warned of it)
@@ -306,6 +308,11 @@ mod imp {
         /// and the memory can be free by then.
         pub(crate) fn ask_again(&mut self) {
             self.refused = None;
+            // (nor the refusal of a worker still at it: an interpolator it
+            // makes is kept all the same)
+            if let Some((_, _, left)) = &mut self.working {
+                *left = true;
+            }
         }
 
         /// A maker whose worker is at the sizes given, and the worker's
@@ -939,6 +946,24 @@ mod tests {
         assert!(
             made(&mut maker, &device, 256).is_some(),
             "the sizes refused before it went off are still refused"
+        );
+    }
+
+    /// A refusal that comes from before frame generation went off is not
+    /// kept either: on again, the sizes are asked afresh.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_from_before_it_went_off_is_not_kept_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let (mut maker, worker) = Maker::making((256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm);
+        maker.ask_again();
+        worker.send(None).expect("the maker listens");
+        assert!(
+            made(&mut maker, &device, 256).is_some(),
+            "refused by the worker of before it went off, and not asked again"
         );
     }
 

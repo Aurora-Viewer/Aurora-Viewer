@@ -1792,17 +1792,37 @@ fn image(cx: &mut Cx) {
     // on a GPU it does not interpolate on)
     if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
         cx.group(tr!("ui-options-frame-generation"), |cx| {
-            let usable = cx.st.metalfx_fg != aurora_render::MetalFxSupport::NoDevice;
-            cx.greyed(!usable);
-            cx.experimental().keywords("MetalFX frame generation").toggle(
+            let p = cx.p;
+            // (`AURORA_METALFX_FG` for a test overrides the setting: the
+            // switch and the note follow what runs, as the DLSS row does)
+            let on = aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg);
+            let no_device = cx.st.metalfx_fg == aurora_render::MetalFxSupport::NoDevice;
+            let failed = cx.st.metalfx_fg == aurora_render::MetalFxSupport::Failed && on;
+            cx.experimental().keywords("MetalFX frame generation").row(
                 tr!("ui-options-metalfx-fg"),
                 tr!("ui-options-metalfx-fg-help"),
                 &field!(metalfx_fg),
+                |ui, s| {
+                    // (a click saves the setting, which the variable still
+                    // overrides)
+                    let mut shown = aurora_render::metalfx_fg_wanted(s.metalfx_fg);
+                    let r = ui.add_enabled_ui(!no_device, |ui| toggle(ui, &p, &mut shown));
+                    // said on the switch too: the notes below are not drawn
+                    // in the rows the search and the Modified list show
+                    if no_device {
+                        r.response.on_disabled_hover_text(tr!("ui-options-metalfx-fg-no-device"));
+                    } else if failed {
+                        r.response.on_hover_text(tr!("ui-options-metalfx-fg-failed"));
+                    }
+                    if r.inner {
+                        s.metalfx_fg = shown;
+                    }
+                    r.inner
+                },
             );
-            cx.greyed(false);
-            if !usable {
+            if no_device {
                 cx.note(tr!("ui-options-metalfx-fg-no-device"));
-            } else if cx.st.metalfx_fg == aurora_render::MetalFxSupport::Failed && aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg) {
+            } else if failed {
                 cx.note(tr!("ui-options-metalfx-fg-failed"));
             }
         });
