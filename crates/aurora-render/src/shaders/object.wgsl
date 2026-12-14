@@ -4043,7 +4043,9 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                     var h_lights = light_walk(in.world_pos, in.clip.xy);
                     let h_share = local_share(in.clip.xy);
                     var h_cnt = 0u;
-                    for (var li = next_light(&h_lights); li >= 0 && h_cnt < 4u; li = next_light(&h_lights)) {
+                    var h_iters = 0u;
+                    for (var li = next_light(&h_lights); li >= 0 && h_cnt < 4u && h_iters < 12u; li = next_light(&h_lights)) {
+                        h_iters += 1u;
                         let lt = shared_light(li, h_share);
                         let to_l = lt.pos_radius.xyz - in.world_pos;
                         let dist = length(to_l);
