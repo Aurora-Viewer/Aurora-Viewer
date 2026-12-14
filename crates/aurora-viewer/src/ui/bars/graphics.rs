@@ -58,8 +58,7 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
                 egui::pos2(card.left(), response.rect.bottom()),
                 egui::pos2(card.right(), card.top() + 1.0),
             );
-            ctx.pointer_latest_pos()
-                .is_some_and(|pos| card.contains(pos) || bridge.contains(pos))
+            crate::ui::bar_scale::pointer_latest(ctx).is_some_and(|pos| card.contains(pos) || bridge.contains(pos))
         });
     let forced = super::demo::get().fps_presets && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 300;
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -88,10 +87,11 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
         return;
     }
     let mut picked = BarAction::None;
+    crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(response.rect.right() - 268.0, response.rect.bottom() + 4.0))
-        .constrain(true)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .fade_in(false)
         .show(ctx, |ui| {
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {

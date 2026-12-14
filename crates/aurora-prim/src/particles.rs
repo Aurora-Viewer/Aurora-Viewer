@@ -447,6 +447,8 @@ impl Default for SourceContext {
 /// One live particle (`LLViewerPart`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
+    /// Image at emission time. Later changes apply only to new particles.
+    pub texture: Uuid,
     pub pos: Vec3,
     /// Ribbons: position of the neighbouring segment end towards the source
     /// (LL's `mParent`, the next-newer particle of the chain); the source
@@ -917,6 +919,8 @@ impl ParticleSource {
         }
 
         self.particles.push(Particle {
+            // LLViewerPartSourceScript::update passes mImagep to each new part.
+            texture: sd.part_image_id,
             pos,
             prev_pos: pos,
             vel,
@@ -1456,6 +1460,20 @@ mod tests {
         assert!(!src.is_dead()); // source itself has no max age
         src.stop();
         assert!(src.is_dead());
+    }
+
+    #[test]
+    fn a_texture_change_only_affects_new_particles() {
+        let mut data = explode_data(1, 5.0);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        data.part_image_id = first;
+        let mut source = ParticleSource::new(data, 42);
+        assert!(source.spawn());
+        data.part_image_id = second;
+        source.set_data(data);
+        assert!(source.spawn());
+        assert_eq!(source.particles().iter().map(|p| p.texture).collect::<Vec<_>>(), [first, second]);
     }
 
     #[test]

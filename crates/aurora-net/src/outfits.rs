@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llaisapi.cpp, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, llcommon/llassettype.cpp,
-//   llcommon/llassettype.h, llmessage/lldbstrings.h,
+//   llcommon/llassettype.h, llcorehttp/_httppolicy.cpp,
+//   llcorehttp/httpcommon.cpp, llmessage/lldbstrings.h,
 //   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
 //   llinventory/llinventory.cpp, newview/llinventoryfunctions.cpp,
 //   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
@@ -537,14 +538,66 @@ async fn refusal_reply(mut response: reqwest::Response) -> Option<Llsd> {
 const AIS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 
 pub(crate) async fn send_detailed(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, Refusal> {
-    let response = req
+    send_retried(req, body, crate::fetch::RetryPolicy::FIRESTORM).await
+}
+
+/// One AIS command, retried as llcorehttp retries it under
+/// AISAPI::InvokeAISCommandCoro (HttpPolicy::stageAfterCompletion,
+/// HttpStatus::isRetryable): a transport failure (a dropped or reset
+/// connection, a timeout) or a 499 to 599 status, up to 5 times with a
+/// doubling backoff or the server's `Retry-After`. The same request goes
+/// again, its `tid` included. Tried once, a batch of commands (Replace
+/// Links: a link created and one deleted per outfit) stopped half done at
+/// the first connection the server dropped.
+///
+/// Two deliberate differences. A 2xx reply whose body breaks is not sent
+/// again: the server has already carried the command out, and a second link
+/// would be made. A DELETE answered 404 or 410 after a failed attempt
+/// counts as done, that attempt having deleted it, where Firestorm reports
+/// the 410 and drops the item from the viewer all the same
+/// (AISAPI::InvokeAISCommandCoro).
+async fn send_retried(req: reqwest::RequestBuilder, body: &Llsd, policy: crate::fetch::RetryPolicy) -> Result<Llsd, Refusal> {
+    let req = req
         .header("Content-Type", "application/llsd+xml")
         .header("Accept", "application/llsd+xml")
         .body(aurora_llsd::to_xml(body))
-        .timeout(AIS_TIMEOUT)
-        .send()
-        .await
-        .map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-the-inventory-server-is-not-responding-refresh-before-trying").into()))?;
+        .timeout(AIS_TIMEOUT);
+    let not_responding = || Refusal::new(aurora_i18n::tr!("outfits-the-inventory-server-is-not-responding-refresh-before-trying").into());
+    let (http, request) = req.build_split();
+    let request = request.map_err(|_| not_responding())?;
+    let method = request.method().clone();
+    let mut retry = 0;
+    let response = loop {
+        // (an in-memory body always clones)
+        let attempt = request.try_clone().ok_or_else(not_responding)?;
+        let (failure, retry_after) = match http.execute(attempt).await {
+            Ok(response) if response.status().is_success() => break response,
+            Ok(response) if method == reqwest::Method::DELETE && retry > 0 && matches!(response.status().as_u16(), 404 | 410) => {
+                log::info!(
+                    "AIS {method} answered {} after a failed attempt: already done",
+                    response.status().as_u16()
+                );
+                return Ok(Llsd::new_map());
+            }
+            Ok(response) if crate::fetch::status_retryable(response.status().as_u16()) && retry < policy.retries => {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse().ok());
+                (format!("HTTP {}", response.status().as_u16()), retry_after)
+            }
+            Ok(response) => break response,
+            Err(e) if crate::fetch::transport_retryable(&e) && retry < policy.retries => (crate::fetch::describe_transport_error(&e), None),
+            Err(e) => {
+                log::warn!("AIS {method} got no reply: {}", crate::fetch::describe_transport_error(&e));
+                return Err(not_responding());
+            }
+        };
+        log::info!("AIS {method} failed ({failure}), retry {} of {}", retry + 1, policy.retries);
+        tokio::time::sleep(policy.delay(retry, retry_after)).await;
+        retry += 1;
+    };
     let status = response.status();
     if !status.is_success() {
         let reply = refusal_reply(response).await.unwrap_or_default();
@@ -558,8 +611,7 @@ pub(crate) async fn send_detailed(req: reqwest::RequestBuilder, body: &Llsd) -> 
             description: logged(&reply["error_description"]),
         });
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::http_body::read(response, crate::http_body::INVENTORY_REPLY)
         .await
         .map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-interrupted-inventory-response").into()))?;
     aurora_llsd::from_xml(&bytes).map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-unreadable-inventory-response").into()))
@@ -645,6 +697,111 @@ pub(crate) mod tests {
         .expect_err("HTTP 400");
         task.await.expect("server");
         refusal
+    }
+
+    const FAST: crate::fetch::RetryPolicy = crate::fetch::RetryPolicy {
+        retries: 5,
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(5),
+    };
+
+    /// Answers each connection with the next reply (`None`: the connection
+    /// closes with no answer), and returns the request lines it received.
+    async fn ais_server(replies: Vec<Option<(&'static str, &'static str)>>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+        let url = format!("http://{}/cap", listener.local_addr().expect("address"));
+        let task = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for reply in replies {
+                // (the last replies are never asked for when the client stops)
+                let accepted = tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let mut buffer = [0u8; 4096];
+                    let n = socket.read(&mut buffer).await.expect("read");
+                    assert!(n > 0, "complete request");
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                let text = String::from_utf8_lossy(&request);
+                requests.push(text.lines().next().unwrap_or_default().to_string());
+                let Some((status, body)) = reply else {
+                    drop(socket);
+                    continue;
+                };
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                socket.write_all(head.as_bytes()).await.expect("write");
+                socket.write_all(body.as_bytes()).await.expect("write");
+                crate::test_http::finish(socket);
+            }
+            requests
+        });
+        (url, task)
+    }
+
+    const CREATED: &str =
+        "<llsd><map><key>_created_items</key><array><uuid>00000000-0000-0000-0000-000000000001</uuid></array></map></llsd>";
+
+    /// A link creation whose connection drops, then that meets a busy
+    /// server, still lands, as llcorehttp tries it again: the same request,
+    /// its transaction id included.
+    #[tokio::test]
+    async fn an_ais_command_is_retried_like_the_legacy_viewer() {
+        let (url, task) = ais_server(vec![None, Some(("503 Service Unavailable", "")), Some(("200 OK", CREATED))]).await;
+        let reply = send_retried(
+            crate::test_http_client().post(format!("{url}/category/x?tid=7")),
+            &Llsd::new_map(),
+            FAST,
+        )
+        .await
+        .expect("created on the third attempt");
+        assert_eq!(reply["_created_items"].as_array().len(), 1);
+        let requests = task.await.expect("server");
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests.iter().all(|line| line == "POST /cap/category/x?tid=7 HTTP/1.1"),
+            "{requests:?}"
+        );
+    }
+
+    /// A refusal is not retried, and a server that keeps failing gives up
+    /// after the first attempt and 5 retries.
+    #[tokio::test]
+    async fn only_what_llcorehttp_retries_is_sent_again() {
+        let (url, task) = ais_server(vec![Some(("400 Bad Request", "")), Some(("200 OK", CREATED))]).await;
+        let refusal = send_retried(crate::test_http_client().post(format!("{url}/category/x")), &Llsd::new_map(), FAST)
+            .await
+            .expect_err("refused");
+        assert_eq!(refusal.status, Some(400));
+        assert_eq!(task.await.expect("server").len(), 1, "a refusal is sent once");
+
+        let (url, task) = ais_server(vec![None; 7]).await;
+        let refusal = send_retried(crate::test_http_client().post(format!("{url}/category/x")), &Llsd::new_map(), FAST)
+            .await
+            .expect_err("no reply");
+        assert_eq!(refusal.status, None);
+        assert_eq!(task.await.expect("server").len(), 6, "the first attempt and 5 retries");
+    }
+
+    /// A delete whose first attempt went through without its answer finds
+    /// the item gone at the retry: done, not refused. A delete refused at
+    /// its first attempt stays refused.
+    #[tokio::test]
+    async fn a_retried_delete_that_finds_the_item_gone_is_done() {
+        let (url, task) = ais_server(vec![None, Some(("410 Gone", ""))]).await;
+        send_retried(crate::test_http_client().delete(format!("{url}/item/x")), &Llsd::new_map(), FAST)
+            .await
+            .expect("deleted by the first attempt");
+        assert_eq!(task.await.expect("server").len(), 2);
+
+        let (url, task) = ais_server(vec![Some(("410 Gone", ""))]).await;
+        let refusal = send_retried(crate::test_http_client().delete(format!("{url}/item/x")), &Llsd::new_map(), FAST)
+            .await
+            .expect_err("never there");
+        assert_eq!(refusal.status, Some(410));
+        assert_eq!(task.await.expect("server").len(), 1);
     }
 
     #[tokio::test]

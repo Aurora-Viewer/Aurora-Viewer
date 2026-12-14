@@ -25,12 +25,13 @@
 //! its circuit does not send again what it already sent. Back in the region
 //! within those seconds, only the avatars and what they wear came anew.
 //!
-//! So the objects of a region farther than [`OUT_OF_REACH`] from the agent's
-//! are parked: taken out of the store, which frees everything the scene
-//! held for them, and kept here with the object events their region still
-//! sends. They return as they were when the region is entered again or back
-//! in reach, and go for good with the region (`RegionRemoved`). Its coarse
-//! locations wait with them: the avatars there are not around either.
+//! So the objects of a region out of reach of the agent's ([`reach_for`]:
+//! twice the draw distance asked for, [`OUT_OF_REACH`] at most) are parked:
+//! taken out of the store, which frees everything the scene held for them,
+//! and kept here with the object events their region still sends. They
+//! return as they were when the region is entered again or back in reach,
+//! and go for good with the region (`RegionRemoved`). Its coarse locations
+//! wait with them: the avatars there are not around either.
 
 use super::World;
 use super::objects::{ObjKey, Object};
@@ -45,6 +46,17 @@ use uuid::Uuid;
 /// (`Camera::calc_camera_target`), and it draws that far again,
 /// so the reach is twice the largest draw distance.
 pub const OUT_OF_REACH: f64 = 2.0 * crate::settings::DRAW_DISTANCE_MAX as f64;
+
+/// The reach for a draw distance: twice it (the camera's offset and the
+/// view), rounded up to 64 m so that a slider drag does not park and unpark
+/// at every pixel, and never beyond [`OUT_OF_REACH`]. Regions left behind
+/// while driving or flying are parked at that distance, not at 2048 m: the
+/// store holds every object of the regions in between otherwise (issues
+/// #4846 and #4712).
+pub fn reach_for(draw_distance: f32) -> f64 {
+    let d = f64::from(draw_distance.clamp(crate::settings::DRAW_DISTANCE_MIN, crate::settings::DRAW_DISTANCE_MAX));
+    ((2.0 * d / 64.0).ceil() * 64.0).min(OUT_OF_REACH)
+}
 
 /// Metres between two regions, from their handles and sizes (0 when they
 /// touch or overlap).
@@ -108,6 +120,17 @@ impl World {
         None
     }
 
+    /// The draw distance the user asked for (the end of the progressive steps,
+    /// not the step in force): regions farther than twice it are out of
+    /// reach. A change parks or unparks what it now puts out or in reach.
+    pub fn set_reach_for_draw_distance(&mut self, draw_distance: f32) {
+        let reach = reach_for(draw_distance);
+        if reach != self.reach {
+            self.reach = reach;
+            self.park_far_regions();
+        }
+    }
+
     /// The agent has arrived in its region: the regions now out of reach
     /// are parked, those back in reach get their objects again.
     pub(super) fn park_far_regions(&mut self) {
@@ -121,7 +144,7 @@ impl World {
         let (mut near, mut far) = (Vec::new(), Vec::new());
         for &h in self.regions.keys() {
             let gap = rect(self, h).map_or(0.0, |r| region_gap(main_rect, r));
-            if h != main && gap > OUT_OF_REACH {
+            if h != main && gap > self.reach {
                 far.push((h, gap));
             } else {
                 near.push(h);
@@ -271,6 +294,35 @@ mod tests {
         assert!(world.objects.index_of_uuid(&world.agent_id).is_some(), "we stay");
         world.set_friends_only(false);
         assert!(world.objects.index_of_uuid(&wolf).is_some(), "back when it is off");
+    }
+
+    #[test]
+    fn the_reach_follows_the_draw_distance_and_regions_left_behind_are_parked() {
+        assert_eq!(reach_for(128.0), 256.0);
+        assert_eq!(reach_for(170.0), 384.0);
+        assert_eq!(reach_for(1024.0), OUT_OF_REACH);
+        assert_eq!(reach_for(5000.0), OUT_OF_REACH);
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        let (x, y) = aurora_net::handle_to_origin(handle);
+        // a region of the same size, 1024 m to the east: 768 m of gap
+        let far = aurora_net::origin_to_handle(x + 1024, y);
+        let mut info = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                NetEvent::RegionHandshake(info) => Some((*info).clone()),
+                _ => None,
+            })
+            .expect("demo handshake");
+        info.handle = far;
+        world.apply(NetEvent::RegionHandshake(Arc::new(info)));
+        world.main_region = Some(handle);
+        world.set_reach_for_draw_distance(1024.0);
+        assert!(!world.parked.contains_key(&far), "in reach at 1024 m");
+        world.set_reach_for_draw_distance(128.0);
+        assert!(world.parked.contains_key(&far), "left behind at 128 m");
+        assert!(!world.parked.contains_key(&handle), "never the agent's region");
+        world.set_reach_for_draw_distance(1024.0);
+        assert!(!world.parked.contains_key(&far), "back in reach");
     }
 
     #[test]

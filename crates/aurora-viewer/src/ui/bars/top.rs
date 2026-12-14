@@ -197,10 +197,13 @@ pub fn show(
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, zone.width(), islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
@@ -347,10 +350,13 @@ fn composed(
             .show(&mut child, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, rect.width() - islands::PAD * 2.0, islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
@@ -416,7 +422,7 @@ fn composed(
                 body(ui, ui.max_rect());
             });
     } else {
-        let screen = ui.ctx().content_rect();
+        let screen = crate::ui::bar_scale::screen(ui.ctx());
         let rect = Rect::from_min_size(
             screen.min + Vec2::splat(islands::MARGIN),
             Vec2::new(screen.width() - islands::MARGIN * 2.0, height),

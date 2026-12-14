@@ -7,6 +7,10 @@
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
+//   newview/skins/default/xui/en/floater_fs_im_session.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -41,6 +45,11 @@ pub(crate) enum Group {
         classic: bool,
     },
     Inventory(i32),
+    /// Detached nearby chat (floater_fs_nearby_chat.xml, save_rect). Its own
+    /// rect, apart from Conversation: an IM must not overwrite it. Last, so
+    /// that the saved rects of the variants above keep their keys
+    /// (`saved_id` hashes the variant's position).
+    Nearby,
 }
 
 impl Group {
@@ -62,7 +71,14 @@ impl Group {
         // Resource sizes have their own human-requested preferences.
         matches!(
             self,
-            Self::Notecard | Self::Script | Self::Animation | Self::Sound | Self::Gesture | Self::Conversation | Self::Profile { .. }
+            Self::Notecard
+                | Self::Script
+                | Self::Animation
+                | Self::Sound
+                | Self::Gesture
+                | Self::Conversation
+                | Self::Nearby
+                | Self::Profile { .. }
         )
     }
 
@@ -77,6 +93,12 @@ impl Group {
 
     fn saved_id(self) -> Id {
         Id::unique(("inventory_cascade_rect", self))
+    }
+
+    /// Persisted save_rect key; tests must not rebuild the tuple by hand.
+    #[cfg(test)]
+    pub(crate) fn test_saved_id(self) -> Id {
+        self.saved_id()
     }
 }
 
@@ -119,8 +141,15 @@ pub(super) struct Opening {
 /// must not override a new instance's group placement. Existing instances
 /// keep their position, including when raised/restored or the UI is hidden.
 /// `least` is the floater's least size, under which it is not made smaller.
-pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: Rect, least: Vec2) -> Option<Opening> {
+///
+/// `reset` is set on the frame of "Reset window positions and sizes": then
+/// Nearby must not keep a leftover AreaState place (the upgrade fallback
+/// below is only for a cold start before Nearby has a save_rect).
+pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: Rect, least: Vec2, reset: bool) -> Option<Opening> {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    // Read before data_mut: AreaState lives in Memory, not data. Nearby's
+    // cold-start fallback needs it when no save_rect is stored yet.
+    let area = egui::AreaState::load(ctx, id).filter(|s| s.pivot_pos.is_some());
     ctx.data_mut(|data| {
         let saved = group.saves_rect().then(|| data.get_persisted::<Rect>(group.saved_id())).flatten();
         let windows = data.get_temp_mut_or_default::<Windows>(registry_id());
@@ -135,6 +164,36 @@ pub(super) fn prepare(ctx: &Context, id: Id, group: Group, default: Rect, work: 
         }
         let anchor = windows.0.iter().rev().find(|w| w.group == group && w.visible && !w.minimized);
         let primary = anchor.is_none();
+        // Nearby only: egui keeps pivot_pos across sessions but drops size.
+        // Until Nearby has a save_rect, keep that place so a cold start does
+        // not shove the window to the work-area centre and then store that
+        // as save_rect. Other groups must still cascade from the group's
+        // place when the same id reopens (egui still has its AreaState).
+        // Never on a reset frame: forget_saved cleared the rect and the
+        // window must return to default.min.
+        if !reset
+            && matches!(group, Group::Nearby)
+            && primary
+            && saved.is_none()
+            && let Some(area) = area
+        {
+            let size = area.size.unwrap_or(default.size()).min(work.size());
+            let pos = super::fit_in(work, area.left_top_pos(), size);
+            windows.0.push(Window {
+                id,
+                group,
+                rect: Rect::from_min_size(pos, size),
+                frame,
+                born: frame,
+                opening: false,
+                target: pos,
+                asked: None,
+                primary: true,
+                visible: true,
+                minimized: false,
+            });
+            return None;
+        }
         let mut size = saved.map_or(default.size(), |r| r.size()).min(work.size());
         // a window still opening is anchored where the cascade put it, not
         // where its first draw was shown: a window taller than its room is
@@ -259,13 +318,25 @@ pub(super) fn forget(ctx: &Context, id: Id) {
     ctx.data_mut(|data| data.get_temp_mut_or_default::<Windows>(registry_id()).0.retain(|w| w.id != id));
 }
 
+/// A window's own reset (its title bar's button): it leaves the registry,
+/// and a group that remembers where its first window stood forgets it, or
+/// the window would open again at the very rect it was reset from (the
+/// script and notecard editors' button did nothing: `shown` saves the
+/// first window's rect at every frame).
+pub(super) fn forget_reset(ctx: &Context, id: Id, group: Group) {
+    forget(ctx, id);
+    if group.saves_rect() {
+        ctx.data_mut(|data| data.remove::<Rect>(group.saved_id()));
+    }
+}
+
 /// "Reset window positions and sizes": the groups that remember where
 /// their first window stood (`Group::saves_rect`) forget it.
 pub(super) fn forget_saved(ctx: &Context) {
     use Group::*;
     ctx.data_mut(|data| {
         let profiles = [Profile { classic: false }, Profile { classic: true }];
-        for group in [Notecard, Script, Animation, Sound, Gesture, Conversation]
+        for group in [Notecard, Script, Animation, Sound, Gesture, Conversation, Nearby]
             .into_iter()
             .chain(profiles)
         {
