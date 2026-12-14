@@ -7288,6 +7288,41 @@ pub fn events() -> Vec<NetEvent> {
             }
         }
     }
+    // AURORA_DEMO_SELECT_TRACES=1: a deep stack of large torus prims from
+    // the start position (AURORA_DEMO_POS="x,y", else 132,126) toward the
+    // plaza centre, along the start view's ray, fixed ids 98000..: a
+    // press/search ray down the stack (the build demo's `cycle` wheel
+    // over 98000, logged with its elapsed time) meets every torus's box,
+    // so each trace tests every torus's triangles — or, through their
+    // hierarchies, walks them (#6478).
+    if std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() {
+        let (sx, sy) = foot_traces_start();
+        let to_plaza = glam::Vec2::new(140.0 - sx, 130.0 - sy);
+        let dir = if to_plaza.length_squared() > 1.0 {
+            to_plaza.normalize()
+        } else {
+            glam::Vec2::X
+        };
+        let z = base_floor(sx, sy) + 3.0;
+        for layer in 0..160u32 {
+            let color = if layer % 2 == 0 {
+                [0.25, 0.55, 1.0, 1.0]
+            } else {
+                [1.0, 0.6, 0.2, 1.0]
+            };
+            let d = 7.0 + layer as f32 * 1.2;
+            add(prim(
+                98000 + layer,
+                Vec3::new(sx + dir.x * d, sy + dir.y * d, z),
+                Quat::IDENTITY,
+                Vec3::splat(6.0),
+                torus,
+                te(color, 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            ));
+        }
+    }
     // AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]: a closed room
     // with a lamp and a manual probe of that ambiance, at
     // AURORA_DEMO_POS="100,100" (#2217): a sphere that crosses the floor, a
