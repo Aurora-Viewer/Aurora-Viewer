@@ -980,7 +980,7 @@ impl FrameGen {
             }
             self.presenter = Some(presenter);
         }
-        self.presenter.as_mut().map(|p| p.target(frame))
+        self.presenter.as_mut().map(|p| p.target(device, frame))
     }
 
     /// What frame generation adds to the input's way to the screen (ms):

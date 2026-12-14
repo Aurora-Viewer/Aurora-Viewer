@@ -219,14 +219,49 @@ pub(crate) struct Presenter {
     jobs: Option<SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
     done: Done,
-    /// The frame each image was last handed over with.
-    pending: [Option<u64>; SLOTS],
+    held: Held,
+    /// Where a frame is drawn while the pacing thread still holds its
+    /// image past `TARGET_WAIT_LIMIT`; made at the first such frame.
+    spare: Option<wgpu::Texture>,
     /// Frame waits for the pacing thread (ms), logged with its statistics.
     pub waited_ms: Arc<Mutex<f32>>,
     /// From a frame's hand-over to its real image's present, on average
     /// (microseconds): what frame generation adds to the input's way to the
     /// screen (`RenderStats::input_ms`).
     added_us: Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// The frames the pacing thread was handed, by the image each is in, and
+/// the one drawn aside.
+#[derive(Default)]
+struct Held {
+    /// The frame each image was last handed over with.
+    pending: [Option<u64>; SLOTS],
+    /// The frame being drawn into the spare image: it is never handed over.
+    aside: Option<u64>,
+}
+
+impl Held {
+    /// The frame the pacing thread must be through before `frame` is drawn
+    /// into its image.
+    fn before(&self, frame: u64) -> Option<u64> {
+        self.pending[(frame % SLOTS as u64) as usize]
+    }
+
+    /// `frame` is drawn aside: its image is still held.
+    fn aside(&mut self, frame: u64) {
+        self.aside = Some(frame);
+    }
+
+    /// Whether `frame`, drawn, is handed to the pacing thread with its
+    /// image: not one drawn aside, whose image still holds an older frame.
+    fn handed(&mut self, frame: u64) -> bool {
+        if self.aside.take() == Some(frame) {
+            return false;
+        }
+        self.pending[(frame % SLOTS as u64) as usize] = Some(frame);
+        true
+    }
 }
 
 fn image(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, size: (u32, u32)) -> (wgpu::Texture, wgpu::TextureView) {
@@ -430,28 +465,34 @@ impl Presenter {
             jobs: thread.is_some().then_some(tx),
             thread,
             done,
-            pending: [None; SLOTS],
+            held: Held::default(),
+            spare: None,
             waited_ms,
             added_us,
         }
     }
 
     /// The image frame `frame` is drawn into, once the pacing thread is
-    /// through with it.
-    pub(crate) fn target(&mut self, frame: u64) -> wgpu::Texture {
+    /// through with it. Still held past `TARGET_WAIT_LIMIT` (the GPU hung
+    /// short of a loss), the frame is drawn aside, into a spare image, and
+    /// is not presented (`present`): the window does not freeze, and the
+    /// copy still queued does not read an image being drawn again.
+    pub(crate) fn target(&mut self, device: &wgpu::Device, frame: u64) -> wgpu::Texture {
         let slot = (frame % SLOTS as u64) as usize;
-        if let Some(wanted) = self.pending[slot] {
+        if let Some(wanted) = self.held.before(frame) {
             let t = Instant::now();
             let (lock, cv) = &*self.done;
             let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut held = false;
             // until the pacing thread is through the image, or gone: drawn
             // into sooner, a copy still queued could read it half drawn.
-            // Its own waits are bounded (`GPU_WAIT_LIMIT`, the copies', the
-            // acquire's); past `TARGET_WAIT_LIMIT` the GPU is hung short of
-            // a loss, and the frame goes on rather than the window freezing.
+            // Its own waits are bounded (`GPU_WAIT_LIMIT`, the acquire's).
             while done.is_none_or(|d| d < wanted) && self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
                 if t.elapsed() > TARGET_WAIT_LIMIT {
-                    log::warn!("frame gen: the pacing thread still holds image {slot} after {TARGET_WAIT_LIMIT:?}");
+                    log::warn!(
+                        "frame gen: the pacing thread still holds image {slot} after {TARGET_WAIT_LIMIT:?}, frame {frame} is not shown"
+                    );
+                    held = true;
                     break;
                 }
                 done = cv
@@ -459,9 +500,30 @@ impl Presenter {
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
+            drop(done);
             *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()) += t.elapsed().as_secs_f32() * 1000.0;
+            if held && let Some(spare) = self.spare(device) {
+                self.held.aside(frame);
+                return spare;
+            }
         }
         self.real[slot].clone()
+    }
+
+    /// The spare image, made when first needed. `None` when the video
+    /// memory refuses it: the frame is then drawn into its own image, as
+    /// before (a copy still queued may show it half drawn).
+    fn spare(&mut self, device: &wgpu::Device) -> Option<wgpu::Texture> {
+        if self.spare.is_none() {
+            let (format, size) = (self.format, self.size);
+            let ((spare, _), refused) = crate::gpu_alloc::scoped(device, || image(device, "frame gen spare", format, size));
+            if refused {
+                log::warn!("frame gen: out of video memory for the spare image");
+                return None;
+            }
+            self.spare = Some(spare);
+        }
+        self.spare.clone()
     }
 
     /// The end of frame `frame`, drawn into `target`: the generated frame
@@ -474,6 +536,10 @@ impl Presenter {
         frame: u64,
         generated: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) {
+        // (a frame drawn aside: its image still holds an older frame)
+        if !self.held.handed(frame) {
+            return;
+        }
         let slot = (frame % SLOTS as u64) as usize;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame gen compose"),
@@ -506,7 +572,6 @@ impl Presenter {
         );
         queue.submit([encoder.finish()]);
         let submitted = done_flag(queue);
-        self.pending[slot] = Some(frame);
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job {
                 frame,
@@ -893,23 +958,39 @@ impl Pacer {
                 self.last_done = None;
             }
             let Some(raw) = self.raw.as_mut() else { break };
+            // how long the copy takes behind the first queue, learnt from a
+            // copy now and then (every one in the test modes)
+            let timed = job.generated && !fifo && (stats || job.frame.is_multiple_of(16));
+            // (Metal says itself when a copy ended, asked before it is
+            // committed: its time is taken once it has come, below)
+            #[cfg(target_os = "macos")]
+            if timed {
+                raw.time_next();
+            }
+            #[cfg(not(target_os = "macos"))]
             let started = Instant::now();
             let copy = raw.show(false, job.slot);
             if copy.is_some() {
                 self.note(false);
                 self.real_presented(job.sent);
             }
-            if let (true, Some(copy)) = (job.generated && !fifo, copy) {
-                // how long the copy takes behind the first queue, learnt
-                // from a copy now and then (every one in the test modes)
-                if stats || job.frame.is_multiple_of(16) {
-                    let Some(raw) = self.raw.as_mut() else { break };
-                    let through = raw.wait(&copy);
-                    let delay = started.elapsed().as_secs_f32() * 1000.0;
-                    self.late_ms = late_learnt(self.late_ms, delay, through);
-                    if stats && through {
-                        self.stats.late(delay - self.late_ms.min(delay), stats_logged());
-                    }
+            #[cfg(not(target_os = "macos"))]
+            if let (true, Some(copy)) = (timed, copy) {
+                let Some(raw) = self.raw.as_mut() else { break };
+                let through = raw.wait(&copy);
+                let delay = started.elapsed().as_secs_f32() * 1000.0;
+                self.late_ms = late_learnt(self.late_ms, delay, through);
+                if stats && through {
+                    self.stats.late(delay - self.late_ms.min(delay), stats_logged());
+                }
+            }
+            // (nothing waited for: the times of the copies that ended since
+            // the last frame, a copy that never ends teaching nothing)
+            #[cfg(target_os = "macos")]
+            for delay in self.raw.as_mut().map(|raw| raw.take_times()).unwrap_or_default() {
+                self.late_ms = late_learnt(self.late_ms, delay, true);
+                if stats {
+                    self.stats.late(delay - self.late_ms.min(delay), stats_logged());
                 }
             }
             // (the second queue runs its copies in order: the real one
@@ -1004,10 +1085,17 @@ impl Pacer {
         let frames = s.real.max(1) as f32;
         let waited = std::mem::take(&mut *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(raw) = self.raw.as_mut() {
+            #[cfg(not(target_os = "macos"))]
             log::info!(
                 "frame gen present (second queue): a frame, swapchain image {:.2} ms, copy wait {:.2} ms",
                 std::mem::take(&mut raw.acquire_ms) / frames,
                 std::mem::take(&mut raw.copy_wait_ms) / frames
+            );
+            // (no copy is waited for on Metal)
+            #[cfg(target_os = "macos")]
+            log::info!(
+                "frame gen present (second queue): a frame, swapchain image {:.2} ms",
+                std::mem::take(&mut raw.acquire_ms) / frames
             );
             // (Metal tells when the display showed each frame: the gaps
             // above are between the presents asked)
@@ -1468,9 +1556,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
 }
 "#;
 
-    /// How long a copy is waited for (`RawPresent::wait`): the limit of
-    /// the fences' wait on Vulkan.
-    const COPY_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+    /// How long copies took from their start to their end on the GPU
+    /// (ms): Metal says so itself as each ends, on a thread of its own
+    /// ([`time_end`]), and the pacing thread takes what has come.
+    pub(super) type Times = Arc<Mutex<Vec<f32>>>;
 
     /// A copy committed on the second queue, to check later without
     /// blocking: its number.
@@ -1502,8 +1591,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         shown: Option<Arc<Mutex<Vec<(bool, f64)>>>>,
         /// Time spent getting drawables (ms), for the statistics.
         pub(super) acquire_ms: f32,
-        /// Time spent waiting for the copies (ms).
-        pub(super) copy_wait_ms: f32,
+        /// The next copy is timed (`time_next`), and the timed copies'
+        /// times not taken yet.
+        timed: bool,
+        times: Times,
     }
 
     // SAFETY: the Metal objects are used by the pacing thread alone once
@@ -1516,22 +1607,24 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         status == MTLCommandBufferStatus::Completed || status == MTLCommandBufferStatus::Error
     }
 
-    /// Whether `commands` are through within `limit`, their state read now
-    /// and then: Metal's own wait (`waitUntilCompleted`) has no limit, and
-    /// a copy the GPU never finishes held the pacing thread there for good,
-    /// then the render thread behind its queue of frames and whoever ended
-    /// the presenter.
-    pub(super) fn wait_through(commands: &Commands, limit: std::time::Duration) -> bool {
-        let started = std::time::Instant::now();
-        loop {
-            if through(commands) {
-                return true;
+    /// `commands`, not committed yet, say into `times` how long after
+    /// `started` the GPU ended them: nobody waits for them (Metal's own
+    /// wait, `waitUntilCompleted`, has no limit, and a copy the GPU never
+    /// finishes held the pacing thread there for good; a wait with a limit
+    /// still held it for that long). Commands that fail, or never end,
+    /// give no time.
+    pub(super) fn time_end(commands: &Commands, started: std::time::Instant, times: &Times) {
+        let times = times.clone();
+        let handler = block2::RcBlock::new(move |commands: std::ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+            // SAFETY: Metal calls the handler with its command buffer.
+            let completed = unsafe { commands.as_ref() }.status() == MTLCommandBufferStatus::Completed;
+            if completed && let Ok(mut times) = times.lock() {
+                times.push(started.elapsed().as_secs_f32() * 1000.0);
             }
-            if started.elapsed() >= limit {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_micros(50));
-        }
+        });
+        // SAFETY: the command buffer copies the block, and is not committed
+        // yet (a handler cannot be added after).
+        unsafe { commands.addCompletedHandler(block2::RcBlock::as_ptr(&handler)) };
     }
 
     /// The pipeline that draws a frame's image into a drawable of `format`.
@@ -1611,13 +1704,27 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                 logged: false,
                 shown: super::stats_logged().then(Default::default),
                 acquire_ms: 0.0,
-                copy_wait_ms: 0.0,
+                timed: false,
+                times: Times::default(),
             })
+        }
+
+        /// The next copy (`show`) is timed from now to its end on the GPU;
+        /// its time comes with `take_times` once it has ended.
+        pub(super) fn time_next(&mut self) {
+            self.timed = true;
+        }
+
+        /// The times of the timed copies that ended since the last call (ms).
+        pub(super) fn take_times(&mut self) -> Vec<f32> {
+            self.times.lock().map(|mut times| std::mem::take(&mut *times)).unwrap_or_default()
         }
 
         /// One frame drawn into a drawable of the layer and presented on
         /// the second queue; its copy's number.
         pub(super) fn show(&mut self, generated: bool, slot: usize) -> Option<Copy> {
+            // (asked for this copy alone, shown or not)
+            let timed = std::mem::take(&mut self.timed).then(std::time::Instant::now);
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
             if crate::present::main_size() != self.size {
                 return None;
@@ -1684,6 +1791,9 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&handler)) };
                 }
                 commands.presentDrawable(&drawable);
+                if let Some(started) = timed {
+                    time_end(&commands, started, &self.times);
+                }
                 commands.commit();
                 self.count += 1;
                 self.copies.push_back((self.count, commands));
@@ -1697,22 +1807,6 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                 .iter()
                 .find(|(count, _)| *count == copy.0)
                 .is_none_or(|(_, commands)| through(commands))
-        }
-
-        /// Until the copy is through, or `COPY_WAIT_LIMIT` at most.
-        /// Whether the copy is through, waited for up to
-        /// [`COPY_WAIT_LIMIT`].
-        pub(super) fn wait(&mut self, copy: &Copy) -> bool {
-            let Some((_, commands)) = self.copies.iter().find(|(count, _)| *count == copy.0) else {
-                return true;
-            };
-            if through(commands) {
-                return true;
-            }
-            let t = std::time::Instant::now();
-            let through = wait_through(commands, COPY_WAIT_LIMIT);
-            self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
-            through
         }
 
         /// The times the display showed the frames presented since the
@@ -1745,6 +1839,32 @@ mod tests {
         // the wait's limit is no copy's time: a stalled GPU would start
         // the next copies as early as they can be
         assert_eq!(late_learnt(1.0, 1000.0, false), 1.0);
+    }
+
+    /// A frame whose image the pacing thread still held past the wait's
+    /// limit is drawn aside: it is not handed over, and its image keeps
+    /// waiting for the frame the pacing thread holds (drawn into, a copy
+    /// still queued on the second queue read the new frame, half drawn).
+    #[test]
+    fn a_frame_drawn_aside_is_not_handed_over_and_takes_no_image() {
+        let mut held = Held::default();
+        for frame in 0..SLOTS as u64 {
+            assert_eq!(held.before(frame), None);
+            assert!(held.handed(frame));
+        }
+        // frame 3 is drawn into frame 0's image, once the pacing thread is
+        // through frame 0
+        assert_eq!(held.before(3), Some(0));
+        held.aside(3);
+        assert!(!held.handed(3), "a frame drawn aside is not presented");
+        assert_eq!(held.before(6), Some(0), "its image still waits for the frame held");
+        // the frames after it are handed over as before
+        assert_eq!(held.before(4), Some(1));
+        assert!(held.handed(4));
+        assert_eq!(held.before(7), Some(4));
+        // (aside for its own frame only)
+        held.aside(5);
+        assert!(held.handed(8));
     }
 
     #[test]
@@ -1790,13 +1910,14 @@ mod tests {
         }
     }
 
-    /// A copy the GPU never finishes is waited for a while, not for ever
-    /// (a command buffer never committed never ends): Metal's own wait has
-    /// no limit, and the pacing thread held there held the render thread
-    /// behind its queue of frames, and whoever turned frame generation off.
+    /// Metal says itself when a copy ended, and how long after its start:
+    /// the pacing thread waits for none (its wait for one in sixteen held
+    /// it for up to a second behind a stalled GPU). A copy the GPU never
+    /// ends (a command buffer never committed) gives no time and holds
+    /// nobody.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_copy_that_never_ends_is_not_waited_for_ever_gpu() {
+    fn a_copys_end_is_timed_without_waiting_for_it_gpu() {
         use objc2_metal::{MTLCommandBuffer as _, MTLCommandQueue as _, MTLDevice as _};
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -1808,26 +1929,25 @@ mod tests {
             return;
         };
         let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
-        let (tx, rx) = std::sync::mpsc::channel();
-        // (on a thread of its own: a wait without an end fails the test
-        // instead of holding it)
-        std::thread::spawn(move || {
-            // SAFETY: the device lives to the end of the thread.
-            let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("a Metal device");
-            let queue = hal.raw_device().newCommandQueue().expect("a command queue");
-            let never = queue.commandBuffer().expect("a command buffer");
-            let started = Instant::now();
-            let ended = raw::wait_through(&never, Duration::from_millis(50));
-            let waited = started.elapsed();
-            let committed = queue.commandBuffer().expect("a command buffer");
-            committed.commit();
-            let _ = tx.send((ended, waited, raw::wait_through(&committed, Duration::from_secs(5))));
-        });
-        let (ended, waited, done) = rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the wait for a copy that never ends has no limit");
-        assert!(!ended && waited < Duration::from_secs(1), "ended {ended} after {waited:?}");
-        assert!(done, "a copy the GPU finished is seen through");
+        // SAFETY: the device lives to the end of the test.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("a Metal device");
+        let queue = hal.raw_device().newCommandQueue().expect("a command queue");
+        let times = raw::Times::default();
+        let never = queue.commandBuffer().expect("a command buffer");
+        raw::time_end(&never, Instant::now(), &times);
+        let committed = queue.commandBuffer().expect("a command buffer");
+        let started = Instant::now();
+        raw::time_end(&committed, started, &times);
+        committed.commit();
+        // (the test waits for the time to come; the pacing thread reads
+        // what has come by its next frame)
+        while times.lock().expect("the times").is_empty() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let waited = started.elapsed().as_secs_f32() * 1000.0;
+        let times = std::mem::take(&mut *times.lock().expect("the times"));
+        assert_eq!(times.len(), 1, "one time, the ended copy's: {times:?}");
+        assert!((0.0..=waited).contains(&times[0]), "{times:?} within {waited} ms");
     }
 
     #[test]
