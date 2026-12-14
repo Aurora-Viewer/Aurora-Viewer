@@ -193,6 +193,33 @@ struct Source {
     /// A sound whose object is currently absent or unplaced (since): it
     /// waits out its grace instead of being deleted.
     missing_since: Option<Instant>,
+    /// Voice ID of the playback suspended by a missing object, if any:
+    /// the identity Sound explorer Stop matches, so stopping its row
+    /// cannot cancel a newer request from the same source.
+    suspended_voice: Option<u64>,
+}
+
+/// Promote the queued successor (if any) to the waiting sound, with its
+/// own request time. The successor is filtered here, at promotion: one
+/// queued before its asset was blocked must not start from the queue.
+fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
+    if let Some(q) = s.queued.take() {
+        s.suspended_voice = None;
+        let owner = if s.owner.is_nil() {
+            world
+                .objects
+                .index_of_uuid(id)
+                .and_then(|i| world.objects.get(i))
+                .map_or(s.owner, |o| o.owner_id)
+        } else {
+            s.owner
+        };
+        if !world.sound_blocked(id, &owner) && !world.sound_blacklisted(q, *id, owner) {
+            s.sound = q;
+            s.pending = Some(now);
+            s.asked = now;
+        }
+    }
 }
 
 /// Stop a world voice, remembering the stop when the mixer's command queue
@@ -516,6 +543,7 @@ impl SoundManager {
             queued: None,
             playing: None,
             missing_since: None,
+            suspended_voice: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
@@ -535,6 +563,8 @@ impl SoundManager {
         let asked = Instant::now();
         s.pending = Some(asked);
         s.asked = asked;
+        // a new request replaces any suspended playback's identity
+        s.suspended_voice = None;
     }
 
     /// AttachedSoundGainChange (llAdjustSoundVolume).
@@ -927,24 +957,7 @@ impl SoundManager {
                 && p.length.is_some_and(|len| now.duration_since(p.started) >= len)
             {
                 s.playing = None;
-                if let Some(q) = s.queued.take() {
-                    // the successor is filtered here, at promotion: one
-                    // queued before its asset was blocked must not start
-                    let owner = if s.owner.is_nil() {
-                        world
-                            .objects
-                            .index_of_uuid(id)
-                            .and_then(|i| world.objects.get(i))
-                            .map_or(s.owner, |o| o.owner_id)
-                    } else {
-                        s.owner
-                    };
-                    if !world.sound_blocked(id, &owner) && !world.sound_blacklisted(q, *id, owner) {
-                        s.sound = q;
-                        s.pending = Some(now);
-                        s.asked = now;
-                    }
-                }
+                promote_queued(world, id, s, now);
             }
             let Some((idx, pos, hud)) = pos_of(id) else {
                 // No transform: the object is absent, or in the store but
@@ -962,6 +975,9 @@ impl SoundManager {
                 let was_playing = s.playing.is_some();
                 let waiting = was_playing || s.pending.is_some();
                 if let Some(p) = s.playing.take() {
+                    if waiting {
+                        s.suspended_voice = Some(p.voice);
+                    }
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
                 if waiting && s.pending.is_none() {
@@ -990,6 +1006,11 @@ impl SoundManager {
                 .is_some_and(|t| s.flags & FLAG_LOOP == 0 && now.duration_since(t) > ONE_SHOT_PATIENCE)
             {
                 s.pending = None;
+                s.suspended_voice = None;
+                // the queued successor gets its own patience from here:
+                // expiry of this sound (e.g. endlessly mixer-rejected)
+                // must not strand it in `queued` for good
+                promote_queued(world, id, s, now);
             }
             if s.playing.is_none() && s.pending.is_none() {
                 continue;
@@ -1249,24 +1270,20 @@ impl SoundManager {
 
     /// Stop the selected playback, never a newer sound from the same source.
     pub fn stop_logged(&mut self, engine: Option<&AudioEngine>, ids: &[u64]) {
-        // a loop suspended by a missing object has no voice for its
-        // history row any more: stopping that row (source and asset
-        // still matching, nothing playing) cancels its pending restart
-        let suspended: Vec<(Uuid, Uuid)> = self
-            .history
-            .entries()
-            .filter(|e| ids.contains(&e.id) && !e.triggered)
-            .map(|e| (e.source, e.asset))
-            .collect();
-        for (object, s) in self.sources.iter_mut() {
+        for s in self.sources.values_mut() {
             if let Some(p) = s.playing.filter(|p| ids.contains(&p.voice)) {
                 stop(engine, &mut self.stops_retry, p.voice);
                 s.playing = None;
                 s.pending = None;
                 s.queued = None;
-            } else if s.playing.is_none() && suspended.contains(&(*object, s.sound)) {
+                s.suspended_voice = None;
+            } else if s.playing.is_none() && s.suspended_voice.is_some_and(|v| ids.contains(&v)) {
+                // the suspended playback itself (matched by the voice ID
+                // it was suspended with, never by asset alone): cancelling
+                // it cannot touch a newer request from the same source
                 s.pending = None;
                 s.queued = None;
+                s.suspended_voice = None;
             }
         }
         self.triggered.retain(|t| {
@@ -1352,6 +1369,7 @@ impl SoundManager {
                 s.playing = p;
                 if started {
                     s.pending = None;
+                    s.suspended_voice = None;
                 } else if p.is_none() && keep_pending {
                     s.pending = Some(Instant::now());
                 } else if p.is_none() && !keep_pending {
@@ -2212,6 +2230,81 @@ mod tests {
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.update(None, &world, &listener, now + Duration::from_millis(20));
         assert_eq!(sounds.voices(), 0, "the loop does not restart");
+    }
+
+    /// When a mixer-rejected one-shot expires at its deadline, its
+    /// queued successor is promoted with its own patience instead of
+    /// stranded in `queued` for good.
+    #[test]
+    fn a_queued_successor_survives_its_predecessors_expiry() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let first = Uuid::from_u128(56);
+        let second = Uuid::from_u128(57);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(first, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(second, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, first, 0.6, 0);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&child].playing.expect("one-shot playing").voice;
+        sounds.set_attached(None, child, second, 0.6, FLAG_QUEUE);
+        assert_eq!(sounds.sources[&child].queued, Some(second));
+        // rejected past its deadline: expiry promotes the successor
+        sounds.reconcile_dropped(&[voice], now + Duration::from_secs(11));
+        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_some() && s.sound == second, "the successor starts on expiry");
+        assert_eq!(s.queued, None);
+    }
+
+    /// Stopping a suspended loop's old row must not cancel a newer
+    /// request from the same source for the same asset: the suspended
+    /// playback is matched by its voice identity, not by asset alone.
+    #[test]
+    fn stopping_a_suspended_row_does_not_cancel_a_newer_request() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        assert_ne!(parent_id, 0);
+        let asset = Uuid::from_u128(58);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].pending.is_some(), "the loop is suspended");
+        // a newer one-shot request, same object and asset
+        sounds.set_attached(None, child, asset, 0.6, 0);
+        sounds.stop_logged(None, &[voice]);
+        assert!(
+            sounds.sources[&child].pending.is_some(),
+            "the newer request survives the old row's stop"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        let s = &sounds.sources[&child];
+        assert!(s.playing.is_some() && s.flags & FLAG_LOOP == 0, "the newer one-shot plays");
     }
 
     #[test]

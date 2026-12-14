@@ -557,6 +557,9 @@ pub(crate) struct WorldVoice {
     /// A first placement by direction, applied when the mixer takes the
     /// voice (where the pool is).
     start_binaural: Option<(f32, [f32; 3])>,
+    /// A placement by direction that found no free slot yet: retried
+    /// each buffer until one frees (the caller does not resend it).
+    pending_binaural: Option<(f32, [f32; 3])>,
     /// Current and target send factors to the reverb.
     send: f32,
     send_target: f32,
@@ -589,6 +592,7 @@ impl WorldVoice {
             blend: 0.0,
             slot: None,
             start_binaural: None,
+            pending_binaural: None,
             send: 0.0,
             send_target: 0.0,
         }
@@ -676,6 +680,8 @@ impl WorldVoice {
     /// New (left, right) gains: panned from now on (crossfading from the
     /// binaural rendering if it was).
     fn set_gain(&mut self, g: (f32, f32)) {
+        // a panned placement supersedes a binaural one still waiting
+        self.pending_binaural = None;
         self.target = (sanitize_volume(g.0), sanitize_volume(g.1));
         if self.binaural && self.fresh {
             // placed by direction, then panned before it played: panned
@@ -1057,8 +1063,10 @@ impl Mixer {
                         {
                             // no spatial slot free (fading voices hold
                             // theirs this buffer): panned at the distance
-                            // gain, not silent at the binaural start gain 0
+                            // gain, not silent at the binaural start gain 0,
+                            // and the placement retries once a slot frees
                             v.set_gain((gain, gain));
+                            v.pending_binaural = Some((gain, direction));
                         }
                         self.world.push(v);
                     } else {
@@ -1073,8 +1081,10 @@ impl Mixer {
                     }
                 }
                 Ok(Command::WorldBinaural(id, gain, direction)) => {
-                    if let Some(w) = self.world.iter_mut().find(|w| w.id == id) {
-                        w.set_binaural(gain, direction, &mut self.binaural);
+                    if let Some(w) = self.world.iter_mut().find(|w| w.id == id)
+                        && !w.set_binaural(gain, direction, &mut self.binaural)
+                    {
+                        w.pending_binaural = Some((gain, direction));
                     }
                 }
                 Ok(Command::WorldOcclusion(id, amount)) => {
@@ -1100,6 +1110,17 @@ impl Mixer {
                     }
                 }
                 Err(_) => break,
+            }
+        }
+        // binaural placements that found no free slot when drained (the
+        // fading voices held them) retry now that cleanup freed slots
+        for w in &mut self.world {
+            if w.stopping {
+                w.pending_binaural = None;
+            } else if let Some((gain, direction)) = w.pending_binaural.take()
+                && !w.set_binaural(gain, direction, &mut self.binaural)
+            {
+                w.pending_binaural = Some((gain, direction));
             }
         }
 
@@ -2428,5 +2449,11 @@ mod tests {
             "at its distance gain, not silent: {:?}",
             v.target
         );
+        // the fading voice's slot was released when it left: the placement
+        // retries into it without the caller resending
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is still in the mix");
+        assert!(v.binaural && v.slot.is_some(), "the placement retried into the freed slot");
+        assert!(v.pending_binaural.is_none());
     }
 }
