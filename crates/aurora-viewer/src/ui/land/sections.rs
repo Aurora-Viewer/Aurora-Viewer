@@ -1147,7 +1147,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                     );
                     (rh, rw)
                 });
-                if let Some((w, h)) = super::media::media_size_end(ui, [&rh, &rw], shown, (width, height)) {
+                if let Some((w, h)) = super::media::media_size_end(ui, &rw, &rh, shown, (width, height)) {
                     world.land.update(|u| {
                         u.media_width = w;
                         u.media_height = h;

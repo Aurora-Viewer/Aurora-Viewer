@@ -214,7 +214,7 @@ pub(super) fn show(
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");
-        if let Some((w, h)) = media_size_end(ui, [&rw, &rh], shown, (width, height)) {
+        if let Some((w, h)) = media_size_end(ui, &rw, &rh, shown, (width, height)) {
             world.land.update(|u| {
                 u.media_width = w;
                 u.media_height = h;
@@ -245,33 +245,59 @@ pub(super) const MEDIA_SIZE_MAX: i32 = 1024;
 /// a drag has reached while the mouse button is held. The fields start again
 /// from the parcel at each frame and egui no longer reports the drag on the
 /// release frame, so without it the release would send the parcel's size
-/// back (#5700).
+/// back (#5700). Only the dragged field is held: the other one follows the
+/// parcel, so a parcel refresh during the drag is not sent back as an edit.
 pub(super) fn media_size_start(ui: &egui::Ui, shown: (i32, i32)) -> (i32, i32) {
     let id = media_size_id(ui);
-    let held = ui.data(|d| d.get_temp::<(i32, i32)>(id));
+    let held = ui.data(|d| d.get_temp::<HeldMediaSize>(id));
     if held.is_some() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         // a drag that ended out of sight (window closed during it)
-        ui.data_mut(|d| d.remove::<(i32, i32)>(id));
+        ui.data_mut(|d| d.remove::<HeldMediaSize>(id));
         return shown;
     }
-    held.unwrap_or(shown)
+    with_held(shown, held)
 }
 
-/// Ends the media size fields' frame: keeps a dragged size until the release,
-/// and returns the size to send once a field is committed (typed, stepped
-/// with the arrow keys or released after a drag), each edited value clamped
-/// to the range (`media_size_value`).
-pub(super) fn media_size_end(ui: &egui::Ui, responses: [&egui::Response; 2], shown: (i32, i32), edited: (i32, i32)) -> Option<(i32, i32)> {
+/// Ends the media size fields' frame: keeps a dragged field's value until the
+/// release, and returns the size to send once a field is committed (typed,
+/// stepped with the arrow keys or released after a drag), each edited value
+/// clamped to the range (`media_size_value`).
+pub(super) fn media_size_end(
+    ui: &egui::Ui,
+    width: &egui::Response,
+    height: &egui::Response,
+    shown: (i32, i32),
+    edited: (i32, i32),
+) -> Option<(i32, i32)> {
     let id = media_size_id(ui);
-    if responses.iter().any(|r| r.dragged()) {
-        ui.data_mut(|d| d.insert_temp(id, edited));
+    if width.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, HeldMediaSize::Width(edited.0)));
+    } else if height.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, HeldMediaSize::Height(edited.1)));
     }
-    let commit = |r: &&egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-    if !responses.iter().any(commit) {
+    let commit = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
+    if !commit(width) && !commit(height) {
         return None;
     }
-    ui.data_mut(|d| d.remove::<(i32, i32)>(id));
+    ui.data_mut(|d| d.remove::<HeldMediaSize>(id));
     Some((media_size_value(shown.0, edited.0), media_size_value(shown.1, edited.1)))
+}
+
+/// The one media size field a drag holds, with the value it has reached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeldMediaSize {
+    Width(i32),
+    Height(i32),
+}
+
+/// The size the fields start from: the parcel's, with the dragged field's
+/// value in place of its own.
+fn with_held(shown: (i32, i32), held: Option<HeldMediaSize>) -> (i32, i32) {
+    match held {
+        Some(HeldMediaSize::Width(w)) => (w, shown.1),
+        Some(HeldMediaSize::Height(h)) => (shown.0, h),
+        None => shown,
+    }
 }
 
 fn media_size_id(ui: &egui::Ui) -> egui::Id {
@@ -302,6 +328,17 @@ mod tests {
         assert_eq!(media_size_value(2048, 512), 512);
         assert_eq!(media_size_value(300, 301), 301);
         assert_eq!(media_size_value(0, -1), 0);
+    }
+
+    #[test]
+    fn a_drag_holds_only_its_own_field() {
+        // width dragged from 512 to 600 while a refresh moves the height to 4096
+        let start = with_held((512, 4096), Some(HeldMediaSize::Width(600)));
+        assert_eq!(start, (600, 4096));
+        // the release keeps the refreshed height, untouched, and sends the width
+        assert_eq!((media_size_value(512, start.0), media_size_value(4096, start.1)), (600, 4096));
+        assert_eq!(with_held((512, 300), Some(HeldMediaSize::Height(700))), (512, 700));
+        assert_eq!(with_held((512, 300), None), (512, 300));
     }
 
     #[test]
