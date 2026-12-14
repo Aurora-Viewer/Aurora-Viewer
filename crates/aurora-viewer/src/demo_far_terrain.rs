@@ -178,7 +178,7 @@ pub fn surveys() -> Vec<(Cell, RegionSurvey)> {
             for k in 0..16u32 {
                 let (sx, sy) = (k % 4, k / 4);
                 let corner = ((dx * 256 + i64::from(sx) * 64) as f64, (dy * 256 + i64::from(sy) * 64) as f64);
-                survey = RegionSurvey::with(survey.as_ref(), (sx, sy), 0, &town(corner), true);
+                survey = RegionSurvey::with(survey.as_ref(), (sx, sy), 0, &town(corner), true, false);
             }
             survey.map(|s| (cell, s))
         })

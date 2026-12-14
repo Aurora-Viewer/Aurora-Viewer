@@ -279,7 +279,8 @@ fn squares_in_reach(world: &World, eye: Vec3, reach: f32) -> Option<HashSet<far_
 /// that move by themselves (physical, temporary) and the attachments
 /// (`survey::object_print`: where each stands, its size, how it is turned
 /// and its shape). A square with nothing on it has a print too:
-/// what is removed counts.
+/// what is removed counts. Never 0: 0 is a square kept with no print
+/// (`FarTerrain::square_prints`), which an empty one is not.
 fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
     use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
     use far_terrain::survey::{SQUARE, object_print, shape_print};

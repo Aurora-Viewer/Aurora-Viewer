@@ -106,9 +106,7 @@ impl MapSurveys {
     /// Whether the maps draw them. Off, everything is let go.
     pub fn set_on(&mut self, on: bool) {
         if self.on && !on {
-            self.shown.clear();
-            self.wanted.clear();
-            self.decoding.clear();
+            self.clear();
         }
         self.on = on;
     }
@@ -174,9 +172,9 @@ impl MapSurveys {
         });
     }
 
-    /// Another grid (its map server changed): every picture goes, and the
-    /// ones being made are let go.
-    pub fn forget_all(&mut self) {
+    /// Everything shown or on the way let go: another grid (`MapTiles::
+    /// configure`), whose cells are not those of the pictures kept.
+    pub fn clear(&mut self) {
         self.shown.clear();
         self.wanted.clear();
         self.decoding.clear();
@@ -442,7 +440,7 @@ mod tests {
         maps.tx
             .send((cell, 2, Arc::new(super::RegionSurvey::blank()), image()))
             .expect("open channel");
-        maps.forget_all();
+        maps.clear();
         maps.update(&ctx);
         assert!(
             maps.shown.is_empty() && maps.decoding.is_empty(),
