@@ -28,6 +28,11 @@ pub mod moving;
 pub mod wad;
 pub mod wire;
 
+/// The place the game saves itself in, after the six of its own menus: when
+/// a level begins after another, and when the game ends with the player
+/// alive. `Command::Load` takes it, `Command::Save` does not.
+pub const AUTOSAVE: u8 = 6;
+
 pub use engine::run_if_asked;
 pub use host::{End, Game};
 pub use wire::{Command, HEIGHT, Picture, SAMPLE_RATE, Status, WIDTH, key};

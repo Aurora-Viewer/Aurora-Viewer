@@ -5900,6 +5900,7 @@ doom-skill-3 = Difficile
 doom-skill-4 = Cauchemar
 doom-save = Sauvegarder
 doom-load = Charger
+doom-autosave = Sauvegarde automatique ({ $level })
 doom-slot-empty = Vide
 doom-end = Terminer la partie
 doom-files = Fichiers de jeu…

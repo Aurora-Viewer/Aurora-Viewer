@@ -5805,6 +5805,7 @@ doom-skill-3 = 難しい
 doom-skill-4 = ナイトメア
 doom-save = セーブ
 doom-load = ロード
+doom-autosave = オートセーブ（{ $level }）
 doom-slot-empty = 空き
 doom-end = ゲームを終了
 doom-files = ゲームファイル…

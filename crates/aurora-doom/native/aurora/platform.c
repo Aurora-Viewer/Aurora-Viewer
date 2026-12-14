@@ -24,6 +24,7 @@
 #include "i_system.h"
 #include "i_video.h"
 #include "m_argv.h"
+#include "m_menu.h"
 #include "m_misc.h"
 #include "p_local.h"
 #include "p_saveg.h"
@@ -44,6 +45,8 @@ extern void aurora_doom_sound_stop(int channel);
 extern int aurora_doom_sound_playing(int channel);
 
 void D_DoomMain(void);
+extern int mouseSensitivity;
+extern int showMessages;
 void M_ClearMenus(void);
 void G_DoSaveGame(void);
 extern boolean sendsave;
@@ -83,16 +86,98 @@ static void EndProcess(void)
     exit(0);
 }
 
+// What the user chooses in the game's own menus. doomgeneric leaves the
+// engine's file of settings out (m_config.c): this one takes its place, with
+// the names the engine gives them and only values its menus can set.
+#define OPTIONS "options.cfg"
+
+static const struct
+{
+    const char *name;
+    int *value;
+    int least;
+    int most;
+} options[] = {
+    { "mouse_sensitivity", &mouseSensitivity, 0, 9 },
+    { "sfx_volume", &sfxVolume, 0, 15 },
+    { "music_volume", &musicVolume, 0, 15 },
+    { "show_messages", &showMessages, 0, 1 },
+    { "screenblocks", &screenblocks, 3, 11 },
+    { "detaillevel", &detailLevel, 0, 1 },
+    { "usegamma", &usegamma, 0, 4 },
+};
+
+static void LoadOptions(void)
+{
+    FILE *file = fopen(OPTIONS, "r");
+    char line[80];
+
+    if (file == NULL)
+    {
+        return;
+    }
+    while (fgets(line, sizeof(line), file) != NULL)
+    {
+        char name[32];
+        int value;
+        size_t i;
+
+        if (sscanf(line, "%31s %d", name, &value) != 2)
+        {
+            continue;
+        }
+        for (i = 0; i < arrlen(options); ++i)
+        {
+            if (strcmp(name, options[i].name) == 0 && value >= options[i].least && value <= options[i].most)
+            {
+                *options[i].value = value;
+            }
+        }
+    }
+    fclose(file);
+}
+
+static void SaveOptions(void)
+{
+    FILE *file = fopen(OPTIONS ".new", "w");
+    boolean whole = true;
+    size_t i;
+
+    if (file == NULL)
+    {
+        return;
+    }
+    for (i = 0; i < arrlen(options); ++i)
+    {
+        whole = fprintf(file, "%s %d\n", options[i].name, *options[i].value) > 0 && whole;
+    }
+    // (the old ones stay when the disk is full)
+    if (fclose(file) == 0 && whole)
+    {
+        remove(OPTIONS);
+        rename(OPTIONS ".new", OPTIONS);
+    }
+}
+
+static void SaveProgress(void);
+
 void aurora_doom_start(int argc, char **argv)
 {
     myargc = argc;
     myargv = argv;
+    LoadOptions();
     I_AtExit(EndProcess, false);
     D_DoomMain();
+    I_AtExit(SaveProgress, false);
+    I_AtExit(SaveOptions, false);
 }
+
+// A level was finished, and the next one has not begun.
+static boolean level_finished = false;
 
 void aurora_doom_new_game(int skill, int episode, int map)
 {
+    level_finished = false;
     // asked before its first tic, the engine would go to its title instead
     advancedemo = false;
     M_ClearMenus();
@@ -113,8 +198,41 @@ int aurora_doom_save_game(int slot, char *description)
     return 1;
 }
 
+// The game saves itself when a level begins after another and when it ends,
+// in a place of its own: the one after the six of its menus.
+#define AUTOSAVE 6
+
+static void SaveProgress(void)
+{
+    char name[24];
+
+    if (gamemode == commercial)
+    {
+        M_snprintf(name, sizeof(name), "MAP%02d", gamemap);
+    }
+    else
+    {
+        M_snprintf(name, sizeof(name), "E%dM%d", gameepisode, gamemap);
+    }
+    aurora_doom_save_game(AUTOSAVE, name);
+}
+
+void aurora_doom_between_tics(void)
+{
+    if (gamestate == GS_INTERMISSION || gamestate == GS_FINALE)
+    {
+        level_finished = usergame;
+    }
+    else if (level_finished && gamestate == GS_LEVEL && leveltime > 0 && gameaction == ga_nothing)
+    {
+        level_finished = false;
+        SaveProgress();
+    }
+}
+
 void aurora_doom_load_game(int slot)
 {
+    level_finished = false;
     advancedemo = false;
     M_ClearMenus();
     G_LoadGame(P_SaveGameFile(slot));

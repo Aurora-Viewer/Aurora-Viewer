@@ -98,17 +98,29 @@ fn add(root: &Path, path: &Path) -> Result<String, Refused> {
     Ok(name)
 }
 
+/// The names of the saved games of a game file: the user's, and the one the
+/// game makes by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedGames {
+    pub slots: [Option<String>; SLOTS],
+    pub autosave: Option<String>,
+}
+
 /// The names in the saved games of `folder` (P_WriteSaveGameHeader,
 /// p_saveg.c: 24 bytes, ended by a zero).
-fn saved_games(folder: &Path) -> [Option<String>; SLOTS] {
-    std::array::from_fn(|slot| {
+fn saved_games(folder: &Path) -> SavedGames {
+    let name = |slot: usize| {
         let mut name = [0u8; 24];
         std::fs::File::open(folder.join(".savegame").join(format!("doomsav{slot}.dsg")))
             .and_then(|mut file| file.read_exact(&mut name))
             .ok()?;
         let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
         Some(String::from_utf8_lossy(&name[..end]).into_owned())
-    })
+    };
+    SavedGames {
+        slots: std::array::from_fn(name),
+        autosave: name(aurora_doom::AUTOSAVE.into()),
+    }
 }
 
 impl Files {
@@ -157,7 +169,7 @@ impl Files {
         self.root.join(name)
     }
 
-    pub fn saved_games(&self) -> [Option<String>; SLOTS] {
+    pub fn saved_games(&self) -> SavedGames {
         self.chosen().map(|name| saved_games(&self.folder(name))).unwrap_or_default()
     }
 
@@ -273,7 +285,8 @@ mod tests {
         save.resize(60, 0);
         std::fs::write(root.join(".savegame/doomsav2.dsg"), &save).expect("fixture");
         std::fs::write(root.join(".savegame/doomsav3.dsg"), b"cut").expect("fixture");
-        let slots = saved_games(&root);
+        let SavedGames { slots, autosave } = saved_games(&root);
+        assert_eq!(autosave, None);
         assert_eq!(slots[2].as_deref(), Some("E1M3"));
         assert_eq!(slots.iter().flatten().count(), 1);
         let _ = std::fs::remove_dir_all(&root);

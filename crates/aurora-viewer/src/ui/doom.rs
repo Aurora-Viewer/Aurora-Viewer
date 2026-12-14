@@ -4,8 +4,8 @@
 
 use super::widgets::{self, ActionKind, Floater};
 use super::{layout, menu};
-use crate::doom::files::{Download, Files, Refused};
-use crate::doom::{Doom, SLOTS};
+use crate::doom::Doom;
+use crate::doom::files::{Download, Files, Refused, SavedGames};
 use crate::theme::Palette;
 use aurora_i18n::tr;
 use egui::{Align2, Color32, Id, Rect, RichText, Vec2, pos2};
@@ -64,7 +64,7 @@ pub struct MenuState {
     pub above: bool,
     /// The size of the table, when there is one.
     pub table: Option<f32>,
-    pub slots: [Option<String>; SLOTS],
+    pub saved: SavedGames,
 }
 
 impl MenuState {
@@ -77,7 +77,7 @@ impl MenuState {
             in_level: doom.status().level,
             above: doom.table.above,
             table: doom.table.place.map(|p| p.size),
-            slots: doom.slots.clone(),
+            saved: doom.saved.clone(),
         }
     }
 }
@@ -181,15 +181,20 @@ pub fn button_menu(ui: &mut egui::Ui, p: &Palette, state: &MenuState) -> Option<
             }
         });
         menu::submenu(ui, p, "device-floppy-filled", tr!("doom-save"), state.can_save, |ui| {
-            for (slot, name) in (0u8..).zip(&state.slots) {
+            for (slot, name) in (0u8..).zip(&state.saved.slots) {
                 if menu::item(ui, p, "", &slot_label(slot, name.as_deref())) {
                     choice = Some(Choice::Save(slot));
                 }
             }
         });
-        let any = state.slots.iter().any(Option::is_some);
+        let any = state.saved != SavedGames::default();
         menu::submenu(ui, p, "folder-open-filled", tr!("doom-load"), any, |ui| {
-            for (slot, name) in (0u8..).zip(&state.slots) {
+            if let Some(level) = &state.saved.autosave
+                && menu::item(ui, p, "history", &tr!("doom-autosave", level = level.as_str()))
+            {
+                choice = Some(Choice::Load(aurora_doom::AUTOSAVE));
+            }
+            for (slot, name) in (0u8..).zip(&state.saved.slots) {
                 if menu::item_if(ui, p, "", &slot_label(slot, name.as_deref()), name.is_some()) {
                     choice = Some(Choice::Load(slot));
                 }

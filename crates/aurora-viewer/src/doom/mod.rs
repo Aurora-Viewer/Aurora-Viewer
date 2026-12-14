@@ -18,13 +18,15 @@ pub mod keys;
 pub mod table;
 
 use aurora_doom::{Command, End, Game, Status};
-use files::Files;
+use files::{Files, SavedGames};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use winit::keyboard::KeyCode;
 
 /// Time the list of saved games waits after a save: the game writes it.
 const SAVED: Duration = Duration::from_millis(400);
+/// The same after the game ended: it saves itself first.
+const ENDED: Duration = Duration::from_millis(1500);
 /// Saved games the game offers.
 pub const SLOTS: usize = 6;
 
@@ -44,8 +46,8 @@ pub struct Doom {
     /// The last line of a game that ended with an error.
     pub failure: Option<String>,
     /// The names of the saved games of the game file in use.
-    pub slots: [Option<String>; SLOTS],
-    slots_due: Option<Instant>,
+    pub saved: SavedGames,
+    saved_due: Option<Instant>,
     /// The scenario of AURORA_DEMO_DOOM has begun.
     pub demo_started: bool,
     pub table: table::Table,
@@ -59,7 +61,7 @@ impl Doom {
     pub fn new() -> Self {
         let files = Files::new(crate::settings::doom_dir());
         Self {
-            slots: files.saved_games(),
+            saved: files.saved_games(),
             files,
             game: None,
             playing: None,
@@ -69,7 +71,7 @@ impl Doom {
             picture: None,
             window: false,
             failure: None,
-            slots_due: None,
+            saved_due: None,
             demo_started: false,
             table: Default::default(),
             file: Default::default(),
@@ -133,7 +135,7 @@ impl Doom {
                 self.file = folder.join(&file);
                 self.told = false;
                 self.failure = None;
-                self.slots = self.files.saved_games();
+                self.saved = self.files.saved_games();
                 true
             }
             Err(e) => {
@@ -171,13 +173,15 @@ impl Doom {
             self.open(false);
         }
         self.send(Command::Pause(true));
-        self.slots = self.files.saved_games();
+        self.saved = self.files.saved_games();
     }
 
-    /// Ends the game: its process saves its settings and goes.
+    /// Ends the game: its process saves its options and the game, then goes.
     pub fn end(&mut self) {
         self.pause();
-        self.game = None;
+        if self.game.take().is_some() {
+            self.saved_due = Some(Instant::now() + ENDED);
+        }
         self.picture = None;
         self.table.stop_placing(true);
         self.table.tell(None);
@@ -197,7 +201,7 @@ impl Doom {
             slot,
             name: level_name(&self.status()),
         });
-        self.slots_due = Some(Instant::now() + SAVED);
+        self.saved_due = Some(Instant::now() + SAVED);
     }
 
     fn send(&self, command: Command) {
@@ -260,9 +264,9 @@ impl Doom {
 
     /// Each frame: the last picture, and how the game ended once it has.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<End> {
-        if self.slots_due.is_some_and(|at| Instant::now() >= at) {
-            self.slots_due = None;
-            self.slots = self.files.saved_games();
+        if self.saved_due.is_some_and(|at| Instant::now() >= at) {
+            self.saved_due = None;
+            self.saved = self.files.saved_games();
         }
         let game = self.game.as_ref()?;
         let wanted = self.table.place.is_some();

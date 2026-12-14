@@ -5891,6 +5891,7 @@ doom-skill-3 = Hard
 doom-skill-4 = Nightmare
 doom-save = Save
 doom-load = Load
+doom-autosave = Autosave ({ $level })
 doom-slot-empty = Empty
 doom-end = End the game
 doom-files = Game files…

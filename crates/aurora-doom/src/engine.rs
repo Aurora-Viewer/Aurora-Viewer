@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{CString, c_char, c_int};
 use std::io::{BufWriter, Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ unsafe extern "C" {
     fn aurora_doom_new_game(skill: c_int, episode: c_int, map: c_int);
     fn aurora_doom_save_game(slot: c_int, description: *mut c_char) -> c_int;
     fn aurora_doom_load_game(slot: c_int);
+    fn aurora_doom_between_tics();
     fn aurora_doom_table(out: *mut c_int, max: c_int) -> c_int;
     fn doomgeneric_Tick();
     fn I_Quit();
@@ -136,10 +138,13 @@ impl Engine {
     }
 }
 
-/// The viewer no longer listens: it is gone, and the game with it.
+/// The viewer no longer listens: it is gone. The game ends after this tic,
+/// as when it is asked to, so that it saves itself.
+static ALONE: AtomicBool = AtomicBool::new(false);
+
 fn sent(result: std::io::Result<()>) {
     if result.is_err() {
-        std::process::exit(0);
+        ALONE.store(true, Ordering::Relaxed);
     }
 }
 
@@ -210,6 +215,12 @@ fn run(file: &str) {
 }
 
 fn between_tics() {
+    // SAFETY: the engine is started, this is its thread and no tic is
+    // running; no borrow of ENGINE is held.
+    unsafe { aurora_doom_between_tics() };
+    if ALONE.load(Ordering::Relaxed) {
+        control(Command::Quit);
+    }
     with(Engine::receive);
     while let Some(Some(command)) = with(|e| e.waiting.pop_front()) {
         match command {
@@ -239,7 +250,7 @@ fn control(command: Command) {
             }
         }
         // SAFETY: as above.
-        Command::Load { slot } => unsafe { aurora_doom_load_game(slot.min(5).into()) },
+        Command::Load { slot } => unsafe { aurora_doom_load_game(slot.min(crate::AUTOSAVE).into()) },
         // SAFETY: as above.
         Command::Quit => unsafe { I_Quit() },
         Command::Table(on) => {
