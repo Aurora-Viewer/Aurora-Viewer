@@ -620,7 +620,14 @@ pub(super) fn account_part(
     compact: bool,
 ) {
     let balance = (part != AccountPart::Status).then(|| balance_text(ui, st, compact)).flatten();
-    let w = account_part_width(ui, p, st, part) - PAD * 2.0;
+    // the width the island was given: the compact one leaves the balance out
+    // of the targets too, or they reach into the system island (#4001)
+    let width = if part == AccountPart::Both {
+        account_width_for(ui, st, compact)
+    } else {
+        account_part_width(ui, p, st, part)
+    };
+    let w = width - PAD * 2.0;
     let rect = Rect::from_min_size(Pos2::new(island.left() + PAD, island.center().y - SLOT / 2.0), Vec2::new(w, SLOT));
     let disc = Rect::from_center_size(Pos2::new(rect.left() + 4.0 + DISC / 2.0, rect.center().y), Vec2::splat(DISC));
     // the picture and its status: one target; the balance: another
@@ -925,7 +932,11 @@ pub(super) fn system_parts(
     let mut readouts_zone = Rect::NOTHING;
     let mut fps_hovered = false;
     let mut x = island.left() + PAD;
-    for item in only.map_or_else(|| shown_items(st, compact), |item| vec![item]) {
+    let shown = only.map_or_else(|| shown_items(st, compact), |item| vec![item]);
+    // the aggregate island draws the three audio controls together (`Media`),
+    // a split one its own `Volume` button
+    let volume_shown = shown.iter().any(|item| matches!(item, Item::Media | Item::Volume));
+    for item in shown {
         let w = item_width(ui, &texts, item);
         let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, SLOT));
         x = rect.right() + GAP;
@@ -1031,6 +1042,12 @@ pub(super) fn system_parts(
             }
         }
         readouts_zone = readouts_zone.union(rect);
+    }
+    // the aggregate island's volume control is not drawn (a compact row keeps
+    // the clock): close its panel, or it keeps the system tooltip off
+    // (system_tip, #4001). A split row is closed by `chrome` from its slots.
+    if only.is_none() && !volume_shown {
+        audio_ui.panel_open = false;
     }
     // a right click on a button of the island (they take it) opens the
     // island's menu too, where it was made
