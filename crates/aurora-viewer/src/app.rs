@@ -11949,6 +11949,7 @@ impl App {
         self.scene.textures.set_card_sharing(!self.demo && !timed);
         self.scene.textures.set_peers(&self.instances.peers());
         aurora_render::frame_priority::apply();
+        aurora_render::frame_priority::frame_thread_turn();
         self.world.anti_spam.configure(self.settings.anti_spam);
         self.update_rlva();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
@@ -18137,6 +18138,16 @@ impl App {
                 let old = self.sync_alt.is_multiple_of(3);
                 aurora_render::frame_priority::set_raised(!old);
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_FRAME_CORES=alt: cores kept for the main and render
+            // threads two seconds in three (sys_probe/cores.rs)
+            {
+                use crate::sys_probe::cores::{FrameCores, set_kept};
+                if FrameCores::from_env() == FrameCores::Alternate {
+                    let old = self.sync_alt.is_multiple_of(3);
+                    set_kept(!old);
+                    self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+                }
             }
             // AURORA_RIGGED_BLEND=alt: the rigged blended faces drawn as
             // `runs` (#966) one second in three

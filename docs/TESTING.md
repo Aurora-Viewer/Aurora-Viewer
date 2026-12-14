@@ -15468,6 +15468,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
 | `AURORA_FRAME_PRIORITY=normal` or `alt` | The frame's threads at normal priority, or both priorities alternately |
+| `AURORA_FRAME_CORES=off`, `on` or `alt` | No performance cores kept for the main and render threads on a hybrid processor, kept on any processor of at least six cores, or kept two seconds in three (with `AURORA_PROFILE=1`) |
 | `AURORA_ALLOCATOR=system` | The system's memory allocator instead of mimalloc, as before |
 | `AURORA_EYE_RELATIVE=0` | Vertices of the objects and the terrain computed in region coordinates |
 | `AURORA_SHADOW_LEGACY=1` | Shadows drawn by the old path |
@@ -18094,6 +18095,27 @@ What the inventory must show with these scenarios:
   Windows only: on Linux the frame's threads are not raised, and both
   modes are the same (the background jobs still run 10 nice values above
   the viewer's).
+- **`AURORA_FRAME_CORES=off|on|alt`**: by default, on a hybrid processor
+  (performance and efficiency cores) of at least six cores, the background
+  pools (`aurora-jobs-*` and pnj2k's shared pool, `aurora-j2k-*`) keep off
+  the last two performance cores, both threads of each, and the main and
+  render threads are kept on them (CPU sets,
+  `crates/aurora-viewer/src/sys_probe/cores.rs`); the pool workers that
+  help the frame run anywhere. `off` leaves every thread where the system
+  puts it; `on` keeps the cores on a processor of one kind too; both
+  need at least six cores. `alt` does so two seconds in three, the
+  system's choice the third (`xmode=old` at the end of the `perf summary`
+  line, `xmode=new` for the others): like the other `alt` modes it follows
+  the summary's seconds, so it needs `AURORA_PROFILE=1` (without it the
+  cores stay kept). Read `slow=`, `ft=` and `cores:` per mode while the
+  textures load (a busy region, a turn of the camera), and compare the
+  loading time with `AURORA_DEMO_STREAM` (with `j2k=<folder>`: `demo
+  stream: loaded in … s`; without it: `demo stream: fully loaded in …
+  s`). The log says once what is kept (`frame cores:`), and nothing is
+  kept when the process's affinity is restricted (a tool or Task Manager
+  chose its cores) or not known (over 64 logical processors), or the
+  processor has fewer than two performance cores.
+  Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
   (`allocator.rs`). The choice holds for the whole run, read before
@@ -18693,6 +18715,18 @@ parts, against the scene without weather. `--scenes` picks some,
   frame's own named steps from 0.1 ms, longest first (`steps:`), which
   the summary's averages thin out. Opening the Preferences also writes
   `preferences shown: page <name>`, the page that frame drew.
+
+  On a hybrid processor (performance and efficiency cores, read on
+  Windows; `cpu cores:` at the start of the log says which), the summary
+  ends with ` | cores: main_e=<share>% frames_e=<n>`: the share of the
+  main thread's laps that ended on an efficiency core, and the frames with
+  at least one such lap. A `slow frame:` line then has `e_laps:`, those
+  laps of the frame (`-` for none). Where cores are kept for the frame
+  (`AURORA_FRAME_CORES`), `cores:` also gives `main_r=`, the share of the
+  main thread's laps that ended on one of them, and a `slow frame:` line
+  `off_r:`, the laps that ended off them; with `alt`, the `xmode=old`
+  seconds give them too, against the same cores: where the system put the
+  main thread.
 
 ### Network
 
