@@ -1149,7 +1149,13 @@ fn several_folders(inv: &Inventory, ids: &[Uuid], st: &InventoryUi, facts: &Fact
     }
     let loaded = outfits.iter().all(|content| content.is_ok());
     let unlocked = ids.iter().all(|id| facts.rlva.folder_allows(*id, false));
-    let any_worn = outfits.iter().flatten().flatten().any(|target| facts.worn.contains(target));
+    // what takeOffOutfit can take off: neither a required body part nor the
+    // bridge (`appearance::plan`'s Remove)
+    let any_worn = outfits.iter().flatten().flatten().any(|target| {
+        facts.worn.contains(target)
+            && inv.items.get(target).is_some_and(|it| it.asset_type != 13)
+            && !crate::world::appearance::is_bridge(inv, *target)
+    });
     Some((ids.to_vec(), loaded && unlocked && any_worn && !facts.appearance_busy))
 }
 
@@ -1554,6 +1560,15 @@ mod tests {
                 })
                 .into(),
         );
+        let shape = Uuid::from_u128(9_512);
+        inv.add_items(vec![InvItem {
+            id: shape,
+            parent: a,
+            name: "Shape".into(),
+            inv_type: 18,
+            asset_type: 13,
+            ..Default::default()
+        }]);
         let st = InventoryUi {
             selection: [a, b].into(),
             ..Default::default()
@@ -1571,6 +1586,9 @@ mod tests {
         };
         let mut facts = facts();
         assert_eq!(remove(&facts), (false, vec![a, b]), "nothing worn");
+        // a worn shape is never taken off: still nothing to remove
+        facts.worn.insert(shape);
+        assert_eq!(remove(&facts), (false, vec![a, b]), "only a body part worn");
         facts.worn.insert(ring);
         assert_eq!(remove(&facts), (true, vec![a, b]), "one folder has something worn");
         facts.appearance_busy = true;

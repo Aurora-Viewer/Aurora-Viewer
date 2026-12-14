@@ -112,8 +112,9 @@ struct State {
     prompt_rects: HashMap<Id, (egui::LayerId, egui::Rect)>,
     /// The time of the user's last click or shortcut key.
     last_input: f64,
-    /// The window on top at the start of the last frame.
+    /// The window on top at the start of the last frame, and that time.
     top: Option<Id>,
+    top_at: f64,
 }
 
 /// A window that appears this long after the user's last click or shortcut
@@ -203,11 +204,16 @@ impl State {
             && windows.contains(&was)
             && self.last_input > 0.0
             && now - self.last_input <= OPENED_BY_THE_USER
-            && self.active.get(&top).is_none_or(|(at, _)| *at < self.last_input)
+            // a press in it raised it: that press already counts, and a
+            // press elsewhere since stays newer
+            && self.active.get(&top).is_none_or(|(at, _)| *at < self.top_at)
         {
-            self.active.insert(top, (now, APPEARED));
+            // dated from the frame that raised it, so a press of a later
+            // frame (on a prompt) stays the newer one
+            self.active.insert(top, (self.top_at, APPEARED));
         }
         self.top = top;
+        self.top_at = now;
     }
 
     /// The window or prompt the user brought forward last, of those shown:
@@ -849,6 +855,28 @@ mod tests {
         frame(&mut frames, Vec::new(), &mut open);
         frame(&mut frames, vec![key(egui::Key::W, egui::Modifiers::COMMAND)], &mut open);
         assert_eq!(open, vec!["other"], "the window the shortcut raised closes");
+
+        // a click raises "chat", and a click in "other" follows on the next
+        // frame: the later click wins, the raise is no newer than its click
+        open.push("chat");
+        let release_w = egui::Event::Key {
+            key: egui::Key::W,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(&mut frames, vec![release_w], &mut open);
+        for _ in 0..90 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        frame(&mut frames, click(egui::pos2(30.0, 40.0), true), &mut open);
+        let mut both = click(egui::pos2(30.0, 40.0), false);
+        both.extend(click(egui::pos2(430.0, 40.0), true));
+        frame(&mut frames, both, &mut open);
+        frame(&mut frames, click(egui::pos2(430.0, 40.0), false), &mut open);
+        frame(&mut frames, vec![key(egui::Key::W, egui::Modifiers::COMMAND)], &mut open);
+        assert_eq!(open, vec!["chat"], "the window clicked last closes");
     }
 
     #[test]
