@@ -22,7 +22,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 
 use crate::hrtf::{BLOCK, Binaural, Hrir, Hrtf};
 use crate::reverb::{Reverb, ReverbParams};
@@ -971,6 +971,9 @@ pub(crate) struct Mixer {
     /// and output (master), so that muting the master silences its tail
     /// at once.
     reverb_gains: [GainSmoother; 3],
+    /// World plays dropped at the voice cap, by id: the engine hands them
+    /// to the caller, who must not keep believing those voices play.
+    dropped_tx: Sender<u64>,
     /// The film's own mix, while one records (record.rs).
     record: Option<Box<crate::record::RecordSink>>,
     /// That mix's dry part of a buffer, with the reverb.
@@ -985,7 +988,7 @@ fn feeds_reverb(bus: usize) -> bool {
 }
 
 impl Mixer {
-    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>) -> Self {
+    pub(crate) fn new(params: Arc<SharedParams>, cmd_rx: Receiver<Command>, dropped_tx: Sender<u64>) -> Self {
         // the filters decoded here, off the audio callback
         Hrtf::embedded();
         let smoothers =
@@ -1008,6 +1011,7 @@ impl Mixer {
             send: Vec::with_capacity(4096),
             wet: Vec::with_capacity(4096),
             reverb_gains,
+            dropped_tx,
             record: None,
             rec_buf: Vec::with_capacity(4096),
         }
@@ -1040,11 +1044,19 @@ impl Mixer {
                         }
                         keep
                     });
-                    if self.world.len() < MAX_WORLD {
+                    // a voice fading out (stopping) leaves below in this
+                    // same buffer, so it holds no slot against a play
+                    // drained after its stop (a loop restarting at a
+                    // crossing, while the mixer is full)
+                    if self.world.iter().filter(|w| !w.stopping).count() < MAX_WORLD {
                         if let Some((gain, direction)) = v.start_binaural.take() {
                             v.set_binaural(gain, direction, &mut self.binaural);
                         }
                         self.world.push(v);
+                    } else {
+                        // past the cap the play never sounds: tell the
+                        // caller, who must not keep believing it plays
+                        let _ = self.dropped_tx.try_send(v.id);
                     }
                 }
                 Ok(Command::WorldGain(id, g)) => {
@@ -1246,7 +1258,8 @@ mod tests {
     fn mixer() -> (Mixer, Arc<SharedParams>, Sender<Command>) {
         let params = Arc::new(SharedParams::new());
         let (tx, rx) = unbounded();
-        (Mixer::new(params.clone(), rx), params, tx)
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(1);
+        (Mixer::new(params.clone(), rx, dropped_tx), params, tx)
     }
 
     fn settle(m: &mut Mixer) {
@@ -2332,5 +2345,34 @@ mod tests {
         if !cfg!(debug_assertions) {
             assert!(wet.0 - dry.0 < period * 0.05, "reverb {:.0} us of {period:.0}", wet.0 - dry.0);
         }
+    }
+
+    /// A play past the voice cap is reported by id, and a voice fading out
+    /// holds no slot against a play drained after its stop: a loop
+    /// restarting while the mixer is full (a region crossing) still plays.
+    #[test]
+    fn plays_past_the_cap_are_reported_and_stopping_voices_hold_no_slot() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(MAX_WORLD + 2);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        let play = |id: u64| Command::PlayWorld(WorldVoice::new(id, Channel::Sfx, data.clone(), true, (0.0, 0.0)));
+        // fill the mixer, then one play too many, drained in one batch
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(play(id)).unwrap();
+        }
+        tx.send(play(999)).unwrap();
+        settle(&mut m);
+        assert_eq!(dropped_rx.try_recv().ok(), Some(999), "the play past the cap is reported");
+        assert!(dropped_rx.try_recv().is_err());
+        // stop one voice and restart a loop in the same batch: the fading
+        // voice frees its slot for the new play
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(play(1000)).unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the restart plays, nothing is reported");
+        assert!(m.world.iter().any(|w| w.id == 1000), "the restarted voice is in the mix");
+        assert!(!m.world.iter().any(|w| w.id == 0), "the stopped voice faded out");
     }
 }

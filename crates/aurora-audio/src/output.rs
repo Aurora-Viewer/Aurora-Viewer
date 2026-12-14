@@ -1331,7 +1331,8 @@ mod tests {
     fn adapter_resamples_and_maps_channels() {
         let params = Arc::new(SharedParams::new());
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut mixer = Mixer::new(params, rx);
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(1);
+        let mut mixer = Mixer::new(params, rx, dropped_tx);
         let data: Arc<[f32]> = vec![0.5f32; 480_000].into();
         tx.send(Command::PlayClip(ClipVoice::new(Channel::Ui, data, 1.0))).unwrap();
 
@@ -1353,7 +1354,8 @@ mod tests {
     fn adapter_fills_a_24_bit_device() {
         let params = Arc::new(SharedParams::new());
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut mixer = Mixer::new(params, rx);
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(1);
+        let mut mixer = Mixer::new(params, rx, dropped_tx);
         let data: Arc<[f32]> = vec![0.5f32; 48_000].into();
         tx.send(Command::PlayClip(ClipVoice::new(Channel::Ui, data, 1.0))).unwrap();
 

@@ -60,7 +60,7 @@ mod wind;
 
 use std::sync::Arc;
 
-use crossbeam_channel::{Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
@@ -96,6 +96,8 @@ pub enum AudioError {
 struct Inner {
     params: Arc<SharedParams>,
     cmd_tx: Sender<Command>,
+    /// World plays the mixer dropped at its voice cap, by id.
+    dropped_rx: Receiver<u64>,
     stream: Mutex<StreamController>,
     info: Arc<Mutex<OutputInfo>>,
     echo_reference: EchoReference,
@@ -126,9 +128,15 @@ impl std::fmt::Debug for AudioEngine {
 const COMMAND_QUEUE: usize = 256;
 
 /// World voices the mixer holds at most (its own cap, `mixer.rs`): a play
-/// past it is dropped there, so the sound manager keeps its playing world
-/// sounds and its previews under it between them.
+/// past it is dropped there and reported by
+/// [`AudioEngine::take_dropped_world`]. The sound manager keeps its playing
+/// world sounds and its previews under it between them; the other producers
+/// sharing the mixer (rain, thunder) can still fill it, which the report
+/// covers.
 pub const MAX_WORLD_VOICES: usize = 48;
+
+/// Capacity of the mixer-to-caller report of plays dropped at the voice cap.
+const DROPPED_WORLD_QUEUE: usize = 256;
 
 impl AudioEngine {
     /// Opens the default output device and starts the mixer.
@@ -146,7 +154,8 @@ impl AudioEngine {
     pub fn new_with_device(device: Option<String>) -> Result<Self, AudioError> {
         let params = Arc::new(SharedParams::new());
         let (cmd_tx, cmd_rx) = bounded(COMMAND_QUEUE);
-        let mixer = Arc::new(Mutex::new(Mixer::new(params.clone(), cmd_rx)));
+        let (dropped_tx, dropped_rx) = bounded(DROPPED_WORLD_QUEUE);
+        let mixer = Arc::new(Mutex::new(Mixer::new(params.clone(), cmd_rx, dropped_tx)));
         let info = Arc::new(Mutex::new(OutputInfo::default()));
         let echo_reference = EchoReference::default();
         let output = output::spawn(mixer, device, info.clone(), echo_reference.clone())?;
@@ -155,6 +164,7 @@ impl AudioEngine {
                 params,
                 stream: Mutex::new(StreamController::new(cmd_tx.clone())),
                 cmd_tx,
+                dropped_rx,
                 info,
                 echo_reference,
                 output,
@@ -356,6 +366,19 @@ impl AudioEngine {
     /// caller retries the stop.
     pub fn stop_world(&self, id: u64) -> bool {
         self.inner.cmd_tx.try_send(Command::StopWorld(id)).is_ok()
+    }
+
+    /// World voices the mixer dropped at its voice cap since the last call,
+    /// by id: a `play_world` the command queue accepted but the mixer had
+    /// no room for. None of them sounds, so a caller that recorded one as
+    /// playing must start it again (the sound manager does, each frame it
+    /// polls this).
+    pub fn take_dropped_world(&self) -> Vec<u64> {
+        let mut dropped = Vec::new();
+        while let Ok(id) = self.inner.dropped_rx.try_recv() {
+            dropped.push(id);
+        }
+        dropped
     }
 
     /// Where the ambient wind noise (Ambient channel) moves to; the
@@ -602,11 +625,13 @@ mod command_tests {
     fn a_full_command_queue_reports_dropped_world_commands() {
         let params = Arc::new(SharedParams::new());
         let (cmd_tx, cmd_rx) = bounded(2);
-        let mixer = Arc::new(StdMutex::new(Mixer::new(params.clone(), cmd_rx)));
+        let (dropped_tx, dropped_rx) = bounded(2);
+        let mixer = Arc::new(StdMutex::new(Mixer::new(params.clone(), cmd_rx, dropped_tx)));
         let engine = AudioEngine {
             inner: Arc::new(Inner {
                 stream: Mutex::new(StreamController::new(cmd_tx.clone())),
                 cmd_tx,
+                dropped_rx,
                 params,
                 info: Arc::new(Mutex::new(OutputInfo::default())),
                 echo_reference: EchoReference::default(),

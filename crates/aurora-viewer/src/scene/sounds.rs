@@ -811,8 +811,41 @@ impl SoundManager {
         )
     }
 
+    /// Plays the mixer dropped at its voice cap never sounded, though the
+    /// command queue accepted them: un-believe those voices so their
+    /// sounds start again (a loop pending, a one-shot within its
+    /// patience) instead of a phantom "playing" nothing restarts.
+    fn reconcile_dropped(&mut self, dropped: &[u64], now: Instant) {
+        if dropped.is_empty() {
+            return;
+        }
+        for s in self.sources.values_mut() {
+            if s.playing.is_some_and(|p| dropped.contains(&p.voice)) {
+                s.playing = None;
+                s.pending = Some(now);
+            }
+        }
+        for t in &mut self.triggered {
+            if t.playing.is_some_and(|p| dropped.contains(&p.voice)) {
+                t.playing = None;
+            }
+        }
+        for (_, playing) in self.previews.values_mut() {
+            if playing.is_some_and(|p| dropped.contains(&p.voice)) {
+                *playing = None;
+            }
+        }
+        for &voice in dropped {
+            self.heard.forget(voice);
+        }
+    }
+
     /// Start, place and end the sounds (every frame).
     pub fn update(&mut self, engine: Option<&AudioEngine>, world: &World, l: &Listener, now: Instant) {
+        if let Some(e) = engine {
+            let dropped = e.take_dropped_world();
+            self.reconcile_dropped(&dropped, now);
+        }
         // stops the mixer's full command queue dropped earlier, resent
         // until they land (a kept voice here would sound on for good)
         if let Some(e) = engine {
@@ -889,10 +922,16 @@ impl SoundManager {
                     gone.push((*id, "its object is gone"));
                     continue;
                 }
+                // only a loop that was playing or waiting to play waits
+                // out the missing object: one stopped on purpose (the
+                // Sound explorer) stays stopped when the object returns
+                let waiting = s.playing.is_some() || s.pending.is_some();
                 if let Some(p) = s.playing.take() {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
-                s.pending = Some(now);
+                if waiting {
+                    s.pending = Some(now);
+                }
                 let since = *s.missing_since.get_or_insert(now);
                 if now.duration_since(since) >= OBJECT_MISSING_GRACE {
                     gone.push((*id, "its object stayed missing"));
@@ -975,6 +1014,12 @@ impl SoundManager {
         // the nearest within their cut-off radius play
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut voices = 0usize;
+        // previews playing and stops the mixer has not landed yet share
+        // the mixer's voice cap with the world sounds: one budget for
+        // both, so a world play is not started past the cap either (the
+        // mixer would drop it unseen; reconcile_dropped is the backstop
+        // for the other producers sharing the mixer)
+        let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len();
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
@@ -999,7 +1044,7 @@ impl SoundManager {
                     },
                 )
             };
-            let audible = within_radius && voices < MAX_VOICES;
+            let audible = within_radius && voices < MAX_VOICES && in_mixer < aurora_audio::MAX_WORLD_VOICES;
             // (panned from where it is heard; its distance stays its own)
             // (a new sound of an object heard from elsewhere starts there)
             let heard_at = match playing {
@@ -1024,6 +1069,7 @@ impl SoundManager {
                         continue;
                     }
                     voices += 1;
+                    in_mixer += 1;
                     if !at_listener {
                         self.audible.push(Audible {
                             voice: p.voice,
@@ -1080,10 +1126,14 @@ impl SoundManager {
                         Placement::Binaural(g, d) => e.play_world_binaural(voice, Channel::Sfx, &clip, looped, g, d.to_array()),
                     });
                     if !sent {
+                        // the tentative heard-from start above belongs to
+                        // this voice ID, which the next sound reuses
+                        self.heard.forget(voice);
                         continue;
                     }
                     self.next_voice += 1;
                     voices += 1;
+                    in_mixer += 1;
                     let sent_rate = rate == 1.0 || engine.is_none_or(|e| e.world_rate(voice, rate));
                     if !at_listener {
                         self.audible.push(Audible { voice, pos, emitter });
@@ -1205,9 +1255,10 @@ impl SoundManager {
     }
 
     fn update_previews(&mut self, engine: Option<&AudioEngine>, world: &World, now: Instant) {
-        // previews share the mixer's world voices with what is playing:
-        // past its cap a play is dropped there, so start none past it
-        let mut used = self.voices() + self.previews.values().filter(|(_, p)| p.is_some()).count();
+        // previews share the mixer's world voices with what is playing
+        // (and with stops it has not landed yet): past its cap a play is
+        // dropped there, so start none past it
+        let mut used = self.voices() + self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len();
         self.previews.retain(|asset, (asked, playing)| {
             if world.derender.sound_blocked(*asset, Uuid::nil(), 0) {
                 if let Some(p) = *playing {
@@ -1856,6 +1907,81 @@ mod tests {
         sounds.set_attached(None, oneshot, asset, 0.6, 0);
         sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(2));
         assert!(!sounds.sources.contains_key(&oneshot), "a one-shot needs no grace");
+    }
+
+    /// A loop stopped on purpose (the Sound explorer) is not restarted by
+    /// its object briefly going missing: the crossing wait only keeps
+    /// loops that were playing or waiting to play.
+    #[test]
+    fn a_stopped_loop_stays_stopped_when_its_object_goes_missing() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        assert_ne!(parent_id, 0);
+        let asset = Uuid::from_u128(44);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        sounds.stop_logged(None, &[voice]);
+        assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_none());
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(
+            sounds.sources[&child].pending.is_none(),
+            "a missing object does not rearm a stopped loop"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert_eq!(sounds.voices(), 0, "the loop stays stopped when its object returns");
+        assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_none());
+    }
+
+    /// A play the mixer dropped at its voice cap never sounds, though the
+    /// queue accepted it: un-believed, the loop and the preview start
+    /// again under fresh voices instead of a phantom "playing".
+    #[test]
+    fn a_voice_dropped_at_the_mixer_cap_starts_again() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let loop_asset = Uuid::from_u128(45);
+        let preview_asset = Uuid::from_u128(46);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(loop_asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(preview_asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, loop_asset, 0.6, FLAG_LOOP);
+        sounds.preview(std::iter::once(preview_asset));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let loop_voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        let preview_voice = sounds.previews[&preview_asset].1.expect("preview playing").voice;
+        sounds.reconcile_dropped(&[loop_voice, preview_voice], now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_some());
+        assert!(sounds.previews[&preview_asset].1.is_none());
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        let restarted = sounds.sources[&child].playing.expect("loop restarted");
+        assert_ne!(restarted.voice, loop_voice);
+        let restarted_preview = sounds.previews[&preview_asset].1.expect("preview restarted");
+        assert_ne!(restarted_preview.voice, preview_voice);
     }
 
     #[test]
