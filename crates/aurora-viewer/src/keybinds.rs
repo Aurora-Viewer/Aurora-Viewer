@@ -731,14 +731,20 @@ pub fn is_poser(a: Action) -> bool {
 
 /// Whether a Poser turn key (`is_poser`) may take this binding: a key the
 /// interface names, alone. Shift and Ctrl choose the step of a press
-/// (×10, ÷10), and Alt chords stay the viewer's.
+/// (×10, ÷10), and Alt chords stay the viewer's. Not Tab, which moves the
+/// focus there, nor a keypad key, which the interface reads as the main
+/// block's (keypad 1 and the digit row's 1 would be one turn key).
 pub fn poser_accepts(b: &Binding) -> bool {
     let Input::Key(name) = &b.input else {
         return false;
     };
+    let named = egui::Key::from_name(name).is_some_and(|key| key != egui::Key::Tab);
 
-    egui::Key::from_name(name).is_some() && !b.ctrl && !b.shift && !b.alt
+    named && !name.starts_with(KEYPAD_PREFIX) && !b.ctrl && !b.shift && !b.alt
 }
+
+/// What the names of the keypad's keys start with (winit's `KeyCode`).
+const KEYPAD_PREFIX: &str = "Numpad";
 
 /// A shortcut its own window reads (`is_inventory`, `is_poser`), which the
 /// world's dispatch never runs.
@@ -3367,6 +3373,11 @@ mod tests {
         assert!(!poser_accepts(&kalt(KeyCode::KeyW, false, true).expect("binding")));
         assert!(!poser_accepts(&kmod(KeyCode::KeyW, true, false).expect("binding")));
         assert!(!poser_accepts(&Binding::plain(Input::Mouse("Middle".into()))));
+
+        // Tab moves the focus, and a keypad digit is its digit row's key there
+        assert!(!poser_accepts(&Binding::plain(Input::key(KeyCode::Tab))));
+        assert!(!poser_accepts(&Binding::plain(Input::key(KeyCode::Numpad1))));
+        assert!(poser_accepts(&Binding::plain(Input::key(KeyCode::Digit1))));
     }
 
     #[test]

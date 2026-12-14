@@ -191,6 +191,10 @@ pub(super) struct State {
     /// Q / E, A / D, W / S turn the selected joint: the pointer was over the
     /// window last frame (`turn_keys`), and the app leaves them alone.
     turn_keys: bool,
+    /// The key whose press turned the joint last, while it is held with the
+    /// pointer over the window: its repeats go into that undo step
+    /// (`turn_keys::joins`).
+    turned: Option<egui::Key>,
     /// The Mirror shortcut was pressed (`poser_mirror_shortcut`): the side
     /// switches at the next frame, and `side_kept` is the one Mirror took
     /// the place of.

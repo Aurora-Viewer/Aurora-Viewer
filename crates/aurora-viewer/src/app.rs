@@ -15213,6 +15213,9 @@ impl App {
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
             crate::ik_edit::poser::publish_turn_keys(ui.ctx(), &self.settings.keybinds);
+            // the Poser holds its turn keys again only if it is drawn (not
+            // closed, nor the interface hidden)
+            self.ik_editor.release_turn_keys();
             let t = Instant::now();
             let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
             // A discarded pass (`request_discard`) is followed by one that
@@ -28319,6 +28322,9 @@ impl ApplicationHandler for App {
                     && !self.exit_prompt.open
                     && self.options_ui.capture.is_none()
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
+                    // the Poser reads its turn keys from egui: Ctrl+S is its
+                    // slow step there, not the shortcut of the same chord
+                    && !matches!(bound_key, Some(code) if self.ik_editor.poser_takes_key(&self.settings.keybinds, code, key_mods))
                     && matches!(bound_key, Some(code)
                         if shortcut_claims_focus(
                             &self.egui_ctx,
