@@ -1406,7 +1406,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] joint
     *[other] joints
     }
-import-animation-frames = { $frames } frames · { $rate } FPS
 import-priority = Priority
 import-loop = Loop
 import-loop-in = Loop start
