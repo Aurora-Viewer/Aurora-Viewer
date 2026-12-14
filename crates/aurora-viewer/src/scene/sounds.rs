@@ -201,6 +201,10 @@ struct Source {
     /// its older Sound explorer rows still stop it after it resumes.
     /// Cleared when a new request or a queued successor replaces it.
     retired_voices: Vec<u64>,
+    /// Previous voice of this source whose stop the mixer's full queue
+    /// dropped: its restart waits until that stop lands, other sounds'
+    /// starts do not (the suspended voice counts the same way).
+    stopped_voice: Option<u64>,
 }
 
 /// Promote the queued successor (if any) to the waiting sound, with its
@@ -209,6 +213,7 @@ struct Source {
 fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
     if let Some(q) = s.queued.take() {
         s.suspended_voice = None;
+        s.stopped_voice = None;
         s.retired_voices.clear();
         // the successor gets its own missing-object patience
         s.missing_since = None;
@@ -231,14 +236,18 @@ fn promote_queued(world: &World, id: &Uuid, s: &mut Source, now: Instant) {
 
 /// Stop a world voice, remembering the stop when the mixer's command queue
 /// is full and drops it: `update` resends it, so no loop keeps sounding
-/// after its source ended or moved out of reach.
-fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) {
+/// after its source ended or moved out of reach. False when the stop was
+/// dropped and the voice may still sound.
+fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) -> bool {
     if let Some(e) = engine
         && !e.stop_world(voice)
-        && !retry.contains(&voice)
     {
-        retry.push(voice);
+        if !retry.contains(&voice) {
+            retry.push(voice);
+        }
+        return false;
     }
+    true
 }
 
 /// Sound triggered at a place (LLAudioEngine::triggerSound).
@@ -552,6 +561,7 @@ impl SoundManager {
             missing_since: None,
             suspended_voice: None,
             retired_voices: Vec::new(),
+            stopped_voice: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
@@ -564,8 +574,10 @@ impl SoundManager {
             return;
         }
         // not queued: stop the current sound first (SL-1541)
-        if let Some(p) = s.playing.take() {
-            stop(engine, &mut self.stops_retry, p.voice);
+        if let Some(p) = s.playing.take()
+            && !stop(engine, &mut self.stops_retry, p.voice)
+        {
+            s.stopped_voice = Some(p.voice);
         }
         s.sound = sound;
         s.flags = flags;
@@ -1095,11 +1107,18 @@ impl SoundManager {
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
-            let (sound, gain, looped, playing, emitter) = if kind == 0 {
+            let (sound, gain, looped, playing, emitter, prev_voice) = if kind == 0 {
                 let Some(s) = self.sources.get(&key) else {
                     continue;
                 };
-                (s.sound, s.gain, s.flags & FLAG_LOOP != 0, s.playing, key)
+                (
+                    s.sound,
+                    s.gain,
+                    s.flags & FLAG_LOOP != 0,
+                    s.playing,
+                    key,
+                    s.stopped_voice.or(s.suspended_voice),
+                )
             } else {
                 let Some(t) = self.triggered.get(key.as_u128() as usize) else {
                     continue;
@@ -1114,15 +1133,16 @@ impl SoundManager {
                     } else {
                         t.source
                     },
+                    None,
                 )
             };
-            // a new start waits while an earlier stop is still unqueued:
-            // the mixer would otherwise admit it alongside the old
-            // rendition of a sound whose stop has not landed yet
+            // a restart waits while its own previous voice's stop is
+            // still unqueued (the mixer would admit it alongside the old
+            // rendition); other sounds' starts do not wait for it
             let audible = within_radius
                 && voices < MAX_VOICES
                 && in_mixer < aurora_audio::MAX_WORLD_VOICES
-                && (playing.is_some() || self.stops_retry.is_empty());
+                && (playing.is_some() || !prev_voice.is_some_and(|v| self.stops_retry.contains(&v)));
             // (panned from where it is heard; its distance stays its own)
             // (a new sound of an object heard from elsewhere starts there)
             let heard_at = match playing {
@@ -1191,6 +1211,14 @@ impl SoundManager {
                     let Some(clip) = self.ready(&sound) else {
                         if self.failed(&sound) {
                             self.set_playing(kind, key, None, false);
+                            // a permanently failed sound advances its
+                            // queue: the successor gets its own patience
+                            // instead of waiting behind a dead predecessor
+                            if kind == 0
+                                && let Some(s) = self.sources.get_mut(&key)
+                            {
+                                promote_queued(world, &key, s, now);
+                            }
                         }
                         continue;
                     };
@@ -1302,8 +1330,7 @@ impl SoundManager {
                 s.suspended_voice = None;
                 s.retired_voices.clear();
             } else if s.playing.is_none()
-                && s.suspended_voice
-                    .is_some_and(|v| ids.contains(&v) || s.retired_voices.iter().any(|r| ids.contains(r)))
+                && (s.suspended_voice.is_some_and(|v| ids.contains(&v)) || s.retired_voices.iter().any(|r| ids.contains(r)))
             {
                 // the suspended playback itself (matched by a voice ID it
                 // had, never by asset alone): cancelling it cannot touch
@@ -1397,6 +1424,7 @@ impl SoundManager {
                 s.playing = p;
                 if started {
                     s.pending = None;
+                    s.stopped_voice = None;
                     // the resumed rendition retires the suspended voice
                     // ID: its older explorer rows still stop this playback
                     if let Some(old) = s.suspended_voice.take() {
@@ -2453,6 +2481,99 @@ mod tests {
         assert!(sounds.sources[&child].playing.is_none(), "the old row stops the resumed loop");
         sounds.update(None, &world, &listener, now + Duration::from_millis(30));
         assert_eq!(sounds.voices(), 0, "and it does not restart");
+    }
+
+    /// A queued successor plays after its waiting predecessor fails
+    /// permanently: the failed start advances the queue instead of
+    /// leaving the successor stranded behind a dead sound.
+    #[test]
+    fn a_queued_successor_plays_after_its_predecessor_fails() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let failed_asset = Uuid::from_u128(64);
+        let good = Uuid::from_u128(65);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(failed_asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.insert(good, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        {
+            let c = sounds.clips.get_mut(&failed_asset).unwrap();
+            c.clip = None;
+            c.state = 4;
+            c.failures = 4;
+        }
+        sounds.set_attached(None, child, failed_asset, 0.6, 0);
+        sounds.set_attached(None, child, good, 0.6, FLAG_QUEUE);
+        assert_eq!(sounds.sources[&child].queued, Some(good));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let s = &sounds.sources[&child];
+        assert!(
+            s.sound == good && s.pending.is_some() && s.queued.is_none(),
+            "the successor was promoted"
+        );
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].playing.is_some(), "the successor plays");
+    }
+
+    /// After a loop resumes and then waits out of reach (no suspended
+    /// voice recorded), its original Sound explorer row still cancels
+    /// the pending restart through the retired voice ID.
+    #[test]
+    fn an_old_row_stops_a_loop_pending_out_of_reach() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        assert_ne!(parent_id, 0);
+        let asset = Uuid::from_u128(66);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let first_voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(20));
+        assert!(sounds.sources[&child].playing.is_some(), "the loop resumed");
+        // out of reach: pending restart, no suspended voice, retired ID only
+        sounds.set_radius(child, 2.0);
+        let far = Listener {
+            pos: Vec3::splat(100.0),
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &far, now + Duration::from_millis(30));
+        let s = &sounds.sources[&child];
+        assert!(
+            s.playing.is_none() && s.pending.is_some() && s.suspended_voice.is_none(),
+            "pending out of reach"
+        );
+        sounds.stop_logged(None, &[first_voice]);
+        assert!(sounds.sources[&child].pending.is_none(), "the old row cancels the pending restart");
+        sounds.set_radius(child, 0.0);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(40));
+        assert_eq!(sounds.voices(), 0, "the loop does not restart in reach");
     }
 
     #[test]
