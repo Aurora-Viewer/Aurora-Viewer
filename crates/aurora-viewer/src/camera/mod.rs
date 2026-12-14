@@ -765,7 +765,7 @@ impl Camera {
     /// Common to both modes that can hold the view: focus on the avatar, no
     /// roll or lens-zoom offset (the lens zoom itself still easing counts
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
-    /// track, an imposed fixed view) or glide holding the view. Third
+    /// track, an imposed fixed view) holding the view. Third
     /// person adds: no orbit or pitch, the settings' zoom framing, the
     /// boom distance reached (it eases out of mouselook from
     /// `MIN_CAMERA_DISTANCE` with no animation running) and the position
@@ -783,6 +783,15 @@ impl Camera {
     /// resetting. Escape uses this to choose between recentring the
     /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
+        self.anim.is_none() && self.settled_except_animation()
+    }
+
+    /// `on_avatar` without the animation condition: a reset glide already
+    /// running toward this pose is settled in every other respect. Escape
+    /// uses it to leave such a glide to finish instead of restarting it
+    /// (which would prolong the very state that blocks cancellation);
+    /// once it lands, `on_avatar` cancels the pilot.
+    pub(crate) fn settled_except_animation(&self) -> bool {
         let common = self.focus_on_avatar
             && self.roll == 0.0
             && self.fov_zoom == 0.0
@@ -793,7 +802,6 @@ impl Camera {
             && self.free.is_none()
             && self.track.is_none()
             && self.fixed_view.is_none()
-            && self.anim.is_none()
             && self.drag_zoom.is_none();
         if !common {
             return false;
@@ -5909,6 +5917,33 @@ mod tests {
         assert!(!cam.on_avatar(), "still easing out of the head");
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "eased out and settled");
+    }
+
+    #[test]
+    fn a_reset_glide_is_settled_except_for_its_animation() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let focus = Vec3::new(135.0, 130.0, 27.0);
+        cam.alt_focus(focus, None, (cam.position, cam.forward()), &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        cam.handle_reset_view(&mut w.agent, &s);
+        assert!(!cam.on_avatar(), "the reset glide is running");
+        // Within a few frames the distance and smoothing have caught up
+        // while the glide itself is still running: settled in every
+        // respect but the animation, which Escape must not restart.
+        let mut gliding = false;
+        for _ in 0..60 {
+            cam.update(&mut w, &s, &frame(1.0 / 60.0));
+            if cam.settled_except_animation() {
+                gliding = cam.anim.is_some();
+                break;
+            }
+        }
+        assert!(gliding, "settled except for the still-running reset glide");
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "landed and settled");
     }
 
     #[test]

@@ -6227,6 +6227,12 @@ impl App {
     /// Before this staging, every camera reset cancelled it through
     /// `stop_autopilot(true)`; the direct resets above keep it now, the
     /// Escape key keeps cancelling it.
+    ///
+    /// Pressed again while the recentring glide is still running, Escape
+    /// leaves it to finish rather than restarting it: the glide is settled
+    /// in every other respect (`settled_except_animation`), and once it
+    /// lands the next Escape cancels the pilot. Restarting it on every
+    /// press would prolong exactly the state that blocks cancellation.
     fn escape_reset_camera_view(&mut self) {
         if self.vr_mode.is_none() {
             self.world.cancel_friend_join();
@@ -6237,6 +6243,12 @@ impl App {
                 }
                 if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
                     self.stop_autopilot(true);
+                } else if self.camera.settled_except_animation() {
+                    // A reset glide is still running toward the avatar:
+                    // leave it to finish (the next Escape, once landed,
+                    // cancels) instead of restarting it, which repeated
+                    // presses would prolong indefinitely.
+                    return;
                 }
             }
         }
