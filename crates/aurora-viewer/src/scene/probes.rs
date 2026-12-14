@@ -260,12 +260,16 @@ pub struct ProbeManager {
     /// The `sky_epoch` of the default probe's last capture: behind it, the
     /// default probe shows a sky that is gone and is drawn again first.
     default_epoch: u32,
-    /// The `sky_epoch` the capture in progress started under.
-    capture_epoch: u32,
-    /// Seconds left of the crossfade to a new environment: the local probes
-    /// wait it out, the default probe is drawn again and again
-    /// (LLReflectionMapManager::pause).
-    pause_left: f32,
+    /// The `sky_epoch` the capture in progress started under, `None` when it
+    /// started during a crossfade (`paused`): a default probe drawn then
+    /// holds a sky half way, and is drawn once more after it.
+    capture_epoch: Option<u32>,
+    /// The end of the crossfade to a new environment: until then the local
+    /// probes wait, the default probe is drawn again and again
+    /// (LLReflectionMapManager::pause). A time, not a count of the frames'
+    /// steps: the crossfade goes on while the probes are not drawn (the
+    /// Avatar Studio), and `update` caps its step.
+    pause_until: Option<Instant>,
     updating: Option<Updating>,
     /// Captures the paced refresh may draw now, up to 1
     /// ([`REFRESH_CAPTURES_PER_SEC`]).
@@ -302,8 +306,8 @@ impl Default for ProbeManager {
             default_last: None,
             sky_epoch: 0,
             default_epoch: 0,
-            capture_epoch: 0,
-            pause_left: 0.0,
+            capture_epoch: None,
+            pause_until: None,
             updating: None,
             refresh_budget: 0.0,
             irradiance: true,
@@ -424,15 +428,19 @@ impl ProbeManager {
     ///   non-classic sky, which comes from the probes alone, kept the old
     ///   sky for up to two seconds (`DEFAULT_PERIOD`), and the local probes
     ///   longer: the night's darkness in full sun, a shadowed look all over;
-    /// - during a crossfade (`crossfade`, s) the local probes wait
-    ///   (LLReflectionMapManager::pause), lest they keep a sky half way,
-    ///   and the default probe is drawn again and again, following the fade.
+    /// - during a crossfade (`crossfade`, s from `now`) the local probes
+    ///   wait (LLReflectionMapManager::pause), lest they keep a sky half
+    ///   way, and the default probe is drawn again and again, following the
+    ///   fade, then once more on the settled sky.
     ///
-    /// A local probe's capture in progress stops. One of the default probe
-    /// goes on, then the default probe is drawn once more (the Second Life
-    /// viewer starts it over at each change: changes close together would
-    /// keep it from ever finishing).
-    pub fn sky_changed(&mut self, crossfade: f32) {
+    /// The crossfade replaces the one in progress, which the new environment
+    /// cuts short: after an instant change the local probes wait no more
+    /// (the Second Life viewer lets the pause of a cancelled crossfade run
+    /// on). A local probe's capture in progress stops. One of the default
+    /// probe goes on, then the default probe is drawn once more (the Second
+    /// Life viewer starts it over at each change: changes close together
+    /// would keep it from ever finishing).
+    pub fn sky_changed(&mut self, crossfade: f32, now: Instant) {
         for p in self.probes.values_mut() {
             p.complete = false;
             p.last_update = None;
@@ -442,9 +450,15 @@ impl ProbeManager {
             self.updating = None;
         }
         self.sky_epoch = self.sky_epoch.wrapping_add(1);
-        if crossfade.is_finite() {
-            self.pause_left = self.pause_left.max(crossfade);
-        }
+        self.pause_until = Duration::try_from_secs_f32(crossfade)
+            .ok()
+            .filter(|d| !d.is_zero())
+            .and_then(|d| now.checked_add(d));
+    }
+
+    /// The crossfade to a new environment is still going (`sky_changed`).
+    fn paused(&self, now: Instant) -> bool {
+        self.pause_until.is_some_and(|t| now < t)
     }
 
     /// Probes for the debug overlay: (origin, radius, kind: 0 automatic,
@@ -632,7 +646,6 @@ impl ProbeManager {
     /// same captures, a change shows in the probes later than at a high
     /// frame rate, as soon as the Legacy Viewer's at 60 fps.
     fn next_capture(&mut self, order: &[Key], eye: Vec3, now: Instant, dt: f32) -> Option<ProbeCapture> {
-        self.pause_left = (self.pause_left - dt).max(0.0);
         // (a probe fading out past the slots is not drawn again)
         let keep = self.slots.saturating_sub(1) as usize;
         let live = |k: &Key| self.probes.get(k).filter(|p| p.slot.is_some() && p.retired.is_none());
@@ -641,7 +654,7 @@ impl ProbeManager {
         let waiting = !self.default_complete
             || self.default_last.is_none()
             || self.default_stale()
-            || self.pause_left > 0.0
+            || self.paused(now)
             || order
                 .iter()
                 .take(keep)
@@ -683,7 +696,7 @@ impl ProbeManager {
         if self.updating.is_none() {
             // a new sky: the default probe first, and only it through the
             // crossfade (`sky_changed`)
-            let sky_first = self.default_stale() || self.pause_left > 0.0;
+            let sky_first = self.default_stale() || self.paused(now);
             let default_due =
                 sky_first || !self.default_complete || self.default_last.is_none_or(|t| now.duration_since(t) >= DEFAULT_PERIOD);
             let candidate = order
@@ -703,7 +716,7 @@ impl ProbeManager {
             } else {
                 candidate.map(|k| Updating::start(Some(k), variant, self.split_for(Some(k), clock)))
             };
-            self.capture_epoch = self.sky_epoch;
+            self.capture_epoch = (!self.paused(now)).then_some(self.sky_epoch);
         }
         let u = self.updating?;
         let finish = u.finish();
@@ -713,7 +726,9 @@ impl ProbeManager {
                 if finish {
                     self.default_complete = true;
                     self.default_last = Some(now);
-                    self.default_epoch = self.capture_epoch;
+                    if let Some(epoch) = self.capture_epoch {
+                        self.default_epoch = epoch;
+                    }
                 }
                 Some(ProbeCapture {
                     slot: 0,
@@ -1212,7 +1227,7 @@ mod tests {
     fn a_new_sky_draws_the_default_probe_first_then_the_local_ones_again() {
         let start = Instant::now();
         let (mut m, order) = settled(start, 2);
-        m.sky_changed(0.0);
+        m.sky_changed(0.0, start);
         // the local probes leave the shaders at once, the default one stays
         assert!(m.probes.values().all(|p| !p.complete && p.fade == 0.0 && p.last_update.is_none()));
         assert!(m.default_complete && m.default_stale());
@@ -1233,13 +1248,41 @@ mod tests {
         let (mut m, order) = settled(start, 1);
         // half a second of crossfade at 64 fps (exact in binary): paused
         // for 31 frames, the default probe's sixth start among them runs
-        // on to the 36th
-        m.sky_changed(0.5);
+        // on to the 36th, then it is drawn once more on the settled sky
+        m.sky_changed(0.5, start);
         let mut t = start;
-        let got = slots(&captures_over(&mut m, &order, &mut t, 42, 1.0 / 64.0));
-        assert_eq!(got[..36], [Some(0); 36], "{got:?}");
-        assert_eq!(got[36..], [Some(1); 6], "{got:?}");
-        assert!(m.probes[&order[0]].complete);
+        let got = slots(&captures_over(&mut m, &order, &mut t, 48, 1.0 / 64.0));
+        assert_eq!(got[..42], [Some(0); 42], "{got:?}");
+        assert_eq!(got[42..], [Some(1); 6], "{got:?}");
+        assert!(m.probes[&order[0]].complete && !m.default_stale());
+    }
+
+    #[test]
+    fn an_instant_change_ends_the_crossfade_it_cuts_short() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 1);
+        m.sky_changed(5.0, start);
+        let mut t = start;
+        let dt = 1.0 / 60.0;
+        assert_eq!(slots(&captures_over(&mut m, &order, &mut t, 12, dt)), [Some(0); 12]);
+        // another environment at once: no pause left from the fade it ends
+        m.sky_changed(0.0, t);
+        let got = slots(&captures_over(&mut m, &order, &mut t, 12, dt));
+        assert_eq!(got[..6], [Some(0); 6], "{got:?}");
+        assert_eq!(got[6..], [Some(1); 6], "{got:?}");
+    }
+
+    #[test]
+    fn a_crossfade_over_while_the_probes_were_not_drawn_holds_them_no_more() {
+        let start = Instant::now();
+        let (mut m, order) = settled(start, 1);
+        // a 5 s crossfade, the world drawn again 6 s on (the Avatar Studio
+        // drew instead): `update` caps its step, the pause is by the clock
+        m.sky_changed(5.0, start);
+        let mut t = start + Duration::from_secs(6);
+        let got = slots(&captures_over(&mut m, &order, &mut t, 12, 0.25));
+        assert_eq!(got[..6], [Some(0); 6], "{got:?}");
+        assert_eq!(got[6..], [Some(1); 6], "{got:?}");
     }
 
     #[test]
@@ -1253,7 +1296,7 @@ mod tests {
             captures_over(&mut m, &order, &mut t, 3, dt),
             [Some((0, 0)), Some((0, 1)), Some((0, 2))]
         );
-        m.sky_changed(0.0);
+        m.sky_changed(0.0, t);
         // its capture goes on, then it is drawn whole once more (half of
         // its faces held the old sky), then the local probe
         let got = captures_over(&mut m, &order, &mut t, 15, dt);
@@ -1274,7 +1317,7 @@ mod tests {
         let mut t = start;
         let dt = 1.0 / 240.0;
         assert_eq!(slots(&captures_over(&mut m, &order, &mut t, 2, dt)), [Some(1); 2]);
-        m.sky_changed(0.0);
+        m.sky_changed(0.0, t);
         assert!(m.updating.is_none());
         // the default probe, then the local one from its first face, both
         // passes together, as a probe never captured

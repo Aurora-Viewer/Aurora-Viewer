@@ -14194,7 +14194,7 @@ impl App {
         // world: they catch up once the world is drawn again)
         if let Some(crossfade) = self.world.eep.take_sky_change() {
             log::info!("reflection probes: the sky changed ({crossfade} s crossfade), drawn again");
-            self.probes.sky_changed(crossfade);
+            self.probes.sky_changed(crossfade, Instant::now());
         }
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
