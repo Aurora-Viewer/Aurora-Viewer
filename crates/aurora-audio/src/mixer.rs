@@ -1081,10 +1081,14 @@ impl Mixer {
                     }
                 }
                 Ok(Command::WorldBinaural(id, gain, direction)) => {
-                    if let Some(w) = self.world.iter_mut().find(|w| w.id == id)
-                        && !w.set_binaural(gain, direction, &mut self.binaural)
-                    {
-                        w.pending_binaural = Some((gain, direction));
+                    if let Some(w) = self.world.iter_mut().find(|w| w.id == id) {
+                        if w.set_binaural(gain, direction, &mut self.binaural) {
+                            // the newer placement supersedes any older one
+                            // still waiting for a slot
+                            w.pending_binaural = None;
+                        } else {
+                            w.pending_binaural = Some((gain, direction));
+                        }
                     }
                 }
                 Ok(Command::WorldOcclusion(id, amount)) => {
@@ -2455,5 +2459,53 @@ mod tests {
         let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is still in the mix");
         assert!(v.binaural && v.slot.is_some(), "the placement retried into the freed slot");
         assert!(v.pending_binaural.is_none());
+    }
+
+    /// A placement applied by command supersedes an older placement
+    /// still waiting for a slot: the retry must not overwrite it.
+    #[test]
+    fn a_newer_binaural_placement_supersedes_the_pending_one() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, _dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        // an older placement waits for a slot (the fading voice holds it)
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(v.pending_binaural.is_some(), "the older placement is waiting");
+        // a slot is free now; a newer placement arrives by command in the
+        // same batch the retry would run in
+        tx.send(Command::WorldBinaural(999, 0.9, [1.0, 0.0, 0.0])).unwrap();
+        settle(&mut m);
+        let v = m.world.iter().find(|w| w.id == 999).expect("the voice is still in the mix");
+        assert!(v.pending_binaural.is_none(), "the newer placement cleared the pending one");
+        assert!(
+            v.binaural && (v.binaural_target - 0.9).abs() < 1e-6,
+            "the newer gain stands: {}",
+            v.binaural_target
+        );
     }
 }
