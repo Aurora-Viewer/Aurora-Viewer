@@ -1121,16 +1121,17 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
             ),
             |ui| {
                 // disallowed sizes show 0 (findAllowResize)
-                let (mut width, mut height) = if allow_resize {
+                let shown = if allow_resize {
                     (parcel.media.width, parcel.media.height)
                 } else {
                     (0, 0)
                 };
+                let (mut width, mut height) = super::media::media_size_start(ui, shown);
                 let (rh, rw) = editable(ui, can_media && allow_resize, |ui| {
                     let rh = ui.add(
                         egui::DragValue::new(&mut height)
                             .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
+                            .range(0..=super::media::MEDIA_SIZE_MAX)
                             // a scripted 2048 stays until it is edited, as the reference
                             // viewers keep it (#5700): drawing it must not change it
                             .clamp_existing_to_range(false),
@@ -1139,18 +1140,17 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                     let rw = ui.add(
                         egui::DragValue::new(&mut width)
                             .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024)
+                            .range(0..=super::media::MEDIA_SIZE_MAX)
                             // a scripted 2048 stays until it is edited, as the reference
                             // viewers keep it (#5700): drawing it must not change it
                             .clamp_existing_to_range(false),
                     );
                     (rh, rw)
                 });
-                let done = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-                if done(&rw) || done(&rh) {
+                if let Some((w, h)) = super::media::media_size_end(ui, [&rh, &rw], shown, (width, height)) {
                     world.land.update(|u| {
-                        u.media_width = width;
-                        u.media_height = height;
+                        u.media_width = w;
+                        u.media_height = h;
                     });
                 }
             },

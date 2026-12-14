@@ -184,18 +184,19 @@ pub(super) fn show(
     });
     super::row(ui, p, aurora_i18n::tr!("common-size"), |ui| {
         // disallowed sizes show 0 (findAllowResize)
-        let (mut width, mut height) = if allow_resize {
+        let shown = if allow_resize {
             (parcel.media.width, parcel.media.height)
         } else {
             (0, 0)
         };
+        let (mut width, mut height) = media_size_start(ui, shown);
         let tip = aurora_i18n::tr!("ui-land-media-web-media-size-leave-0-for-the-default");
         let rw = ui
             .add_enabled(
                 can && allow_resize,
                 egui::DragValue::new(&mut width)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024)
+                    .range(0..=MEDIA_SIZE_MAX)
                     // a scripted 2048 stays until it is edited, as the reference
                     // viewers keep it (#5700): drawing it must not change it
                     .clamp_existing_to_range(false),
@@ -206,18 +207,17 @@ pub(super) fn show(
                 can && allow_resize,
                 egui::DragValue::new(&mut height)
                     .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=1024)
+                    .range(0..=MEDIA_SIZE_MAX)
                     // a scripted 2048 stays until it is edited, as the reference
                     // viewers keep it (#5700): drawing it must not change it
                     .clamp_existing_to_range(false),
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");
-        let commit = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
-        if commit(&rw) || commit(&rh) {
+        if let Some((w, h)) = media_size_end(ui, [&rw, &rh], shown, (width, height)) {
             world.land.update(|u| {
-                u.media_width = width;
-                u.media_height = height;
+                u.media_width = w;
+                u.media_height = h;
             });
         }
     });
@@ -238,9 +238,71 @@ pub(super) fn show(
     });
 }
 
+/// The fields' range: LLPanelLandMedia's media_size_width / _height spinners.
+pub(super) const MEDIA_SIZE_MAX: i32 = 1024;
+
+/// The media size the fields of a frame start from: the parcel's, or the size
+/// a drag has reached while the mouse button is held. The fields start again
+/// from the parcel at each frame and egui no longer reports the drag on the
+/// release frame, so without it the release would send the parcel's size
+/// back (#5700).
+pub(super) fn media_size_start(ui: &egui::Ui, shown: (i32, i32)) -> (i32, i32) {
+    let id = media_size_id(ui);
+    let held = ui.data(|d| d.get_temp::<(i32, i32)>(id));
+    if held.is_some() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        // a drag that ended out of sight (window closed during it)
+        ui.data_mut(|d| d.remove::<(i32, i32)>(id));
+        return shown;
+    }
+    held.unwrap_or(shown)
+}
+
+/// Ends the media size fields' frame: keeps a dragged size until the release,
+/// and returns the size to send once a field is committed (typed, stepped
+/// with the arrow keys or released after a drag), each edited value clamped
+/// to the range (`media_size_value`).
+pub(super) fn media_size_end(ui: &egui::Ui, responses: [&egui::Response; 2], shown: (i32, i32), edited: (i32, i32)) -> Option<(i32, i32)> {
+    let id = media_size_id(ui);
+    if responses.iter().any(|r| r.dragged()) {
+        ui.data_mut(|d| d.insert_temp(id, edited));
+    }
+    let commit = |r: &&egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
+    if !responses.iter().any(commit) {
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<(i32, i32)>(id));
+    Some((media_size_value(shown.0, edited.0), media_size_value(shown.1, edited.1)))
+}
+
+fn media_size_id(ui: &egui::Ui) -> egui::Id {
+    ui.scope_id().with("land-media-size")
+}
+
+/// The value one media size field sends. A scripted size above the range
+/// (2048) is kept as long as that field is not edited
+/// (`clamp_existing_to_range(false)`); an edited value is clamped, because
+/// egui does not clamp the arrow keys' steps from a value out of range
+/// (2048 then Down gives 2047).
+fn media_size_value(shown: i32, edited: i32) -> i32 {
+    if edited == shown { edited } else { edited.clamp(0, MEDIA_SIZE_MAX) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_size_keeps_an_untouched_scripted_size_and_clamps_an_edited_one() {
+        // the scripted 2048 stays while that field is not edited
+        assert_eq!(media_size_value(2048, 2048), 2048);
+        // the arrow keys step from 2048 without egui's clamp
+        assert_eq!(media_size_value(2048, 2047), MEDIA_SIZE_MAX);
+        assert_eq!(media_size_value(2048, 2049), MEDIA_SIZE_MAX);
+        // an edit inside the range goes as it is
+        assert_eq!(media_size_value(2048, 512), 512);
+        assert_eq!(media_size_value(300, 301), 301);
+        assert_eq!(media_size_value(0, -1), 0);
+    }
 
     #[test]
     fn widget_types_like_mime_types_xml() {
