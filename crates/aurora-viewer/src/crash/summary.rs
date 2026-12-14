@@ -1295,17 +1295,17 @@ impl Stack {
             Modules,
         }
         let mut section = Section::Other;
-        let mut panicked = false;
+        let mut reached_stack = false;
         for line in text.lines() {
             // `panic.txt` is appended to: a later panic's header, frames
             // and walk are its own, also when the first record has no end
-            // line (its walk then stays cut short).
-            if line.starts_with("Rust panic: ") {
-                if panicked {
-                    break;
-                }
-                panicked = true;
+            // line (its walk then stays cut short). A header counts only
+            // once this record's stack began: before it, the line is the
+            // panic's own message, which is written as it stands.
+            if reached_stack && line.starts_with("Rust panic: ") {
+                break;
             }
+            reached_stack |= line == WALK_STARTED || line == "Native stack (modules):";
             if line == WALK_STARTED {
                 if stack.walk != Walk::Unknown {
                     break;
@@ -2332,6 +2332,20 @@ mod tests {
         assert_eq!(stack.walk, Walk::Unknown);
         assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
         assert_eq!(stack.modules.len(), 1);
+        // A panic's message is written as it stands: a line of it that reads
+        // like a header, before the stack, is the message, not a new record.
+        for text in [second.to_owned(), older(second)] {
+            let quoted = text.replacen("again\n", "again\nRust panic: previous operation failed\n", 1);
+            let stack = Stack::parse(&quoted);
+            assert_eq!(
+                stack.frames,
+                ["aurora_viewer+0x2000", "aurora_viewer+0x3000", "aurora_viewer+0x4000"],
+                "{quoted}"
+            );
+            assert_eq!(stack.modules.len(), 1, "{quoted}");
+        }
+        let quoted = second.replacen("again\n", "again\nRust panic: previous operation failed\n", 1);
+        assert_eq!(Stack::parse(&quoted).walk, Walk::Ended(WalkEnd::Finished));
         // The start line is not part of the message.
         assert_eq!(
             panic_os_error("Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\n(os error 5)\n"),
