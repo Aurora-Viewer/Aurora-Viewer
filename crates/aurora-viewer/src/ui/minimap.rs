@@ -2058,6 +2058,11 @@ impl MiniMap {
             ) {
                 opts.mini_locked = !opts.mini_locked;
             }
+            // Aurora: the windows' title-bar reset (#4756), here since the
+            // map has no title bar; greyed while its place is locked
+            if menu::item_if(ui, p, "restore", aurora_i18n::tr!("common-window-reset"), !opts.mini_locked) {
+                super::widgets::reset_window(ui.ctx(), "minimap");
+            }
             menu::submenu(ui, p, "messages-filled", aurora_i18n::tr!("ui-minimap-chat-range"), true, |ui| {
                 let mut k = super::colors::get();
                 let before = k;
