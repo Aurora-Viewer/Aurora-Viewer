@@ -70,6 +70,9 @@ pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
+    /// the automatic exposure's state, the whole exposure the tone mapping
+    /// applies at `exposure::STATE_WHOLE_OFFSET` ([`DlssExposure::Viewer`])
+    pub exposure: &'a wgpu::Buffer,
     /// the scene pass's G-buffer and base colour, for Ray Reconstruction's
     /// guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
@@ -296,6 +299,9 @@ mod sl {
         pub const SCALING_OUTPUT_COLOR: u32 = 4;
         pub const ALBEDO: u32 = 7;
         pub const SPECULAR_ALBEDO: u32 = 8;
+        /// a 1 x 1 texture, the exposure the tone mapping applies to the
+        /// colour (DLSS guide, §4.0)
+        pub const EXPOSURE: u32 = 13;
         /// normals with the roughness in w (`DLSSDNormalRoughnessMode::ePacked`)
         pub const NORMAL_ROUGHNESS: u32 = 14;
         /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
@@ -1732,6 +1738,8 @@ mod imp {
     /// Ray Reconstruction's albedo guides, and its normals with roughness
     const GUIDE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// The viewer's exposure, one float (the automatic exposure's state)
+    const EXPOSURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
     /// The file the user downloads starts with this (a version follows on
     /// Linux).
     #[cfg(target_os = "linux")]
@@ -5197,8 +5205,9 @@ mod imp {
         mode: Mode,
         render: (u32, u32),
         display: (u32, u32),
-        /// DLSS's own exposure (`AURORA_DLSS_AUTOEXP=0` drops it)
-        auto_exposure: bool,
+        /// the exposure DLSS works with: the viewer's, DLSS's own
+        /// (`AURORA_DLSS_EXPOSURE=dlss`), or none (Ray Reconstruction)
+        exposure: super::DlssExposure,
         /// DLSS upscales the alpha too (`AURORA_DLSS_ALPHA=1`)
         alpha: bool,
         /// `sl::DLSSPreset`, 0 for NVIDIA's own (and for Ray
@@ -5227,7 +5236,7 @@ mod imp {
             mode,
             render,
             display,
-            auto_exposure,
+            exposure,
             alpha,
             preset,
             rr_preset,
@@ -5288,7 +5297,9 @@ mod imp {
                     let dlss = lib.dlss()?;
                     let mut options = sl::DlssOptions::new(mode as u32, display);
                     options.preset(preset);
-                    options.use_auto_exposure = sl::boolean(auto_exposure);
+                    // (the viewer's: no automatic exposure, the exposure
+                    // tagged at each evaluate instead, `Dlss::evaluate`)
+                    options.use_auto_exposure = sl::boolean(exposure == super::DlssExposure::Own);
                     options.alpha_upscaling_enabled = sl::boolean(alpha);
                     sl::check((dlss.set_options)(&handle, &options)).map_err(|e| format!("slDLSSSetOptions: {e}"))?;
                 }
@@ -5482,6 +5493,10 @@ mod imp {
         lost: DeviceLost,
         /// the feature is Ray Reconstruction's, with its guides
         rr: Option<Rr>,
+        /// the viewer's exposure ([`super::DlssExposure::Viewer`]): the
+        /// texture tagged `kBufferTypeExposure`, and the automatic
+        /// exposure's state it is copied from at each frame
+        exposure: Option<(wgpu::TextureView, wgpu::Buffer)>,
         /// this frame's token and constants, taken by frame generation
         /// ([`Dlss::generate`])
         fg_frame: Option<(usize, sl::Constants)>,
@@ -5736,8 +5751,7 @@ mod imp {
             mode,
             render,
             display,
-            // RR takes no automatic exposure (NVIDIA's RR guide)
-            auto_exposure: !is("AURORA_DLSS_AUTOEXP", "0") && !rr,
+            exposure: super::DlssExposure::of(rr, std::env::var("AURORA_DLSS_EXPOSURE").ok().as_deref()),
             alpha: is("AURORA_DLSS_ALPHA", "1"),
             preset,
             rr_preset,
@@ -5877,8 +5891,7 @@ mod imp {
             // keep it in its history and trail it, so a pass of our own
             // copies it as FSR does (encode_alpha). Debug:
             // AURORA_DLSS_ALPHA=1 has Streamline upscale it instead, =0 leaves
-            // whatever DLSS wrote (the reference of the fault),
-            // AURORA_DLSS_AUTOEXP=0 drops the automatic exposure.
+            // whatever DLSS wrote (the reference of the fault).
             let ngx_alpha = is("AURORA_DLSS_ALPHA", "1");
             // Ray Reconstruction: the renderer drew its guides
             // (`RenderSettings::rr_guides`)
@@ -6046,8 +6059,8 @@ mod imp {
                 );
             } else {
                 log::info!(
-                    "DLSS: automatic exposure {}, alpha upscaled {}, preset {}",
-                    shape.auto_exposure,
+                    "DLSS: exposure {}, alpha upscaled {}, preset {}",
+                    shape.exposure.name(),
                     shape.alpha,
                     shape.preset
                 );
@@ -6166,6 +6179,17 @@ mod imp {
                 let group = alpha_group(device, &pipeline, inputs.color);
                 (pipeline, group)
             });
+            // the viewer's exposure, copied each frame from the automatic
+            // exposure's state (`Dlss::encode`): 1 x 1, 4 bytes
+            let exposure = (shape.exposure == super::DlssExposure::Viewer).then(|| {
+                let view = texture(
+                    "DLSS exposure",
+                    (1, 1),
+                    EXPOSURE_FORMAT,
+                    wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                (view, inputs.exposure.clone())
+            });
             active(&shape, &made);
             Some(Self {
                 lib,
@@ -6193,6 +6217,7 @@ mod imp {
                 snapshot,
                 lost: lost.clone(),
                 rr,
+                exposure,
                 fg_frame: None,
                 fg_made: None,
                 #[cfg(windows)]
@@ -6235,6 +6260,9 @@ mod imp {
         /// see.
         pub fn rebind(&mut self, inputs: &Inputs) {
             self.group = inputs_group(&self.device, &self.pipeline, &self.buffer, inputs);
+            if let Some((_, state)) = &mut self.exposure {
+                *state = inputs.exposure.clone();
+            }
             if let Some((pipeline, group)) = &mut self.alpha {
                 *group = alpha_group(&self.device, pipeline, inputs.color);
             }
@@ -6430,6 +6458,27 @@ mod imp {
                 pass.set_bind_group(0, &rr.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // the viewer's exposure: the last frame's, which the automatic
+            // exposure measured from DLSS's image (renderer.rs), eased over
+            // seconds, so a frame behind changes nothing that shows
+            if let Some((view, state)) = &self.exposure {
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: state,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: crate::exposure::STATE_WHOLE_OFFSET,
+                            bytes_per_row: None,
+                            rows_per_image: None,
+                        },
+                    },
+                    view.texture().as_image_copy(),
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
             self.fg_frame = None;
             self.fg_inputs(encoder);
             #[cfg(windows)]
@@ -6555,6 +6604,10 @@ mod imp {
             let mut depth = resource(&self.depth, &self.adapter, false).ok_or(lost)?;
             let mut motion = resource(&self.motion, &self.adapter, false).ok_or(lost)?;
             let mut output = resource(&self.output, &self.adapter, true).ok_or(lost)?;
+            let mut exposure = match &self.exposure {
+                Some((view, _)) => Some(resource(view, &self.adapter, false).ok_or(lost)?),
+                None => None,
+            };
             let mut guides = match &self.rr {
                 Some(rr) => Some((
                     resource(&rr.diffuse, &self.adapter, false).ok_or(lost)?,
@@ -6601,7 +6654,8 @@ mod imp {
                     self.rr
                         .iter()
                         .flat_map(|rr| [read(&rr.diffuse), read(&rr.specular), read(&rr.normals)]),
-                ),
+                )
+                .chain(self.exposure.iter().map(|(view, _)| read(view))),
             );
             let mut own = self
                 .device
@@ -6696,6 +6750,11 @@ mod imp {
                             sl::ResourceTag::new(specular, sl::buffer::SPECULAR_ALBEDO, extent(render)),
                             sl::ResourceTag::new(normals, sl::buffer::NORMAL_ROUGHNESS, extent(render)),
                         ]);
+                    }
+                    // the viewer's exposure: tagged, DLSS works with it
+                    // instead of its own (Streamline's DLSS guide, §4.0)
+                    if let Some(exposure) = &mut exposure {
+                        tags.push(sl::ResourceTag::new(exposure, sl::buffer::EXPOSURE, extent((1, 1))));
                     }
                     sl::check((lib.set_tag_for_frame)(token, &handle, tags.as_ptr(), tags.len() as u32, cmd))
                         .map_err(|e| format!("slSetTagForFrame: {e}"))?;
@@ -8133,12 +8192,75 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
     (side(display.0), side(display.1))
 }
 
+/// The exposure a DLSS feature works with.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DlssExposure {
+    /// the viewer's, the whole exposure its tone mapping applies, in a
+    /// texture tagged `kBufferTypeExposure`: NVIDIA's DLSS guide (Streamline,
+    /// §4.0 and §5.0) "strongly advises" it to an engine that has one, as a
+    /// guess of DLSS's own that differs from it trails, blurs or flickers
+    Viewer,
+    /// DLSS's own (`useAutoExposure`), `AURORA_DLSS_EXPOSURE=dlss`, the way
+    /// before, to compare. (Without a tagged exposure Streamline and sl-ngx
+    /// set DLSS's own anyway)
+    Own,
+    /// none: Ray Reconstruction takes neither (NVIDIA's RR guide: it
+    /// ignores `useAutoExposure`)
+    Rr,
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code)
+)]
+impl DlssExposure {
+    /// For Ray Reconstruction (`rr`) or super resolution, with
+    /// `AURORA_DLSS_EXPOSURE`'s value.
+    fn of(rr: bool, setting: Option<&str>) -> Self {
+        if rr {
+            DlssExposure::Rr
+        } else if setting.is_some_and(|v| v.trim().eq_ignore_ascii_case("dlss")) {
+            DlssExposure::Own
+        } else {
+            DlssExposure::Viewer
+        }
+    }
+
+    /// For the log.
+    fn name(self) -> &'static str {
+        match self {
+            DlssExposure::Viewer => "the viewer's",
+            DlssExposure::Own => "DLSS's own (AURORA_DLSS_EXPOSURE=dlss)",
+            DlssExposure::Rr => "none (Ray Reconstruction)",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, FG_RETRY, SL_NGX_COMMIT, SimMarks, features_loaded, fg_retry_due, lock_within, refused, render_size, unavailable_of,
+        Answers, DlssExposure, FG_RETRY, SL_NGX_COMMIT, SimMarks, features_loaded, fg_retry_due, lock_within, refused, render_size,
+        unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
+
+    /// Super resolution works with the viewer's exposure unless
+    /// `AURORA_DLSS_EXPOSURE=dlss` asks for DLSS's own; Ray Reconstruction
+    /// takes none, whatever the variable says.
+    #[test]
+    fn super_resolution_takes_the_viewer_exposure_unless_asked() {
+        assert_eq!(DlssExposure::of(false, None), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("")), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("viewer")), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("dlss")), DlssExposure::Own);
+        assert_eq!(DlssExposure::of(false, Some(" DLSS ")), DlssExposure::Own);
+        assert_eq!(DlssExposure::of(true, None), DlssExposure::Rr);
+        assert_eq!(DlssExposure::of(true, Some("dlss")), DlssExposure::Rr);
+    }
 
     /// Windows' Reflex: a frame the main thread slept for and handed over
     /// has its simulation marked there, start and end, and the render

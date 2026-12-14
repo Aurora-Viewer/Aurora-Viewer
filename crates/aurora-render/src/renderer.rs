@@ -10775,6 +10775,7 @@ impl Backend {
             color: &self.targets.color,
             depth,
             motion,
+            exposure: self.exposure.state(),
             fg,
             gbuf: rr_here.then_some(self.targets.gbuf.as_ref()).flatten(),
             albedo: rr_here.then_some(self.targets.albedo.as_ref()).flatten(),
@@ -20118,6 +20119,7 @@ impl Backend {
                 // without HDR there is none to keep)
                 hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
                 glow: self.glow_drawn,
+                scale: post.exposure,
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
