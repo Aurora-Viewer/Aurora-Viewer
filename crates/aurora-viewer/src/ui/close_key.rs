@@ -46,14 +46,16 @@
 //! own card, not the toasts beside it); a window is theirs when it appears
 //! within a second of a click or a shortcut key (Ctrl, Alt or a function
 //! key, never a key typed into a field), and otherwise once clicked in.
-//! Only with none of those does the order above decide. Firestorm's script
-//! dialogs do not take the focus (LLScriptFloater::show,
-//! indra/newview/llscriptfloater.cpp, `setAutoFocus(false)`), and its
-//! permission questions are toasts Close Window never closes. A visible
-//! difference from Firestorm: one of its other floaters opened by the grid
-//! comes to the front (LLFloater::openFloater, `mAutoFocus`), and Close
-//! Window takes it; here it waits like a script prompt (feedback board
-//! post 1059: Close Window should close the window in use).
+//! Only with none of those does the order above decide. A visible
+//! difference from Firestorm, whose Close Window follows the z-order
+//! (LLFileCloseWindow, LLFloaterView::getFrontmostClosableFloater): a
+//! script dialog opens without the focus (LLScriptFloater::show,
+//! indra/newview/llscriptfloater.cpp, `setAutoFocus(false)`) but still comes
+//! to the front (LLFloaterView::bringToFront), so Close Window closes it
+//! first, as it does any floater the grid opens. Here Close Window closes the
+//! window last used, and leaves what appeared on its own until it is used
+//! (feedback board post 1059). Firestorm's permission questions are toasts
+//! Close Window never closes.
 //!
 //! A window in its window outside the viewer's (outside.rs) is the front
 //! one when the keyboard is in it: the keys pressed there are its own
@@ -295,9 +297,9 @@ pub fn begin(ctx: &egui::Context) {
             // The one the user opened or pressed in last, not what opened
             // on its own since: a script prompt, a permission question or a
             // window that came up while they worked elsewhere (#6032).
-            // Firestorm's script dialogs do not take the focus either
-            // (LLScriptFloater::show, setAutoFocus(false)), and its
-            // permission questions are toasts Close Window never takes.
+            // A difference from Firestorm, which closes the frontmost
+            // window, a script dialog that came up on its own included
+            // (see the module documentation).
             // With nothing of the user's, as before: a script prompt shows
             // over the windows, the newest first, then the window on top.
             let front = state.last_active(&windows).or_else(|| {
