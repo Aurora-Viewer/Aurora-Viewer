@@ -367,13 +367,13 @@ fn import_opens_the_window_and_leaves_the_import_block_alone() {
     let mut f = Fixture::new();
     let ids: Vec<_> = f.imports.entries.iter().map(|e| e.id).collect();
     f.imports.open = false;
-    f.imports.toggle_import(&f.ctx);
+    f.imports.toggle_import(&f.ctx, false);
     let (_, actions) = f.frame(Vec::new());
     assert!(f.imports.open);
     assert!(!f.imports.launcher_open);
     assert!(actions.is_empty());
     f.imports.toggle_bar(&f.ctx);
-    f.imports.toggle_import(&f.ctx);
+    f.imports.toggle_import(&f.ctx, false);
     assert!(f.imports.launcher_open && !f.imports.open);
     assert_eq!(f.imports.entries.iter().map(|e| e.id).collect::<Vec<_>>(), ids);
 }
@@ -1705,6 +1705,34 @@ fn the_settings_page_locks_transfer_while_copy_is_off() {
     f.click_at(f.rect(("import_permission", mesh, 3usize)).center());
     assert_eq!(f.prefs.next_owner_for(mesh).share_group, Some(true));
     assert!(!f.prefs.share_group, "the shared choice is left alone");
+}
+
+/// With the floating bar setting, Ctrl+U (Import) brings the bar with the
+/// window: the bar alone while the queue is empty, both with items, and
+/// both away when the window closes.
+#[test]
+fn import_with_the_floating_bar_brings_the_bar_and_the_window_only_when_the_queue_has_items() {
+    let mut f = Fixture::new();
+    f.prefs.use_import_bar = true;
+    f.imports.open = false;
+    let items = std::mem::take(&mut f.imports.entries);
+    f.imports.toggle_import(&f.ctx, true);
+    f.settle();
+    assert!(f.imports.launcher_open && !f.imports.open, "an empty queue: the bar alone");
+    f.imports.toggle_import(&f.ctx, true);
+    f.settle();
+    assert!(!f.imports.launcher_open && !f.imports.open, "and the same key hides it");
+    f.imports.entries = items;
+    f.imports.toggle_import(&f.ctx, true);
+    f.settle();
+    assert!(f.imports.launcher_open && f.imports.open, "items: the window and the bar");
+    f.imports.toggle_import(&f.ctx, true);
+    f.settle();
+    assert!(!f.imports.launcher_open && !f.imports.open, "both go together");
+    // the bar already shown on its own stays shown when the window opens
+    f.imports.toggle_bar(&f.ctx);
+    f.imports.toggle_import(&f.ctx, true);
+    assert!(f.imports.launcher_open && f.imports.open);
 }
 
 #[test]

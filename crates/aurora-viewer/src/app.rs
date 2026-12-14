@@ -6435,7 +6435,9 @@ impl App {
             Action::ToggleUiFeature => self.toggle_ui_feature(),
             Action::HoverTips => self.toggle_hover_tips(),
             Action::ShowHuds => self.set_show_huds(!self.settings.show_huds),
-            Action::Import => self.imports.toggle_import(&self.egui_ctx),
+            Action::Import => self
+                .imports
+                .toggle_import(&self.egui_ctx, self.settings.imports.use_import_bar),
             Action::Beacons => ui::widgets::toggle_floater(&self.egui_ctx, ui::beacons::WINDOW, &mut self.panels.beacons),
             Action::ContactMarkers => {
                 self.settings.contact_markers = !self.settings.contact_markers;
@@ -18577,7 +18579,8 @@ impl App {
             // FSCommon::report_to_nearby_chat(gAgent.mMOTD)
             BarAction::MessageOfTheDay => self.world.system_message(self.world.motd.clone()),
             BarAction::Import => {
-                self.imports.toggle_import(&self.egui_ctx);
+                self.imports
+                    .toggle_import(&self.egui_ctx, self.settings.imports.use_import_bar);
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportType(choice) => {
@@ -18591,7 +18594,7 @@ impl App {
                 // before it (human request, 2026-11-29: files are dropped on
                 // the window or added from its own buttons)
                 self.imports.launcher_open = false;
-                self.imports.toggle_import(&self.egui_ctx);
+                self.imports.toggle_import(&self.egui_ctx, false);
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportAdvanced => {

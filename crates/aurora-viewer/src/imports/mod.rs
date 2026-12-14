@@ -882,8 +882,26 @@ impl Imports {
     /// Import (Build › Import, its shortcut, the toolbar's "Import"): the
     /// import window. The quick import bar it could open is the import
     /// floating block now, with its own Ctrl+U (human request, 2026-11-25).
-    pub fn toggle_import(&mut self, ctx: &egui::Context) {
+    /// With `with_bar` (files come from the floating bar, Preferences ›
+    /// Build), the bar comes with it, the window having no Add files of its
+    /// own: an empty queue shows or hides the bar alone, and with items the
+    /// bar follows the window, shown while it is open and hidden when it
+    /// closes (human request, round 14 grid test).
+    pub fn toggle_import(&mut self, ctx: &egui::Context, with_bar: bool) {
+        if !with_bar {
+            self.toggle_window(ctx);
+            return;
+        }
+        if self.entries.is_empty() && !self.open {
+            self.toggle_bar(ctx);
+            return;
+        }
         self.toggle_window(ctx);
+        if self.open {
+            crate::ui::widgets::open_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
+        } else {
+            self.launcher_open = false;
+        }
     }
 
     /// The import floating block, shown or hidden (its button, its Ctrl+U).
