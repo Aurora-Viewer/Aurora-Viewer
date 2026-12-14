@@ -21398,7 +21398,15 @@ impl Backend {
             fg.write_dump(&self.device);
         }
         // (a face of a 360° capture is on the GPU, with nothing to read)
-        let captured = capture.and_then(|capture| self.read_capture(capture, f.cutout));
+        // a target the frame cannot go without, made on first use, was refused
+        // as this frame was recorded: its submit failed, and what is read back
+        // is black. A photo gets no picture, as when the targets were refused
+        // before the frame, and the frame says why
+        let refused = self.snapshot_window.is_some() && self.oom.targets;
+        stats.video_memory_full |= refused;
+        let captured = capture
+            .filter(|_| !refused)
+            .and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 

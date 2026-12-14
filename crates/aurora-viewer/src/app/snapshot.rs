@@ -61,6 +61,10 @@ const SETTLE: Duration = Duration::from_millis(250);
 /// the frame before (a pipeline made for the photo quality, a slow part)
 /// before the photo is given up: far past any frame, short of forever.
 const PHOTO_WAIT: Duration = Duration::from_secs(30);
+/// How long a single pass with the interface or the HUDs that came back
+/// without a picture waits before it is drawn once more: past the renderer's
+/// first wait for refused targets (`gpu_alloc::Backoff`, 2 s).
+const REDRAW_WAIT: Duration = Duration::from_secs(3);
 /// Bytes a photo may take when the driver does not report its memory.
 const DEFAULT_TARGET_BYTES: u64 = 1_600_000_000;
 
@@ -175,6 +179,10 @@ struct Job {
     context: ContextPass,
     /// Its parts wait while the 3D drawing is paused behind.
     paused: snapshot::PausedWait,
+    /// Its single pass with the interface or the HUDs was drawn once more,
+    /// and when that pass is asked.
+    redrawn: bool,
+    redraw_at: Option<Instant>,
 }
 
 impl Job {
@@ -219,6 +227,37 @@ pub(super) struct PhotoFrame {
 
 type Thumb = (PathBuf, Option<(u32, u32, Vec<u8>)>);
 
+/// Why a photo was given up, told with "Could not draw the photo".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawFailure {
+    /// The video memory refused what the frame needed.
+    Memory,
+    /// The graphics device was lost, or the render thread is gone.
+    Lost,
+    /// The picture did not come in time.
+    Late,
+    /// The pass read back black, no refusal known (a GPU reset).
+    Black,
+    /// No picture came back, for no reason known.
+    NoPicture,
+    /// A 360° capture holds the renderer's snapshot slot.
+    Busy,
+}
+
+impl DrawFailure {
+    pub(super) fn message(self) -> String {
+        let failed = aurora_i18n::tr!("photo-draw-failed");
+        match self {
+            Self::Memory => aurora_i18n::tr!("photo-draw-why-memory", failed = failed),
+            Self::Lost => aurora_i18n::tr!("photo-draw-why-lost", failed = failed),
+            Self::Late => aurora_i18n::tr!("photo-draw-why-late", failed = failed),
+            Self::Black => aurora_i18n::tr!("photo-draw-why-black", failed = failed),
+            Self::NoPicture => aurora_i18n::tr!("photo-draw-why-nothing", failed = failed),
+            Self::Busy => aurora_i18n::tr!("photo-draw-why-360", failed = failed),
+        }
+    }
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
@@ -234,6 +273,10 @@ pub(super) struct Snapshots {
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
+    /// Why the last photo was given up (cleared as the next one starts), and
+    /// whether the last frame said the video memory refused its targets.
+    draw_failure: Option<DrawFailure>,
+    memory_full: bool,
     pub(super) last_saved: Option<PathBuf>,
     gallery: Vec<(PathBuf, Option<egui::TextureHandle>)>,
     /// The folder the gallery was read from.
@@ -353,10 +396,22 @@ impl Snapshots {
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
     /// its frames asked of the lost renderer never come back.
     pub(super) fn gpu_lost(&mut self) {
-        if self.job.take().is_some() {
+        if self.job.is_some() {
             log::warn!("photo: given up, the GPU was lost while it was drawn");
-            self.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            self.give_up(DrawFailure::Lost);
         }
+    }
+
+    /// The photo under way is given up, and why is said.
+    fn give_up(&mut self, why: DrawFailure) {
+        self.job = None;
+        self.draw_failure = Some(why);
+        self.message = Some((why.message(), true));
+    }
+
+    /// What to say of a photo that ended without its pixels.
+    pub(super) fn failure_message(&self) -> String {
+        self.draw_failure.unwrap_or(DrawFailure::NoPicture).message()
     }
 }
 
@@ -578,6 +633,8 @@ impl Default for Snapshots {
         Snapshots {
             ui: Default::default(),
             job: None,
+            draw_failure: None,
+            memory_full: false,
             capturing: None,
             preview: None,
             preview_for: None,
@@ -733,6 +790,10 @@ impl App {
             return Some(frame);
         }
         let job = s.job.as_mut()?;
+        // (a pass drawn once more waits for the renderer's targets)
+        if job.redraw_at.is_some_and(|at| Instant::now() < at) {
+            return None;
+        }
         // (a part already asked is drawn all the same: the frame that
         // carries it draws the scene, `App::scene_paused`)
         if !job.asked {
@@ -763,8 +824,7 @@ impl App {
             if renderer.failed() || renderer.device_lost() {
                 // the frame asked never came back (the render thread is gone)
                 log::warn!("photo: the frame of part {} was not drawn", job.next + 1);
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Lost);
                 return None;
             }
             // the GPU still had the frame before (the photo quality just
@@ -780,8 +840,7 @@ impl App {
                     PHOTO_WAIT
                 );
                 renderer.drop_snapshot();
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Late);
                 return None;
             }
             if job.waited == 0 {
@@ -861,6 +920,7 @@ impl App {
     /// (`snapshot::GpuCost`), and the video memory its targets take.
     pub(super) fn photo_gpu_time(&mut self, stats: &aurora_render::RenderStats) {
         self.snapshots.gpu_cost.note(stats.gpu_photo_ms, stats.gpu_pixels);
+        self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
         }
@@ -898,19 +958,39 @@ impl App {
             return;
         }
         let pass = job.tiles[job.next];
-        let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
+        let answer = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height));
+        // a single pass with the interface or the HUDs is not split: in parts
+        // the photo would be saved without them. Without a picture, or black,
+        // it is drawn once more, then given up: never saved black, never
+        // without them
+        let black = !job.cutout && answer.as_ref().is_some_and(|(_, _, pixels)| snapshot::blank(pixels));
+        if job.tiles.len() == 1 && (job.interface || job.huds) && !renderer.device_lost() && (answer.is_none() || black) {
+            let why = if self.snapshots.memory_full {
+                DrawFailure::Memory
+            } else if black {
+                DrawFailure::Black
+            } else {
+                DrawFailure::NoPicture
+            };
+            if !job.redrawn {
+                job.redrawn = true;
+                job.redraw_at = Some(Instant::now() + REDRAW_WAIT);
+                log::warn!("photo: the pass with the interface or the HUDs has no picture ({why:?}): drawn once more");
+                return;
+            }
+            log::warn!("photo: still no picture with the interface or the HUDs ({why:?}): given up");
+            self.snapshots.give_up(why);
+            return;
+        }
+        let Some((_, _, pixels)) = answer else {
             // the video memory refused the pass's targets (the renderer
             // draws the interface alone and sends no frame back): drawn
             // again from the start in smaller parts, below the live frame's
             // size if need be (a card over its budget cannot hold that
             // either); given up with the device lost, or once the parts
-            // are down to `snapshot::MIN_REFUSED_PIXELS`. A single pass
-            // with the interface or the HUDs is not split either: in parts
-            // the photo would be saved without them, and nothing would say so
+            // are down to `snapshot::MIN_REFUSED_PIXELS`
             let part = (job.next + 1, job.tiles.len());
-            let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
-            if !overlaid
-                && !renderer.device_lost()
+            if !renderer.device_lost()
                 && self
                     .snapshots
                     .gpu_cost
@@ -931,8 +1011,14 @@ impl App {
                 return;
             }
             log::warn!("photo: part {} of {} not drawn", part.0, part.1);
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            let why = if renderer.device_lost() {
+                DrawFailure::Lost
+            } else if self.snapshots.memory_full {
+                DrawFailure::Memory
+            } else {
+                DrawFailure::NoPicture
+            };
+            self.snapshots.give_up(why);
             return;
         };
         // the device lost under the pass: nothing it read back is the photo
@@ -942,8 +1028,7 @@ impl App {
                 job.next + 1,
                 job.tiles.len()
             );
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            self.snapshots.give_up(DrawFailure::Lost);
             return;
         }
         // a pass the driver ended (the GPU reset under it, past its time
@@ -1330,7 +1415,9 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
+        self.snapshots.draw_failure = None;
         if self.capture_360.capturing() {
+            self.snapshots.draw_failure = Some(DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
         }
@@ -1418,6 +1505,8 @@ impl App {
             hold: None,
             context,
             paused: Default::default(),
+            redrawn: false,
+            redraw_at: None,
         });
         if !looks {
             return;
