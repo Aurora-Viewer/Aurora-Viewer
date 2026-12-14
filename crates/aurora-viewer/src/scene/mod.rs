@@ -97,7 +97,7 @@ pub mod meshes;
 pub mod morph;
 pub mod particles;
 pub mod physics_shapes;
-mod pick_accel;
+pub(crate) mod pick_accel;
 pub mod picking;
 mod plants;
 pub mod portals;
