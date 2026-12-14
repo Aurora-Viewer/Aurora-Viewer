@@ -6971,9 +6971,11 @@ impl World {
         );
         // a gift RLVa files under #RLV keeps that destination, even when it
         // arrived as a purchase while shared gifts were off; any other
-        // purchase kept goes to the purchase folder, not its sender's
+        // purchase kept goes to the purchase folder, not its sender's; the
+        // Received-items filing must not take either of them back
         if self.rlva_shared_offer_answer(id, &mut out.0) {
             self.purchases.forget(id);
+            self.received_items.forget(id);
         } else if self.purchase_answer(id, &mut out.0) {
             self.received_items.forget(id);
         }
