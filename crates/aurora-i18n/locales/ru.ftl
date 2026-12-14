@@ -1209,7 +1209,6 @@ import-preview-reset-view = Сбросить вид
 import-preview-model = Модель для предпросмотра
 import-preview-sphere = Сфера
 import-preview-cube = Куб
-import-preview-aurora = Aurora 3D
 import-no-map = Нет
 keybinds-import-files = Открыть окно импорта
 keybinds-hide-interface = Показать или скрыть интерфейс

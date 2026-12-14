@@ -167,7 +167,6 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
         | "quick-texture-preview-free" => Choice::Texture,
         "material"
         | "material-cube"
-        | "material-aurora"
         | "material-maps"
         | "material-zoom"
         | "material-texture-zoom"
@@ -373,13 +372,9 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                     };
                                 }
                             }
-                            if matches!(mode.as_str(), "material-cube" | "material-aurora") {
+                            if mode == "material-cube" {
                                 for entry in &mut loaded {
-                                    entry.material_shape = if mode == "material-cube" {
-                                        preview::MaterialShape::Cube
-                                    } else {
-                                        preview::MaterialShape::Aurora
-                                    };
+                                    entry.material_shape = preview::MaterialShape::Cube;
                                 }
                             }
                             if matches!(

@@ -1172,7 +1172,6 @@ import-preview-reset-view = Repor a vista
 import-preview-model = Modelo de pré-visualização
 import-preview-sphere = Esfera
 import-preview-cube = Cubo
-import-preview-aurora = Aurora 3D
 import-no-map = Nenhum
 keybinds-import-files = Abrir a janela de importação
 keybinds-hide-interface = Ocultar / mostrar a interface

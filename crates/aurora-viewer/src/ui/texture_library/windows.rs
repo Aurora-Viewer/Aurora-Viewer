@@ -195,8 +195,6 @@ impl LibraryUi {
             if let Some(editor) = &mut window.editor {
                 editor.shape = if mode.ends_with("cube") {
                     crate::imports::preview::MaterialShape::Cube
-                } else if mode.ends_with("aurora") {
-                    crate::imports::preview::MaterialShape::Aurora
                 } else {
                     crate::imports::preview::MaterialShape::Sphere
                 };

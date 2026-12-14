@@ -24,15 +24,13 @@ pub enum MaterialShape {
     #[default]
     Sphere,
     Cube,
-    Aurora,
 }
 impl MaterialShape {
-    pub const ALL: [Self; 3] = [Self::Sphere, Self::Cube, Self::Aurora];
+    pub const ALL: [Self; 2] = [Self::Sphere, Self::Cube];
     pub fn label(self) -> &'static str {
         match self {
             Self::Sphere => aurora_i18n::tr!("import-preview-sphere"),
             Self::Cube => aurora_i18n::tr!("import-preview-cube"),
-            Self::Aurora => aurora_i18n::tr!("import-preview-aurora"),
         }
     }
 }
@@ -65,50 +63,6 @@ pub(crate) fn material_geometry(shape: MaterialShape) -> Result<Vec<(Arc<[Vertex
                     )
                 })
                 .collect())
-        }
-        MaterialShape::Aurora => {
-            // Cache the bundled geometry once on a worker. Its embedded branding
-            // material is replaced by the material being inspected on every face.
-            static GEOMETRY: std::sync::OnceLock<Result<Vec<(Arc<[Vertex]>, Arc<[u32]>)>, String>> = std::sync::OnceLock::new();
-            GEOMETRY
-                .get_or_init(|| {
-                    let result = (|| {
-                        let doc =
-                            aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
-                                Err(aurora_assets::AssetError::invalid("bundled model must be self-contained"))
-                            })?;
-                        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml())?;
-                        let scene = aurora_assets::import_mesh::gltf::parse(&doc, &skeleton)?;
-                        let mut parts = Vec::new();
-                        // The GLB's front faces -Y. Present the emblem near face-on
-                        // with the shared reset camera, keeping a visible bevel.
-                        let orientation =
-                            glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2 + aurora_render::preview::View::default().yaw - 0.25);
-                        for instance in &scene.instances {
-                            let model = &scene.models[instance.model];
-                            let transform = orientation * instance.transform;
-                            let normal = transform.inverse().transpose();
-                            for face in &model.faces {
-                                let vertices = face
-                                    .vertices
-                                    .iter()
-                                    .map(|v| {
-                                        Vertex::new(
-                                            transform.transform_point3(Vec3::from_array(v.position)).to_array(),
-                                            normal.transform_vector3(Vec3::from_array(v.normal)).normalize_or_zero().to_array(),
-                                            [v.uv[0], 1.0 - v.uv[1]],
-                                        )
-                                    })
-                                    .collect::<Vec<_>>();
-                                parts.push((vertices.into(), face.indices.clone().into()));
-                            }
-                        }
-                        Ok(parts)
-                    })();
-                    result.map_err(|error: aurora_assets::AssetError| error.to_string())
-                })
-                .clone()
-                .map_err(aurora_assets::AssetError::invalid)
         }
     }
 }
@@ -1067,38 +1021,12 @@ mod tests {
             triangles.push(model.parts.iter().map(|part| part.indices.len() / 3).sum::<usize>());
         }
         assert!(triangles[1] >= 12 && triangles[1] < triangles[0]);
-        assert_eq!(triangles[2], 2342);
         let thumbs = material_thumbnails(&source);
         assert!(
             thumbs
                 .iter()
                 .all(|thumb| thumb.as_ref().is_some_and(|(key, image)| *key == map.key && image.size == [1, 1]))
         );
-    }
-
-    #[test]
-    fn bundled_aurora_model_resource_names_are_consistent_and_self_contained() {
-        let doc = aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
-            panic!("bundled model must not load external resources")
-        })
-        .expect("bundled GLB");
-        for key in [
-            "scenes",
-            "nodes",
-            "meshes",
-            "materials",
-            "images",
-            "textures",
-            "buffers",
-            "bufferViews",
-            "accessors",
-            "samplers",
-        ] {
-            for resource in doc.json[key].as_array().expect("resource array") {
-                assert!(resource["name"].as_str().expect("name").starts_with("Aurora 3D"));
-                assert!(resource.get("uri").is_none());
-            }
-        }
     }
 
     #[test]

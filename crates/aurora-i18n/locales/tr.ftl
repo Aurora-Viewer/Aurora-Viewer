@@ -1173,7 +1173,6 @@ import-preview-reset-view = Görünümü Sıfırla
 import-preview-model = Önizleme modeli
 import-preview-sphere = Küre
 import-preview-cube = Küp
-import-preview-aurora = Aurora 3D
 import-no-map = Hiçbiri
 keybinds-import-files = İçeri aktarma penceresini aç
 keybinds-hide-interface = Arayüzü gizle / göster

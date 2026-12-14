@@ -1188,7 +1188,6 @@ import-preview-reset-view = ビューをリセット
 import-preview-model = プレビューモデル
 import-preview-sphere = 球体（スフィア）
 import-preview-cube = 立方体（キューブ）
-import-preview-aurora = Aurora 3D
 import-no-map = なし
 keybinds-import-files = アップロードウィンドウを開く
 keybinds-hide-interface = インターフェースの表示／非表示

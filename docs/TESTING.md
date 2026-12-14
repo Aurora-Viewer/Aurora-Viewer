@@ -7877,10 +7877,9 @@ The material has a dirty, isolated draft; test its parameters, map pickers, Save
 Save As and Cancel, and close it with unsaved changes. `preview-controls-stretch`
 switches aspect preservation off for the image. Resize either window and check
 that the material window stays at its released size for several seconds, including
-with narrow wrapped controls. Its shape selector offers the importer's sphere,
-cube and Aurora model, with independent orbit/reset controls. The
-`preview-controls-cube` and `preview-controls-aurora` variants select those models
-for offline captures. `preview-controls-drop` drags the texture inspector's image
+with narrow wrapped controls. Its shape selector offers the importer's sphere and
+cube, with independent orbit/reset controls. The `preview-controls-cube` variant
+selects the cube for offline captures. `preview-controls-drop` drags the texture inspector's image
 onto the material's empty Metallic-roughness map at frames 760–765 (capture at 763 to see the outline
 over the swatch, after 770 for the replaced map and its name). All four assigned maps must show their pixels in the large
 map thumbnails, including textures already resident in the world. Check
@@ -8750,7 +8749,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -8840,7 +8839,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   failures do not start uploads. On the grid (human only), verify nested inventory
   destinations, material/mesh texture destinations, protected folders and
   failure/cancel/retry before confirming the paid operation.
-  `material-cube` / `material-aurora` select the additional preview shapes.
+  `material-cube` selects the cube preview shape.
   `material-maps` shows its four map editors beside the preview in a 2 × 2 grid;
   a narrow detail pane uses unframed rows below a compact preview, with
   95.2-point thumbnails preserving original proportions. Check the left-aligned
@@ -8849,7 +8848,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   its row title. The narrower vertical inspector uses a 176 × 176 canvas;
   `material-loading` keeps that same canvas
   and gesture tooltip while the model is pending. Multiple keeps its wider grid.
-  The preview model selector offers Sphere, Cube and Aurora 3D. Drag to
+  The preview model selector offers Sphere and Cube. Drag to
   orbit, Shift + drag or the middle button to pan in screen coordinates,
   wheel to zoom; Reset view and double-click reset the full camera.
   `material-zoom`, `mesh-zoom` and `material-texture-zoom` open the loupes.

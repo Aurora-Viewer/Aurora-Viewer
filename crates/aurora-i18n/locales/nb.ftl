@@ -1172,7 +1172,6 @@ import-preview-reset-view = Tilbakestill visning
 import-preview-model = Forhåndsvisningsmodell
 import-preview-sphere = Kule
 import-preview-cube = Kube
-import-preview-aurora = Aurora 3D
 import-no-map = Ingen
 keybinds-import-files = Åpne importvinduet
 keybinds-hide-interface = Skjul / vis grensesnittet

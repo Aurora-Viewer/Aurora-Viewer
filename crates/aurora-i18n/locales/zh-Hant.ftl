@@ -1171,7 +1171,6 @@ import-preview-reset-view = 重設視角
 import-preview-model = 預覽模型
 import-preview-sphere = 球體
 import-preview-cube = 立方體
-import-preview-aurora = Aurora 3D
 import-no-map = 無
 keybinds-import-files = 開啟匯入視窗
 keybinds-hide-interface = 隱藏/顯示介面
