@@ -217,6 +217,9 @@ pub struct View<'a> {
     pub inventory: Option<InventoryView>,
     /// The message tells of a photo saved to the inventory ("Show").
     pub item_saved: bool,
+    /// The message is a notice (a refused dialog, an import), not a result:
+    /// no button of an earlier result beside it.
+    pub notice: bool,
     /// The destination is the profile feed.
     pub profile: Option<ProfileView>,
     /// The message tells of a post to the profile feed ("View").
@@ -578,7 +581,7 @@ impl SnapshotUi {
             let line = Vec2::new(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let button = match () {
-                    _ if *error => None,
+                    _ if *error || view.notice => None,
                     _ if view.item_saved => Some((aurora_i18n::tr!("photo-show-in-inventory"), Action::ShowItem)),
                     _ if view.profile_posted => Some((aurora_i18n::tr!("photo-profile-show"), Action::ShowProfile)),
                     _ => view
@@ -2143,6 +2146,7 @@ mod tests {
             folder: "",
             inventory: None,
             item_saved: false,
+            notice: false,
             profile: None,
             profile_posted: false,
             email: None,
