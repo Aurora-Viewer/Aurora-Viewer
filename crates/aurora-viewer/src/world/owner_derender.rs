@@ -38,6 +38,15 @@
 //! The rules are kept in a file of their own, not in `asset_blacklist.xml`:
 //! that file holds one entry per UUID in Firestorm's format, and the owner's
 //! UUID can already be there for their avatar or their sounds.
+//!
+//! Our own objects take a narrower rule (`Mine`): temporary only (until the
+//! next teleport, never saved), and only what is rezzed when it is made, not
+//! what we rez afterwards, which would vanish in our hands while we build.
+//! It is there to see the ground under a built region (dividing land,
+//! terraforming) without hunting for the draw distance that hides the
+//! buildings but keeps the land. Our objects are known from their update
+//! flags (OBJECT_YOU_OWNER), so it reads nothing from the simulator.
+//! Firestorm's derenderObject takes our own objects too, one at a time.
 
 use super::derender::{Entry, Kind, Restore};
 use super::objects::ObjKey;
@@ -85,7 +94,19 @@ pub struct OwnerRules {
     spared: HashSet<Uuid>,
     /// Root objects to read the owner of, taken by the app.
     lookups: Vec<(ObjKey, Uuid)>,
+    /// The rule on our own objects, apart from `rules`: our own rezzes are
+    /// never read nor matched by owner (`note_owner`, `owner_of`).
+    mine: Option<Mine>,
     path: Option<PathBuf>,
+}
+
+/// "Everything I own": the root objects of ours in the world when the rule
+/// was made (and made again), hidden until it goes or the next teleport.
+struct Mine {
+    /// Our agent's UUID: the rule's row in the Asset blacklist window.
+    owner: Uuid,
+    entry: Entry,
+    objects: HashSet<Uuid>,
 }
 
 impl OwnerRules {
@@ -154,25 +175,32 @@ impl OwnerRules {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.mine.is_none()
     }
 
     pub fn contains(&self, owner: &Uuid) -> bool {
-        self.rules.contains_key(owner)
+        self.rules.contains_key(owner) || self.mine.as_ref().is_some_and(|m| m.owner == *owner)
     }
 
     /// The rules, for the Asset blacklist window.
     pub fn entries(&self) -> impl Iterator<Item = (&Uuid, &Entry)> {
-        self.rules.iter()
+        self.rules.iter().chain(self.mine.as_ref().map(|m| (&m.owner, &m.entry)))
     }
 
     /// Rules listed before their owner's name came.
     pub fn unnamed(&self) -> Vec<Uuid> {
-        self.rules.iter().filter(|(_, e)| e.name.is_empty()).map(|(id, _)| *id).collect()
+        self.entries().filter(|(_, e)| e.name.is_empty()).map(|(id, _)| *id).collect()
     }
 
     /// Whether the name changed.
     pub fn rename(&mut self, owner: &Uuid, name: &str) -> bool {
+        if let Some(m) = self.mine.as_mut().filter(|m| m.owner == *owner) {
+            if name.is_empty() || m.entry.name == name {
+                return false;
+            }
+            m.entry.name = name.to_owned();
+            return true;
+        }
         let Some(e) = self.rules.get_mut(owner).filter(|e| !name.is_empty() && e.name != name) else {
             return false;
         };
@@ -186,6 +214,8 @@ impl OwnerRules {
     /// A rule made again takes the new name (unless the new one is not
     /// known yet), date and permanence.
     pub(crate) fn add(&mut self, owner: Uuid, mut entry: Entry) {
+        // a resident's rule (the rule on our own objects is of kind Object)
+        entry.kind = Kind::Resident;
         let old = self.rules.get(&owner);
         let save = entry.permanent || old.is_some_and(|e| e.permanent);
         if entry.name.is_empty()
@@ -201,12 +231,46 @@ impl OwnerRules {
         }
     }
 
+    /// The rule on our own objects, made or made again: the objects found
+    /// now join those it already hides. Never permanent, never saved. Its
+    /// entry is of kind Object, which the Asset blacklist window names
+    /// "Everything I own" (the other rules' are Resident).
+    pub(crate) fn add_mine(&mut self, owner: Uuid, mut entry: Entry, objects: impl IntoIterator<Item = Uuid>) {
+        entry.permanent = false;
+        entry.kind = Kind::Object;
+        match self.mine.as_mut() {
+            Some(m) => {
+                if entry.name.is_empty() {
+                    entry.name.clone_from(&m.entry.name);
+                }
+                m.entry = entry;
+                m.objects.extend(objects);
+            }
+            None => {
+                self.mine = Some(Mine {
+                    owner,
+                    entry,
+                    objects: objects.into_iter().collect(),
+                });
+            }
+        }
+    }
+
+    /// The rule on our own objects hides this root object: its owner (our
+    /// UUID).
+    pub(super) fn mine_of(&self, object: &Uuid) -> Option<Uuid> {
+        self.mine.as_ref().filter(|m| m.objects.contains(object)).map(|m| m.owner)
+    }
+
     pub(super) fn remove(&mut self, owners: &[Uuid]) -> Vec<Uuid> {
         let mut save = false;
         let mut gone = Vec::new();
         for owner in owners {
             if let Some(e) = self.rules.remove(owner) {
                 save |= e.permanent;
+                gone.push(*owner);
+            } else if self.mine.as_ref().is_some_and(|m| m.owner == *owner) {
+                self.mine = None;
                 gone.push(*owner);
             }
         }
@@ -223,7 +287,7 @@ impl OwnerRules {
     }
 
     pub(super) fn temporary(&self) -> Vec<Uuid> {
-        self.rules.iter().filter(|(_, e)| !e.permanent).map(|(id, _)| *id).collect()
+        self.entries().filter(|(_, e)| !e.permanent).map(|(id, _)| *id).collect()
     }
 
     /// The object's owner, as far as it is known: the update's OwnerID
@@ -291,15 +355,49 @@ impl super::World {
     /// "Derender everything they own": the rule is listed; the root objects
     /// of theirs already known are returned, to take out (`take_out_owned`,
     /// after the app deselected them); those whose owner is not known yet
-    /// are read (`OwnerRules::take_lookups`). Never our own.
+    /// are read (`OwnerRules::take_lookups`). On our own UUID, the narrower
+    /// rule `add_own_rule`.
     pub fn add_owner_rule(&mut self, owner: Uuid, entry: Entry) -> Vec<(Uuid, Uuid)> {
-        if owner == self.agent_id || owner.is_nil() {
+        if owner.is_nil() {
             return Vec::new();
+        }
+        if owner == self.agent_id {
+            return self.add_own_rule(entry);
         }
         self.derender.owners.add(owner, entry);
         self.derender.generation = self.derender.generation.wrapping_add(1);
         let found = self.owner_pass(None);
         log::info!("owner derender {owner}: {} objects known to be theirs", found.len());
+        found
+    }
+
+    /// "Everything I own" (`Mine`): our rezzed root objects in the world now,
+    /// from their update flags (ours, not deeded to a group), temporarily.
+    /// The linkset we sit on stays, so that hiding the buildings does not
+    /// stand us up. Attachments, avatars and what we rez later are left.
+    fn add_own_rule(&mut self, entry: Entry) -> Vec<(Uuid, Uuid)> {
+        let me = self.agent_id;
+        let seat = self
+            .objects
+            .index_of_uuid(&me)
+            .and_then(|i| self.objects.get(i))
+            .and_then(|avatar| self.objects.parent_of(avatar))
+            .map(|i| self.objects.linkset_root(i));
+        let found: Vec<(Uuid, Uuid)> = self
+            .objects
+            .iter()
+            .filter(|(idx, o)| {
+                o.parent_id == 0
+                    && !o.is_avatar()
+                    && self.regions.contains_key(&o.key.region)
+                    && is_ours(o.update_flags)
+                    && Some(*idx) != seat
+            })
+            .map(|(_, o)| (o.full_id, me))
+            .collect();
+        self.derender.owners.add_mine(me, entry, found.iter().map(|(id, _)| *id));
+        self.derender.generation = self.derender.generation.wrapping_add(1);
+        log::info!("owner derender of our own objects: {} rezzed now", found.len());
         found
     }
 
@@ -314,6 +412,11 @@ impl super::World {
         let mut found = Vec::new();
         for (_, o) in self.objects.iter() {
             if o.parent_id != 0 || o.is_avatar() || region.is_some_and(|r| o.key.region != r) {
+                continue;
+            }
+            // one of ours the rule on our own objects hid before
+            if let Some(me) = self.derender.owners.mine_of(&o.full_id) {
+                found.push((o.full_id, me));
                 continue;
             }
             // Blender Live's previews and the like: no simulator to ask
@@ -404,6 +507,13 @@ impl super::World {
 pub(super) fn never_ruled(update_flags: u32) -> bool {
     use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER};
     update_flags & (OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED) != 0
+}
+
+/// Ours, from the update flags: OBJECT_YOU_OWNER, and not deeded to a group
+/// (a group's object we have the powers on carries OBJECT_YOU_OWNER too).
+fn is_ours(update_flags: u32) -> bool {
+    use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER};
+    update_flags & OBJECT_YOU_OWNER != 0 && update_flags & OBJECT_GROUP_OWNED == 0
 }
 
 impl super::derender::Derender {
@@ -617,10 +727,70 @@ mod tests {
             objects: vec![ours],
         });
         assert!(world.derender.owners.take_lookups().is_empty());
-        // and no rule is made on ourselves
+    }
+
+    #[test]
+    fn the_rule_on_our_own_objects_hides_what_is_rezzed_now_and_ends_at_a_teleport() {
+        use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER};
+        let (mut world, handle) = super::super::derender::tests_support::demo_world();
         let me = world.agent_id;
-        assert!(world.add_owner_rule(me, entry("Me", false)).is_empty());
+        let present = |w: &super::super::World, id: &Uuid| w.objects.index_of_uuid(id).is_some();
+        let mut spam = crate::demo::owner_spam();
+        // ours (the first three, the third our seat), a group's we hold the
+        // powers on, and someone else's
+        for o in &mut spam[..3] {
+            o.update_flags |= OBJECT_YOU_OWNER;
+        }
+        spam[3].update_flags |= OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED;
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: spam.clone(),
+        });
+        let avatar = world
+            .objects
+            .index_of_uuid(&me)
+            .and_then(|i| world.objects.get(i))
+            .expect("our avatar");
+        let mut seated = crate::build::replace::demo_update(avatar);
+        seated.parent_id = spam[2].local_id;
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![seated],
+        });
+        // asked as a permanent rule: made temporary, read nothing
+        let found = world.add_owner_rule(me, entry("Me", true));
+        assert!(world.derender.owners.take_lookups().is_empty());
+        assert_eq!(world.derender.owners.temporary(), vec![me]);
+        let hidden: HashSet<Uuid> = found.iter().map(|(id, _)| *id).collect();
+        assert!(hidden.contains(&spam[0].full_id) && hidden.contains(&spam[1].full_id));
+        assert!(!hidden.contains(&spam[2].full_id), "the seat we sit on stays");
+        assert!(spam[3..].iter().all(|o| !hidden.contains(&o.full_id)));
+        assert!(!world.take_out_owned(&found), "nobody stood up");
+        assert!(!present(&world, &spam[0].full_id) && !present(&world, &spam[1].full_id));
+        assert!(spam[2..].iter().all(|o| present(&world, &o.full_id)));
+        // the window lists it as "Everything I own"
+        let (_, row) = world.derender.owners.entries().find(|(id, _)| **id == me).expect("our row");
+        assert!(matches!(row.kind, Kind::Object) && !row.permanent);
+        // a later update of a hidden one keeps it out
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![spam[0].clone()],
+        });
+        assert!(!present(&world, &spam[0].full_id));
+        // what we rez afterwards stays, also once its properties name us
+        let mut new_rez = spam[0].clone();
+        new_rez.full_id = Uuid::from_u128(0x0E3_5EED);
+        new_rez.local_id = 9300;
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![new_rez.clone()],
+        });
+        assert!(present(&world, &new_rez.full_id));
+        assert!(world.owned_by_rules(&props([new_rez.full_id], me)).is_empty());
+        // the teleport's clear brings ours back
+        world.clear_temporary_derenders();
         assert!(!world.derender.owners.contains(&me));
+        assert!(present(&world, &spam[0].full_id) && present(&world, &spam[1].full_id));
     }
 
     #[test]

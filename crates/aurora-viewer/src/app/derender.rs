@@ -305,6 +305,33 @@ impl App {
                     objects: objects[..8].to_vec(),
                 });
             }
+            // "mine": the same cubes ours, then our avatar's "Everything I
+            // own › Derender temporarily": they all go at once (nothing is
+            // read), the four we rez after stay, and Clear temporary (a
+            // teleport's) brings the first ones back
+            600 | 770 if mode == "mine" => {
+                let range = if self.frame_count == 600 { 0..8 } else { 8..12 };
+                let objects: Vec<_> = crate::demo::owner_spam()[range]
+                    .iter()
+                    .cloned()
+                    .map(|mut o| {
+                        o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+                        o
+                    })
+                    .collect();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects,
+                });
+            }
+            740 if mode == "mine" => {
+                self.context_menu = None;
+                self.on_ctx_action(CtxAction::DerenderOwner {
+                    id: self.world.agent_id,
+                    permanent: false,
+                    object: false,
+                });
+            }
             740 if mode == "owner" => {
                 self.context_menu = None;
                 if let Some(first) = crate::demo::owner_spam().first() {
@@ -351,11 +378,11 @@ impl App {
                 }
             }
             // the window shows what is derendered
-            800 if matches!(mode, "avatar" | "hat" | "owner") => {
+            800 if matches!(mode, "avatar" | "hat" | "owner" | "mine") => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::blacklist::WINDOW, &mut self.panels.asset_blacklist);
             }
             // and puts it back: "Clear temporary", or "Remove selected"
-            900 if mode == "avatar" => self.world.clear_temporary_derenders(),
+            900 if matches!(mode, "avatar" | "mine") => self.world.clear_temporary_derenders(),
             900 if mode == "hat" => self.world.underender(&[hat]),
             // the window's Remove selected on Nova's row
             900 if mode == "owner" => self.world.remove_blacklist_rows(&[crate::world::derender::RowId {

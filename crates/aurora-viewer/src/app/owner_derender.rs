@@ -85,10 +85,12 @@ impl App {
     }
 
     fn derender_owner(&mut self, owner: Uuid, permanent: bool) {
-        if owner.is_nil() || owner == self.world.agent_id {
-            log::info!("owner derender {owner} refused: nil or our own");
+        if owner.is_nil() {
+            log::info!("owner derender refused: no owner");
             return;
         }
+        // our own objects: the narrower rule, temporary only (`Mine`)
+        let permanent = permanent && owner != self.world.agent_id;
         // a name not known yet is filled in when it comes
         // (send_derender_requests)
         let name = self.world.legacy_name(&owner).unwrap_or_else(|| self.world.social.name_of(&owner));
