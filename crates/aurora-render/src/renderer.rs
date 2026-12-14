@@ -14445,18 +14445,23 @@ impl Backend {
             }
         };
         // frame generation's feature, kept while it is only paused, goes
-        // once it is off, its images were refused, the render targets were
-        // short of memory, the window's DLSS failed, or a resize found
-        // Streamline's lock busy (before the returns
-        // below: they wait for memory it may hold; it is made again,
-        // memory allowing, once DLSS and its images are back). Never on a
+        // once it is off, its images were refused at the window's size (a
+        // refusal at an older size is not this one's: with the prototype's
+        // two presents the new size's images are made below), the render
+        // targets were short of memory, the window's DLSS failed, or a
+        // resize found Streamline's lock busy (before the returns below:
+        // they wait for memory it may hold; it is made again, memory
+        // allowing, once DLSS and its images are back). Never on a
         // lost device: that renderer goes
         if window_frame && !self.lost.get() {
             let why = if !self.settings.frame_generation() {
                 Some("off")
             } else if self.oom.targets || self.targets_shrunk {
                 Some("the render targets short of video memory")
-            } else if self.fg_refused.is_some() {
+            } else if self
+                .fg_refused
+                .is_some_and(|(size, _)| size == (self.config.width, self.config.height))
+            {
                 Some("its images refused by the video memory")
             } else if crate::dlss::fg_dropped() {
                 Some("the window's DLSS failed")
