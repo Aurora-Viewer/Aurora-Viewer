@@ -81,21 +81,36 @@ impl Purchases {
     /// An object's inventory offer arrived (notification `id`). Its sender id
     /// is the object's owner (process_improved_im's `from_id`).
     pub fn offer(&mut self, offer: &InstantMessage, id: u64, now: Instant) {
-        if self.folder.is_nil() || offer.dialog != im::TASK_INVENTORY_OFFERED || offer.from_agent_id.is_nil() {
-            return;
+        if self.is_purchase(offer, now) {
+            self.keep(id);
         }
-        let paid = self
-            .paid
-            .iter()
-            .any(|(owner, when)| *owner == offer.from_agent_id && now.saturating_duration_since(*when) <= WINDOW);
-        if paid {
-            // an offer never answered (expired, cleared) is let go, the
-            // oldest first, so the newer ones keep their routing
-            if self.offers.len() >= LIMIT {
-                self.offers.pop_front();
-            }
-            self.offers.push_back(id);
+    }
+
+    /// Whether an object's inventory offer arriving `now` is a purchase
+    /// delivery.
+    pub fn is_purchase(&self, offer: &InstantMessage, now: Instant) -> bool {
+        !self.folder.is_nil()
+            && offer.dialog == im::TASK_INVENTORY_OFFERED
+            && !offer.from_agent_id.is_nil()
+            && self
+                .paid
+                .iter()
+                .any(|(owner, when)| *owner == offer.from_agent_id && now.saturating_duration_since(*when) <= WINDOW)
+    }
+
+    /// Offer `id` is a purchase delivery: its acceptance goes to the folder.
+    pub fn keep(&mut self, id: u64) {
+        // an offer never answered (expired, cleared) is let go, the oldest
+        // first, so the newer ones keep their routing
+        if self.offers.len() >= LIMIT {
+            self.offers.pop_front();
         }
+        self.offers.push_back(id);
+    }
+
+    /// Offer `id` is filed elsewhere (RLVa's #RLV): no purchase routing.
+    pub fn forget(&mut self, id: u64) {
+        self.offers.retain(|o| *o != id);
     }
 
     /// The owner of the object paid last (the demo's vendor answers as it).
