@@ -52,8 +52,11 @@ impl State {
         // Pictures stay available when text tooltips are off (#3008).
         let text = prefs.show_hover_tooltips;
         // The hover-photo scenarios show pictures for that launch only: a
-        // test never changes the shared settings (AGENTS.md section 4).
-        let pictures = prefs.thumbnail_tooltips || (mode().is_some() && std::env::var("AURORA_DEMO").as_deref() == Ok("1"));
+        // test never changes the shared settings (AGENTS.md section 4). The
+        // unit tests never read them: a shell left with the demo's variables
+        // must not turn the pictures on there.
+        let demo = !cfg!(test) && mode().is_some() && std::env::var("AURORA_DEMO").as_deref() == Ok("1");
+        let pictures = prefs.thumbnail_tooltips || demo;
         let picture = pictures.then(|| asset(inv, id)).flatten();
         if !text && picture.is_none() {
             self.since = None;
