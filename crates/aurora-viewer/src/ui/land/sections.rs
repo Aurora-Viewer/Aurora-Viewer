@@ -1126,7 +1126,8 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                 } else {
                     (0, 0)
                 };
-                let (mut width, mut height) = super::media::media_size_start(ui, shown);
+                let target = super::media::media_target(world);
+                let (mut width, mut height) = super::media::media_size_start(ui, target, shown);
                 let (rh, rw) = editable(ui, can_media && allow_resize, |ui| {
                     let rh = ui.add(
                         egui::DragValue::new(&mut height)
@@ -1147,7 +1148,7 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                     );
                     (rh, rw)
                 });
-                if let Some((w, h)) = super::media::media_size_end(ui, &rw, &rh, shown, (width, height)) {
+                if let Some((w, h)) = super::media::media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
                     world.land.update(|u| {
                         u.media_width = w;
                         u.media_height = h;

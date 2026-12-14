@@ -189,7 +189,8 @@ pub(super) fn show(
         } else {
             (0, 0)
         };
-        let (mut width, mut height) = media_size_start(ui, shown);
+        let target = media_target(world);
+        let (mut width, mut height) = media_size_start(ui, target, shown);
         let tip = aurora_i18n::tr!("ui-land-media-web-media-size-leave-0-for-the-default");
         let rw = ui
             .add_enabled(
@@ -214,7 +215,7 @@ pub(super) fn show(
             )
             .on_hover_text(tip);
         dim(ui, p, "pixels");
-        if let Some((w, h)) = media_size_end(ui, &rw, &rh, shown, (width, height)) {
+        if let Some((w, h)) = media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
             world.land.update(|u| {
                 u.media_width = w;
                 u.media_height = h;
@@ -247,13 +248,20 @@ pub(super) const MEDIA_SIZE_MAX: i32 = 1024;
 /// release frame, so without it the release would send the parcel's size
 /// back (#5700). Only the dragged field is held: the other one follows the
 /// parcel, so a parcel refresh during the drag is not sent back as an edit.
-pub(super) fn media_size_start(ui: &egui::Ui, shown: (i32, i32)) -> (i32, i32) {
+/// The held value belongs to the parcel `target` (region, local id): a
+/// selection that turns into another parcel during the drag (cut, joined, or
+/// another one picked) cancels the drag, and its release sends nothing.
+pub(super) fn media_size_start(ui: &egui::Ui, target: MediaTarget, shown: (i32, i32)) -> (i32, i32) {
     let id = media_size_id(ui);
-    let held = ui.data(|d| d.get_temp::<HeldMediaSize>(id));
+    let held = ui.data(|d| d.get_temp::<(MediaTarget, HeldMediaSize)>(id));
     if held.is_some() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
         // a drag that ended out of sight (window closed during it)
-        ui.data_mut(|d| d.remove::<HeldMediaSize>(id));
+        ui.data_mut(|d| d.remove::<(MediaTarget, HeldMediaSize)>(id));
         return shown;
+    }
+    let held = held_for(held, target);
+    if held == Some(HeldMediaSize::Cancelled) {
+        ui.data_mut(|d| d.insert_temp(id, (target, HeldMediaSize::Cancelled)));
     }
     with_held(shown, held)
 }
@@ -261,33 +269,61 @@ pub(super) fn media_size_start(ui: &egui::Ui, shown: (i32, i32)) -> (i32, i32) {
 /// Ends the media size fields' frame: keeps a dragged field's value until the
 /// release, and returns the size to send once a field is committed (typed,
 /// stepped with the arrow keys or released after a drag), each edited value
-/// clamped to the range (`media_size_value`).
+/// clamped to the range (`media_size_value`). A cancelled drag (above) sends
+/// nothing on its release.
 pub(super) fn media_size_end(
     ui: &egui::Ui,
+    target: MediaTarget,
     width: &egui::Response,
     height: &egui::Response,
     shown: (i32, i32),
     edited: (i32, i32),
 ) -> Option<(i32, i32)> {
     let id = media_size_id(ui);
-    if width.dragged() {
-        ui.data_mut(|d| d.insert_temp(id, HeldMediaSize::Width(edited.0)));
-    } else if height.dragged() {
-        ui.data_mut(|d| d.insert_temp(id, HeldMediaSize::Height(edited.1)));
+    let cancelled = ui
+        .data(|d| d.get_temp::<(MediaTarget, HeldMediaSize)>(id))
+        .is_some_and(|(_, h)| h == HeldMediaSize::Cancelled);
+    if !cancelled {
+        if width.dragged() {
+            ui.data_mut(|d| d.insert_temp(id, (target, HeldMediaSize::Width(edited.0))));
+        } else if height.dragged() {
+            ui.data_mut(|d| d.insert_temp(id, (target, HeldMediaSize::Height(edited.1))));
+        }
     }
     let commit = |r: &egui::Response| (r.changed() && !r.dragged()) || r.drag_stopped();
     if !commit(width) && !commit(height) {
         return None;
     }
-    ui.data_mut(|d| d.remove::<HeldMediaSize>(id));
+    ui.data_mut(|d| d.remove::<(MediaTarget, HeldMediaSize)>(id));
+    if cancelled {
+        return None;
+    }
     Some((media_size_value(shown.0, edited.0), media_size_value(shown.1, edited.1)))
 }
 
-/// The one media size field a drag holds, with the value it has reached.
+/// The parcel the media size fields edit: (region, local id) of the land
+/// selection.
+pub(super) type MediaTarget = Option<(aurora_net::RegionHandle, i32)>;
+
+/// The parcel the land window shows, for `media_size_start` / `_end`.
+pub(super) fn media_target(world: &World) -> MediaTarget {
+    let sel = world.land.sel.as_ref()?;
+    Some((sel.handle, sel.local_id()?))
+}
+
+/// The one media size field a drag holds, with the value it has reached, or
+/// a drag cancelled because the parcel changed under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HeldMediaSize {
     Width(i32),
     Height(i32),
+    Cancelled,
+}
+
+/// What a drag holds for the parcel `target`: a value held for another
+/// parcel is not carried over, it cancels the drag.
+fn held_for(held: Option<(MediaTarget, HeldMediaSize)>, target: MediaTarget) -> Option<HeldMediaSize> {
+    held.map(|(of, h)| if of == target { h } else { HeldMediaSize::Cancelled })
 }
 
 /// The size the fields start from: the parcel's, with the dragged field's
@@ -296,7 +332,7 @@ fn with_held(shown: (i32, i32), held: Option<HeldMediaSize>) -> (i32, i32) {
     match held {
         Some(HeldMediaSize::Width(w)) => (w, shown.1),
         Some(HeldMediaSize::Height(h)) => (shown.0, h),
-        None => shown,
+        Some(HeldMediaSize::Cancelled) | None => shown,
     }
 }
 
@@ -339,6 +375,20 @@ mod tests {
         assert_eq!((media_size_value(512, start.0), media_size_value(4096, start.1)), (600, 4096));
         assert_eq!(with_held((512, 300), Some(HeldMediaSize::Height(700))), (512, 700));
         assert_eq!(with_held((512, 300), None), (512, 300));
+    }
+
+    #[test]
+    fn a_drag_held_for_another_parcel_is_cancelled() {
+        let here = Some((7, 3));
+        let width = Some((here, HeldMediaSize::Width(600)));
+        assert_eq!(held_for(width, here), Some(HeldMediaSize::Width(600)));
+        // the parcel cut, joined or another one selected during the drag
+        assert_eq!(held_for(width, Some((7, 4))), Some(HeldMediaSize::Cancelled));
+        assert_eq!(held_for(width, Some((8, 3))), Some(HeldMediaSize::Cancelled));
+        assert_eq!(held_for(width, None), Some(HeldMediaSize::Cancelled));
+        assert_eq!(held_for(None, here), None);
+        // the new parcel's own size shows, untouched
+        assert_eq!(with_held((256, 128), Some(HeldMediaSize::Cancelled)), (256, 128));
     }
 
     #[test]
