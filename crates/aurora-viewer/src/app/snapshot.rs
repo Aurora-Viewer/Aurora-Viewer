@@ -393,6 +393,13 @@ fn open_dialog(photo: Option<&'static str>, pano: Option<&'static str>, lut: Opt
     photo.or(pano).or(lut)
 }
 
+/// The message line shows a notice (`Snapshots::notice`), not a result: it
+/// offers no Show in inventory, View or Open of an earlier photo. A result
+/// said since replaces the text, and its action comes back.
+fn message_is_notice(message: Option<&(String, bool)>, notice: Option<&String>) -> bool {
+    message.zip(notice).is_some_and(|((text, _), notice)| text == notice)
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
@@ -475,6 +482,10 @@ pub(super) struct Snapshots {
     pub(super) message_item: Option<Uuid>,
     /// The message tells of a post to the profile feed ("View").
     pub(super) message_profile: bool,
+    /// The text of the last notice said in the message line (a refused
+    /// dialog, an import in progress or done): while the message is that
+    /// text, it offers no earlier result's action (`message_is_notice`).
+    notice: Option<String>,
     /// The photo quality waits since then for the textures in view.
     detail_wait: Option<Instant>,
     /// The wait is over: the next "Take" goes ahead.
@@ -877,6 +888,7 @@ impl Default for Snapshots {
             upload: None,
             message_item: None,
             message_profile: false,
+            notice: None,
             detail_wait: None,
             detail_ready: false,
             fit: None,
@@ -2060,7 +2072,10 @@ impl App {
                 let now = self.egui_ctx.input(|i| i.time);
                 self.snapshots.vf.say(text, error, now);
             }
-            Asker::Photo => self.snapshots.message = Some((text, error)),
+            Asker::Photo => {
+                self.snapshots.notice = Some(text.clone());
+                self.snapshots.message = Some((text, error));
+            }
             Asker::Director => self.director.looks.note = Some(text),
             Asker::World => self.snapshots.world_ui.looks.note = Some(text),
         }
@@ -2814,8 +2829,11 @@ impl App {
                 log::warn!("photo LUT import: the dialog's thread ended without an answer");
                 self.snapshots.lut_import = None;
                 self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
-                // said in the window that asked, and kept: not a refusal
-                // that goes with the dialog
+                // the refusals said to the other editors while it was open
+                // go with it, as when it closes (above); the error is said
+                // in the window that asked, and kept
+                self.director.looks.note = None;
+                self.snapshots.world_ui.looks.note = None;
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
                 let asker = self.snapshots.lut_import_for;
                 self.photo_say_to(asker, text.to_owned(), true);
@@ -2866,6 +2884,7 @@ impl App {
                 editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
             }
             self.settings.save();
+            self.snapshots.notice = Some(text.clone());
             self.snapshots.say(text.clone(), false);
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, false, now);
@@ -3179,6 +3198,7 @@ LUT_3D_SIZE {n}
                 folder: folder_text.as_ref().map_or("", |(_, text)| text),
                 inventory,
                 item_saved: self.snapshots.message_item.is_some(),
+                notice: message_is_notice(self.snapshots.message.as_ref(), self.snapshots.notice.as_ref()),
                 profile,
                 profile_posted: self.snapshots.message_profile,
                 email,
@@ -3271,6 +3291,7 @@ LUT_3D_SIZE {n}
                 folder: s.folder_text.as_ref().map_or("", |(_, text)| text),
                 inventory,
                 item_saved: s.message_item.is_some(),
+                notice: message_is_notice(s.message.as_ref(), s.notice.as_ref()),
                 profile,
                 profile_posted: s.message_profile,
                 email,
@@ -4508,6 +4529,19 @@ mod tests {
         assert_eq!(open_dialog(None, None, Some("lut")), Some("lut"));
         assert_eq!(open_dialog(Some("folder"), Some("360"), Some("lut")), Some("folder"));
         assert_eq!(open_dialog(None, Some("360"), Some("lut")), Some("360"));
+    }
+
+    /// A refusal said after an upload offers no Show in inventory of that
+    /// upload; a result said since gets its action back.
+    #[test]
+    fn a_notice_offers_no_earlier_result_action() {
+        let refused = ("A file dialog is already open".to_owned(), false);
+        let uploaded = ("Saved to the inventory".to_owned(), false);
+        let notice = Some(refused.0.clone());
+        assert!(message_is_notice(Some(&refused), notice.as_ref()));
+        assert!(!message_is_notice(Some(&uploaded), notice.as_ref()));
+        assert!(!message_is_notice(Some(&uploaded), None));
+        assert!(!message_is_notice(None, notice.as_ref()));
     }
 
     /// A LUT import refused because another dialog is open names that
