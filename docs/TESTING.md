@@ -170,8 +170,13 @@ in the same Windows session, a `secondlife://`, `hop://` or
 `x-grid-location-info://` link (Preferences, "Open SLurl and Hypergrid links
 in Aurora") must open in that viewer. Aurora must not start. With Aurora
 already running, the same link still goes to Aurora, even if the other
-viewer is open. A link longer than the handoff bound, or a web address,
-still starts Aurora when no Aurora is running.
+viewer is open. A link longer than the handoff bound still starts Aurora
+when no Aurora is running. To check a web address, start Aurora with
+`-url` and the address. A browser click on the address does not start Aurora.
+The link only goes to a window whose program is Firestorm or the Second Life
+viewer. A `hop://` or `x-grid-location-info://` link only goes to Firestorm;
+with only the Second Life viewer open, it starts Aurora. A demo
+(`AURORA_DEMO`) or a launch with `--title` never passes the link on.
 
 ## General
 

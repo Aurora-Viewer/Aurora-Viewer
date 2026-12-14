@@ -32,6 +32,11 @@
 //!
 //! Aurora is tried first. Only `secondlife://`, `hop://` and
 //! `x-grid-location-info://` are forwarded, and only within `MAX_URL`.
+//! The window class alone does not say which program owns the window, so
+//! the windows of that class are walked and the link only goes to one whose
+//! program is Firestorm or the Second Life viewer. `hop://` and
+//! `x-grid-location-info://` only go to Firestorm, since the Second Life
+//! viewer does not handle them and the link would be lost.
 //! Firestorm's sender uses SendMessage and waits for the window procedure.
 //! A frozen viewer must not hold this launch, so the wait stops after a few
 //! seconds and Aurora starts instead.
@@ -50,6 +55,14 @@ pub(super) const SLURL_MESSAGE_TYPE: usize = 0;
 /// Schemes the link handler registers and this handoff may pass on.
 #[cfg(any(windows, test))]
 const SCHEMES: [&str; 3] = ["secondlife://", "hop://", "x-grid-location-info://"];
+
+/// Which viewer owns the window, told from its program's file name.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewerKind {
+    Firestorm,
+    SecondLife,
+}
 
 /// How long a running viewer may take to accept the message. Past it, this
 /// launch starts Aurora with the link.
@@ -108,6 +121,39 @@ pub(super) fn copy_data_payload(url: &str) -> Option<CopyPayload> {
     })
 }
 
+/// The viewer a program file name belongs to. Firestorm's Windows programs
+/// are named like `Firestorm-Releasex64.exe` or `FirestormOS-Release.exe`,
+/// the Second Life viewer's `SecondLifeViewer.exe`. Anything else is not a
+/// known viewer, and the link stays with this launch.
+#[cfg(any(windows, test))]
+pub(super) fn viewer_kind_from_exe(path: &str) -> Option<ViewerKind> {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe")?;
+    if stem == "secondlifeviewer" {
+        Some(ViewerKind::SecondLife)
+    } else if stem.starts_with("firestorm") {
+        Some(ViewerKind::Firestorm)
+    } else {
+        None
+    }
+}
+
+/// Whether this viewer handles this kind of link. The Second Life viewer
+/// leaves `hop://` invalid and does not take `x-grid-location-info://`
+/// from another program, so those only go to Firestorm.
+#[cfg(any(windows, test))]
+pub(super) fn viewer_handles(kind: ViewerKind, url: &str) -> bool {
+    let bytes = url.as_bytes();
+    let starts = |scheme: &str| {
+        let scheme = scheme.as_bytes();
+        bytes.len() >= scheme.len() && bytes[..scheme.len()].eq_ignore_ascii_case(scheme)
+    };
+    if starts("secondlife://") {
+        return true;
+    }
+    kind == ViewerKind::Firestorm && (starts("hop://") || starts("x-grid-location-info://"))
+}
+
 /// The window's session must be this process's. A missing id is not a match.
 #[cfg(any(windows, test))]
 pub(super) fn window_is_in_this_session(window_session: Option<u32>, our_session: Option<u32>) -> bool {
@@ -121,7 +167,7 @@ pub(super) fn window_is_in_this_session(window_session: Option<u32>, our_session
 pub(in crate::slurl_handoff) fn forward_to_running_viewer(url: &str) -> bool {
     use std::ffi::c_void;
     use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_COPYDATA};
 
     if !should_forward(url, false) {
         return false;
@@ -132,14 +178,9 @@ pub(in crate::slurl_handoff) fn forward_to_running_viewer(url: &str) -> bool {
     let Some(cb_data) = payload.cb_data() else {
         return false;
     };
-    let class: Vec<u16> = WINDOW_CLASS.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: the class name is NUL-terminated and outlives the call. A null
-    // window name matches any title. FindWindowW only sees this session's
-    // desktop; the session id is checked again below.
-    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-    if hwnd.is_null() || !window_is_in_this_session(window_session(hwnd), current_session()) {
+    let Some(hwnd) = find_viewer_window(url) else {
         return false;
-    }
+    };
     let mut bytes = payload.bytes;
     let mut copy = COPYDATASTRUCT {
         dwData: payload.dw_data,
@@ -171,6 +212,63 @@ pub(in crate::slurl_handoff) fn forward_to_running_viewer(url: &str) -> bool {
     true
 }
 
+/// The first top-level window of class "Second Life" in this session whose
+/// program is Firestorm or the Second Life viewer and which handles this
+/// link. None when there is no such window.
+#[cfg(windows)]
+fn find_viewer_window(url: &str) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    let class: Vec<u16> = WINDOW_CLASS.encode_utf16().chain(std::iter::once(0)).collect();
+    let ours = current_session();
+    let mut after = std::ptr::null_mut();
+    loop {
+        // SAFETY: the class name is NUL-terminated and outlives the call. A
+        // null parent walks the top-level windows, a null title matches any
+        // title, and `after` is null or a window this loop found. Only this
+        // session's desktop is seen; the session id is checked again below.
+        let hwnd = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), std::ptr::null()) };
+        if hwnd.is_null() {
+            return None;
+        }
+        after = hwnd;
+        if !window_is_in_this_session(window_session(hwnd), ours) {
+            continue;
+        }
+        let Some(kind) = window_program(hwnd).as_deref().and_then(viewer_kind_from_exe) else {
+            continue;
+        };
+        if viewer_handles(kind, url) {
+            return Some(hwnd);
+        }
+    }
+}
+
+/// The full path of the program that owns the window, if it can be read.
+#[cfg(windows)]
+fn window_program(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` came from FindWindowExW, and `pid` outlives the call.
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
+        return None;
+    }
+    // SAFETY: asks only to query the process; a null handle means refused.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `handle` is open, `buf` holds `len` UTF-16 units, and `len` is
+    // updated with the count written. The handle is closed right after.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    // SAFETY: `handle` was opened above and is not used after this.
+    unsafe { CloseHandle(handle) };
+    (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
 #[cfg(windows)]
 fn current_session() -> Option<u32> {
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
@@ -188,7 +286,7 @@ fn window_session(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<u32> {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     let mut pid = 0u32;
-    // SAFETY: `hwnd` came from FindWindowW in this call, and `pid` outlives it.
+    // SAFETY: `hwnd` came from FindWindowExW in this call, and `pid` outlives it.
     let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     // SAFETY: no pointer. Skips a window of this process, which has not
     // created one yet at the handoff.
@@ -203,7 +301,10 @@ fn window_session(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_URL, SLURL_MESSAGE_TYPE, WINDOW_CLASS, copy_data_payload, should_forward, window_is_in_this_session};
+    use super::{
+        MAX_URL, SLURL_MESSAGE_TYPE, ViewerKind, WINDOW_CLASS, copy_data_payload, should_forward, viewer_handles, viewer_kind_from_exe,
+        window_is_in_this_session,
+    };
 
     #[test]
     fn the_copy_data_payload_is_a_nul_terminated_url_with_the_slurl_id() {
@@ -230,23 +331,23 @@ mod tests {
 
     #[test]
     fn a_running_aurora_wins_and_only_the_three_schemes_forward() {
-        assert!(should_forward("secondlife://Ahern/1/2/3", false));
+        assert!(should_forward("secondlife://Region/1/2/3", false));
         assert!(should_forward(
             "secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about",
             false
         ));
         assert!(should_forward("hop://grid.example:8002/Region/1/2/3", false));
         assert!(should_forward("x-grid-location-info://grid.example:8002/Region/1/2/3", false));
-        assert!(should_forward("SECONDLIFE://Ahern/1/2/3", false));
+        assert!(should_forward("SECONDLIFE://Region/1/2/3", false));
         assert!(should_forward("Hop://grid.example/Region/1/2/3", false));
-        assert!(!should_forward("secondlife://Ahern/1/2/3", true));
+        assert!(!should_forward("secondlife://Region/1/2/3", true));
         assert!(!should_forward("hop://grid.example/Region/1/2/3", true));
-        assert!(!should_forward("https://maps.secondlife.com/secondlife/Ahern/1/2/3", false));
-        assert!(!should_forward("http://slurl.com/secondlife/Ahern/1/2/3", false));
+        assert!(!should_forward("https://maps.secondlife.com/secondlife/Region/1/2/3", false));
+        assert!(!should_forward("http://slurl.com/secondlife/Region/1/2/3", false));
         assert!(!should_forward("https://example.com", false));
-        assert!(!should_forward("secondlife:Ahern", false));
+        assert!(!should_forward("secondlife:Region", false));
         assert!(!should_forward("", false));
-        assert!(!should_forward("secondlife://Ahern/\0/1", false));
+        assert!(!should_forward("secondlife://Region/\0/1", false));
     }
 
     #[test]
@@ -258,6 +359,44 @@ mod tests {
         assert_eq!(copy_data_payload(&at_limit).expect("at the bound").bytes.len(), MAX_URL + 1);
         assert!(!should_forward(&format!("{at_limit}b"), false));
         assert!(copy_data_payload(&format!("secondlife://{}", "x".repeat(MAX_URL))).is_none());
+    }
+
+    #[test]
+    fn only_firestorm_or_the_second_life_viewer_is_a_known_viewer() {
+        assert_eq!(
+            viewer_kind_from_exe(r"C:\Program Files\Firestorm-Releasex64\Firestorm-Releasex64.exe"),
+            Some(ViewerKind::Firestorm)
+        );
+        assert_eq!(
+            viewer_kind_from_exe(r"D:\Apps\FirestormOS-Release.exe"),
+            Some(ViewerKind::Firestorm)
+        );
+        assert_eq!(
+            viewer_kind_from_exe(r"C:\Program Files\SecondLifeViewer\SecondLifeViewer.exe"),
+            Some(ViewerKind::SecondLife)
+        );
+        assert_eq!(viewer_kind_from_exe(r"c:\sl\secondlifeviewer.EXE"), Some(ViewerKind::SecondLife));
+        assert_eq!(viewer_kind_from_exe(r"C:\Tools\notepad.exe"), None);
+        assert_eq!(viewer_kind_from_exe(r"C:\Tools\SecondLifeViewer"), None);
+        assert_eq!(viewer_kind_from_exe(""), None);
+    }
+
+    #[test]
+    fn hypergrid_links_only_go_to_firestorm() {
+        assert!(viewer_handles(ViewerKind::SecondLife, "secondlife://Region/1/2/3"));
+        assert!(viewer_handles(ViewerKind::SecondLife, "SECONDLIFE://Region/1/2/3"));
+        assert!(viewer_handles(ViewerKind::Firestorm, "secondlife://Region/1/2/3"));
+        assert!(!viewer_handles(ViewerKind::SecondLife, "hop://grid.example:8002/Region/1/2/3"));
+        assert!(!viewer_handles(
+            ViewerKind::SecondLife,
+            "x-grid-location-info://grid.example/Region/1/2/3"
+        ));
+        assert!(viewer_handles(ViewerKind::Firestorm, "hop://grid.example:8002/Region/1/2/3"));
+        assert!(viewer_handles(
+            ViewerKind::Firestorm,
+            "x-grid-location-info://grid.example/Region/1/2/3"
+        ));
+        assert!(!viewer_handles(ViewerKind::Firestorm, "https://example.com"));
     }
 
     #[test]

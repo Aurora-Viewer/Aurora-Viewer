@@ -61,6 +61,12 @@ pub fn hand_off(url: &str) -> bool {
     if route_to(&Scope::current(), url) || hand_off_to(&pipe_name(), url) {
         return true;
     }
+    // A demo or an explicitly titled launch stays in its own scope: it
+    // starts locally rather than handing the link to another viewer.
+    let scope = Scope::current();
+    if scope.demo || scope.title.is_some() {
+        return false;
+    }
     super::other_viewer::forward_to_running_viewer(url)
 }
 
