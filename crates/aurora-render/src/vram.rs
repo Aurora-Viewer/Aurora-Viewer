@@ -287,6 +287,18 @@ struct Sample {
     usage: u64,
     shared_budget: u64,
     headroom: i64,
+    /// when the driver query that gave it began: what was made before
+    /// counts in its usage
+    began: std::time::Instant,
+}
+
+/// The bytes of textures and buffers the process holds now: wgpu's
+/// counters (a few atomics, no lock; every buffer counts, those in system
+/// memory too, a few hundred MB at most) and the texture pages in memory
+/// of their own, which are not in them.
+pub fn allocated(device: &wgpu::Device) -> u64 {
+    let live = device.get_internal_counters().hal;
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
 }
 
 /// The driver can block even a physical-device memory query (#1992: the
@@ -368,6 +380,7 @@ impl BudgetSampler {
                     }
                     c.phase = Phase::Querying;
                 }
+                let began = std::time::Instant::now();
                 let reading = query();
                 {
                     let mut c = lock.lock();
@@ -401,6 +414,7 @@ impl BudgetSampler {
                         usage,
                         shared_budget,
                         headroom,
+                        began,
                     });
                     if logged.is_none_or(|last| budget.abs_diff(last) >= BUDGET_LOG_STEP) {
                         logged = Some(budget);
@@ -441,8 +455,14 @@ impl BudgetSampler {
         Self { latest, control }
     }
 
+    #[cfg(test)]
     fn read(&self) -> Option<(u64, u64, u64)> {
-        self.latest.lock().map(|s| (s.budget, s.usage, s.shared_budget))
+        self.read_began()
+            .map(|(budget, usage, shared_budget, _)| (budget, usage, shared_budget))
+    }
+
+    fn read_began(&self) -> Option<(u64, u64, u64, std::time::Instant)> {
+        self.latest.lock().map(|s| (s.budget, s.usage, s.shared_budget, s.began))
     }
 
     fn headroom(&self) -> Option<i64> {
@@ -533,19 +553,23 @@ impl VideoMemoryProbe {
     /// quarter second. A blocked query keeps the previous conservative
     /// budget; None until the first reading or when none is available.
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
-        let (budget, usage, shared_budget) = self.sampler.read()?;
+        self.read_began(device).map(|(memory, _)| memory)
+    }
+
+    /// [`Self::read`], with when the driver query of its sample began
+    /// (frame generation's gate, dlss.rs `fg_memory`).
+    pub fn read_began(&self, device: &wgpu::Device) -> Option<(VideoMemory, std::time::Instant)> {
+        let (budget, usage, shared_budget, began) = self.sampler.read_began()?;
         let budget = forced_budget().unwrap_or(budget);
-        // (wgpu's counters: a few atomics, no lock; every buffer counts,
-        // those in system memory too, a few hundred MB at most)
-        let live = device.get_internal_counters().hal;
-        // (the texture pages in memory of their own are not in them)
-        let allocated = (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes();
-        Some(VideoMemory {
-            budget,
-            usage,
-            allocated,
-            shared_budget,
-        })
+        Some((
+            VideoMemory {
+                budget,
+                usage,
+                allocated: allocated(device),
+                shared_budget,
+            },
+            began,
+        ))
     }
 
     /// The tightest headroom of the last [`BUDGET_WINDOW`], in bytes: the

@@ -2182,6 +2182,16 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
+        // the video memory free, for Linux's frame generation to be made
+        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // sample and when its query began, no driver call here. Each frame,
+        // not only once frame generation is ready: DLSS turned on makes it
+        // on its first frame
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            let free = self.video_memory.read_began(&self.device);
+            crate::dlss::fg_memory(free.map(|(m, began)| (m.budget, m.usage, m.allocated, began)));
+        }
         let packet = FramePacket {
             output,
             index,

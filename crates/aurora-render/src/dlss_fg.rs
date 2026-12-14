@@ -71,6 +71,9 @@ pub enum FgShown {
     Streamline(Option<String>),
     /// Windows: frame generation asked off by the viewer, for this reason
     StreamlineHeld(FgHeld),
+    /// Linux: frame generation's feature not made for want of video
+    /// memory, the frames as drawn shown alone until there is room
+    HeldForMemory,
 }
 
 /// Why the viewer asks Streamline's frame generation off (Windows) while
