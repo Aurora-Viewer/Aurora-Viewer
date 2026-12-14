@@ -6835,8 +6835,9 @@ both open states and the selection count. Capture at frame 620.
   for the region (`geometry-needs.txt` of the cache, that of the demo for
   the demo: `cache\demo`): the next run grows the arena at once behind
   the loading screen (`geometry arena grown ahead behind the loading
-  screen` in the log) and no growth happens in the scene any more. Delete
-  that file to measure a first visit again.
+  screen` in the log) and no growth happens in the scene any more. A
+  region the file does not hold grows there to the largest need it holds.
+  Delete that file to measure a first visit again.
 - **`AURORA_GPU_OOM_TARGETS=<seconds>`** (demo or grid): for that long
   after the first target is made, the render targets come back invalid, as
   when the card is full at login. The window shows the interface over
@@ -18462,7 +18463,12 @@ parts, against the scene without weather. `--scenes` picks some,
   thread when the machine is loaded. The steps that hand work to the pool
   (`sync`, `lists`, `poses`, `r_finish`) wait there for their threads by
   construction; those that wait by nature (`render`, `limiter`,
-  `r_acquire`, `r_present`) are not listed there.
+  `r_acquire`, `r_present`) are not listed there. `r_poll`, the device's
+  poll after the present, is: it waits when wgpu cleans up a finished
+  frame slowly, the memory of the texture pages emptied meanwhile given
+  back to the driver there (a `texture page memory: … given back in … ms`
+  line when that took more than 4 ms; `… made in … ms (image …, memory and
+  binding …, wgpu …)` for a page that took as long to make).
 - `slow step: <name> took <ms> ms` (its own line, not in the summary): a
   call of the `u_inventory` lap (the inventory, Appearance, shape,
   wearable and AO windows) or a network event (`world event …` for the
@@ -18509,7 +18515,8 @@ parts, against the scene without weather. `--scenes` picks some,
 - **Render thread** (main thread with `thread=off`): the renderer steps
   (`r_*`: `tessellate` — the egui shapes cut into triangles —, `resources`
   — the replay of the write journal —, passes, egui, `finish`, `submit`,
-  `present`, `acquire`, the wait for the swapchain image). With the render
+  `present`, `poll` — the device's poll after it —, `acquire`, the wait for
+  the swapchain image). With the render
   thread, they are those of the previous frame: the result of a frame comes
   back with the next hand-over.
 - Main thread again:
