@@ -118,10 +118,11 @@ fn kind_label(kind: Kind) -> &'static str {
 }
 
 fn name_of(e: &Entry) -> &str {
-    if e.name.is_empty() {
-        aurora_i18n::tr!("blacklist-unknown-object")
-    } else {
-        &e.name
+    match (e.name.is_empty(), e.kind) {
+        // a resident (an owner rule) whose name is on its way
+        (true, Kind::Resident) => "…",
+        (true, _) => aurora_i18n::tr!("blacklist-unknown-object"),
+        _ => &e.name,
     }
 }
 

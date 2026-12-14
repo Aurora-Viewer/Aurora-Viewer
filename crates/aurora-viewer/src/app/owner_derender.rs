@@ -48,12 +48,16 @@ impl Reads {
 impl App {
     /// The menus' "Derender everything they own" on an avatar (the owner) or
     /// on an object (its owner, once known).
-    pub(super) fn derender_owner_of(&mut self, id: Uuid, permanent: bool) {
+    pub(super) fn derender_owner_of(&mut self, id: Uuid, permanent: bool, object: bool) {
         let w = &self.world;
         let idx = w.objects.index_of_uuid(&id);
-        let is_object = idx.and_then(|i| w.objects.get(i)).is_some_and(|o| !o.is_avatar());
-        if !is_object {
+        if !object {
             self.derender_owner(id, permanent);
+            return;
+        }
+        // gone between the menu and the click: no owner to name
+        if idx.and_then(|i| w.objects.get(i)).is_none_or(|o| o.is_avatar()) {
+            log::info!("owner derender on {id} refused: the object is gone");
             return;
         }
         let root = idx.map(|i| context_menu::linkset_root(w, i));
@@ -107,14 +111,16 @@ impl App {
     }
 
     /// Their root objects leave the world, out of the build tools'
-    /// selection first (deselectObjectOnly, as `derender_one`).
-    fn take_out_owned(&mut self, ids: &[Uuid]) {
-        if ids.is_empty() {
+    /// selection first (deselectObjectOnly, as `derender_one`); a seat the
+    /// rule spares keeps its selection.
+    fn take_out_owned(&mut self, found: &[(Uuid, Uuid)]) {
+        if found.is_empty() {
             return;
         }
-        let keys: Vec<ObjKey> = ids
+        let keys: Vec<ObjKey> = found
             .iter()
-            .filter_map(|id| self.world.objects.index_of_uuid(id))
+            .filter(|(id, _)| !self.world.owner_rule_spares(id))
+            .filter_map(|(id, _)| self.world.objects.index_of_uuid(id))
             .flat_map(|root| self.world.objects.subtree(root))
             .filter_map(|i| self.world.objects.get(i).map(|o| o.key))
             .filter(|k| self.build.is_selected(k))
@@ -123,7 +129,7 @@ impl App {
             self.build.deselect(&self.world, &keys);
             self.flush_build();
         }
-        if self.world.take_out_owned(ids) {
+        if self.world.take_out_owned(found) {
             // we sat on one: gAgent.standUp()
             self.send(NetCommand::OneShotControl(control::STAND_UP));
         }
@@ -152,13 +158,15 @@ impl App {
         self.take_out_owned(&found);
     }
 
-    /// The names of the rules listed before they came (every 0.5 s, with
-    /// `send_derender_requests`).
+    /// The names of the rules listed before they came, a rule loaded
+    /// without one included (every 0.5 s, with `send_derender_requests`).
     pub(super) fn name_owner_rules(&mut self) {
         for owner in self.world.derender.owners.unnamed() {
             let name = self.world.legacy_name(&owner).unwrap_or_else(|| self.world.social.name_of(&owner));
-            if name != "…" {
-                self.world.derender.owners.rename(&owner, &name);
+            if name == "…" {
+                // asked once; a name already on its way is not asked again
+                self.world.social.want_name(owner);
+            } else if self.world.derender.owners.rename(&owner, &name) {
                 self.world.derender.generation = self.world.derender.generation.wrapping_add(1);
             }
         }
@@ -166,17 +174,18 @@ impl App {
 
     /// Each frame while a rule exists: the owners of new root objects asked
     /// for, at most a packet per region and `IN_FLIGHT` per region, as Area
-    /// Search's reads. A read lost (no reply in time, or the object gone
-    /// first) may be asked again.
+    /// Search's reads. A read with no reply in time is sent again; one whose
+    /// object went first is asked again if it comes back.
     pub(super) fn send_owner_lookups(&mut self, now: Instant) {
         let lookups = self.world.derender.owners.take_lookups();
         let reads = &mut self.owner_reads;
         reads.queue.extend(lookups);
         let mut lost = Vec::new();
-        reads.asked.retain(|id, (_, at)| {
+        reads.asked.retain(|id, (key, at)| {
             let keep = now.saturating_duration_since(*at) < TIMEOUT;
             if !keep {
-                lost.push(*id);
+                // (the queue drops it below if it has gone)
+                reads.queue.push((*key, *id));
             }
             keep
         });

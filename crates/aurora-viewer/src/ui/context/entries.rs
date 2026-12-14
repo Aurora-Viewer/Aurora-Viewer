@@ -356,6 +356,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         owner_derender_submenu(
             ui,
             id,
+            true,
             aurora_i18n::tr!("ui-context-derender-owner-objects"),
             !o.owned && !o.no_owner_rule,
         );
@@ -943,7 +944,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         } else {
             derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
         }
-        owner_derender_submenu(ui, id, aurora_i18n::tr!("ui-context-derender-their-objects"), true);
+        owner_derender_submenu(ui, id, false, aurora_i18n::tr!("ui-context-derender-their-objects"), true);
         ui.check(
             "sparkles-filled",
             aurora_i18n::tr!("common-block-particles"),
@@ -1049,17 +1050,25 @@ fn derender_items(ui: &mut Builder, id: Uuid, temporary: &str, enabled: bool) {
 /// "Derender everything they own" (world/owner_derender.rs), an Aurora
 /// entry: the owner's objects, those rezzed later included, temporarily or
 /// in the list.
-fn owner_derender_submenu(ui: &mut Builder, id: Uuid, label: &str, enabled: bool) {
+fn owner_derender_submenu(ui: &mut Builder, id: Uuid, object: bool, label: &str, enabled: bool) {
     ui.submenu("eye-closed", label, enabled, |ui| {
         ui.item(
             "eye-off",
             aurora_i18n::tr!("ui-context-derender-temporarily"),
-            CtxAction::DerenderOwner { id, permanent: false },
+            CtxAction::DerenderOwner {
+                id,
+                permanent: false,
+                object,
+            },
         );
         ui.item(
             "eye-closed",
             aurora_i18n::tr!("ui-context-derender-blacklist"),
-            CtxAction::DerenderOwner { id, permanent: true },
+            CtxAction::DerenderOwner {
+                id,
+                permanent: true,
+                object,
+            },
         );
     });
 }
