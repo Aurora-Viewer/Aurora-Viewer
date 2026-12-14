@@ -1931,19 +1931,25 @@ impl MiniMap {
                         None => opts.mini_surveyed = on,
                     }
                 }
-                // how see-through the object marks are, over the map shown
-                let see_through = if on {
-                    &mut opts.mini_marks_see_through_pictures
-                } else {
-                    &mut opts.mini_marks_see_through
+                // how see-through the object marks are, over the map shown;
+                // AURORA_MAP_MARKS_SEE_THROUGH set: this launch's value, the
+                // saved ones untouched
+                let mut launch = marks_see_through_forced();
+                let see_through = match launch.as_mut() {
+                    Some(value) => value,
+                    None if on => &mut opts.mini_marks_see_through_pictures,
+                    None => &mut opts.mini_marks_see_through,
                 };
-                menu::percent_slider(
+                if menu::percent_slider(
                     ui,
                     p,
                     "contrast-filled",
                     aurora_i18n::tr!("ui-minimap-marks-see-through"),
                     see_through,
-                );
+                ) && let Some(value) = launch
+                {
+                    set_marks_see_through_forced(value);
+                }
                 menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
                 menu::toggle(
                     ui,
@@ -3047,16 +3053,28 @@ mod mark_tests {
 
 /// `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>`: how see-through the object marks
 /// are for this launch, over both maps, the saved values untouched (a test
-/// never leaves them changed for the next viewers).
+/// never leaves them changed for the next viewers); the menu's slider then
+/// moves this launch's value.
 fn marks_see_through_forced() -> Option<f32> {
-    static FORCED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *FORCED.get_or_init(|| {
-        let value = std::env::var("AURORA_MAP_MARKS_SEE_THROUGH").ok()?;
-        let parsed = parse_see_through(&value);
-        if parsed.is_none() {
-            log::warn!("AURORA_MAP_MARKS_SEE_THROUGH={value}: a percentage from 0 to 100, the menu's values kept");
-        }
-        parsed
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The menu's slider while `AURORA_MAP_MARKS_SEE_THROUGH` is set.
+fn set_marks_see_through_forced(value: f32) {
+    *marks_see_through_slot().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
+}
+
+fn marks_see_through_slot() -> &'static std::sync::Mutex<Option<f32>> {
+    static FORCED: std::sync::OnceLock<std::sync::Mutex<Option<f32>>> = std::sync::OnceLock::new();
+    FORCED.get_or_init(|| {
+        let parsed = std::env::var("AURORA_MAP_MARKS_SEE_THROUGH").ok().and_then(|value| {
+            let parsed = parse_see_through(&value);
+            if parsed.is_none() {
+                log::warn!("AURORA_MAP_MARKS_SEE_THROUGH={value}: a percentage from 0 to 100, the menu's values kept");
+            }
+            parsed
+        });
+        std::sync::Mutex::new(parsed)
     })
 }
 

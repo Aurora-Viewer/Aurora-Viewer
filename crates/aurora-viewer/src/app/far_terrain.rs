@@ -212,8 +212,11 @@ impl App {
         // after the others, and taken without them once put off too often)
         let survey = far.take_survey().and_then(|(tag, place, reply)| {
             let survey = self.scene.survey(&self.world, place, far.survey_waits(place), tag, reply);
-            if survey.is_none() {
-                far.survey_not_ready(tag, std::time::Instant::now());
+            match survey {
+                // (the print of its objects as they are drawn now, kept with
+                // the picture)
+                Some(_) => far.survey_taken(place),
+                None => far.survey_not_ready(tag, std::time::Instant::now()),
             }
             survey.map(std::sync::Arc::new)
         });
@@ -273,7 +276,7 @@ fn squares_in_reach(world: &World, eye: Vec3, reach: f32) -> Option<HashSet<far_
 /// what is removed counts.
 fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
     use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
-    use far_terrain::survey::{object_print, shape_print};
+    use far_terrain::survey::{SQUARE, object_print, shape_print};
     let mut prints: HashMap<_, u64> = places.iter().map(|p| (*p, 0)).collect();
     let Some((ox, oy)) = world.main_origin() else {
         return prints;
@@ -298,12 +301,37 @@ fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) ->
             continue;
         };
         let g = (ox as f64 + (off.x + local.x) as f64, oy as f64 + (off.y + local.y) as f64);
-        if let Some(print) = square_at(g).and_then(|place| prints.get_mut(&place)) {
-            let shape = shape_print(&o.volume);
-            *print = print.wrapping_add(object_print(g, z, o.scale.to_array(), turn.to_array(), shape));
+        // in every square it reaches over, not only its centre's: a roof
+        // overhanging the next square is in that square's picture too
+        // (`Scene::survey` takes objects by their bounds)
+        let reach = f64::from(o.scale.length() * 0.5).min(MAX_REACH);
+        let print = object_print(g, z, o.scale.to_array(), turn.to_array(), shape_print(&o.volume));
+        let span = |c: f64| ((c - reach) / SQUARE as f64).floor() as i64..=((c + reach) / SQUARE as f64).floor() as i64;
+        for gy in span(g.1) {
+            for gx in span(g.0) {
+                if let Some(sum) = global_square(gx, gy).and_then(|place| prints.get_mut(&place)) {
+                    *sum = sum.wrapping_add(print);
+                }
+            }
         }
     }
+    // (0 is "not known": a square seen empty has a print of its own, so a
+    // building rezzed there later is a change)
+    for print in prints.values_mut() {
+        *print = (*print).max(1);
+    }
     prints
+}
+
+/// How far past its centre an object's print reaches (m): the grid's
+/// largest prims, without looping over hundreds of squares for a stray one.
+const MAX_REACH: f64 = 256.0;
+
+/// The square of the grid at a square index from the grid's corner.
+fn global_square(gx: i64, gy: i64) -> Option<far_terrain::survey::Place> {
+    use far_terrain::survey::SQUARES;
+    let (gx, gy) = (u32::try_from(gx).ok()?, u32::try_from(gy).ok()?);
+    Some(((gx / SQUARES, gy / SQUARES), (gx % SQUARES, gy % SQUARES)))
 }
 
 /// What the far terrain gives a frame (`App::far_terrain_frame`).

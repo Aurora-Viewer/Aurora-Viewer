@@ -5978,6 +5978,13 @@ impl Scene {
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
+        // an object of the square come but not synced yet (its first sync
+        // waits its turn, `sync_arrivals`) has no bounds below: where the
+        // world puts it decides (the maps alone survey before the backlog
+        // is empty)
+        if wait && self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            return None;
+        }
         for g in &self.gpu {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
             let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
@@ -6014,6 +6021,34 @@ impl Scene {
                 .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
         Some(survey)
+    }
+
+    /// Whether an object waiting for its first sync stands `over` a place
+    /// (its centre and radius in the scene); not those `survey` leaves out
+    /// (worn, physical).
+    fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        use crate::build::edits::FLAGS_USE_PHYSICS;
+        self.sets.arrivals.iter().any(|idx| {
+            let Some(o) = world.objects.get(idx) else {
+                return false;
+            };
+            if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || o.update_flags & FLAGS_USE_PHYSICS != 0 {
+                return false;
+            }
+            let mut at = o.position;
+            if o.parent_id != 0 {
+                let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
+                    return false;
+                };
+                if par.is_avatar() || par.parent_id != 0 {
+                    return false;
+                }
+                at = par.position + par.rotation * o.position;
+            }
+            world
+                .region_offset(o.key.region)
+                .is_some_and(|off| over(off + at, o.scale.length() * 0.5))
+        })
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be

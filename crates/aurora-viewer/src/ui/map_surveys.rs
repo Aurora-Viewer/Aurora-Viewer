@@ -34,12 +34,20 @@ pub fn forced() -> Option<bool> {
                 0
             }
         };
-        // a switch flipped meanwhile wins
-        v = FORCED
-            .compare_exchange(u8::MAX, v, Ordering::Relaxed, Ordering::Relaxed)
-            .unwrap_or_else(|now| now);
+        // a switch flipped meanwhile wins (Ok holds the old value, MAX)
+        v = settle(&FORCED, v);
     }
     (v != 0).then_some(v == 2)
+}
+
+/// Stores the value read from the environment unless the switch set one
+/// first, and returns the value that holds.
+fn settle(slot: &std::sync::atomic::AtomicU8, read: u8) -> u8 {
+    use std::sync::atomic::Ordering;
+    match slot.compare_exchange(u8::MAX, read, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => read,
+        Err(now) => now,
+    }
 }
 
 /// The mini-map's switch while `AURORA_MAP_SURVEYS` is set.
@@ -56,7 +64,7 @@ pub fn wanted(settings: &crate::settings::Settings) -> bool {
 const UNUSED_DROP: Duration = Duration::from_secs(30);
 
 type Cell = (u32, u32);
-type Decoded = (Cell, Arc<RegionSurvey>, Option<egui::ColorImage>);
+type Decoded = (Cell, u64, Arc<RegionSurvey>, Option<egui::ColorImage>);
 
 struct Shown {
     /// The survey the texture was made from: another one makes it again.
@@ -70,7 +78,11 @@ pub struct MapSurveys {
     shown: HashMap<Cell, Shown>,
     /// Cells a map wanted this frame and had no picture of.
     wanted: HashSet<Cell>,
-    decoding: HashSet<Cell>,
+    /// Cells whose picture is being made, with the number of that request:
+    /// a request let go (Forget, the pictures off) is not taken back when
+    /// it ends, nor in place of the one made after it.
+    decoding: HashMap<Cell, u64>,
+    next: u64,
     tx: crossbeam_channel::Sender<Decoded>,
     rx: crossbeam_channel::Receiver<Decoded>,
 }
@@ -82,7 +94,8 @@ impl Default for MapSurveys {
             on: false,
             shown: HashMap::new(),
             wanted: HashSet::new(),
-            decoding: HashSet::new(),
+            decoding: HashMap::new(),
+            next: 0,
             tx,
             rx,
         }
@@ -145,17 +158,19 @@ impl MapSurveys {
     /// A cell's survey as it is now: its picture is made again in the
     /// background if it is another one.
     pub fn put(&mut self, cell: Cell, survey: Arc<RegionSurvey>) {
-        if !self.on || self.decoding.contains(&cell) {
+        if !self.on || self.decoding.contains_key(&cell) {
             return;
         }
         if self.shown.get(&cell).is_some_and(|s| Arc::ptr_eq(&s.from, &survey)) {
             return;
         }
-        self.decoding.insert(cell);
+        self.next += 1;
+        let request = self.next;
+        self.decoding.insert(cell, request);
         let tx = self.tx.clone();
         rayon::spawn(move || {
             let image = picture(&survey);
-            let _ = tx.send((cell, survey, image));
+            let _ = tx.send((cell, request, survey, image));
         });
     }
 
@@ -169,10 +184,11 @@ impl MapSurveys {
     /// The pictures made, and those no map drew lately dropped. Once a frame.
     pub fn update(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        while let Ok((cell, from, image)) = self.rx.try_recv() {
-            if !self.decoding.remove(&cell) || !self.on {
+        while let Ok((cell, request, from, image)) = self.rx.try_recv() {
+            if self.decoding.get(&cell) != Some(&request) || !self.on {
                 continue;
             }
+            self.decoding.remove(&cell);
             match &image {
                 Some(_) => log::info!(
                     "map pictures: {cell:?} shown, {} squares of 16 whole, {} parts of 256",
@@ -364,5 +380,39 @@ mod tests {
         let mut half = [0; 16];
         half[..8].fill(u16::MAX);
         assert_eq!(super::percent_of(&half), 50);
+    }
+
+    #[test]
+    fn the_launch_switch_is_read_once_and_a_flip_meanwhile_wins() {
+        use std::sync::atomic::AtomicU8;
+        // (the first read used to return the old MAX: "off" with no
+        // variable set, for that one call)
+        let slot = AtomicU8::new(u8::MAX);
+        assert_eq!(super::settle(&slot, 0), 0, "not set");
+        let slot = AtomicU8::new(u8::MAX);
+        assert_eq!(super::settle(&slot, 2), 2, "AURORA_MAP_SURVEYS=1");
+        let slot = AtomicU8::new(1);
+        assert_eq!(super::settle(&slot, 2), 1, "the switch turned it off first");
+    }
+
+    #[test]
+    fn a_picture_let_go_is_not_taken_in_place_of_the_next_one() {
+        use std::sync::Arc;
+        let ctx = egui::Context::default();
+        let mut maps = super::MapSurveys::default();
+        maps.set_on(true);
+        let cell = (1000, 1000);
+        let (old, new) = (Arc::new(super::RegionSurvey::blank()), Arc::new(super::RegionSurvey::blank()));
+        let image = || Some(egui::ColorImage::filled([4, 4], egui::Color32::BLACK)); // theme-guard: content — a test image
+        // the picture of request 1 was let go (Forget), request 2 is the new one
+        maps.decoding.insert(cell, 2);
+        maps.tx.send((cell, 1, old, image())).expect("open channel");
+        maps.update(&ctx);
+        assert!(!maps.shown.contains_key(&cell), "the old picture is dropped");
+        assert_eq!(maps.decoding.get(&cell), Some(&2), "the new one is still awaited");
+        maps.tx.send((cell, 2, new.clone(), image())).expect("open channel");
+        maps.update(&ctx);
+        assert!(maps.shown.get(&cell).is_some_and(|s| Arc::ptr_eq(&s.from, &new)));
+        assert!(maps.decoding.is_empty());
     }
 }

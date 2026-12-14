@@ -509,6 +509,11 @@ impl Arrivals {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
+
+    /// The objects waiting, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.queue.iter().map(|idx| *idx as usize).filter(|idx| self.contains(*idx))
+    }
 }
 
 /// Main-thread time a frame still has for the full syncs that can wait.

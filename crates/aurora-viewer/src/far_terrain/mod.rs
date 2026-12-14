@@ -221,6 +221,9 @@ pub struct FarTerrain {
     /// when; those pictured this session; those compared this visit; those
     /// changed, to be surveyed again.
     prints: HashMap<Place, (u64, Instant)>,
+    /// The print of each square whose survey was taken, until its
+    /// picture is kept (`survey_taken`).
+    taken: HashMap<Place, u64>,
     next_prints: Option<Instant>,
     pictured: HashSet<Place>,
     checked: HashSet<Place>,
@@ -347,6 +350,7 @@ impl FarTerrain {
             objects_made: crossbeam_channel::unbounded(),
             rounds: Rounds::default(),
             prints: HashMap::new(),
+            taken: HashMap::new(),
             next_prints: None,
             pictured: HashSet::new(),
             checked: HashSet::new(),
@@ -655,8 +659,9 @@ impl FarTerrain {
             let ((cell, square), parts, spent, picture) = self.came.remove(0);
             let (tx, epoch, seen) = (self.added.0.clone(), self.epoch + self.survey_epoch, unix_now());
             // (kept with it, to tell on the next visit whether its objects
-            // changed: `square_prints`)
-            let print = self.prints.get(&(cell, square)).map_or(0, |p| p.0);
+            // changed: `square_prints`; the print of when it was taken, not
+            // a later one, `survey_taken`)
+            let print = self.taken.remove(&(cell, square)).unwrap_or(0);
             // (for the maps alone, a region's survey older than
             // `MAPS_AGAIN` starts over: its parts are surveyed anew)
             let keep = self.draws_land
@@ -668,6 +673,11 @@ impl FarTerrain {
                     .and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &Square { print, ..new }, keep));
                 let _ = tx.send((epoch, (cell, square), parts, survey));
             });
+            // (the worker could not take it: asked again later, not counted
+            // as done)
+            if !self.adding {
+                self.rounds.put_off((cell, square), parts, now);
+            }
         }
         if !input.survey || !self.rounds.due(now) {
             return;
@@ -734,6 +744,7 @@ impl FarTerrain {
         self.seen.clear();
         self.rounds = Rounds::default();
         self.prints.clear();
+        self.taken.clear();
         self.pictured.clear();
         self.checked.clear();
         self.changed.clear();
@@ -747,6 +758,13 @@ impl FarTerrain {
         self.models = Arc::default();
         self.models_for = None;
         self.epoch += 1;
+    }
+
+    /// A square's survey taken this frame: the print of its objects as
+    /// they are now goes with its picture.
+    pub fn survey_taken(&mut self, place: Place) {
+        let print = self.prints.get(&place).map_or(0, |p| p.0);
+        self.taken.insert(place, print);
     }
 
     /// Whether the squares' objects are to be compared now: every

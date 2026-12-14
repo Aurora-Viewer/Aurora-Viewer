@@ -165,6 +165,19 @@ pub struct RegionSurvey {
 }
 
 impl RegionSurvey {
+    /// An empty survey, for the tests of its users.
+    #[cfg(test)]
+    pub(crate) fn blank() -> Self {
+        RegionSurvey {
+            squares: 0,
+            parts: [0; 16],
+            seen: 0,
+            prints: [0; 16],
+            jpeg: Vec::new(),
+            tops: Vec::new(),
+        }
+    }
+
     /// The region's colours (RGB, north up).
     pub fn colors(&self) -> Option<Vec<u8>> {
         let image = image::load_from_memory_with_format(&self.jpeg, image::ImageFormat::Jpeg)
@@ -206,10 +219,18 @@ impl RegionSurvey {
     }
 
     /// This survey with the parts of one more square in it; the parts
-    /// of `old` count only if `keep` (else only its colours stay, unshown).
+    /// of `old` count only if `keep` (else only its colours stay, unshown:
+    /// its heights go, or what is no longer there would still raise far
+    /// terrain's blocks, which read every height).
     pub fn with(old: Option<&RegionSurvey>, square: (u32, u32), seen: u64, new: &Square, keep: bool) -> Option<RegionSurvey> {
         let mut colors = old.and_then(RegionSurvey::colors).unwrap_or_else(|| vec![0; COLORS * COLORS * 3]);
-        let mut tops = old.map_or_else(|| vec![0; TOPS * TOPS], |o| o.tops.clone());
+        let mut tops = old.filter(|_| keep).map_or_else(|| vec![0; TOPS * TOPS], |o| o.tops.clone());
+        let at = (square.1 * SQUARES + square.0) as usize;
+        // its objects changed since its other parts were pictured: those go,
+        // to be pictured again once in range, not shown as current under
+        // the new print
+        let was = old.filter(|_| keep).and_then(|o| o.prints.get(at).copied()).unwrap_or(0);
+        let stale = was != 0 && new.print != 0 && was != new.print;
         let side = COLORS / SQUARES as usize;
         let part = side / PARTS as usize;
         let ours = |px: usize, py: usize| new.parts & 1 << (py * PARTS as usize + px) != 0;
@@ -229,18 +250,24 @@ impl RegionSurvey {
         let (x0, y0) = (square.0 as usize * half, square.1 as usize * half);
         for row in 0..half {
             let py = row / quarter;
-            for px in (0..PARTS as usize).filter(|px| ours(*px, py)) {
-                let from = row * half + px * quarter;
+            for px in 0..PARTS as usize {
                 let to = (y0 + row) * TOPS + x0 + px * quarter;
-                tops.get_mut(to..to + quarter)?.copy_from_slice(new.tops.get(from..from + quarter)?);
+                if ours(px, py) {
+                    let from = row * half + px * quarter;
+                    tops.get_mut(to..to + quarter)?.copy_from_slice(new.tops.get(from..from + quarter)?);
+                } else if stale {
+                    tops.get_mut(to..to + quarter)?.fill(0);
+                }
             }
         }
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, QUALITY)
             .encode(&colors, COLORS as u32, COLORS as u32, image::ExtendedColorType::Rgb8)
             .ok()?;
-        let at = (square.1 * SQUARES + square.0) as usize;
         let mut parts = old.filter(|_| keep).map_or([0; 16], |o| o.parts);
+        if stale {
+            *parts.get_mut(at)? = 0;
+        }
         *parts.get_mut(at)? |= new.parts;
         let mut prints = old.filter(|_| keep).map_or([0; 16], |o| o.prints);
         *prints.get_mut(at)? = new.print;
@@ -486,12 +513,19 @@ impl Square {
             let layer = shown(layer, base, &tops);
             heights.push(height);
             let c = &picture.layers[layer].rgba[p * 4..p * 4 + 4];
-            // the see-through face over it, the same cut's (the lowest one's
-            // over the land)
-            let veil = picture.layers[layer.max(1)].veil.get(p * 4..p * 4 + 4);
-            loading += u32::from((c[3] == 0 || veil.is_some_and(|v| v[3] == 255)) && ours(p));
             // what shows lies under the water: the water's colour over it
             let surface = if layer == 0 { ground.heights[p] } else { tops[layer - 1] };
+            // the topmost see-through face over it, up to the last cut (a
+            // glass floor hanging over bare land is in the highest cuts'
+            // only): the highest cut whose solid is not above what shows
+            let lowest = layer.max(1);
+            let veil = (lowest + 1..=CUTS.len())
+                .rev()
+                .filter(|k| tops[k - 1] <= surface + FLUSH)
+                .filter_map(|k| picture.layers[k].veil.get(p * 4..p * 4 + 4))
+                .find(|v| v[3] != 0)
+                .or_else(|| picture.layers[lowest].veil.get(p * 4..p * 4 + 4));
+            loading += u32::from((c[3] == 0 || veil.is_some_and(|v| v[3] == 255)) && ours(p));
             let under = under_water([c[0], c[1], c[2]], picture.water - surface);
             rgb.push(match veil {
                 Some(v) if v[3] != 255 => see_through(under, [v[0], v[1], v[2]], v[3]),
@@ -1028,6 +1062,36 @@ mod tests {
     }
 
     #[test]
+    fn a_glass_floor_high_over_bare_land_shows_and_not_over_a_roof_above_it() {
+        let mut p = picture();
+        // a purple glass floor 30 % opaque, 40 m up over the whole square:
+        // in the 48 m and 96 m cuts' see-through faces only, and not in the
+        // 96 m cut's where the sign stands over it (north-east)
+        let floor = [200, 20, 200, 76];
+        let mut veil = vec![0; SIDE * SIDE * 4];
+        for v in veil.as_chunks_mut::<4>().0 {
+            *v = floor;
+        }
+        p.layers[3].veil = veil.clone();
+        for (k, v) in veil.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if k % SIDE >= SIDE / 2 && k / SIDE < SIDE / 2 {
+                *v = [0; 4];
+            }
+        }
+        p.layers[4].veil = veil;
+        let s = Square::of(&p, ALL, false).expect("square");
+        let color = |x: usize, y: usize| {
+            let k = (y * 64 + x) * 3;
+            [s.colors[k], s.colors[k + 1], s.colors[k + 2]]
+        };
+        let bare = color(50, 50);
+        assert!(bare[0] > 90 && bare[2] > 90, "the floor over the land: {bare:?}");
+        let house = color(5, 50);
+        assert!(house[2] > 90, "the floor over the house under it: {house:?}");
+        assert_eq!(color(50, 5), [20, 20, 220], "the sign over the floor");
+    }
+
+    #[test]
     fn squares_add_up_in_their_place_and_come_back_from_their_file() {
         let mut square = Square::of(&picture(), ALL, false).expect("square");
         square.print = 77;
@@ -1106,6 +1170,39 @@ mod tests {
         assert_eq!(anew.parts[5], 1 << 15);
         assert_eq!(anew.prints[5], 5);
         assert!(!anew.has(64 + 5, 64 + 5));
+        // and the heights of its old parts go with them: far terrain's
+        // blocks read every height
+        let old_parts = |s: &RegionSurvey| {
+            (32..64)
+                .flat_map(|y| (32..56).map(move |x| (x, y)))
+                .map(|(x, y)| s.top(x, y))
+                .fold(0.0, f32::max)
+        };
+        assert!(old_parts(&two) > 0.0, "the house stood there");
+        assert_eq!(old_parts(&anew), 0.0, "gone with the stale survey");
+    }
+
+    #[test]
+    fn a_square_whose_objects_changed_keeps_only_the_parts_pictured_since() {
+        let mut square = Square::of(&picture(), ALL, false).expect("square");
+        square.print = 7;
+        let whole = RegionSurvey::with(None, (1, 1), 10, &square, true).expect("survey");
+        assert_eq!(whole.parts[5], ALL);
+        // the same objects, one part again: the others stay
+        square.parts = 1 << 15;
+        let same = RegionSurvey::with(Some(&whole), (1, 1), 20, &square, true).expect("survey");
+        assert_eq!(same.parts[5], ALL);
+        // they changed: only the part pictured with the new print is kept,
+        // the others to be pictured again, their heights gone with them
+        square.print = 8;
+        let changed = RegionSurvey::with(Some(&same), (1, 1), 30, &square, true).expect("survey");
+        assert_eq!((changed.parts[5], changed.prints[5]), (1 << 15, 8));
+        assert_eq!(changed.top(34, 34), 0.0, "the house's old part");
+        assert!(whole.top(34, 34) > 0.0);
+        // a print not known (0) changes nothing
+        square.print = 0;
+        let unknown = RegionSurvey::with(Some(&same), (1, 1), 30, &square, true).expect("survey");
+        assert_eq!(unknown.parts[5], ALL);
     }
 
     #[test]
