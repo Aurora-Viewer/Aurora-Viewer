@@ -17433,7 +17433,11 @@ impl Backend {
                 });
                 // With AO, FSR or contact shadows, keep the solid texels
                 // apart for fading layers below. RT alone only needs the
-                // nearest receiver opaque to the eye (alpha >= 0.88).
+                // nearest receiver opaque to the eye (alpha >= 0.88): no
+                // solid depth is kept, and a layer lying on the surface
+                // behind it stands in this depth (object.wgsl `texel_lies`
+                // measures against nothing), which the occlusion and the
+                // contact shadows alone would show.
                 let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
                     (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
                     (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),

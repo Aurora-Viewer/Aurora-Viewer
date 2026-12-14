@@ -5420,7 +5420,7 @@ const RAYS_NOTED: [(&str, &str); 4] = [
     ),
 ];
 
-fn rays_noted() -> bool {
+pub(crate) fn rays_noted() -> bool {
     lights_diag().is_some_and(|(view, _)| view == crate::rt_lights_debug::RAYS)
 }
 
@@ -9926,7 +9926,7 @@ mod tests {
     // `AURORA_RT_AB`'s `facet` takes the rule out.
     #[test]
     fn a_turned_faces_ray_passes_what_the_culling_leaves_out() {
-        let common = include_str!("shaders/rt_common.wgsl");
+        let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
         let sun = include_str!("shaders/rt_sun_ray.wgsl");
         let lamps = include_str!("shaders/rt_lights.wgsl");
         // (a rounding the culling leaves out goes by, another is a way out;

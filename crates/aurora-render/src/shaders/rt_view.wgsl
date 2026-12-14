@@ -286,7 +286,12 @@ fn layer_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>
         if (lies_on(c, posed, dir, flat, lying)) {
             return vec4<f32>(1.0, 1.0, 1.0, 0.0);
         }
-        return vec4<f32>(glass_passes(c, posed, dir), 1.0);
+        let leaves = glass_passes(c, posed, dir);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            // (for the ray view: a pane clear of the surface)
+            pane_note(c.t, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index).record, 1.0, 0.0, 0.0, leaves);
+        }
+        return vec4<f32>(leaves, 1.0);
     }
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return vec4<f32>(1.0, 1.0, 1.0, 0.0);

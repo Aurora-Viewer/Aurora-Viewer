@@ -28,7 +28,8 @@ fn dome_shape() -> (f32, u32) {
     let side = parts
         .next()
         .and_then(|s| s.parse::<u32>().ok())
-        .filter(|s| (4..=256).contains(s))
+        // (a power of two: the encoder of the map takes no other side)
+        .filter(|s| (4..=256).contains(s) && s.is_power_of_two())
         .unwrap_or(64);
     (height, side)
 }
@@ -93,8 +94,9 @@ fn cloud_pixels() -> Vec<u8> {
 
 /// What follows the radius: `shells`, a second shell inside the first,
 /// blended (three quarters opaque, or the opacity that follows: `shells,0.9`),
-/// as a sky dome's layer of clouds; `pbr`, the two shells with a PBR
-/// material; `clouds`, `shells` with a texture of clouds on the inner
+/// as a sky dome's layer of clouds; `pbr`, the two shells with one plain
+/// PBR material, both opaque (its colour replaces the faces', so the
+/// opacity does not apply); `clouds`, `shells` with a texture of clouds on the inner
 /// shell, more or less opaque from patch to patch; `pbrclouds`, the same
 /// with PBR materials, the inner one blended.
 fn option() -> (String, f32) {
@@ -125,14 +127,16 @@ pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
     if frame != 61 {
         return None;
     }
-    radius()?;
+    let radius = radius()?;
     let value = std::env::var("AURORA_DEMO_DOME_VIEW").ok()?;
     let (az, el) = value.split_once(',')?;
     let (az, el) = (
         az.trim().parse::<f32>().ok()?.to_radians(),
         el.trim().parse::<f32>().ok()?.to_radians(),
     );
-    let eye = Vec3::new(CENTRE.0, CENTRE.1, floor_at(CENTRE.0, CENTRE.1) + 40.0);
+    // (inside a dome too small for 40 m, whatever its height)
+    let up = (0.3 * radius * dome_shape().0).min(40.0);
+    let eye = Vec3::new(CENTRE.0, CENTRE.1, floor_at(CENTRE.0, CENTRE.1) + up);
     Some((eye, eye + 50.0 * Vec3::new(el.cos() * az.cos(), el.cos() * az.sin(), el.sin())))
 }
 

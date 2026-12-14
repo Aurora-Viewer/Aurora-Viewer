@@ -6216,8 +6216,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_DOME=<radius>[,shells\|pbr\|clouds\|pbrclouds[,<opacity>]]` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895); `shells`, `pbr`, `clouds` or `pbrclouds`: a second, blended shell inside it (Details) |
 | `AURORA_DEMO_DOME_GAP=<share>` | How far inside the first shell the second lies, as a share of the radius (0.03) |
-| `AURORA_DEMO_DOME_SHAPE=<height>[,<map side>]` | That dome's height as a share of its width (1) and the side of its sculpt map in texels (64): a flattened dome, a dome of a few wide facets |
-| `AURORA_DEMO_DOME_VIEW=<azimuth>,<elevation>` | With that dome, the camera 40 m above the plaza's centre looks at the dome's wall that way (degrees) |
+| `AURORA_DEMO_DOME_SHAPE=<height>[,<map side>]` | That dome's height as a share of its width (1) and the side of its sculpt map in texels (a power of two from 4 to 256; 64): a flattened dome, a dome of a few wide facets |
+| `AURORA_DEMO_DOME_VIEW=<azimuth>,<elevation>` | With that dome, the camera 40 m above the plaza's centre (lower in a dome too small for that) looks at the dome's wall that way (degrees) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6501,7 +6501,8 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_RT_AB=facet,off` whole facets are dark, with a stepped edge.
   `AURORA_DEMO_DOME=500,shells[,<opacity>]` adds a second shell 3 % inside
   the first, blended at that opacity (0.74): a layer of clouds, as the
-  domes sold with weather scenes have; `pbr` gives both a PBR material.
+  domes sold with weather scenes have; `pbr` gives both shells one plain
+  PBR material, opaque both (the opacity does not apply).
   `AURORA_DEMO_DOME_VIEW=290,20` then looks from 40 m above the plaza at
   the wall where it turns from the sun (frame 2400 in a development
   build, whose ray tracer starts late on its first run): the light fades
@@ -15707,9 +15708,11 @@ What the inventory must show with these scenarios:
   into; **brown** a contact shadow where the traced sun says lit. A tile
   that counts its glass is faintly white, its colours solid. With
   `,<seconds>` four views follow each other, each that long: what stopped
-  the ray, how far along it (red within four times the lift its ray starts at, yellow
-  16 m, green 128 m, blue beyond), which object (a colour an object), then
-  the bare picture. In the demo of `AURORA_DEMO_DOME=500,pbr` with
+  the ray, how far along it (red within four times the lift its ray
+  starts at, yellow 16 m, green 128 m, blue beyond), which object (a
+  colour an object), then the bare picture. With `AURORA_RT_NOISE=1`
+  beside it, the meter's `extra-rays` reads 0: the view's note stands
+  where the frame's ray count does. In the demo of `AURORA_DEMO_DOME=500,pbr` with
   `AURORA_DEMO_DOME_VIEW=290,20`, no colour stands on the dome's wall.
 - **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs`
   `ab`): a diagnosis for the grid, where a fault cannot be captured twice
@@ -15765,7 +15768,9 @@ What the inventory must show with these scenarios:
     surface, its texture not opaque throughout) stays out of the depth
     the occlusion, the contact shadows and the traced receivers read
     (object.wgsl `texel_lies`), then stands in it where it is opaque to
-    the eye, as it did: the contact shadows cast dark dashes from those
+    the eye, as it did (and as it still does with ray tracing alone, the
+    occlusion, the contact shadows and the upscalers off: nothing there
+    shows it): the contact shadows cast dark dashes from those
     texels on the surface behind (along the clouds before a sky dome's
     backdrop; in the demo, `AURORA_DEMO_DOME=500,pbrclouds,1` with
     `AURORA_DEMO_DOME_GAP=0.01` and `AURORA_DEMO_DOME_VIEW=20,30`: dark
