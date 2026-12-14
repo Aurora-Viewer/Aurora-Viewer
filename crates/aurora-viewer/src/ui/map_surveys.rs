@@ -34,10 +34,11 @@ pub fn forced() -> Option<bool> {
                 0
             }
         };
-        // a switch flipped meanwhile wins
+        // a switch flipped meanwhile wins (Ok holds the old value, not ours)
+        let read = v;
         v = FORCED
-            .compare_exchange(u8::MAX, v, Ordering::Relaxed, Ordering::Relaxed)
-            .unwrap_or_else(|now| now);
+            .compare_exchange(u8::MAX, read, Ordering::Relaxed, Ordering::Relaxed)
+            .map_or_else(|now| now, |_| read);
     }
     (v != 0).then_some(v == 2)
 }
@@ -56,7 +57,7 @@ pub fn wanted(settings: &crate::settings::Settings) -> bool {
 const UNUSED_DROP: Duration = Duration::from_secs(30);
 
 type Cell = (u32, u32);
-type Decoded = (Cell, Arc<RegionSurvey>, Option<egui::ColorImage>);
+type Decoded = (Cell, u64, Arc<RegionSurvey>, Option<egui::ColorImage>);
 
 struct Shown {
     /// The survey the texture was made from: another one makes it again.
@@ -70,7 +71,11 @@ pub struct MapSurveys {
     shown: HashMap<Cell, Shown>,
     /// Cells a map wanted this frame and had no picture of.
     wanted: HashSet<Cell>,
-    decoding: HashSet<Cell>,
+    /// The pictures being made, each with the number of its request: one
+    /// let go (`forget`, the pictures off, another grid) is not taken when
+    /// it comes, even once the same cell is asked again.
+    decoding: HashMap<Cell, u64>,
+    next: u64,
     tx: crossbeam_channel::Sender<Decoded>,
     rx: crossbeam_channel::Receiver<Decoded>,
 }
@@ -82,7 +87,8 @@ impl Default for MapSurveys {
             on: false,
             shown: HashMap::new(),
             wanted: HashSet::new(),
-            decoding: HashSet::new(),
+            decoding: HashMap::new(),
+            next: 0,
             tx,
             rx,
         }
@@ -93,11 +99,17 @@ impl MapSurveys {
     /// Whether the maps draw them. Off, everything is let go.
     pub fn set_on(&mut self, on: bool) {
         if self.on && !on {
-            self.shown.clear();
-            self.wanted.clear();
-            self.decoding.clear();
+            self.clear();
         }
         self.on = on;
+    }
+
+    /// Everything shown or on the way let go: another grid (`MapTiles::
+    /// configure`), whose cells are not those of the pictures kept.
+    pub fn clear(&mut self) {
+        self.shown.clear();
+        self.wanted.clear();
+        self.decoding.clear();
     }
 
     pub fn on(&self) -> bool {
@@ -145,17 +157,19 @@ impl MapSurveys {
     /// A cell's survey as it is now: its picture is made again in the
     /// background if it is another one.
     pub fn put(&mut self, cell: Cell, survey: Arc<RegionSurvey>) {
-        if !self.on || self.decoding.contains(&cell) {
+        if !self.on || self.decoding.contains_key(&cell) {
             return;
         }
         if self.shown.get(&cell).is_some_and(|s| Arc::ptr_eq(&s.from, &survey)) {
             return;
         }
-        self.decoding.insert(cell);
+        let request = self.next;
+        self.next += 1;
+        self.decoding.insert(cell, request);
         let tx = self.tx.clone();
         rayon::spawn(move || {
             let image = picture(&survey);
-            let _ = tx.send((cell, survey, image));
+            let _ = tx.send((cell, request, survey, image));
         });
     }
 
@@ -169,10 +183,11 @@ impl MapSurveys {
     /// The pictures made, and those no map drew lately dropped. Once a frame.
     pub fn update(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        while let Ok((cell, from, image)) = self.rx.try_recv() {
-            if !self.decoding.remove(&cell) || !self.on {
+        while let Ok((cell, request, from, image)) = self.rx.try_recv() {
+            if self.decoding.get(&cell) != Some(&request) || !self.on {
                 continue;
             }
+            self.decoding.remove(&cell);
             match &image {
                 Some(_) => log::info!(
                     "map pictures: {cell:?} shown, {} squares of 16 whole, {} parts of 256",

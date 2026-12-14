@@ -5989,15 +5989,21 @@ impl Scene {
             // what they wear, left out above, hold nothing back); not for a
             // shape that will never come (a mesh that failed to download, a
             // sculpt map that is unavailable: the same tests as the avatars'
-            // loading, scene/loading.rs)
-            if wait && g.geom.is_none() && g.stand_in.is_none() {
-                let coming = match g.wanted_geom {
-                    None => false,
-                    Some(k) if self.geom_failed(&k) => false,
-                    Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
-                    Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
-                    Some(_) => true,
-                };
+            // loading, scene/loading.rs); the uploaded level shown until a
+            // generated one is made (`stand_in`) holds it back too while it
+            // is still to be built or bound, like `sync_plan`'s wait
+            if wait && g.geom.is_none() {
+                let held = g
+                    .stand_in
+                    .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
+                let coming = held
+                    || match g.wanted_geom {
+                        None => false,
+                        Some(k) if self.geom_failed(&k) => false,
+                        Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
+                        Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
+                        Some(_) => true,
+                    };
                 if coming {
                     return None;
                 }

@@ -206,10 +206,13 @@ impl RegionSurvey {
     }
 
     /// This survey with the parts of one more square in it; the parts
-    /// of `old` count only if `keep` (else only its colours stay, unshown).
-    pub fn with(old: Option<&RegionSurvey>, square: (u32, u32), seen: u64, new: &Square, keep: bool) -> Option<RegionSurvey> {
+    /// of `old` count only if `keep` (else only its colours stay, unshown,
+    /// and its heights go). `fresh`: the square's objects changed since it
+    /// was pictured, so its old parts and heights go and only the new parts
+    /// count; the others are pictured again when they come in range.
+    pub fn with(old: Option<&RegionSurvey>, square: (u32, u32), seen: u64, new: &Square, keep: bool, fresh: bool) -> Option<RegionSurvey> {
         let mut colors = old.and_then(RegionSurvey::colors).unwrap_or_else(|| vec![0; COLORS * COLORS * 3]);
-        let mut tops = old.map_or_else(|| vec![0; TOPS * TOPS], |o| o.tops.clone());
+        let mut tops = old.filter(|_| keep).map_or_else(|| vec![0; TOPS * TOPS], |o| o.tops.clone());
         let side = COLORS / SQUARES as usize;
         let part = side / PARTS as usize;
         let ours = |px: usize, py: usize| new.parts & 1 << (py * PARTS as usize + px) != 0;
@@ -227,6 +230,12 @@ impl RegionSurvey {
         }
         let (half, quarter) = (side / 2, part / 2);
         let (x0, y0) = (square.0 as usize * half, square.1 as usize * half);
+        if fresh {
+            for row in 0..half {
+                let to = (y0 + row) * TOPS + x0;
+                tops.get_mut(to..to + half)?.fill(0);
+            }
+        }
         for row in 0..half {
             let py = row / quarter;
             for px in (0..PARTS as usize).filter(|px| ours(*px, py)) {
@@ -241,6 +250,9 @@ impl RegionSurvey {
             .ok()?;
         let at = (square.1 * SQUARES + square.0) as usize;
         let mut parts = old.filter(|_| keep).map_or([0; 16], |o| o.parts);
+        if fresh {
+            *parts.get_mut(at)? = 0;
+        }
         *parts.get_mut(at)? |= new.parts;
         let mut prints = old.filter(|_| keep).map_or([0; 16], |o| o.prints);
         *prints.get_mut(at)? = new.print;
@@ -1031,9 +1043,9 @@ mod tests {
     fn squares_add_up_in_their_place_and_come_back_from_their_file() {
         let mut square = Square::of(&picture(), ALL, false).expect("square");
         square.print = 77;
-        let one = RegionSurvey::with(None, (3, 0), 10, &square, true).expect("survey");
+        let one = RegionSurvey::with(None, (3, 0), 10, &square, true, false).expect("survey");
         square.print = 88;
-        let two = RegionSurvey::with(Some(&one), (0, 2), 20, &square, true).expect("survey");
+        let two = RegionSurvey::with(Some(&one), (0, 2), 20, &square, true, false).expect("survey");
         assert_eq!(two.squares, 1 << 3 | 1 << 8);
         assert_eq!((two.prints[3], two.prints[8], two.prints[0]), (77, 88, 0), "each square's print");
         assert_eq!(two.parts[3], ALL);
@@ -1081,11 +1093,11 @@ mod tests {
         let mut square = Square::of(&picture(), ALL, false).expect("square");
         // the south-west part of the square (1, 1), then its north-east one
         square.parts = 1;
-        let one = RegionSurvey::with(None, (1, 1), 10, &square, true).expect("survey");
+        let one = RegionSurvey::with(None, (1, 1), 10, &square, true, false).expect("survey");
         assert!(one.has(64 + 5, 64 + 5) && !one.has(64 + 20, 64 + 5) && !one.has(5, 5));
         assert_eq!(one.squares, 0);
         square.parts = 1 << 15;
-        let two = RegionSurvey::with(Some(&one), (1, 1), 20, &square, true).expect("survey");
+        let two = RegionSurvey::with(Some(&one), (1, 1), 20, &square, true, false).expect("survey");
         assert_eq!(two.parts[5], 1 | 1 << 15);
         assert!(two.has(64 + 5, 64 + 5) && two.has(64 + 60, 64 + 60));
         // the red house, west, came with the first part only where it was
@@ -1096,16 +1108,28 @@ mod tests {
         // all its parts: whole
         square.parts = ALL;
         assert_eq!(
-            RegionSurvey::with(Some(&two), (1, 1), 30, &square, true).map(|s| s.squares),
+            RegionSurvey::with(Some(&two), (1, 1), 30, &square, true, false).map(|s| s.squares),
             Some(1 << 5)
         );
         // a stale one starts over
         square.parts = 1 << 15;
         square.print = 5;
-        let anew = RegionSurvey::with(Some(&two), (1, 1), 30, &square, false).expect("survey");
+        let anew = RegionSurvey::with(Some(&two), (1, 1), 30, &square, false, false).expect("survey");
         assert_eq!(anew.parts[5], 1 << 15);
         assert_eq!(anew.prints[5], 5);
         assert!(!anew.has(64 + 5, 64 + 5));
+        // the heights of the south-west part (the house) go with its parts
+        let south_west = |s: &RegionSurvey| -> Vec<u8> { (32..40).flat_map(|y| s.tops[y * TOPS + 32..y * TOPS + 40].to_vec()).collect() };
+        assert!(south_west(&two).iter().any(|t| *t != 0), "the house stands there");
+        assert!(south_west(&anew).iter().all(|t| *t == 0), "a stale region keeps no height");
+        // a square whose objects changed: only its new part counts, its
+        // others are pictured again, the other squares stay
+        let changed = RegionSurvey::with(Some(&two), (1, 1), 40, &square, true, true).expect("survey");
+        assert_eq!(changed.parts[5], 1 << 15);
+        assert!(!changed.has(64 + 5, 64 + 5) && changed.has(64 + 60, 64 + 60));
+        assert!(south_west(&changed).iter().all(|t| *t == 0), "the removed house's height goes");
+        let other = RegionSurvey::with(Some(&changed), (0, 2), 50, &square, true, true).expect("survey");
+        assert_eq!(other.parts[5], 1 << 15, "another square changed leaves this one");
     }
 
     #[test]

@@ -166,6 +166,8 @@ impl MapTiles {
             self.tiles.clear();
             self.pictures.clear();
             self.queue.clear();
+            // (the pictures are of the last grid's cells)
+            self.surveys.clear();
             self.base_url = url;
         }
         self.rt = Some(rt.clone());

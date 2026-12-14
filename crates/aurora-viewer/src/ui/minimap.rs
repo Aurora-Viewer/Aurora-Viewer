@@ -1932,18 +1932,25 @@ impl MiniMap {
                     }
                 }
                 // how see-through the object marks are, over the map shown
-                let see_through = if on {
-                    &mut opts.mini_marks_see_through_pictures
-                } else {
-                    &mut opts.mini_marks_see_through
+                // (with AURORA_MAP_MARKS_SEE_THROUGH, the launch's value:
+                // the one drawn, the saved ones untouched)
+                let forced_see = marks_see_through_forced();
+                let mut launch = forced_see.unwrap_or_default();
+                let see_through = match forced_see {
+                    Some(_) => &mut launch,
+                    None if on => &mut opts.mini_marks_see_through_pictures,
+                    None => &mut opts.mini_marks_see_through,
                 };
-                menu::percent_slider(
+                let moved = menu::percent_slider(
                     ui,
                     p,
                     "contrast-filled",
                     aurora_i18n::tr!("ui-minimap-marks-see-through"),
                     see_through,
                 );
+                if moved && forced_see.is_some() {
+                    set_marks_see_through_forced(launch);
+                }
                 menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
                 menu::toggle(
                     ui,
@@ -3047,10 +3054,11 @@ mod mark_tests {
 
 /// `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>`: how see-through the object marks
 /// are for this launch, over both maps, the saved values untouched (a test
-/// never leaves them changed for the next viewers).
+/// never leaves them changed for the next viewers); the menu's slider moves
+/// it for this launch (`set_marks_see_through_forced`).
 fn marks_see_through_forced() -> Option<f32> {
-    static FORCED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *FORCED.get_or_init(|| {
+    let mut forced = MARKS_SEE_THROUGH_FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *forced.get_or_insert_with(|| {
         let value = std::env::var("AURORA_MAP_MARKS_SEE_THROUGH").ok()?;
         let parsed = parse_see_through(&value);
         if parsed.is_none() {
@@ -3058,6 +3066,15 @@ fn marks_see_through_forced() -> Option<f32> {
         }
         parsed
     })
+}
+
+/// `AURORA_MAP_MARKS_SEE_THROUGH` as read (the outer None: not yet), then
+/// as the menu's slider left it.
+static MARKS_SEE_THROUGH_FORCED: std::sync::Mutex<Option<Option<f32>>> = std::sync::Mutex::new(None);
+
+/// The menu's slider while `AURORA_MAP_MARKS_SEE_THROUGH` is set.
+fn set_marks_see_through_forced(value: f32) {
+    *MARKS_SEE_THROUGH_FORCED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Some(value));
 }
 
 /// A percentage from 0 to 100 as a fraction.
