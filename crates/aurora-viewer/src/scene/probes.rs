@@ -281,6 +281,8 @@ pub struct ProbeManager {
     last_scan: Option<Instant>,
     pass: Option<ScanPass>,
     last_frame: Option<Instant>,
+    /// The fades' clock at the last frame (`update`'s `fade_now`).
+    last_fade: Option<Instant>,
     /// The last scan's anchor (`next_anchor`).
     anchor: Option<Vec3>,
     /// Where the field of automatic probes ends now (`eased_edge`).
@@ -313,6 +315,7 @@ impl Default for ProbeManager {
             last_scan: None,
             pass: None,
             last_frame: None,
+            last_fade: None,
             anchor: None,
             edge: None,
             range: 512.0,
@@ -498,13 +501,17 @@ impl ProbeManager {
     /// Probes to sample and the face to capture this frame.
     /// `sky_ambiance`: the sky's reflection_probe_ambiance, the minimum
     /// ambiance of every probe (LLReflectionMapManager::updateUniforms).
-    pub fn update(&mut self, scene: &Scene, world: &World, eye: Vec3, sky_ambiance: f32, now: Instant) -> ProbeFrame {
-        let dt = self
-            .last_frame
-            .map(|t| now.duration_since(t).as_secs_f32())
-            .unwrap_or(0.0)
-            .min(0.25);
+    /// `now`: the world's instant, held while the photo mode freezes the
+    /// world. `fade_now`: the probes' fades' own clock, which goes on in a
+    /// frozen world (a new sky's probes fade back in there, the camera flies
+    /// on among them) and holds only between a photo's parts and a 360°
+    /// snapshot's faces, which must match.
+    pub fn update(&mut self, scene: &Scene, world: &World, eye: Vec3, sky_ambiance: f32, now: Instant, fade_now: Instant) -> ProbeFrame {
+        let step = |last: Option<Instant>, at: Instant| last.map(|t| at.duration_since(t).as_secs_f32()).unwrap_or(0.0).min(0.25);
+        let dt = step(self.last_frame, now);
         self.last_frame = Some(now);
+        let fade_dt = step(self.last_fade, fade_now);
+        self.last_fade = Some(fade_now);
         if self.pass.is_none() && self.last_scan.is_none_or(|t| now.duration_since(t) >= SCAN_PERIOD) {
             self.last_scan = Some(now);
             let anchor = next_anchor(self.anchor, eye);
@@ -543,7 +550,7 @@ impl ProbeManager {
                 // LLReflectionMapManager::update.
                 let leaving = i >= keep && !updating;
                 if leaving {
-                    p.fade -= dt;
+                    p.fade -= fade_dt;
                 }
                 if leaving && (p.kind != 0.0 || !p.complete || p.fade <= 0.0) {
                     // free the cube index of distant probes
@@ -571,7 +578,7 @@ impl ProbeManager {
                 && p.complete
                 && p.retired.is_none()
             {
-                p.fade = (p.fade + dt).min(1.0);
+                p.fade = (p.fade + fade_dt).min(1.0);
             }
         }
         // where the field ends: the farthest probe kept when the slots run
@@ -994,6 +1001,7 @@ mod tests {
             default_last: Some(start),
             last_scan: Some(start),
             last_frame: Some(start),
+            last_fade: Some(start),
             ..Default::default()
         };
         // (four probes for two slots: the last two are past them)
@@ -1010,20 +1018,20 @@ mod tests {
         let manual = Key::Object(Uuid::from_u128(1));
         m.probes.insert(manual, Probe { kind: 1.0, ..at(40.0, 5) });
         let tick = Duration::from_millis(100);
-        m.update(&scene, &world, Vec3::ZERO, 0.0, start + tick);
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start + tick, start + tick);
         // the automatic one keeps its cube and fades; the manual one goes
         let p = &m.probes[&cell_key(2)];
         assert!(p.complete && p.slot.is_some() && (p.fade - 0.4).abs() < 1e-3, "{}", p.fade);
         assert!(m.probes[&manual].slot.is_none() && !m.probes[&manual].complete);
         // back within the slots: it stays and fades in, with no new capture
         m.probes.remove(&cell_key(0));
-        m.update(&scene, &world, Vec3::ZERO, 0.0, start + 2 * tick);
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start + 2 * tick, start + 2 * tick);
         let p = &m.probes[&cell_key(2)];
         assert!(p.complete && p.slot.is_some() && (p.fade - 0.5).abs() < 1e-3, "{}", p.fade);
         // still past them: at zero, the cube is free
         m.probes.insert(cell_key(0), at(10.0, 1));
         m.probes.insert(cell_key(3), at(15.0, 6));
-        m.update(&scene, &world, Vec3::ZERO, 0.0, start + 10 * tick);
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start + 10 * tick, start + 10 * tick);
         let p = &m.probes[&cell_key(2)];
         assert!(p.slot.is_none() && !p.complete && p.fade == 0.0);
     }
@@ -1186,6 +1194,37 @@ mod tests {
             }
         }
         assert!(m.default_complete);
+    }
+
+    #[test]
+    fn in_a_frozen_world_the_probes_still_fade_and_between_a_photos_parts_not() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let scene = Scene::new(std::path::PathBuf::new(), world.avatar_lib.clone());
+        let start = Instant::now();
+        let mut m = ProbeManager {
+            slots: 3,
+            default_complete: true,
+            default_last: Some(start),
+            last_scan: Some(start),
+            last_frame: Some(start),
+            last_fade: Some(start),
+            ..Default::default()
+        };
+        // captured again after a new sky, faded out
+        let probe = Probe {
+            slot: Some(1),
+            last_update: Some(start),
+            fade: 0.0,
+            ..cell_probe(Vec3::new(10.0, 0.0, 0.0), 1.0, true)
+        };
+        m.probes.insert(cell_key(0), probe);
+        let tick = Duration::from_millis(100);
+        // the world's instant held (Freeze world), the fades' clock going on
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start, start + tick);
+        assert!((m.probes[&cell_key(0)].fade - 0.1).abs() < 1e-3, "{}", m.probes[&cell_key(0)].fade);
+        // a photo's later part: both clocks held, the fade too
+        m.update(&scene, &world, Vec3::ZERO, 0.0, start, start + tick);
+        assert!((m.probes[&cell_key(0)].fade - 0.1).abs() < 1e-3, "{}", m.probes[&cell_key(0)].fade);
     }
 
     /// The default probe and `n` local probes, all captured at `start`.
@@ -1536,7 +1575,7 @@ mod tests {
         for p in m.probes.values_mut() {
             p.last_update = Some(now);
         }
-        let frame = m.update(&scene, &world, Vec3::ZERO, 0.0, now);
+        let frame = m.update(&scene, &world, Vec3::ZERO, 0.0, now, now);
         let weights: Vec<(f32, f32)> = frame.probes[1..].iter().map(|p| (p.params[3], p.params[2])).collect();
         // the first three by distance; both manual ones whole, past the edge
         assert_eq!(weights.len(), 3, "{weights:?}");
@@ -1565,7 +1604,7 @@ mod tests {
         let mut m = ProbeManager::default();
         let now = Instant::now();
         for _ in 0..slots.div_ceil(SCAN_MIN_SLICE) {
-            m.update(&scene, &world, eye, 0.0, now);
+            m.update(&scene, &world, eye, 0.0, now, now);
         }
         assert!(m.pass.is_none(), "scan not finished");
         assert!(!m.probes.contains_key(&Key::Object(probe)), "mirror probe made a cube map");
@@ -1578,16 +1617,16 @@ mod tests {
         let mut m = ProbeManager::default();
         let now = Instant::now();
         for _ in 1..steps {
-            m.update(&scene, &world, eye, 0.0, now);
+            m.update(&scene, &world, eye, 0.0, now, now);
             assert!(!m.probes.contains_key(&Key::Object(probe)), "pass finished too early");
         }
-        m.update(&scene, &world, eye, 0.0, now);
+        m.update(&scene, &world, eye, 0.0, now, now);
         assert!(m.probes.contains_key(&Key::Object(probe)));
         // the next pass waits for the scan period
         assert!(m.pass.is_none());
-        m.update(&scene, &world, eye, 0.0, now);
+        m.update(&scene, &world, eye, 0.0, now, now);
         assert!(m.pass.is_none());
-        m.update(&scene, &world, eye, 0.0, now + SCAN_PERIOD);
+        m.update(&scene, &world, eye, 0.0, now + SCAN_PERIOD, now + SCAN_PERIOD);
         assert!(m.pass.is_some());
     }
 }
