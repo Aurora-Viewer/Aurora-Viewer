@@ -1512,24 +1512,19 @@ fn footer(
     {
         crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::SetHomeHere);
     }
-    // at the right end the pass and the purchase, always there as in
-    // Firestorm's General tab, greyed out with the reason when they do not
-    // apply; the group's purchase only when it does
+    // at the right end the pass and the purchase, each only when it can be
+    // done (the user's choice over Firestorm's greyed buttons): one alone
+    // sits at the right edge
     let refusal = pass_refusal(parcel, v.agent, collision_banned(world));
     let for_group = parcel_for_group(parcel, v, world);
     // onClickBuyLand: startBuyLand on the selection (LLFloaterBuyLand)
     let land = can_agent_buy(parcel, &v.rights(), None, true);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
-        let not_for_you = if parcel.flags & pf::FOR_SALE == 0 {
-            aurora_i18n::tr!("ui-land-general-not-for-sale")
-        } else {
-            aurora_i18n::tr!("ui-land-general-this-land-is-not-for-sale-to-you")
-        };
-        if widgets::action_button_if(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text), land)
-            .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
-            .on_disabled_hover_text(not_for_you)
-            .clicked()
+        if land
+            && widgets::action_button(ui, p, "shopping-cart-filled", text, widgets::ActionKind::Flat, btn(text))
+                .on_hover_text(aurora_i18n::tr!("ui-land-foot-buy-land"))
+                .clicked()
         {
             world.land.request_buy(false);
         }
@@ -1543,18 +1538,10 @@ fn footer(
             }
         }
         let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
-        if widgets::action_button_if(
-            ui,
-            p,
-            "ticket-filled",
-            text,
-            widgets::ActionKind::Flat,
-            btn(text),
-            refusal.is_none(),
-        )
-        .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
-        .on_disabled_hover_text(pass_refusal_words(refusal))
-        .clicked()
+        if refusal.is_none()
+            && widgets::action_button(ui, p, "ticket-filled", text, widgets::ActionKind::Flat, btn(text))
+                .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
+                .clicked()
         {
             s.dialog = Some(Dialog::Confirm(Confirm::BuyPass));
         }

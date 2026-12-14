@@ -413,9 +413,13 @@ fn list_card(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(RichText::new(aurora_i18n::tr!("ui-land-p-nearby")).size(12.0).color(p.muted));
+                // only the chips that fit: one past the card's edge would
+                // widen the list under it and push its chips and its × out
                 for (id, name, far) in &near {
-                    if near_chip(ui, p, s, pics, *id, name, if compact { "" } else { far }, can && !full) {
-                        taken = Some(*id);
+                    match near_chip(ui, p, s, pics, *id, name, if compact { "" } else { far }, can && !full) {
+                        None => break,
+                        Some(true) => taken = Some(*id),
+                        Some(false) => {}
                     }
                 }
             });
@@ -453,6 +457,7 @@ fn list_card(
     let mut toggle: Option<Uuid> = None;
     egui::ScrollArea::vertical()
         .id_salt(("land_people", kind))
+        .max_width(width)
         .max_height(list_h)
         .min_scrolled_height(list_h)
         .auto_shrink([false, false])
@@ -645,9 +650,9 @@ fn other_tile(
 }
 
 /// Someone nearby, as a chip: picture, name and (wide) how far. True when
-/// clicked.
+/// clicked; `None`, and nothing drawn, when it does not fit the line.
 #[allow(clippy::too_many_arguments)]
-fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id: Uuid, name: &str, far: &str, can: bool) -> bool {
+fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id: Uuid, name: &str, far: &str, can: bool) -> Option<bool> {
     let font = egui::FontId::proportional(12.0);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font, p.ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(120.0);
@@ -657,6 +662,9 @@ fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id
         .layout_no_wrap(far.to_owned(), egui::FontId::proportional(11.0), p.muted);
     let far_w = if far.is_empty() { 0.0 } else { f.size().x + 6.0 };
     let size = vec2(6.0 + 18.0 + 6.0 + n.size().x + far_w + 8.0, 26.0);
+    if size.x > ui.available_width() {
+        return None;
+    }
     let (rect, r) = ui.allocate_exact_size(size, if can { Sense::click() } else { Sense::hover() });
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let face = if can && r.hovered() {
@@ -679,10 +687,12 @@ fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id
         let at = crate::ui::widgets::row_text_origin(ui.painter(), &f, nx + n_w + 6.0, rect.center().y);
         ui.painter().galley(at, f, p.muted);
     }
-    can && r
-        .on_hover_text(aurora_i18n::tr!("ui-land-p-nearby-tip"))
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+    Some(
+        can && r
+            .on_hover_text(aurora_i18n::tr!("ui-land-p-nearby-tip"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked(),
+    )
 }
 
 /// The name field of a list: suggestions as the name is typed (who is

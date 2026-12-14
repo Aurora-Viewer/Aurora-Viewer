@@ -662,76 +662,6 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
         });
     });
 
-    // auto return: a switch, the time and the quick picks
-    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-auto-return"));
-    let current = e.clean_time;
-    let real = parcel.other_clean_time;
-    let mut set_to: Option<i32> = None;
-    group(ui, p, |rows| {
-        let says = if current > 0 {
-            aurora_i18n::tr!("ui-land-m-return-on", time = settings::minutes_words(current))
-        } else {
-            aurora_i18n::tr!("ui-land-m-return-off").to_owned()
-        };
-        rows.row(e, Line::of(Setting::AutoReturn, &says), |ui| {
-            let mut on = current > 0;
-            if switch(ui, p, &mut on, any) {
-                set_to = Some(if on { RETURN_RECOMMENDED } else { 0 });
-            }
-        });
-        if current > 0 {
-            rows.below(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(aurora_i18n::tr!("ui-land-m-return-after")).size(12.5).color(p.muted));
-                    let hours = s.clean_hours && current % 60 == 0;
-                    let shown = if hours { current / 60 } else { current };
-                    s.clean_time.sync(&shown.to_string());
-                    let r = editable(ui, any, |ui| {
-                        widgets::restricted_text_field(ui, true, &mut s.clean_time.text, widgets::TextPolicy::Digits, |b, _| {
-                            egui::TextEdit::singleline(b).desired_width(56.0)
-                        })
-                    });
-                    if let Some(t) = s.clean_time.after(&r)
-                        && let Ok(n) = t.parse::<i32>()
-                    {
-                        set_to = Some(if hours { n.saturating_mul(60) } else { n });
-                    }
-                    let mut unit = usize::from(hours);
-                    let units = [
-                        (aurora_i18n::tr!("ui-land-m-unit-minutes"), true),
-                        (aurora_i18n::tr!("ui-land-m-unit-hours"), true),
-                    ];
-                    if editable(ui, any, |ui| widgets::segmented(ui, p, &mut unit, &units)) {
-                        s.clean_hours = unit == 1;
-                        s.clean_time = Default::default();
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for m in RETURN_PICKS {
-                        let mut label = settings::minutes_words(m);
-                        if m == RETURN_RECOMMENDED {
-                            label = aurora_i18n::tr!("ui-land-m-recommended", value = label);
-                        }
-                        let lit = m == current;
-                        let r = editable(ui, any, |ui| widgets::filter_pill(ui, p, "", &label, lit));
-                        if r.clicked() && !lit {
-                            set_to = Some(m);
-                        }
-                    }
-                });
-            });
-        }
-    });
-    if let Some(m) = set_to
-        && let Some(stage) = world.land.capture.as_mut()
-    {
-        // ParcelSetOtherCleanTime, sent with the rest on "Save"
-        stage.set_clean_time(real, m.max(0));
-        s.clean_time = Default::default();
-    }
-
     // the objects on the land by who owns them: show, return
     heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-on-land"));
     group(ui, p, |rows| {
@@ -803,6 +733,76 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
             );
         }
     });
+
+    // auto return: a switch, the time and the quick picks
+    heading_caption(ui, p, aurora_i18n::tr!("ui-land-m-cap-auto-return"));
+    let current = e.clean_time;
+    let real = parcel.other_clean_time;
+    let mut set_to: Option<i32> = None;
+    group(ui, p, |rows| {
+        let says = if current > 0 {
+            aurora_i18n::tr!("ui-land-m-return-on", time = settings::minutes_words(current))
+        } else {
+            aurora_i18n::tr!("ui-land-m-return-off").to_owned()
+        };
+        rows.row(e, Line::of(Setting::AutoReturn, &says), |ui| {
+            let mut on = current > 0;
+            if switch(ui, p, &mut on, any) {
+                set_to = Some(if on { RETURN_RECOMMENDED } else { 0 });
+            }
+        });
+        if current > 0 {
+            rows.below(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new(aurora_i18n::tr!("ui-land-m-return-after")).size(12.5).color(p.muted));
+                    let hours = s.clean_hours && current % 60 == 0;
+                    let shown = if hours { current / 60 } else { current };
+                    s.clean_time.sync(&shown.to_string());
+                    let r = editable(ui, any, |ui| {
+                        widgets::restricted_text_field(ui, true, &mut s.clean_time.text, widgets::TextPolicy::Digits, |b, _| {
+                            egui::TextEdit::singleline(b).desired_width(56.0)
+                        })
+                    });
+                    if let Some(t) = s.clean_time.after(&r)
+                        && let Ok(n) = t.parse::<i32>()
+                    {
+                        set_to = Some(if hours { n.saturating_mul(60) } else { n });
+                    }
+                    let mut unit = usize::from(hours);
+                    let units = [
+                        (aurora_i18n::tr!("ui-land-m-unit-minutes"), true),
+                        (aurora_i18n::tr!("ui-land-m-unit-hours"), true),
+                    ];
+                    if editable(ui, any, |ui| widgets::segmented(ui, p, &mut unit, &units)) {
+                        s.clean_hours = unit == 1;
+                        s.clean_time = Default::default();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for m in RETURN_PICKS {
+                        let mut label = settings::minutes_words(m);
+                        if m == RETURN_RECOMMENDED {
+                            label = aurora_i18n::tr!("ui-land-m-recommended", value = label);
+                        }
+                        let lit = m == current;
+                        let r = editable(ui, any, |ui| widgets::filter_pill(ui, p, "", &label, lit));
+                        if r.clicked() && !lit {
+                            set_to = Some(m);
+                        }
+                    }
+                });
+            });
+        }
+    });
+    if let Some(m) = set_to
+        && let Some(stage) = world.land.capture.as_mut()
+    {
+        // ParcelSetOtherCleanTime, sent with the rest on "Save"
+        stage.set_clean_time(real, m.max(0));
+        s.clean_time = Default::default();
+    }
 
     // the owners of the objects (LLPanelLandObjects' list), moved here
     // from People
