@@ -103,8 +103,10 @@ struct State {
     /// When the user last brought each window or prompt forward: opened
     /// it (a window that appeared just after their click or shortcut) or
     /// pressed in it. One that appeared on its own is absent until pressed
-    /// in (#6032).
-    active: HashMap<Id, f64>,
+    /// in (#6032). With the time, the order of the presses within its frame
+    /// (`APPEARED` for one that appeared): two clicks of one frame keep
+    /// their order.
+    active: HashMap<Id, (f64, u32)>,
     /// Where each script prompt's card was drawn last frame: a click there
     /// brings that prompt forward, not the others of the stack.
     prompt_rects: HashMap<Id, (egui::LayerId, egui::Rect)>,
@@ -180,7 +182,7 @@ impl State {
     /// follows their press closely, on its own otherwise.
     fn appeared(&mut self, id: Id, now: f64) {
         if self.last_input > 0.0 && now - self.last_input <= OPENED_BY_THE_USER {
-            self.active.insert(id, now);
+            self.active.insert(id, (now, APPEARED));
         } else {
             self.active.remove(&id);
         }
@@ -195,10 +197,14 @@ impl State {
         windows
             .chain(prompts)
             .filter_map(|(id, rank)| self.active.get(&id).map(|at| (id, *at, rank)))
-            .max_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)))
+            .max_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.1.1.cmp(&b.1.1)).then(a.2.cmp(&b.2)))
             .map(|(id, _, _)| id)
     }
 }
+
+/// The order of a window or prompt that appeared after the user's press:
+/// above the presses of its frame, which brought it.
+const APPEARED: u32 = u32::MAX;
 
 fn listed(list: &[(Id, u64)], id: Id, frame: u64) -> bool {
     list.iter().any(|(other, at)| *other == id && at + 1 >= frame)
@@ -310,7 +316,7 @@ fn note_presses(ctx: &egui::Context, state: &mut State) {
         return;
     }
     state.last_input = now;
-    for pos in clicks {
+    for (order, pos) in (0_u32..).zip(clicks) {
         let Some(layer) = ctx.layer_id_at(pos) else {
             continue;
         };
@@ -320,9 +326,9 @@ fn note_presses(ctx: &egui::Context, state: &mut State) {
             .find(|(_, (on, rect))| *on == layer && rect.contains(pos))
             .map(|(id, _)| *id);
         if let Some(id) = prompt {
-            state.active.insert(id, now);
+            state.active.insert(id, (now, order));
         } else if state.shown.iter().any(|(id, _)| *id == layer.id) {
-            state.active.insert(layer.id, now);
+            state.active.insert(layer.id, (now, order));
         }
     }
 }
@@ -743,6 +749,20 @@ mod tests {
         frame(&mut frames, ctrl_w(true), &mut open);
         frame(&mut frames, ctrl_w(false), &mut open);
         assert_eq!(open, vec!["work"], "the prompt clicked last closes");
+        // two clicks in one frame, the prompt's card then the window: the
+        // window, clicked last (the prompt's rank does not win the tie)
+        open.push("prompt");
+        for _ in 0..3 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        let mut both = click(egui::pos2(850.0, 40.0), true);
+        both.extend(click(egui::pos2(850.0, 40.0), false));
+        both.extend(click(egui::pos2(30.0, 40.0), true));
+        frame(&mut frames, both, &mut open);
+        frame(&mut frames, click(egui::pos2(30.0, 40.0), false), &mut open);
+        frame(&mut frames, ctrl_w(true), &mut open);
+        frame(&mut frames, ctrl_w(false), &mut open);
+        assert_eq!(open, vec!["prompt"], "the window clicked last in the frame closes");
         open.clear();
         open.push("prompt");
         for _ in 0..3 {

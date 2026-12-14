@@ -1002,6 +1002,11 @@ fn a_copied_link_is_not_pasted_as_another_link() {
         assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
     }
     assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
+    // a folder with a link inside it, both selected: the plan checks every
+    // id as `paste_allowed` does, not only the selection's roots
+    let folder_and_link = [id(8001), id(9800)];
+    assert!(!paste_allowed(&inv, &folder_and_link, id(8000), false, true, &none, &none));
+    assert!(paste(&inv, &folder_and_link, id(8000), false, true, &none, &none).is_err());
 }
 
 #[test]

@@ -849,16 +849,22 @@ pub fn paste(
         ..Default::default()
     };
     let outfit = links && outfit_destination(inv, to);
+    // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
+    // as `paste_allowed`; #6028), whether pasted or dropped as a link: every
+    // id of the selection, before `roots` drops a link inside a selected
+    // folder
+    if links
+        && ids
+            .iter()
+            .any(|id| inv.items.get(id).is_some_and(|it| matches!(it.asset_type, 24 | 25)))
+    {
+        return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+    }
     for id in roots(inv, ids) {
         if id == to || under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
         if links {
-            // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
-            // as `paste_allowed`; #6028), whether pasted or dropped as a link
-            if inv.items.get(&id).is_some_and(|it| matches!(it.asset_type, 24 | 25)) {
-                return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
-            }
             let id = original(inv, id).ok_or(aurora_i18n::tr!("common-the-link-is-broken"))?;
             if library(inv, id) || in_type(inv, id, 14) {
                 return Err(aurora_i18n::tr!("world-inventory-actions-copy-this-item-to-your-inventory-first").into());
