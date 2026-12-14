@@ -542,9 +542,6 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                     let pic = at(ui, (w * 9.0 / 16.0).round());
                     picture_card(ui, p, s, v, &parcel, pics, pic, size);
                     ui.add_space(GAP);
-                    let cov = at(ui, COVENANT_COMPACT);
-                    covenant_card(ui, p, s, v, world, cov);
-                    ui.add_space(GAP);
                     let figs = at(ui, FIGURES_H);
                     figures_card(ui, p, v, world, &parcel, figs);
                     ui.add_space(GAP);
@@ -553,6 +550,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                     ui.add_space(GAP);
                     let details = at(ui, details_height(false));
                     details_card(ui, p, s, v, world, &parcel, pics, details, false);
+                    // the covenant last: read once, rarely again
+                    ui.add_space(GAP);
+                    let cov = at(ui, COVENANT_COMPACT);
+                    covenant_card(ui, p, s, v, world, cov);
                 });
         }
         Size::Wide => {
