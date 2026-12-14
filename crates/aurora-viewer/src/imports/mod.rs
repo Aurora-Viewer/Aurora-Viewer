@@ -924,9 +924,9 @@ impl Imports {
     }
 
     /// The quick import bar's Folder and the toolbar's "Advanced import": the
-    /// import window on its batch, for files of every type. True when a
-    /// folder may be chosen now (nothing being read, sent or waiting for a
-    /// confirmation).
+    /// import window on its batch, for files of every type. True when files
+    /// or a folder may be chosen now (nothing being read, sent or waiting for
+    /// a confirmation): Advanced import then opens the chooser of every type.
     pub fn open_folder_import(&mut self, ctx: &egui::Context) -> bool {
         let free = !self.busy() && self.pending_files.is_none() && !self.confirm;
         if free {
@@ -936,6 +936,17 @@ impl Imports {
         }
         self.open_window(ctx);
         free
+    }
+
+    /// "Advanced import" (the toolbar, the import menu): every type at once,
+    /// as Firestorm's File › Upload › Bulk (LLFileUploadBulk,
+    /// llviewermenufile.cpp: FFLOAD_ALL, several files): the window on every
+    /// type and its file chooser, which the floating bar's setting leaves the
+    /// window without (human request, round 14 grid test).
+    pub fn advanced_import(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
+        if self.open_folder_import(ctx) {
+            self.choose_type_files(jobs, ctx, options, Choice::Bulk);
+        }
     }
 
     /// The quick import bar's Settings: the import window on its

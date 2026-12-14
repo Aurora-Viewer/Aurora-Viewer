@@ -18597,8 +18597,8 @@ impl App {
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportAdvanced => {
-                // its options first: the window's own buttons pick the files
-                self.imports.open_folder_import(&self.egui_ctx);
+                self.imports
+                    .advanced_import(&self.scene.jobs, &self.egui_ctx, self.settings.imports.texture());
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportSettings => {
