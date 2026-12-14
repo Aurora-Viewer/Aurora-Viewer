@@ -4084,10 +4084,6 @@ pub fn task_offer_delivery(command: &aurora_net::NetCommand, owner: Uuid) -> Opt
     })
 }
 
-/// What a bought object becomes in the demo: one item, in the folder the
-/// purchase named.
-pub const DEMO_PURCHASE: Uuid = Uuid::from_u128(0x0FFE_0000_0000_0000_0000_0000_0000_0004);
-
 /// The simulator's answers to a purchase (`world::purchases`): a payment to
 /// an object is answered by its owner's vendor offering a box (an object's
 /// inventory offer, kept through `task_offer_delivery`); a Buy delivers the
@@ -4115,7 +4111,8 @@ pub fn purchase_reply(command: &aurora_net::NetCommand, paid_owner: Option<Uuid>
             bulk: false,
             folders: Vec::new(),
             items: vec![aurora_net::inventory::InvItem {
-                id: DEMO_PURCHASE,
+                // one new item per purchase (a fixed id would move the first)
+                id: Uuid::new_v4(),
                 parent: *folder,
                 name: aurora_i18n::tr!("demo-aurora-lantern").into(),
                 asset_type: 6,
