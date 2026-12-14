@@ -237,6 +237,7 @@ fn line(env: &Env<'_>, text: &str, format: TextFormat, max_width: f32) -> Arc<Ga
 }
 
 pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
+    let _timed = crate::frame_profile::Scope::new("plates_face");
     let p = env.p;
     let m = Metrics::of(level, SCALE);
     let colors = crate::ui::colors::get();
@@ -468,6 +469,7 @@ fn marker_slot(level: Level, c: &Content, face: &Face, rect: Rect) -> Option<Rec
 /// the voice halo in one mesh.
 #[allow(clippy::too_many_arguments)]
 fn background(env: &Env<'_>, rect: Rect, st: &State, alpha: f32, far: f32, c: &Content, cache: &mut Option<Built<SurfaceKey>>) {
+    let _timed = crate::frame_profile::Scope::new("plates_surface");
     let p = env.p;
     let s = SCALE;
     let (tag_tint, tag_blur) =

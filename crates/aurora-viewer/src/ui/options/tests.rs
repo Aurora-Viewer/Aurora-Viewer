@@ -2773,6 +2773,23 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
     }
 }
 
+/// The link table is built once per language and shared by the threads:
+/// the one the viewer builds ahead at start (`prepare_setting_links`) is
+/// the one the first frame of Preferences reads.
+#[test]
+fn the_link_table_is_built_once_and_shared_by_the_threads() {
+    let language = aurora_i18n::language();
+    let here = setting_labels(language);
+    let there = std::thread::spawn(move || setting_labels(language))
+        .join()
+        .expect("the thread ends");
+    assert!(!here.is_empty(), "an empty table");
+    // (a test choosing another language meanwhile keeps nothing: built twice)
+    if aurora_i18n::language() == language {
+        assert!(std::sync::Arc::ptr_eq(&here, &there), "built twice");
+    }
+}
+
 /// Every Preferences row that shows its label can copy a link to itself,
 /// so a row added later is shareable without a follow-up (#5146). A row
 /// failing here needs `cx.link_as("<page>.<row>")` before its `row`/

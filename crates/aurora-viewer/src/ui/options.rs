@@ -1754,20 +1754,73 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
     (out, rows)
 }
 
+/// The link table of `language`, built once per language and kept for the
+/// session. Its two Collect passes of every page take 30 to 50 ms: they run
+/// on a background thread at start ([`prepare_setting_links`]), so that the
+/// first opening of Preferences only reads the table (it was built on that
+/// frame: 48 ms at KB on 2026-12-14). A build in progress ends first: a
+/// frame that needs the table then waits for it instead of building it a
+/// second time.
+fn setting_labels(language: &'static str) -> std::sync::Arc<SettingLabels> {
+    use std::sync::{Arc, Mutex, PoisonError};
+    static BUILT: Mutex<Vec<(&'static str, Arc<SettingLabels>)>> = Mutex::new(Vec::new());
+    static BUILDING: Mutex<()> = Mutex::new(());
+    let built = || {
+        BUILT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(built, _)| *built == language)
+            .map(|(_, table)| table.clone())
+    };
+    if let Some(table) = built() {
+        return table;
+    }
+    let _one = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(table) = built() {
+        return table;
+    }
+    let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    for (id, label, sole) in collect_links() {
+        rows.entry(id).or_default().push((label, sole));
+    }
+    let table: Arc<SettingLabels> = Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
+    // (another language chosen during the build mixed its labels: not kept)
+    if aurora_i18n::language() == language {
+        BUILT.lock().unwrap_or_else(PoisonError::into_inner).push((language, table.clone()));
+    }
+    table
+}
+
+/// Builds the link table of the interface's language on a background
+/// thread, ahead of the first Preferences opening or chat link that reads
+/// it ([`setting_labels`]). Called once the settings chose the language.
+pub fn prepare_setting_links() {
+    let language = aurora_i18n::language();
+    let spawned = std::thread::Builder::new().name("aurora-setting-links".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        let links = setting_labels(language).len();
+        log::info!(
+            "setting links ready: {links} for {language} in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    });
+    if let Err(e) = spawned {
+        log::warn!("setting links: no thread ({e}), built when first read");
+    }
+}
+
 fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     thread_local! {
-        static LABELS: std::cell::RefCell<(&'static str, SettingLabels)> = Default::default();
+        static LABELS: std::cell::RefCell<Option<(&'static str, std::sync::Arc<SettingLabels>)>> =
+            const { std::cell::RefCell::new(None) };
     }
-    LABELS.with_borrow_mut(|(cached_language, labels)| {
-        let language = aurora_i18n::language();
-        if *cached_language != language {
-            let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
-            for (id, label, sole) in collect_links() {
-                rows.entry(id).or_default().push((label, sole));
-            }
-            *labels = rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect();
-            *cached_language = language;
+    let language = aurora_i18n::language();
+    LABELS.with_borrow_mut(|cached| {
+        if cached.as_ref().is_some_and(|(built, _)| *built != language) {
+            *cached = None;
         }
+        let (_, labels) = cached.get_or_insert_with(|| (language, setting_labels(language)));
         read(labels)
     })
 }

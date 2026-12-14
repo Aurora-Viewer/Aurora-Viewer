@@ -1534,6 +1534,25 @@ pub fn step(name: &'static str, started: Instant) -> Instant {
     now
 }
 
+/// The font atlas's fill at the last frame, while profiling (`f32` bits).
+static ATLAS_FILL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Notes in the log, while profiling, a font atlas egui emptied: at 80 %
+/// full it forgets every glyph and every laid-out text (epaint's
+/// `Fonts::begin_pass`), and the texts of that frame are laid out and
+/// drawn again from nothing. Called once a frame, after the name tags.
+pub fn font_atlas(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering;
+    if !collecting() {
+        return;
+    }
+    let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
+    let was = f32::from_bits(ATLAS_FILL.swap(fill.to_bits(), Ordering::Relaxed));
+    if fill + 0.05 < was {
+        log::info!("font atlas emptied: {:.0} % full before, {:.0} % now", was * 100.0, fill * 100.0);
+    }
+}
+
 /// A step timed until the end of its scope, while profiling: each turn of
 /// a loop adds to its step, whichever way it leaves the turn.
 pub struct Scope(Option<(&'static str, Instant)>);
