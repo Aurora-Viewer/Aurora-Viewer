@@ -14189,6 +14189,15 @@ impl App {
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
         let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        // another environment shown: the reflection probes hold the sky it
+        // replaces, and the local ones wait out its crossfade (noted even
+        // while the Avatar Studio draws instead of the world: they catch up
+        // once the world is drawn again)
+        if self.world.eep.take_sky_change() {
+            log::info!("reflection probes: the sky changed, drawn again");
+            self.probes.sky_changed();
+        }
+        self.probes.set_crossfading(self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
@@ -14422,8 +14431,22 @@ impl App {
             }
             // (the renderer's irr_capture)
             self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
-            self.probes
-                .update(&self.scene, &self.world, self.camera.position, env.probe_ambiance, world_now())
+            // (its fades go on in the photo mode's frozen world, as the rez
+            // effects do, and hold between a photo's parts and a 360°
+            // snapshot's faces, which must match)
+            let fade_now = if still || self.capture_360.capturing() {
+                world_now()
+            } else {
+                effects_now()
+            };
+            self.probes.update(
+                &self.scene,
+                &self.world,
+                self.camera.position,
+                env.probe_ambiance,
+                world_now(),
+                fade_now,
+            )
         } else {
             aurora_render::ProbeFrame::default()
         };
@@ -17477,18 +17500,18 @@ impl App {
                 );
             }
         }
-        // AURORA_DEMO_ENV_KEYS="u" (y, n, x, j): Ctrl+Shift + that letter at
-        // frame 300, through the shortcut table, as World › Environment's
-        // shortcuts (#1264)
+        // AURORA_DEMO_ENV_KEYS="u" (y, n, x, j)[:hdr][:<frame>]: Ctrl+Shift +
+        // that letter at frame 300 (or the one given), through the shortcut
+        // table, as World › Environment's shortcuts (#1264)
         if self.demo
-            && self.frame_count == 300
-            && let Ok(v) = std::env::var("AURORA_DEMO_ENV_KEYS")
+            && let Some(keys) = crate::demo::env::env_keys()
+            && self.frame_count == keys.frame
         {
-            let code = match v.as_str() {
-                "u" => KeyCode::KeyU,
-                "n" => KeyCode::KeyN,
-                "x" => KeyCode::KeyX,
-                "j" => KeyCode::KeyJ,
+            let code = match keys.letter {
+                'u' => KeyCode::KeyU,
+                'n' => KeyCode::KeyN,
+                'x' => KeyCode::KeyX,
+                'j' => KeyCode::KeyJ,
                 _ => KeyCode::KeyY,
             };
             let mods = Mods {
@@ -17501,7 +17524,8 @@ impl App {
                 self.env_shortcut(action);
             }
             log::info!(
-                "demo env keys: Ctrl+Shift+{v} -> {action:?}, time of day {}",
+                "demo env keys: Ctrl+Shift+{} -> {action:?}, time of day {}",
+                keys.letter,
                 self.panels.time_of_day
             );
         }
@@ -25059,9 +25083,10 @@ impl ApplicationHandler for App {
             }
             // the library skies of the time of day presets: nothing to fetch
             // them from offline, so the built-in sky with each preset's sun
+            // (with AURORA_DEMO_ENV_KEYS=…:hdr, not classic)
             for preset in 1..=crate::world::env::TIME_OF_DAY_PRESETS {
                 if let Some(id) = crate::world::env::time_of_day_sky(preset) {
-                    let sky = crate::world::eep::SkyFrame::with_sun(crate::world::env::time_of_day_sun(preset));
+                    let sky = crate::demo::env::preset_stand_in(crate::world::env::time_of_day_sun(preset));
                     self.scene.settings.insert_local(id, crate::world::eep::Settings::Sky(sky), None);
                 }
             }
