@@ -6197,7 +6197,42 @@ impl App {
         }
     }
 
-    /// Escape / "Reset camera" (handle_reset_view).
+    /// The Reset Camera key (Escape by default): one press, one action.
+    /// While a pilot is walking — a Follow and its teleport recovery, or a
+    /// Go-to walk — Escape recentres the camera if it is not on the avatar
+    /// and leaves the pilot going; pressed again once the camera is on the
+    /// avatar and there is nothing to reset, it cancels the pilot instead
+    /// and leaves the camera alone. Deliberate difference from
+    /// LLAgentCamera::resetView (Second Life viewer and Firestorm,
+    /// indra/newview/llagentcamera.cpp), which recentres and stops the
+    /// autopilot together: camming round while following, then Escape to
+    /// come back, used to lose the follow. A movement key, or the follow
+    /// window's Stop, still cancels the pilot (`update_autopilot`,
+    /// `follow_window`). The menus, the controls window, RLVa and the
+    /// gamepad resets call `reset_camera_view` itself and never cancel.
+    ///
+    /// One exception: a walk that performs an action on arrival (ground-sit,
+    /// attach: `Arrival`) is cancelled by the recentring Escape too, its
+    /// success callback suppressed as `stopAutoPilot(true)` does in both
+    /// reference viewers. Keeping such a walk going would fire the sit or
+    /// the attach on arrival even when the Escape was meant to stop it;
+    /// pure travel (Follow, Go-to, the recovery) has no deferred action to
+    /// commit, so it alone gets the staged Escape.
+    fn escape_reset_camera_view(&mut self) {
+        if self.vr_mode.is_none() && (self.autopilot.is_some() || self.follow_recovery.is_some()) {
+            if self.camera.on_avatar() {
+                self.stop_autopilot(true);
+                return;
+            }
+            if self.autopilot.as_ref().is_some_and(|ap| ap.on_arrival.is_some()) {
+                self.stop_autopilot(true);
+            }
+        }
+        self.reset_camera_view();
+    }
+
+    /// "Reset camera" (handle_reset_view): back on the avatar, the pilot
+    /// left as it is.
     fn reset_camera_view(&mut self) {
         if self.vr_mode.is_some() {
             self.reset_gamepad_view();
