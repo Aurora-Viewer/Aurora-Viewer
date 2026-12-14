@@ -261,7 +261,11 @@ fn run(
     let saved = read_profile(&path, log_recent, legacy.as_deref());
     let read = saved.as_ref().ok().cloned();
     let _ = loaded.send(saved);
-    let Some(read) = read else { return };
+    let Some(read) = read else {
+        // said here: the session may have ended before its frame saw it
+        log::warn!("Social history could not be read; the existing file will not be overwritten");
+        return;
+    };
     let mut last_recent = read.recent.clone();
     let mut last_tabs = None;
     // A refused write is tried again, once more when the session ends.
@@ -364,10 +368,8 @@ impl History {
                 self.recent_revision = u64::MAX;
                 Some(saved)
             }
-            Err(_) => {
-                log::warn!("Social history could not be read; the existing file will not be overwritten");
-                None
-            }
+            // the worker said so
+            Err(_) => None,
         }
     }
 
@@ -446,14 +448,15 @@ impl World {
     /// The session ends (a logout, the exit, the log setting switched): its
     /// last state is handed to the worker, which nothing here waits for. A
     /// fast logout may precede the first read: the worker merges it. Returns
-    /// whether the saved tabs were still to be restored.
+    /// whether the saved tabs were still to be restored: not read yet, or a
+    /// first read that failed.
     pub fn finish_social_history(&mut self) -> bool {
         self.apply_social_history();
         self.save_social_history_at(Instant::now(), true);
         let conversations = self.open_conversations().collect();
         self.social_history.save_unread(self.agent_id, &self.recent, conversations);
         let ended = std::mem::take(&mut self.social_history);
-        ended.loading && ended.restore_tabs
+        !ended.ready && ended.restore_tabs
     }
 
     fn apply_social_history(&mut self) {
@@ -934,27 +937,57 @@ mod tests {
     }
 
     /// The log setting switched before the first read: the saved tabs are
-    /// still restored, not replaced by the empty list of before it.
+    /// still restored, not replaced by the empty list of before it, and only
+    /// the people met while logging was on are written.
     #[test]
     fn logging_switched_before_the_first_read_keeps_the_saved_tabs() {
+        for was_on in [true, false] {
+            let root = root();
+            let (me, a, before, after) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+            let file = path(&root, me, "agni");
+            write(&file, &one_tab(a)).unwrap();
+            let release = hold(&file);
+            let met = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(n);
+            let mut w = world();
+            w.agent_id = me;
+            w.social_history = History::load(&root, me, "agni", was_on);
+            w.recent.add(me, before, false, "", met(10));
+            w.chat_log.cfg.log_conversations = !was_on;
+            w.sync_recent_logging();
+            w.recent.add(me, after, false, "", met(20));
+            drop(release);
+            loaded(&mut w);
+            assert_eq!(w.reopen_ims, [Conversation::Resident(a)]);
+            save_during_use(&mut w);
+            finish(&mut w, &file);
+            let saved = read(&file).unwrap().unwrap();
+            assert_eq!(saved.conversations, [Conversation::Resident(a)]);
+            let logged = if was_on { before } else { after };
+            assert_eq!(saved.recent.iter().map(|m| m.id).collect::<Vec<_>>(), [logged, a]);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    /// Recent people that cannot be read do not cost the saved tabs when the
+    /// log setting is then switched off.
+    #[test]
+    fn logging_off_after_an_unreadable_history_keeps_the_saved_tabs() {
         let root = root();
         let (me, a) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let file = path(&root, me, "agni");
-        write(&file, &one_tab(a)).unwrap();
-        let before = std::fs::read(&file).unwrap();
-        let release = hold(&file);
-        let mut w = world();
-        w.agent_id = me;
-        w.social_history = History::load(&root, me, "agni", true);
+        write(&file.with_file_name(TABS_FILE), &one_tab(a)).unwrap();
+        std::fs::write(&file, b"broken").unwrap();
+        let mut w = start(&root, me, "agni");
+        assert!(w.reopen_ims.is_empty());
         w.chat_log.cfg.log_conversations = false;
         w.sync_recent_logging();
-        drop(release);
         loaded(&mut w);
         assert_eq!(w.reopen_ims, [Conversation::Resident(a)]);
         save_during_use(&mut w);
         finish(&mut w, &file);
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert_eq!(read(&file).unwrap().unwrap().conversations, [Conversation::Resident(a)]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"broken");
+        let tabs = read_fields(&file.with_file_name(TABS_FILE), false).unwrap().unwrap();
+        assert_eq!(tabs.conversations, [Conversation::Resident(a)]);
         std::fs::remove_dir_all(root).unwrap();
     }
 
