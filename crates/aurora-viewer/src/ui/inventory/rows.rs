@@ -597,15 +597,16 @@ pub(super) fn scroll(
     if navigated && let Some(index) = listed(st, st.selected) {
         offset = Some(keyboard::scroll_offset(st, index, height_of_row, pitch, height));
     }
-    let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, height);
+    let room = super::list_room(st, height);
+    let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, room);
     if let Some(index) = listed(st, st.reveal) {
         // Bring it in sight; the row centres itself once drawn.
-        offset = Some((index as f32 * pitch - height / 2.0).clamp(0.0, end));
+        offset = Some((index as f32 * pitch - room / 2.0).clamp(0.0, end));
     }
     // "Copy to inventory"'s folder moved by its items keeps its place on
     // screen, when nothing above set the offset
     let stamp = st.plain.stamp();
-    let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), pitch);
+    let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), (pitch, height_of_row));
     if offset.is_none() {
         offset = pinned.map(|offset| offset.min(end));
     }

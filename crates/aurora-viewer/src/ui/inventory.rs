@@ -964,6 +964,8 @@ pub struct InventoryUi {
     /// The inventory generation and the list `list` drew last frame.
     last_list: Option<(u64, ListKey)>,
     list_shown: Option<ListShown>,
+    /// The height the rows of that list had, inside its scroll bars.
+    list_inner: Option<(ListKey, f32)>,
     /// Where each tab's list was left, for its return.
     tab_scroll: [f32; 5],
     roots_seen: HashSet<Uuid>,
@@ -2828,13 +2830,19 @@ fn search_scroll(
         scroll = scroll.vertical_scroll_offset(keyboard::scroll_offset(st, index, row_height, pitch, height));
     }
     let pitch = row_height + ui.spacing().item_spacing.y;
-    let end = list_end(0..total, pitch, ui.spacing().item_spacing.y, height);
+    let room = list_room(st, height);
+    let end = list_end(0..total, pitch, ui.spacing().item_spacing.y, room);
     if let Some(index) = st.reveal.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
-        scroll = scroll.vertical_scroll_offset((index as f32 * pitch - height / 2.0).clamp(0.0, end));
+        scroll = scroll.vertical_scroll_offset((index as f32 * pitch - room / 2.0).clamp(0.0, end));
     }
     // a restored place, the keys and a reveal set the offset first
     let stamp = st.result_tree.stamp();
-    let pinned = pin_copied_folder(st, stamp, |st, id| st.result_tree.order.iter().position(|row| *row == id), pitch);
+    let pinned = pin_copied_folder(
+        st,
+        stamp,
+        |st, id| st.result_tree.order.iter().position(|row| *row == id),
+        (pitch, row_height),
+    );
     if let Some(offset) = pinned.filter(|_| !restored && !navigated) {
         scroll = scroll.vertical_scroll_offset(offset.min(end));
     }
@@ -3267,6 +3275,16 @@ fn list(
     rows::scroll(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, show_root)
 }
 
+/// The height the rows get in the list drawn this frame (`list_end`): last
+/// frame's, inside its scroll bars, when it drew the same list (a horizontal
+/// scroll bar takes its strip from `height`), else all of `height`.
+fn list_room(st: &InventoryUi, height: f32) -> f32 {
+    let key = st.last_list.map(|(_, key)| key);
+    st.list_inner
+        .filter(|(drawn, _)| Some(*drawn) == key)
+        .map_or(height, |(_, inner)| inner.min(height))
+}
+
 /// The farthest offset a list of `rows` spaced by `pitch` allows in a place
 /// `height` high. An offset given past it is not clamped by egui but sprung
 /// back, and the speed of that spring carries on over the offsets given the
@@ -3277,12 +3295,19 @@ fn list_end(rows: std::ops::Range<usize>, pitch: f32, spacing: f32, height: f32)
 
 /// The offset that keeps the copied folder where it was on screen
 /// (`CopiedPin`), `index` finding its row in the list drawn this frame
-/// (rebuilt as `stamp`) and `pitch` the rows' spacing: only when it moved in
-/// the same list since last frame, its row then in sight, and nothing
-/// revealed meanwhile. While it still waits, and in every case, its row is
+/// (rebuilt as `stamp`) and `(pitch, row)` the rows' spacing and height:
+/// only when it moved in the same list since last frame, its row then in
+/// sight, even in part, and nothing revealed meanwhile. A row in sight in
+/// part comes fully in sight at its new place, as LLFolderView::update keeps
+/// a pinned item on screen. While it still waits, and in every case, its row is
 /// recorded for the next frame (`CopiedRow`), searched for only when the
 /// list was rebuilt.
-fn pin_copied_folder(st: &mut InventoryUi, stamp: u64, index: impl Fn(&InventoryUi, Uuid) -> Option<usize>, pitch: f32) -> Option<f32> {
+fn pin_copied_folder(
+    st: &mut InventoryUi,
+    stamp: u64,
+    index: impl Fn(&InventoryUi, Uuid) -> Option<usize>,
+    (pitch, row): (f32, f32),
+) -> Option<f32> {
     let id = match (&st.copied_pin, &st.pending_select) {
         (Some(pin), _) => pin.since.id,
         (None, Some(pending)) => pending.id,
@@ -3304,10 +3329,13 @@ fn pin_copied_folder(st: &mut InventoryUi, stamp: u64, index: impl Fn(&Inventory
     // eases a scroll there
     let shown = st.list_shown?;
     let (offset, height) = (shown.offset.clamp(0.0, shown.max), st.list_viewport?.1);
-    let centre = (old as f32 + 0.5) * pitch;
-    (offset..offset + height)
-        .contains(&centre)
-        .then(|| (offset + (new as f32 - old as f32) * pitch).max(0.0))
+    let (top, bottom) = (old as f32 * pitch, old as f32 * pitch + row);
+    if bottom <= offset || top >= offset + height {
+        return None;
+    }
+    let (top, bottom) = (new as f32 * pitch, new as f32 * pitch + row);
+    // (not `clamp`: a viewport lower than a row would make it panic)
+    Some((offset + top - old as f32 * pitch).max(bottom - height).min(top).max(0.0))
 }
 
 /// Which list `list` draws: the tab, its result tree or plain tree, and the
@@ -3342,6 +3370,7 @@ const SCROLL_HOLD_SECONDS: f64 = 5.0;
 fn record_list_shown<R>(ui: &egui::Ui, st: &mut InventoryUi, out: &egui::scroll_area::ScrollAreaOutput<R>) {
     clipboard::demo_viewport(ui.ctx(), st, out);
     let bar = ui.spacing().scroll.allocated_width();
+    st.list_inner = st.last_list.map(|(_, key)| (key, out.inner_rect.height()));
     st.list_shown = Some(ListShown {
         offset: out.state.unclamped_offset().y,
         max: (out.content_size.y - out.inner_rect.height()).max(0.0),
@@ -4561,6 +4590,165 @@ mod tests {
                 assert_eq!(st.selected, Some(before));
                 assert_eq!(st.selection, HashSet::from([before]), "Delete still acts on the user's selection");
             }
+        }
+    }
+
+    /// #5646 in the Legacy style, its rows 20 points high, with a name wide
+    /// enough for a horizontal scroll bar: "Copy to inventory"'s folder,
+    /// listed last, is revealed fully in sight above that bar (the list's end
+    /// counts the rows' real height), and stays fully in sight as its
+    /// batches, landing frame after frame, move it up the date order.
+    #[test]
+    fn a_copied_folder_listed_last_stays_fully_in_sight_above_the_scroll_bar() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        let ctx = egui::Context::default();
+        // the viewer's solid scroll bars, which take their strip from the list
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut inv = view_inventory(false);
+        let root = inv.root;
+        let agent = Uuid::from_u128(2);
+        let now = view::now();
+        let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+        inv.created_folders(
+            (0..120)
+                .map(|n| InvFolder {
+                    id: sample(n),
+                    parent: root,
+                    // every row wider than the list: its horizontal bar shows throughout
+                    name: format!("Sample folder {n:03} {}", "W".repeat(100)),
+                    type_default: -1,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        inv.add_items(
+            (0..120)
+                .map(|n| InvItem {
+                    id: Uuid::from_u128(30_000_000 + n),
+                    parent: sample(n),
+                    name: format!("Sample notecard {n:03}"),
+                    asset_type: 7,
+                    inv_type: 7,
+                    owner: agent,
+                    created_at: now - if n < 60 { 1_800 } else { 5_400 },
+                    ..Default::default()
+                })
+                .collect(),
+        );
+        let folder = Uuid::from_u128(10_000_000);
+        inv.created_folders(vec![InvFolder {
+            id: folder,
+            parent: root,
+            name: format!("ZZ Copied object {}", "W".repeat(100)),
+            type_default: -1,
+            ..Default::default()
+        }]);
+        let facts = Facts {
+            agent,
+            ..Default::default()
+        };
+        let mut prefs = InventoryPreferences::default();
+        prefs.sort.folders_by_name = false;
+        // the Library would list below it
+        prefs.show_library = false;
+        let mut st = InventoryUi::default();
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut frame_time = 0.0;
+        // the window's frame: last frame's rows, then the list; gives the
+        // rows' pitch and height
+        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+            frame_time += 1.0 / 60.0;
+            st.take_visible();
+            let mut rows = (0.0, 0.0);
+            headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                    time: Some(frame_time),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.scope(|ui| {
+                        tree_spacing(ui);
+                        let height = rows::row_height(ui, &palette, st);
+                        rows = (height + ui.spacing().item_spacing.y, height);
+                    });
+                    // the list's place, as `list_and_foot` gives it: no room below
+                    let place = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(500.0, 360.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                        list(
+                            ui,
+                            &palette,
+                            &icons,
+                            inv,
+                            st,
+                            &mut prefs,
+                            &facts,
+                            &mut vec![],
+                            360.0,
+                            root,
+                            false,
+                            true,
+                        );
+                    });
+                },
+            ));
+            rows
+        };
+        let fully_shown = |st: &InventoryUi, (pitch, row): (f32, f32)| {
+            let index = st.plain.position(folder).expect("listed");
+            let shown = st.list_shown.expect("the list");
+            let (offset, height) = (shown.offset.clamp(0.0, shown.max), st.list_viewport.expect("the list").1);
+            let top = index as f32 * pitch;
+            (index, top >= offset - 0.01 && top + row <= offset + height + 0.01)
+        };
+        for _ in 0..20 {
+            frame(&mut inv, &mut st);
+        }
+        st.show_copied_folder(&inv, folder);
+        let mut rows = (0.0, 0.0);
+        for n in 0.. {
+            assert!(n < 40, "the folder's row is drawn");
+            rows = frame(&mut inv, &mut st);
+            if st.visible.contains(&folder) {
+                break;
+            }
+        }
+        assert_eq!(rows.1, rows::ROW_HEIGHT, "the Legacy style's rows");
+        assert_eq!(st.plain.position(folder), Some(st.plain.rows.len() - 1), "listed last");
+        assert!(
+            st.list_viewport.expect("the list").1 < 359.0,
+            "a horizontal scroll bar takes its strip"
+        );
+        let (index, shown) = fully_shown(&st, rows);
+        assert!(shown, "revealed fully in sight at row {index}");
+        let mut last = index;
+        for (batch, date) in [(0u128, now - 2_700), (1, now)] {
+            inv.server_updated(
+                vec![],
+                (0..20)
+                    .map(|n| InvItem {
+                        id: Uuid::from_u128(40_000_000 + batch * 100 + n),
+                        parent: folder,
+                        name: format!("Copied notecard {n}"),
+                        asset_type: 7,
+                        inv_type: 7,
+                        owner: agent,
+                        created_at: date,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            let rows = frame(&mut inv, &mut st);
+            assert_eq!(st.selected, Some(folder), "batch {batch}");
+            let (index, shown) = fully_shown(&st, rows);
+            assert!(last >= index + 40, "batch {batch}: moved up {last} -> {index}");
+            assert!(shown, "batch {batch}: fully in sight at row {index}");
+            last = index;
+        }
+        for _ in 0..5 {
+            let rows = frame(&mut inv, &mut st);
+            assert!(fully_shown(&st, rows).1, "still fully in sight");
         }
     }
 
