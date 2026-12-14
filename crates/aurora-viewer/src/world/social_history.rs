@@ -32,6 +32,8 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// New residents and tab changes have a short crash-recovery window.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+/// The longest wait for the worker's end on the thread that ends the session.
+const INLINE_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Saved {
@@ -122,10 +124,21 @@ impl Drop for Storage {
     /// that takes 100 to 400 ms per flushed file.
     fn drop(&mut self) {
         self.writer.take();
-        let done = self.done.clone();
-        crate::saves::change(&self.file, move || {
+        crate::saves::change(&self.file, worker_end(self.done.clone()));
+    }
+}
+
+/// The wait for the worker's end, run by a save thread. Without a thread to
+/// spare saves.rs runs it on the thread that ends the session: a short wait
+/// there, never one a stuck disk could make endless.
+fn worker_end(done: Receiver<()>) -> impl FnOnce() + Send + 'static {
+    let caller = std::thread::current().id();
+    move || {
+        if std::thread::current().id() == caller {
+            let _ = done.recv_timeout(INLINE_WAIT);
+        } else {
             let _ = done.recv();
-        });
+        }
     }
 }
 
@@ -348,7 +361,9 @@ impl History {
     }
 
     pub fn cancel_saved_im(&mut self, id: Uuid) {
-        if self.loading {
+        // after a read that failed too: a switch of the log setting may
+        // still restore the tabs
+        if self.loading || (!self.ready && self.restore_tabs) {
             self.closed.insert(id);
         }
     }
@@ -398,7 +413,7 @@ impl History {
         if saved.recent.is_empty() && saved.conversations.is_empty() && self.closed.is_empty() {
             return;
         }
-        let mut closed = std::mem::take(&mut self.closed);
+        let mut closed = self.closed.clone();
         closed.insert(me);
         if let Some(storage) = &self.storage {
             storage.save(State {
@@ -433,12 +448,13 @@ impl World {
             return;
         };
         // the saved tabs not read yet are still to be restored
-        let restore_tabs = self.finish_social_history();
+        let unrestored = self.finish_social_history();
         if enabled {
             self.recent = Default::default();
         }
         self.social_history = History::load(&accounts, agent, &grid, enabled);
-        self.social_history.restore_tabs = restore_tabs;
+        self.social_history.restore_tabs = unrestored.is_some();
+        self.social_history.closed = unrestored.unwrap_or_default();
     }
 
     pub fn poll_social_history(&mut self) {
@@ -448,15 +464,15 @@ impl World {
     /// The session ends (a logout, the exit, the log setting switched): its
     /// last state is handed to the worker, which nothing here waits for. A
     /// fast logout may precede the first read: the worker merges it. Returns
-    /// whether the saved tabs were still to be restored: not read yet, or a
-    /// first read that failed.
-    pub fn finish_social_history(&mut self) -> bool {
+    /// the tabs closed meanwhile when the saved ones were still to be restored:
+    /// not read yet, or a first read that failed.
+    pub fn finish_social_history(&mut self) -> Option<HashSet<Uuid>> {
         self.apply_social_history();
         self.save_social_history_at(Instant::now(), true);
         let conversations = self.open_conversations().collect();
         self.social_history.save_unread(self.agent_id, &self.recent, conversations);
         let ended = std::mem::take(&mut self.social_history);
-        !ended.ready && ended.restore_tabs
+        (!ended.ready && ended.restore_tabs).then_some(ended.closed)
     }
 
     fn apply_social_history(&mut self) {
@@ -969,16 +985,19 @@ mod tests {
     }
 
     /// Recent people that cannot be read do not cost the saved tabs when the
-    /// log setting is then switched off.
+    /// log setting is then switched off, and a tab closed since stays closed.
     #[test]
     fn logging_off_after_an_unreadable_history_keeps_the_saved_tabs() {
         let root = root();
-        let (me, a) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (me, a, closed) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let file = path(&root, me, "agni");
-        write(&file.with_file_name(TABS_FILE), &one_tab(a)).unwrap();
+        let mut tabs = one_tab(a);
+        tabs.conversations.push(Conversation::Resident(closed));
+        write(&file.with_file_name(TABS_FILE), &tabs).unwrap();
         std::fs::write(&file, b"broken").unwrap();
         let mut w = start(&root, me, "agni");
         assert!(w.reopen_ims.is_empty());
+        w.cancel_saved_im(closed);
         w.chat_log.cfg.log_conversations = false;
         w.sync_recent_logging();
         loaded(&mut w);
@@ -989,6 +1008,20 @@ mod tests {
         let tabs = read_fields(&file.with_file_name(TABS_FILE), false).unwrap().unwrap();
         assert_eq!(tabs.conversations, [Conversation::Resident(a)]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Run by a save thread, the wait lasts until the worker ends; on the
+    /// thread that ends the session it gives up.
+    #[test]
+    fn social_history_worker_end_never_holds_the_caller() {
+        let (finished, done) = crossbeam_channel::bounded::<()>(1);
+        worker_end(done.clone())();
+        let wait = worker_end(done);
+        let saved = std::thread::spawn(wait);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!saved.is_finished(), "the worker has not ended");
+        finished.send(()).unwrap();
+        saved.join().unwrap();
     }
 
     /// A session dropped before its worker runs ends all the same, and the
