@@ -1,10 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/lltexteditor.cpp, llui/lltexteditor.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] llui/lltexteditor.cpp, llui/lltexteditor.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Alchemy] llui/lltexteditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] llcommon/llstring.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2026, Rye
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -122,17 +130,20 @@ impl TextBuffer for Buffer<'_> {
         // Like Firestorm, only remove a complete pseudo-tab: never eat code
         // or join lines just to reach a stop. Literal tabs delete atomically.
         // Anything else goes back one whole character, an emoji with its
-        // selectors and joiners included, like Alchemy (#5753, graphemes.rs).
-        let start = if spaces >= step {
-            cursor - step
-        } else {
-            CCursor::new(super::graphemes::previous(self.source, cursor.index))
-        };
-        self.source.delete_selected_ccursor_range([start, cursor])
+        // selectors and joiners included, like Alchemy's removeCharOrTab
+        // (#5753, graphemes.rs); a cursor inside one removes all of it.
+        if spaces >= step {
+            return self.source.delete_selected_ccursor_range([cursor - step, cursor]);
+        }
+        let end = super::graphemes::align(self.source, cursor.index, false);
+        let start = super::graphemes::previous(self.source, end);
+        self.source.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
     }
     fn delete_next_char(&mut self, cursor: CCursor) -> CCursor {
-        let end = CCursor::new(super::graphemes::next(self.source, cursor.index));
-        self.source.delete_selected_ccursor_range([cursor, end])
+        // LLTextEditor::handleSpecialKey's Delete, by whole character as Alchemy
+        let start = super::graphemes::align(self.source, cursor.index, true);
+        let end = super::graphemes::next(self.source, start);
+        self.source.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
     }
     fn replace_with(&mut self, text: &str) {
         self.source.replace_with(text);
@@ -152,8 +163,17 @@ pub(crate) fn edit_scoped<R>(
     scope: &dyn Fn(&str, usize) -> Option<Range<usize>>,
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> (R, bool) {
-    let changed = super::editing::keyboard(ui, id, source, scope);
     let focused = ui.memory(|m| m.has_focus(id));
+    // egui moves the cursor one code point at a time: around an emoji each
+    // frame moves it
+    // once at most, and it goes back to the edge of the character it lands
+    // in (#5753, graphemes.rs)
+    let backward = focused && super::graphemes::one_move_per_frame(ui, id, source);
+    // an input method's composition is egui's range to replace, not a
+    // cursor: aligning it would type the next preedit twice
+    let composing = super::graphemes::composing(ui, id, focused);
+    let input = focused && !composing && ui.input(|i| !i.events.is_empty());
+    let changed = super::editing::keyboard(ui, id, source, scope);
     let active = focused
         && ui.input(|i| {
             i.events.iter().any(|event| {
@@ -164,21 +184,20 @@ pub(crate) fn edit_scoped<R>(
                             key: egui::Key::Backspace | egui::Key::Delete,
                             pressed: true,
                             ..
+                        } | Event::Key {
+                            // egui's Ctrl+H is a Backspace
+                            key: egui::Key::H,
+                            pressed: true,
+                            modifiers: egui::Modifiers { ctrl: true, .. },
+                            ..
                         }
                     )
             })
         });
-    // egui moves the cursor one code point at a time: put it back on the
-    // edge of the character it lands in (#5753, graphemes.rs)
-    let before = focused
-        .then(|| egui::TextEdit::load_state(ui.ctx(), id))
-        .flatten()
-        .and_then(|state| state.cursor.char_range())
-        .map(|range| range.primary);
-    let back_key = focused && ui.input(|i| i.events.iter().any(super::graphemes::moves_back));
+    // an idle frame leaves the cursor where it is: no scan of the text
     let align = |ui: &egui::Ui, source: &str| {
-        if focused {
-            super::graphemes::align_cursor(ui.ctx(), id, source, before, back_key);
+        if input {
+            super::graphemes::align_cursor(ui.ctx(), id, source, backward);
         }
     };
     if !active {

@@ -851,13 +851,79 @@ mod tests {
             frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::ArrowLeft, false)]);
             assert_eq!(at(), 1);
             // a cursor left inside it (a click on its invisible stop) goes to
-            // its edge, and typing lands after the emoji
+            // its edge, and typing lands after the emoji; only a frame with
+            // input aligns it (a click always brings pointer events)
             place(&mut text, sample, 2);
-            frame(&ctx, &mut source, &mut text, true, vec![]);
+            frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                true,
+                vec![egui::Event::PointerMoved(egui::pos2(0.0, 0.0))],
+            );
             assert_eq!(at(), end);
             frame(&ctx, &mut source, &mut text, true, vec![egui::Event::Text(" ".into())]);
             assert_eq!(text, sample.replace('y', " y"));
+            // a move and an edit in the same frame (a low frame rate, a held
+            // key): the edit waits for the cursor to reach the emoji's edge
+            let emoji = &sample[1..sample.len() - 1];
+            place(&mut text, sample, end);
+            frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                true,
+                vec![key(egui::Key::ArrowLeft, false), egui::Event::Text("a".into())],
+            );
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+            assert_eq!(text, format!("xa{emoji}y"), "typed before the emoji, not inside it");
+            place(&mut text, sample, end);
+            frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                true,
+                vec![key(egui::Key::ArrowLeft, false), key(egui::Key::Backspace, false)],
+            );
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+            assert_eq!(text, format!("{emoji}y"), "the x went, the emoji stayed whole");
+            place(&mut text, sample, 0);
+            frame(
+                &ctx,
+                &mut source,
+                &mut text,
+                true,
+                vec![key(egui::Key::ArrowRight, false), key(egui::Key::ArrowRight, false)],
+            );
+            frame(&ctx, &mut source, &mut text, true, vec![]);
+            assert_eq!(at(), end, "two presses: past the x, then past the whole emoji");
         }
+        // an input method composing an accent: its preedit range is egui's to
+        // replace, not a cursor to align, or the commit types it twice
+        place(&mut text, "e", 1);
+        let preedit = |text: &str| {
+            egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            })
+        };
+        frame(&ctx, &mut source, &mut text, true, vec![preedit("\u{301}")]);
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![egui::Event::PointerMoved(egui::pos2(0.0, 0.0))],
+        );
+        frame(&ctx, &mut source, &mut text, true, vec![preedit("\u{301}")]);
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("\u{301}".into()))],
+        );
+        assert_eq!(text, "e\u{301}", "the composed accent is typed once");
         // a character of one code point still steps by one
         place(&mut text, "x\u{1D400}\u{1D401}y", 3);
         frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);

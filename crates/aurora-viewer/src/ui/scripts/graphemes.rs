@@ -66,8 +66,12 @@ fn is_boundary(text: &str, at: CharIndex) -> bool {
 }
 
 /// `at` moved to the edge of the character it falls inside: back to its start
-/// for a cursor the keyboard moved backwards, else to its end (a click on an
-/// emoji's invisible stop is at its right edge, where egui draws it).
+/// for a cursor the keyboard moved backwards, else to its end.
+///
+/// A visible difference from Alchemy, whose LLTextBase::setCursorPos also
+/// snaps a click backwards when it lands before the old cursor: egui draws an
+/// emoji's invisible stop at the emoji's right edge, so a click there means
+/// after the emoji, wherever the cursor was before.
 pub(super) fn align(text: &str, at: CharIndex, backward: bool) -> CharIndex {
     if is_boundary(text, at) {
         at
@@ -78,34 +82,130 @@ pub(super) fn align(text: &str, at: CharIndex, backward: bool) -> CharIndex {
     }
 }
 
-/// Keys that move the cursor backwards; the cursor they leave inside a
-/// character goes to its start.
-pub(super) fn moves_back(event: &egui::Event) -> bool {
-    matches!(
-        event,
+fn pressed(event: &egui::Event) -> Option<(egui::Key, egui::Modifiers)> {
+    match event {
         egui::Event::Key {
-            key: egui::Key::ArrowLeft | egui::Key::ArrowUp | egui::Key::Home | egui::Key::PageUp,
+            key,
             pressed: true,
+            modifiers,
             ..
-        }
-    )
+        } => Some((*key, *modifiers)),
+        _ => None,
+    }
+}
+
+/// Keys that move the cursor backwards; the cursor they leave inside a
+/// character goes to its start. On the Mac, Ctrl+B, Ctrl+P and Ctrl+A are
+/// Left, Up and Home (egui's `cursor_range.rs`; Ctrl is not Command there).
+fn moves_back(event: &egui::Event) -> bool {
+    use egui::Key::*;
+    pressed(event).is_some_and(|(key, modifiers)| {
+        matches!(key, ArrowLeft | ArrowUp | Home | PageUp) || (matches!(key, B | P | A) && modifiers.ctrl && !modifiers.command)
+    })
+}
+
+/// Events that move the cursor without editing: the arrows and their kin,
+/// and a click.
+fn moves(event: &egui::Event) -> bool {
+    use egui::Key::*;
+    moves_back(event)
+        || matches!(event, egui::Event::PointerButton { pressed: true, .. })
+        || pressed(event).is_some_and(|(key, modifiers)| {
+            matches!(key, ArrowRight | ArrowDown | End | PageDown) || (matches!(key, F | N | E) && modifiers.ctrl && !modifiers.command)
+        })
+}
+
+/// Whether an input method is composing in the editor `id`, after this
+/// frame's events: from a non-empty preedit to its commit or an empty
+/// preedit. egui keeps its own flag private (`TextEditCursorPurpose`), and
+/// its preedit range is no cursor to align: a frame with an IME event counts
+/// too. Losing the focus ends it.
+pub(super) fn composing(ui: &egui::Ui, id: egui::Id, focused: bool) -> bool {
+    let key = id.with("grapheme_ime");
+    let mut on = focused && ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    let mut seen = false;
+    if focused {
+        ui.input(|i| {
+            for event in &i.events {
+                if let egui::Event::Ime(ime) = event {
+                    seen = true;
+                    on = matches!(ime, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+                }
+            }
+        });
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, on));
+    on || seen
+}
+
+/// Events egui applies at its cursor.
+fn acts(event: &egui::Event) -> bool {
+    moves(event)
+        || pressed(event).is_some()
+        || matches!(
+            event,
+            egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_) | egui::Event::Cut | egui::Event::Copy
+        )
+}
+
+/// egui applies every event of a frame to its own cursor before
+/// [`align_cursor`] runs: Left then a letter in the same frame (a low frame
+/// rate, a held key) typed the letter inside the emoji. The events after the
+/// frame's first cursor move wait for the next frame, once the cursor is on a
+/// character's edge, as `editing::keyboard` does for its own commands. Only
+/// a text holding a character of several code points is concerned: any other
+/// keeps egui's order of events within the frame.
+/// Returns whether the frame moves the cursor backwards.
+pub(super) fn one_move_per_frame(ui: &mut egui::Ui, id: egui::Id, text: &str) -> bool {
+    let queue = id.with("grapheme_held");
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    // held for the next frame only: a later frame (the editor closed, the
+    // focus gone) drops them rather than replaying old keys
+    let held = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<(u64, Vec<egui::Event>)>(queue))
+        .filter(|(at, _)| at + 1 == frame)
+        .map(|(_, events)| events)
+        .unwrap_or_default();
+    let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
+    if !held.is_empty() {
+        events.splice(0..0, held);
+    }
+    let split = events
+        .iter()
+        .position(moves)
+        .map(|at| at + 1)
+        .filter(|at| events[*at..].iter().any(acts))
+        .filter(|_| has_clusters(text));
+    if let Some(at) = split {
+        let tail = events.split_off(at);
+        ui.ctx().data_mut(|d| d.insert_temp(queue, (frame, tail)));
+        ui.ctx().request_repaint();
+    }
+    let back = events.iter().any(moves_back);
+    ui.input_mut(|i| i.events = events);
+    back
+}
+
+/// Whether a character of `text` is made of several code points (CR LF
+/// aside, which egui already steps over as one).
+fn has_clusters(text: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.graphemes(true).any(|g| g != "\r\n" && g.chars().nth(1).is_some())
 }
 
 /// Both ends of the editor's selection on character edges, after egui moved
-/// them this frame. `before` is the cursor before the frame.
-pub(super) fn align_cursor(ctx: &egui::Context, id: egui::Id, text: &str, before: Option<CCursor>, back_key: bool) {
+/// them this frame.
+pub(super) fn align_cursor(ctx: &egui::Context, id: egui::Id, text: &str, backward: bool) {
     let Some(mut state) = egui::TextEdit::load_state(ctx, id) else {
         return;
     };
     let Some(range) = state.cursor.char_range() else {
         return;
     };
-    let fix = |cursor: CCursor| {
-        let backward = back_key && before.is_some_and(|before| cursor.index < before.index);
-        CCursor {
-            index: align(text, cursor.index, backward),
-            ..cursor
-        }
+    let fix = |cursor: CCursor| CCursor {
+        index: align(text, cursor.index, backward),
+        ..cursor
     };
     let aligned = CCursorRange {
         primary: fix(range.primary),

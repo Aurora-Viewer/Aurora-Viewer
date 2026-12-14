@@ -3393,14 +3393,14 @@ The derez transition emits one login request after 0.1 seconds while centering t
 
 `ui/scripts/indent.rs` handles the four-column stops for Tab and Backspace
 and keeps the indentation on Enter in both editors, with egui's native cursor
-and undo history. `ui/scripts/graphemes.rs` makes the cursor of both
-editors move and delete by whole characters (an emoji with its selectors and
-joiners), like Alchemy's LLTextEditor. Pasting stays exact. `ui/scripts/experiences.rs` tracks the
-association and the choices available in object scripts;
-`aurora-net/src/scripts/experiences.rs` loads GetMetadata /
-GetCreatorExperiences / GetExperienceInfo in the background. The chosen
-association is part of the document and of the saved snapshot: saving no
-longer needs to read the metadata again.
+and undo history. `ui/scripts/graphemes.rs` makes the cursor of both editors
+move and delete by whole characters (an emoji with its selectors and
+joiners), like Alchemy's LLTextEditor, one cursor move per frame. Pasting
+stays exact. `ui/scripts/experiences.rs` tracks the association and the
+choices available in object scripts; `aurora-net/src/scripts/experiences.rs`
+loads GetMetadata / GetCreatorExperiences / GetExperienceInfo in the
+background. The chosen association is part of the document and of the saved
+snapshot: saving no longer needs to read the metadata again.
 
 Typing `}` aligns its indentation with the matching `{`, outside strings,
 comments and directives. `ui/scripts/colors.rs` shows swatches next to
