@@ -1931,25 +1931,7 @@ impl MiniMap {
                         None => opts.mini_surveyed = on,
                     }
                 }
-                // how see-through the object marks are, over the map shown;
-                // AURORA_MAP_MARKS_SEE_THROUGH set: this launch's value, the
-                // saved ones untouched
-                let mut launch = marks_see_through_forced();
-                let see_through = match launch.as_mut() {
-                    Some(value) => value,
-                    None if on => &mut opts.mini_marks_see_through_pictures,
-                    None => &mut opts.mini_marks_see_through,
-                };
-                if menu::percent_slider(
-                    ui,
-                    p,
-                    "contrast-filled",
-                    aurora_i18n::tr!("ui-minimap-marks-see-through"),
-                    see_through,
-                ) && let Some(value) = launch
-                {
-                    set_marks_see_through_forced(value);
-                }
+                menu::separator(ui, p);
                 menu::toggle(ui, p, "box", aurora_i18n::tr!("common-objects"), &mut opts.mini_objects);
                 menu::toggle(
                     ui,
@@ -1972,6 +1954,27 @@ impl MiniMap {
                     aurora_i18n::tr!("ui-minimap-temporary-objects"),
                     &mut opts.mini_temp_on_rez,
                 );
+                // how see-through the object marks are, over the map shown, after
+                // the switches of what is marked (greyed out with Objects off);
+                // AURORA_MAP_MARKS_SEE_THROUGH set: this launch's value, the
+                // saved ones untouched
+                let mut launch = marks_see_through_forced();
+                let see_through = match launch.as_mut() {
+                    Some(value) => value,
+                    None if on => &mut opts.mini_marks_see_through_pictures,
+                    None => &mut opts.mini_marks_see_through,
+                };
+                if menu::percent_slider(
+                    ui,
+                    p,
+                    "contrast-filled",
+                    aurora_i18n::tr!("ui-minimap-marks-see-through"),
+                    see_through,
+                    opts.mini_objects,
+                ) && let Some(value) = launch
+                {
+                    set_marks_see_through_forced(value);
+                }
                 menu::separator(ui, p);
                 menu::toggle(
                     ui,

@@ -1454,8 +1454,9 @@ const VOICE_BUTTON: f32 = 20.0;
 
 /// A setting from 0 to 1 as a menu row: its icon, a slider and its
 /// percentage, which a click opens for typing, `tip` on hover. Using it
-/// leaves the menu open. Whether it changed.
-pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &mut f32) -> bool {
+/// leaves the menu open. Greyed out and left as it is unless `enabled`
+/// (nothing for it to change). Whether it changed.
+pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &mut f32, enabled: bool) -> bool {
     let natural = MIN_W + 40.0;
     let w = if ui.is_sizing_pass() {
         natural
@@ -1473,7 +1474,7 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
         return false;
     }
     let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(ICON));
-    paint_icon(ui.painter(), icon, icon_rect, p.violet_light);
+    paint_icon(ui.painter(), icon, icon_rect, if enabled { p.violet_light } else { p.muted_dim });
     let percent = egui::Rect::from_min_max(
         egui::pos2(rect.right() - PAD - PERCENT_FIELD_W, rect.top()),
         egui::pos2(rect.right() - PAD, rect.bottom()),
@@ -1491,8 +1492,9 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
     child.spacing_mut().slider_width = slider.width();
     let mut v = value.clamp(0.0, 1.0);
     let mut changed = child
-        .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).trailing_fill(true))
+        .add_enabled(enabled, egui::Slider::new(&mut v, 0.0..=1.0).show_value(false).trailing_fill(true))
         .on_hover_text(tip)
+        .on_disabled_hover_text(tip)
         .changed();
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -1502,7 +1504,8 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
     );
     let mut whole = (v * 100.0).round();
     if child
-        .add(
+        .add_enabled(
+            enabled,
             egui::DragValue::new(&mut whole)
                 .range(0.0..=100.0)
                 .speed(1.0)
@@ -1510,11 +1513,13 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
                 .suffix(" %"),
         )
         .on_hover_text(tip)
+        .on_disabled_hover_text(tip)
         .changed()
     {
         v = whole / 100.0;
         changed = true;
     }
+    let changed = changed && enabled;
     if changed {
         *value = v;
     }
@@ -2568,5 +2573,53 @@ mod tests {
         };
         assert!(width(false) > 320.0, "a set width alone is widened: {}", width(false));
         assert!((width(true) - 300.0).abs() < 0.5, "the menu keeps its width: {}", width(true));
+    }
+
+    /// The see-through slider greyed out (the minimap's objects off) keeps
+    /// its value when clicked; enabled, the same click sets it.
+    #[test]
+    fn a_greyed_out_percent_slider_keeps_its_value() {
+        let p = crate::theme::Theme::default().palette();
+        let clicked = |enabled: bool| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let mut value = 0.2;
+            let mut row = egui::Rect::NOTHING;
+            for frame in 0..4 {
+                // near the slider's right end: past the icon, short of the field
+                let at = egui::pos2(row.right() - PAD - PERCENT_FIELD_W - PAD - 6.0, row.center().y);
+                let events = match frame {
+                    1 => vec![egui::Event::PointerMoved(at)],
+                    2 => vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Default::default(),
+                    }],
+                    3 => vec![egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    }],
+                    _ => Vec::new(),
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                    events,
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(input, |ui| {
+                    ui.set_width(300.0);
+                    let top = ui.cursor().min;
+                    percent_slider(ui, &p, "contrast-filled", "See-through", &mut value, enabled);
+                    row = egui::Rect::from_min_size(top, egui::vec2(300.0, VOICE_ROW_H));
+                });
+                crate::ui::login::test_output(out);
+            }
+            value
+        };
+        assert!(clicked(true) > 0.6, "enabled, the click sets it: {}", clicked(true));
+        assert_eq!(clicked(false), 0.2, "greyed out, it stays");
     }
 }
