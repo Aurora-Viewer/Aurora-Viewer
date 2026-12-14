@@ -346,6 +346,12 @@ impl App {
             self.inventory_images.staged = false;
             self.finish_inventory_image(request, Some(aurora_i18n::tr!("app-inventory-thumbnail-invalid-capture").into()));
         }
+        // the loading backdrop's capture: asked again of the new renderer,
+        // or every later item's picture would wait behind it
+        if self.scene_capture_pending {
+            self.scene_capture_pending = false;
+            self.want_scene_capture = true;
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
