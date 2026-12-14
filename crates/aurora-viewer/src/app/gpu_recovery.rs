@@ -340,6 +340,12 @@ impl App {
             held.drawn = None;
         }
         self.snapshots.gpu_lost();
+        // an item's picture under way: failed, or the world would stay drawn
+        // bare (`photo_pending`) with no answer to come
+        if let Some(request) = self.inventory_images.capturing.take() {
+            self.inventory_images.staged = false;
+            self.finish_inventory_image(request, Some(aurora_i18n::tr!("app-inventory-thumbnail-invalid-capture").into()));
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
