@@ -12999,6 +12999,7 @@ impl App {
                 self.send(NetCommand::RequestProfile(id));
             }
             self.send_derender_requests();
+            self.name_owner_rules();
             // Parentless server records are filed before their COF links:
             // reliable MoveInventoryItem, matching AISUpdate::doUpdate.
             if let Some(change) = self.world.inventory.take_parent_repairs() {

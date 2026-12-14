@@ -358,7 +358,11 @@ impl App {
             // and puts it back: "Clear temporary", or "Remove selected"
             900 if mode == "avatar" => self.world.clear_temporary_derenders(),
             900 if mode == "hat" => self.world.underender(&[hat]),
-            900 if mode == "owner" => self.world.underender_owners(&[crate::demo::DEMO_NOVA]),
+            // the window's Remove selected on Nova's row
+            900 if mode == "owner" => self.world.remove_blacklist_rows(&[crate::world::derender::RowId {
+                id: crate::demo::DEMO_NOVA,
+                flag: crate::world::derender::OWNER_ROW,
+            }]),
             _ => {}
         }
     }

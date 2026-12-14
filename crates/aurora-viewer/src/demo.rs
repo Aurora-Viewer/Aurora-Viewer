@@ -879,11 +879,11 @@ pub(crate) fn next_rez_local_id() -> u32 {
 /// with their properties (`owner_spam_owner`, build/demo_sim.rs).
 pub fn owner_spam() -> Vec<ObjectUpdate> {
     (0..12)
-        .map(|n| {
+        .map(|n: u32| {
             let a = n as f32 / 11.0 * std::f32::consts::PI;
             let (x, y) = (132.0 + 4.0 * a.cos(), 130.0 + 3.0 * a.sin());
             let mut o = prim(
-                next_rez_local_id(),
+                0x4F00_0000 + n,
                 Vec3::new(x, y, floor_at(x, y) + 0.4),
                 Quat::IDENTITY,
                 Vec3::splat(0.6),

@@ -14,19 +14,15 @@
 //! ObjectSelect / ObjectDeselect in packets as Area Search reads them
 //! (app/area_search.rs, FSAreaSearch::requestObjectProperties), each object
 //! once.
+use super::area_search::{IN_FLIGHT, PACKET, TIMEOUT, property_commands};
 use super::*;
 use crate::world::derender::{Entry, Kind};
 use crate::world::objects::ObjKey;
-use aurora_net::build::{BuildCmd, ObjectProps};
+use aurora_net::build::ObjectProps;
 use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Area Search's packet and in-flight limits (FSAreaSearch's).
-const PACKET: usize = 254;
-const IN_FLIGHT: usize = PACKET * 3;
-/// A read with no reply by then is given up (and not counted in flight).
-const TIMEOUT: Duration = Duration::from_secs(30);
 /// An object menu's owner not known yet: its properties are awaited this long.
 const PENDING_FOR: Duration = Duration::from_secs(10);
 
@@ -34,7 +30,7 @@ const PENDING_FOR: Duration = Duration::from_secs(10);
 pub(super) struct Reads {
     /// Objects whose properties were asked for, and when.
     asked: HashMap<Uuid, (ObjKey, Instant)>,
-    /// Waiting for lack of room in flight.
+    /// Waiting for room in flight.
     queue: Vec<(ObjKey, Uuid)>,
     /// "Derender everything they own" asked on an object whose owner was not
     /// known: done when its properties come.
@@ -89,7 +85,15 @@ impl App {
             log::info!("owner derender {owner} refused: nil or our own");
             return;
         }
+        // a name not known yet is filled in when it comes
+        // (send_derender_requests)
         let name = self.world.legacy_name(&owner).unwrap_or_else(|| self.world.social.name_of(&owner));
+        let name = if name == "…" {
+            self.world.social.want_name(owner);
+            String::new()
+        } else {
+            name
+        };
         let entry = Entry {
             name,
             region: String::new(),
@@ -98,7 +102,29 @@ impl App {
             permanent,
         };
         log::info!("owner derender {owner} (permanent: {permanent})");
-        if self.world.derender_owner(owner, entry) {
+        let found = self.world.add_owner_rule(owner, entry);
+        self.take_out_owned(&found);
+    }
+
+    /// Their root objects leave the world, out of the build tools'
+    /// selection first (deselectObjectOnly, as `derender_one`).
+    fn take_out_owned(&mut self, ids: &[Uuid]) {
+        if ids.is_empty() {
+            return;
+        }
+        let keys: Vec<ObjKey> = ids
+            .iter()
+            .filter_map(|id| self.world.objects.index_of_uuid(id))
+            .flat_map(|root| self.world.objects.subtree(root))
+            .filter_map(|i| self.world.objects.get(i).map(|o| o.key))
+            .filter(|k| self.build.is_selected(k))
+            .collect();
+        if !keys.is_empty() {
+            self.build.deselect(&self.world, &keys);
+            self.flush_build();
+        }
+        if self.world.take_out_owned(ids) {
+            // we sat on one: gAgent.standUp()
             self.send(NetCommand::OneShotControl(control::STAND_UP));
         }
     }
@@ -113,7 +139,6 @@ impl App {
         let pending = std::mem::take(&mut self.owner_reads.pending);
         for (object, permanent, at) in pending {
             if let Some(p) = props.iter().find(|p| p.object_id == object) {
-                // a group-deeded object is owned by its group: not a resident
                 if p.owner_id == p.group_id && !p.group_id.is_nil() {
                     log::info!("owner derender on {object} refused: group-owned");
                 } else {
@@ -123,22 +148,41 @@ impl App {
                 self.owner_reads.pending.push((object, permanent, at));
             }
         }
-        if self.world.on_owner_properties(props) {
-            self.send(NetCommand::OneShotControl(control::STAND_UP));
+        let found = self.world.owned_by_rules(props);
+        self.take_out_owned(&found);
+    }
+
+    /// The names of the rules listed before they came (every 0.5 s, with
+    /// `send_derender_requests`).
+    pub(super) fn name_owner_rules(&mut self) {
+        for owner in self.world.derender.owners.unnamed() {
+            let name = self.world.legacy_name(&owner).unwrap_or_else(|| self.world.social.name_of(&owner));
+            if name != "…" {
+                self.world.derender.owners.rename(&owner, &name);
+                self.world.derender.generation = self.world.derender.generation.wrapping_add(1);
+            }
         }
     }
 
     /// Each frame while a rule exists: the owners of new root objects asked
-    /// for, at most a packet per region and `IN_FLIGHT` per region.
+    /// for, at most a packet per region and `IN_FLIGHT` per region, as Area
+    /// Search's reads. A read lost (no reply in time, or the object gone
+    /// first) may be asked again.
     pub(super) fn send_owner_lookups(&mut self, now: Instant) {
         let lookups = self.world.derender.owners.take_lookups();
         let reads = &mut self.owner_reads;
         reads.queue.extend(lookups);
-        reads.asked.retain(|_, (_, at)| now.saturating_duration_since(*at) < TIMEOUT);
-        if reads.queue.is_empty() {
-            return;
-        }
+        let mut lost = Vec::new();
+        reads.asked.retain(|id, (_, at)| {
+            let keep = now.saturating_duration_since(*at) < TIMEOUT;
+            if !keep {
+                lost.push(*id);
+            }
+            keep
+        });
         if self.world.derender.owners.is_empty() {
+            // the last rule gone: replies come home as before
+            reads.asked.clear();
             reads.queue.clear();
             return;
         }
@@ -157,6 +201,7 @@ impl App {
                 .and_then(|i| self.world.objects.get(i))
                 .is_none_or(|o| o.full_id != id)
             {
+                lost.push(id);
                 continue;
             }
             let count = in_flight.entry(key.region).or_default();
@@ -170,6 +215,13 @@ impl App {
             reads.asked.insert(id, (key, now));
         }
         reads.queue = left;
+        for id in lost {
+            self.world.derender.owners.gave_up(&id);
+        }
+        packets.retain(|_, ids| !ids.is_empty());
+        if packets.is_empty() {
+            return;
+        }
         // what the build tools hold selected stays selected
         let kept: HashSet<ObjKey> = self
             .build
@@ -178,25 +230,8 @@ impl App {
             .chain(self.inspect_prims())
             .filter_map(|(i, _)| self.world.objects.get(i).map(|o| o.key))
             .collect();
-        for (handle, local_ids) in packets.into_iter().filter(|(_, ids)| !ids.is_empty()) {
-            log::debug!("owner derender: reading {} owners", local_ids.len());
-            let deselect: Vec<u32> = local_ids
-                .iter()
-                .copied()
-                .filter(|local_id| {
-                    !kept.contains(&ObjKey {
-                        region: handle,
-                        local_id: *local_id,
-                    })
-                })
-                .collect();
-            self.send(NetCommand::Build(BuildCmd::Select { handle, local_ids }));
-            if !deselect.is_empty() {
-                self.send(NetCommand::Build(BuildCmd::Deselect {
-                    handle,
-                    local_ids: deselect,
-                }));
-            }
+        for command in property_commands(packets, &kept) {
+            self.send(command);
         }
     }
 }

@@ -518,6 +518,34 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_rule_has_its_own_row_beside_the_same_resident_entry() {
+        let id = Uuid::from_u128(5);
+        let mut list = Derender::default();
+        let resident = Entry {
+            kind: Kind::Resident,
+            ..entry("Troll", 2, false)
+        };
+        list.add(id, resident.clone());
+        list.owners.add(id, entry("Troll", 1, true));
+        let shown = list_rows(&list, "", None, &every());
+        assert_eq!(
+            shown.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+            vec![RowId::whole(id), RowId { id, flag: OWNER_ROW }],
+            "newest first, one row each"
+        );
+        assert_eq!(type_text(shown[1].1, shown[1].0), aurora_i18n::tr!("blacklist-owner-objects"));
+        assert_eq!(type_text(shown[0].1, shown[0].0), aurora_i18n::tr!("common-resident"));
+        assert!(list.has_row(RowId { id, flag: OWNER_ROW }));
+        // the filter finds the rule by name and by UUID
+        assert_eq!(list_rows(&list, "troll", None, &every()).len(), 2);
+        assert_eq!(list_rows(&list, &id.to_string()[..8], None, &every()).len(), 2);
+        // removing the rule's row leaves the resident's
+        list.remove_rows(&[RowId { id, flag: OWNER_ROW }]);
+        assert!(!list.has_row(RowId { id, flag: OWNER_ROW }));
+        assert!(list.has_row(RowId::whole(id)));
+    }
+
+    #[test]
     fn rows_are_filtered_on_the_name_and_newest_first_until_sorted() {
         let list: HashMap<Uuid, Entry> = [
             (Uuid::from_u128(1), entry("Lantern", 10, true)),

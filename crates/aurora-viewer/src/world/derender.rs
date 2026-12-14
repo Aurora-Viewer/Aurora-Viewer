@@ -276,6 +276,7 @@ static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("a
 /// The viewer closing: a list still owed is tried once more.
 pub fn save_before_exit() {
     OWED.finish();
+    super::owner_derender::OWED.finish();
 }
 
 impl Derender {
@@ -560,17 +561,22 @@ impl Derender {
                     local_id: u.parent_id,
                 })
                 .map(|h| h.by)
-        } else if !u.is_avatar() && !self.owners.is_empty() {
+        } else if !u.is_avatar() && !self.owners.is_empty() && !super::owner_derender::owned_by_us(u.update_flags) {
             // a root object of an owner rule's resident, known from this
-            // update or from its properties before (owner_derender.rs), or
+            // update (a sound or particles name the owner) or from its
+            // properties before (owner_derender.rs), or the same object
             // already hidden by that rule (its next updates name no owner)
+            if !u.owner_id.is_nil() {
+                self.owners.note_owner(u.full_id, u.owner_id);
+            }
             let owner = self.owners.owner_of(&u.full_id, u.owner_id).or_else(|| {
                 self.hidden
                     .get(&key)
+                    .filter(|h| u.owner_id.is_nil() && h.update.as_ref().is_some_and(|o| o.full_id == u.full_id))
                     .map(|h| super::owner_derender::owner_of_hider(h.by))
                     .filter(|owner| self.owners.contains(owner))
             });
-            if owner.is_none() && !self.hidden.contains_key(&key) {
+            if owner.is_none() && u.owner_id.is_nil() {
                 self.owners.want_owner(key, u.full_id);
             }
             owner.map(super::owner_derender::hider)
