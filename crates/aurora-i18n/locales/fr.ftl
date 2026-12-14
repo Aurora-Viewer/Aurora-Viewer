@@ -9049,6 +9049,7 @@ ui-options-world-look-choose-help = Ouvre la fenêtre Filtres du monde : les mê
 ui-options-world-look-open = Choisir…
 photo-lut-mine = Mes LUT
 photo-lut-failed = LUT illisible : { $error }
+photo-lut-importing = Les LUT choisies sont encore en cours d’importation : réessayez dans un instant.
 photo-lut-import-stopped = L'importation des LUT s'est arrêtée avant la fin
 photo-look-a-fine-grain = Grain fin
 photo-look-a-fine-grain-tip = Un léger grain de pellicule, surtout visible dans les tons moyens

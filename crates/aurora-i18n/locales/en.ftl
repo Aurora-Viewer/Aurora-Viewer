@@ -9038,6 +9038,7 @@ ui-options-world-look-choose-help = Open the World filters window: the same filt
 ui-options-world-look-open = Choose…
 photo-lut-mine = My LUTs
 photo-lut-failed = Could not read the LUT: { $error }
+photo-lut-importing = The chosen LUTs are still being imported: try again in a moment.
 photo-lut-import-stopped = The LUT import stopped before it finished
 photo-look-a-fine-grain = Fine grain
 photo-look-a-fine-grain-tip = A light film grain, most visible in the middle tones
