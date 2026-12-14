@@ -115,6 +115,9 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -10351,19 +10354,34 @@ impl App {
     }
 
     /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
-    /// "reset_view", indra/newview/llfloatercamera.cpp): changeCameraToDefault,
-    /// then switchToPreset("rear_view"), which only the Rear preset's settings
-    /// follow (`CameraSettings::reset_view`; #4725, #5221) and which RLVa's
-    /// preset lock refuses. Preferences › Camera keeps the full reset
-    /// (`reset_camera_all`).
+    /// "reset_view", indra/newview/llfloatercamera.cpp; #4725, #5221):
+    /// Firestorm calls changeCameraToDefault, then switchToPreset("rear_view").
+    /// That name never matches its preset, "Rear View" (PRESETS_REAR_VIEW,
+    /// indra/newview/llpresetsmanager.h): switchToPreset takes
+    /// CAMERA_PRESET_CUSTOM and loadPreset(PRESETS_CAMERA, "rear_view") finds
+    /// no such file, so Rear.xml is never applied and a Firestorm user only
+    /// gets the camera back on the avatar, its zoom reset, in whatever view
+    /// CAMERA_PRESET_CUSTOM holds. Deliberate difference: the camera goes
+    /// back behind the avatar in the Rear view, which is what that code
+    /// plainly means, the way the Rear button gives it (`switch_camera_view`,
+    /// `CameraSettings::reset_view`), plus the view reset (orbit, pitch, zoom,
+    /// the photo free camera; `Camera::reset_controls_view`). No Preferences
+    /// value changes: the Viewing angle and "camera
+    /// tracks the object it is focused on" stay the user's (a loaded "Rear
+    /// View" preset would carry the user's own CameraAngle and
+    /// TrackFocusObject anyway), and so do the limits and the follows.
+    /// Preferences › Camera keeps the full reset (`reset_camera_all`).
+    ///
+    /// Under RLVa's preset lock the view stays (switchToPreset returns), but
+    /// unlike Firestorm the orbit and the zoom still reset: the lock holds
+    /// the view's offsets, which `reset_to_defaults` leaves as they are.
     fn reset_camera_to_rear_view(&mut self) {
         if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
-            // a view forced by RLVa goes even when the Rear view's settings
-            // do not change (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            // a view forced by RLVa goes even when the Rear view is already
+            // the one in use (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
             self.world.rlva.user_chose_camera_view();
             let before = self.settings.camera.clone();
             self.settings.camera.reset_view(&self.settings.camera_views);
-            self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
             if self.settings.camera != before {
                 self.settings.save();
             }
@@ -10375,14 +10393,16 @@ impl App {
             self.reset_gamepad_view();
             return;
         }
+        // first what the old reset view button cleared (ResetOrbit,
+        // reset_camera_view): the autopilot and the joystick's flycam stop
+        self.stop_autopilot(true);
+        self.joystick.active = false;
+        self.camera.clear_flycam();
         let was = self.camera.mouselook();
-        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
         if was && !self.camera.mouselook() {
             self.set_mouselook_grab(false);
         }
-        // and what the reset view button did before (ResetOrbit,
-        // handle_reset_view): the autopilot and the joystick's flycam stop
-        self.reset_camera_view();
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only

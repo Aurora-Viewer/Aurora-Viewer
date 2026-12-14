@@ -627,7 +627,9 @@ impl ControlsUi {
             if mouselook.clicked() {
                 out.actions.push(ControlAction::Mouselook);
             }
-            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view")) {
+            // the same icon as the classic windows' reset_view button and
+            // the previews' "Reset view"
+            if square_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-rear-view")) {
                 out.actions.push(ControlAction::ResetCamera);
             }
         });
@@ -1437,7 +1439,7 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
             out.actions.push(ControlAction::Mouselook);
         }
         // reset_view of floater_camera.xml (LLFloaterCamera::onClickCameraItem)
-        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-camera-view"), true) {
+        if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), true) {
             out.actions.push(ControlAction::ResetCamera);
         }
     });
@@ -1453,8 +1455,9 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
             return;
         }
         egui::ComboBox::from_id_salt("camera_shots_classic")
-            // room for the Position, save and reset buttons after it
-            .width(ui.available_width() - 76.0 - ICON_BUTTON_W - 4.0)
+            // room for the Position and save buttons after it (the reset
+            // is reset_view on top, as in floater_camera.xml)
+            .width(ui.available_width() - 76.0)
             .selected_text(aurora_i18n::tr!("controls-use-preset"))
             .show_ui(ui, |ui| {
                 for (i, shot) in view.shots.iter().enumerate() {
@@ -1470,9 +1473,6 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         // save_preset_btn of floater_camera.xml ("Save as Preset")
         if widgets::icon_button(ui, p, "device-floppy-filled", aurora_i18n::tr!("controls-shot-save-tip"), true) {
             naming.start();
-        }
-        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view"), true) {
-            out.actions.push(ControlAction::ResetCamera);
         }
     });
 }
@@ -1511,7 +1511,7 @@ fn small_camera(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
         out.actions.push(ControlAction::Mouselook);
     }
     // reset_view of floater_fs_camera_small.xml
-    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-camera-view"), false).clicked() {
+    if small_button(ui, p, reset, "refresh", aurora_i18n::tr!("controls-reset-rear-view"), false).clicked() {
         out.actions.push(ControlAction::ResetCamera);
     }
     let orbit = joystick(ui, p, at.sticks.orbit, "rotate-360", aurora_i18n::tr!("controls-orbit-tip"));

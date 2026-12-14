@@ -707,20 +707,19 @@ impl CameraSettings {
         }
     }
 
-    /// The Controls window's reset (#4725, #5221): what
-    /// LLFloaterCamera::switchToPreset("rear_view") loads from
-    /// app_settings/camera/Rear.xml, and nothing else. The Rear view comes
-    /// back (its offsets as the user saved them, else its template:
-    /// CameraOffsetRearView, FocusOffsetRearView, CameraOffsetScale), with
-    /// CameraAngle and TrackFocusObject; the camera's limits, its follows and
-    /// the rest of Preferences › Camera stay as chosen. The preset's
-    /// CameraZoomFraction is the camera's zoom (`Camera::reset_to_defaults`);
-    /// AvatarSitRotation and CameraOffsetBuild have no setting here.
+    /// The Controls window's reset (#4725, #5221): the Rear view, as the
+    /// Rear button gives it (its offsets as the user saved them, else its
+    /// template: CameraOffsetRearView, FocusOffsetRearView,
+    /// CameraOffsetScale), and nothing else. Firestorm's button means to load
+    /// app_settings/camera/Rear.xml (switchToPreset("rear_view")) but never
+    /// does, the name not matching its "Rear View" preset (`App::
+    /// reset_camera_to_rear_view`); even loaded, that preset carries the
+    /// user's own CameraAngle and TrackFocusObject. So the Viewing angle,
+    /// the tracking, the camera's limits, its follows and the rest of
+    /// Preferences › Camera stay as chosen. The camera's zoom is
+    /// `Camera::reset_to_defaults`'s.
     pub fn reset_view(&mut self, saved: &SavedViews) {
-        let defaults = CameraSettings::default();
         self.apply_view(CameraPreset::Rear, saved);
-        self.fov = defaults.fov;
-        self.track_focus_object = defaults.track_focus_object;
     }
 
     /// The camera where it is becomes `view` (LLFloaterSaveCameraPreset::
@@ -844,9 +843,10 @@ mod reset_view_tests {
     use super::*;
 
     /// #4725, #5221: the Controls window's reset gives the Rear view back,
-    /// never the camera's limits or follows.
+    /// never the Viewing angle, the tracking, the camera's limits or its
+    /// follows (#4725 review).
     #[test]
-    fn the_controls_reset_keeps_every_setting_outside_the_rear_preset() {
+    fn the_controls_reset_keeps_every_setting_outside_the_rear_view() {
         let chosen = CameraSettings {
             preset: CameraPreset::Front,
             camera_offset: [2.0, 0.5, 1.0],
@@ -870,26 +870,30 @@ mod reset_view_tests {
         let mut reset = chosen.clone();
         reset.reset_view(&SavedViews::default());
         let defaults = CameraSettings::default();
-        // Rear.xml's keys
+        // the Rear view, as the Rear button gives it
         assert_eq!(reset.preset, CameraPreset::Rear);
         assert_eq!(reset.camera_offset, defaults.camera_offset);
         assert_eq!(reset.focus_offset, defaults.focus_offset);
         assert_eq!(reset.offset_scale, defaults.offset_scale);
-        assert_eq!(reset.fov, defaults.fov);
-        assert!(reset.track_focus_object);
+        // the Viewing angle and the tracking survive
+        assert_eq!(reset.fov, 30.0f32.to_radians());
+        assert_ne!(reset.fov, defaults.fov);
+        assert!(!reset.track_focus_object);
         // everything else as the user chose it
         let kept = CameraSettings {
             preset: reset.preset,
             camera_offset: reset.camera_offset,
             focus_offset: reset.focus_offset,
             offset_scale: reset.offset_scale,
-            fov: reset.fov,
-            track_focus_object: reset.track_focus_object,
-            ..chosen
+            ..chosen.clone()
         };
         assert_eq!(reset, kept);
         assert!(reset.disable_constraints && reset.ignore_sim_constraints);
         assert_eq!(reset.third_person_follow_joint, Some(CameraFollowJoint::Head));
+        // the same settings as the Rear button
+        let mut rear_button = chosen.clone();
+        rear_button.apply_view(CameraPreset::Rear, &SavedViews::default());
+        assert_eq!(reset, rear_button);
     }
 
     /// A Rear view the user saved is the one the reset gives back, as

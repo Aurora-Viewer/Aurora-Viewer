@@ -322,10 +322,12 @@ impl App {
         let mode = self.vr_mode;
         match mode {
             Some(VrView::FirstPerson) => self.apply_vr_mode(VrView::FirstPerson),
-            // the headset's avatar view, a flycam
+            // the headset's avatar view, a flycam: by the app's view, so
+            // that a headset view never falls through to reset_camera_view,
+            // which would send it back here
             _ if self
                 .camera
-                .reset_gamepad_camera_view(&mut self.world.agent, &self.settings.camera, self.joystick.active) => {}
+                .reset_gamepad_camera_view(mode, &mut self.world.agent, &self.settings.camera, self.joystick.active) => {}
             _ if self.camera.mouselook() => {
                 self.world.agent.pitch = 0.0;
                 self.camera.reset_gamepad_mouselook_zoom();
