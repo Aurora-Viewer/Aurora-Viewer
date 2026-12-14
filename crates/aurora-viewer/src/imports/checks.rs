@@ -41,6 +41,9 @@ pub enum Kind {
     /// A collision shape with triangles too small, narrow or collapsed for
     /// it: the price cannot be asked until it is repaired.
     BadCollision,
+    /// A rigged mesh uploaded with its joint positions while the file moves
+    /// bones: whoever wears it takes the file's skeleton for them.
+    JointPositions,
 }
 
 impl Kind {
@@ -63,6 +66,8 @@ pub struct Check {
 pub enum Undo {
     /// The collision source and its Exact fit before Use the Lowest.
     Physics { source: i32, decompose: bool },
+    /// Joint positions on, and Lock scale as it was, before Turn it off.
+    Joints { lock_scale: bool },
     SizeLimit(ImageSizeLimit),
     AlphaMode(aurora_assets::AlphaMode),
     Start(f32),
@@ -95,6 +100,10 @@ pub fn detect(entry: &Entry, sound_limit: u32, prices: &Prices) -> Vec<Check> {
             let worn = draft.inspector.avatar.valid() && draft.options.skin;
             if !worn && matches!(draft.options.physics_source, -1 | 5 | 8) && draft.physics_file.is_none() {
                 add(Kind::NoPhysics, 0.0);
+            }
+            let moved = draft.inspector.avatar.moved();
+            if worn && draft.options.joints && moved > 0 {
+                add(Kind::JointPositions, moved as f32);
             }
             // the same triangles that keep Calculate price off (footer)
             if let Some(prepared) = &draft.prepared
@@ -193,6 +202,20 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
             }
             undo
         }
+        (Some(Source::Mesh(draft)), Kind::JointPositions) => {
+            draft.one_press_fix();
+            let old = draft.options.clone();
+            draft.options.joints = false;
+            draft.options.lock_scale = false;
+            draft.show_overrides = false;
+            let undo = Undo::Joints {
+                lock_scale: old.lock_scale,
+            };
+            if draft.finish_edit(&old, false) {
+                entry.invalidate_preview();
+            }
+            undo
+        }
         (Some(Source::Texture(_)), Kind::LargeTexture) => {
             let undo = Undo::SizeLimit(entry.image_size_limit);
             entry.image_size_limit = ImageSizeLimit::Size1024;
@@ -265,6 +288,18 @@ pub fn undo(entry: &mut Entry, kind: Kind, limit_texture_size: bool, actions: &m
             draft.one_press_undo();
             let old = draft.options.clone();
             draft.options.decompose = decompose;
+            if draft.finish_edit(&old, false) {
+                entry.invalidate_preview();
+            }
+        }
+        (Some(Source::Mesh(draft)), Undo::Joints { lock_scale }) => {
+            draft.one_press_undo();
+            let old = draft.options.clone();
+            draft.options.joints = true;
+            draft.options.lock_scale = lock_scale;
+            if draft.preview_weights {
+                draft.show_overrides = true;
+            }
             if draft.finish_edit(&old, false) {
                 entry.invalidate_preview();
             }

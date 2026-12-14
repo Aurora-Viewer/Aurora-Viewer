@@ -1111,6 +1111,86 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
+/// A mesh rigged to the pelvis and its Fitted Mesh volume, the file moving
+/// the pelvis 2 cm, uploaded with its weights and joint positions.
+fn rigged_entry() -> Entry {
+    let mut draft = crate::imports::tests::mesh_fixture();
+    let scene = std::sync::Arc::make_mut(&mut draft.scene);
+    for model in &mut scene.models {
+        model.skin = Some(aurora_assets::import_mesh::Skin {
+            names: vec!["mPelvis".into(), "PELVIS".into()],
+            inverse_bind: vec![glam::Mat4::IDENTITY; 2],
+            alternate_bind: vec![
+                glam::Mat4::from_translation(glam::Vec3::new(0.0, 0.0, 0.02)),
+                glam::Mat4::from_translation(glam::Vec3::new(f32::NAN, 0.0, 0.0)),
+            ],
+            bind_shape: glam::Mat4::IDENTITY,
+            pelvis_offset: 0.0,
+        });
+    }
+    draft.inspector = crate::imports::mesh::inspector::Inspector::new(&draft.scene);
+    draft.options.skin = true;
+    draft.options.joints = true;
+    draft.options.lock_scale = true;
+    draft.quote = Some(quote_with(2.31));
+    Entry::new("dress.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default())
+}
+
+#[test]
+fn a_rigged_mesh_counts_its_fitted_mesh_bones_and_the_bones_its_file_moves() {
+    let entry = rigged_entry();
+    let Some(Source::Mesh(draft)) = &entry.source else {
+        panic!("mesh fixture");
+    };
+    assert_eq!(draft.inspector.avatar.fitted, 1, "PELVIS is a collision volume");
+    assert_eq!(draft.inspector.avatar.moved(), 1, "only mPelvis is moved");
+}
+
+#[test]
+fn joint_positions_that_move_bones_offer_to_turn_them_off_and_undo_puts_them_back() {
+    use crate::imports::checks::{self, Kind};
+    let mut entry = rigged_entry();
+    let prices = Default::default();
+    let open = checks::open(&entry, 30, &prices);
+    let check = *open.iter().find(|c| c.kind == Kind::JointPositions).expect("the joint positions tip");
+    assert_eq!(check.value, 1.0, "one bone moved");
+    let mut actions = Vec::new();
+    checks::fix(&mut entry, check, false, &mut actions);
+    {
+        let Some(Source::Mesh(draft)) = &entry.source else {
+            panic!("mesh fixture");
+        };
+        assert!(!draft.options.joints && !draft.options.lock_scale, "both off: lock scale needs joints");
+        assert!(draft.auto_quote, "the new price is asked for");
+    }
+    assert!(
+        !checks::open(&entry, 30, &prices).iter().any(|c| c.kind == Kind::JointPositions),
+        "answered"
+    );
+    checks::undo(&mut entry, Kind::JointPositions, false, &mut actions);
+    let Some(Source::Mesh(draft)) = &entry.source else {
+        panic!("mesh fixture");
+    };
+    assert!(draft.options.joints && draft.options.lock_scale, "both back as they were");
+}
+
+#[test]
+fn a_static_mesh_or_one_without_moved_bones_has_no_joint_positions_tip() {
+    use crate::imports::checks::{self, Kind};
+    let prices = Default::default();
+    let mut entry = rigged_entry();
+    if let Some(Source::Mesh(draft)) = &mut entry.source {
+        draft.options.joints = false;
+    }
+    assert!(!checks::open(&entry, 30, &prices).iter().any(|c| c.kind == Kind::JointPositions));
+    let entry = Entry::new(
+        "box.dae".into(),
+        Ok(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture()))),
+        Default::default(),
+    );
+    assert!(!checks::open(&entry, 30, &prices).iter().any(|c| c.kind == Kind::JointPositions));
+}
+
 #[test]
 fn a_collision_tile_keeps_its_place_when_the_cards_above_change_height() {
     let mut f = Fixture::new();

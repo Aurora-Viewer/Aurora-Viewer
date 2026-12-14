@@ -79,11 +79,14 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
     let data = fresh.or(draft.previous_quote.as_ref()).cloned();
     let weights = data.as_ref().and_then(Weights::from_quote);
     let mut changed = false;
-    card_hint(
+    // worn, a rigged mesh counts for nothing on the parcel (round 14 board 5)
+    let worn = draft.inspector.avatar.valid() && draft.options.skin;
+    card_hint_note(
         ui,
         p,
         aurora_i18n::tr!("import-li-card"),
-        aurora_i18n::tr!("import-li-foot"),
+        if worn { aurora_i18n::tr!("import-li-worn-note") } else { "" },
+        aurora_i18n::tr!("import-li-figures"),
         |ui| {
             let (Some(data), Some(weights)) = (data.as_ref(), weights) else {
                 ui.horizontal(|ui| {

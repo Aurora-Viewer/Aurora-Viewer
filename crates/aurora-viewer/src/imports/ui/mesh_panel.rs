@@ -22,7 +22,7 @@ use super::*;
 mod cards;
 mod impact;
 mod panels;
-pub(super) use cards::{card as card_frame, card_hint, card_marked, level_triangles, show as cards};
+pub(super) use cards::{card as card_frame, card_hint_note, card_marked, level_triangles, show as cards};
 use panels::{avatar_controls, journal_controls};
 
 pub(super) fn show(

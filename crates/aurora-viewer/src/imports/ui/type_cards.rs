@@ -1287,6 +1287,11 @@ fn words(check: &crate::imports::checks::Check) -> (String, String, String) {
             aurora_i18n::tr!("import-check-bad-collision-detail", count = check.value as i64),
             aurora_i18n::tr!("import-check-bad-collision-fix").into(),
         ),
+        Kind::JointPositions => (
+            aurora_i18n::tr!("import-check-joints", count = check.value as i64),
+            aurora_i18n::tr!("import-check-joints-detail").into(),
+            aurora_i18n::tr!("import-check-joints-fix").into(),
+        ),
     }
 }
 
@@ -1294,10 +1299,9 @@ fn words(check: &crate::imports::checks::Check) -> (String, String, String) {
 fn done_words(kind: crate::imports::checks::Kind) -> (String, String) {
     use crate::imports::checks::Kind;
     let (head, detail) = match kind {
-        Kind::NoPhysics => (
-            aurora_i18n::tr!("import-check-physics-done"),
-            aurora_i18n::tr!("import-check-physics-done-detail"),
-        ),
+        // the land impact card asks for and shows the new figures
+        Kind::NoPhysics => (aurora_i18n::tr!("import-check-physics-done"), ""),
+        Kind::JointPositions => (aurora_i18n::tr!("import-check-joints-done"), ""),
         Kind::LargeTexture => (aurora_i18n::tr!("import-check-large-done"), ""),
         Kind::BlendWithoutAlpha => (aurora_i18n::tr!("import-check-blend-done"), ""),
         Kind::SilenceStart | Kind::SilenceEnd => (
@@ -1329,6 +1333,7 @@ fn left_words(kind: crate::imports::checks::Kind) -> String {
         Kind::TooLong => aurora_i18n::tr!("import-check-too-long"),
         Kind::LooksLikeLoop => aurora_i18n::tr!("import-check-loop"),
         Kind::BadCollision => aurora_i18n::tr!("import-check-bad-collision"),
+        Kind::JointPositions => aurora_i18n::tr!("import-check-joints-left"),
     };
     aurora_i18n::tr!("import-check-left", head = head)
 }

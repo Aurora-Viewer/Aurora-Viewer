@@ -41,9 +41,16 @@ pub(in crate::imports::ui) fn card_marked(
     card_with(ui, p, mark, title, note, None, body);
 }
 
-/// A card whose title carries an (i) that says `hint` on hover.
-pub(in crate::imports::ui) fn card_hint(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, body: impl FnOnce(&mut egui::Ui)) {
-    card_with(ui, p, None, title, "", Some(hint), body);
+/// A card with a note beside its title and an (i) that says `hint`.
+pub(in crate::imports::ui) fn card_hint_note(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    note: &str,
+    hint: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    card_with(ui, p, None, title, note, Some(hint), body);
 }
 
 fn card_with(
@@ -161,16 +168,27 @@ pub(in crate::imports::ui) fn show(
         },
     );
     model(ui, p, id, draft);
+    if draft.inspector.avatar.valid() {
+        rigging(ui, p, id, draft);
+    }
     // Collision folds to its tiles alone, above Advanced (human request,
-    // 2026-12-06)
+    // 2026-12-06); for a mesh worn as rigged it starts folded and says why
+    // it hardly matters (round 14 board 5, 2026-12-14): a worn item never
+    // collides, its shape is only used once it is rezzed
     let preset = !prefs.mesh_physics_preset.is_empty() && std::path::Path::new(&prefs.mesh_physics_preset).is_file();
+    let worn = draft.inspector.avatar.valid() && draft.options.skin;
+    let (fold_id, note, open) = if worn {
+        ("import_collision_open_worn", aurora_i18n::tr!("import-collision-note-worn"), false)
+    } else {
+        ("import_collision_open", aurora_i18n::tr!("import-collision-note"), true)
+    };
     changed |= super::super::type_cards::fold_frame(
         ui,
         p,
-        "import_collision_open",
+        fold_id,
         aurora_i18n::tr!("import-collision"),
-        aurora_i18n::tr!("import-collision-note"),
-        true,
+        note,
+        open,
         |ui, unfolded| {
             ui.add_space(8.0);
             physics(ui, p, id, draft, actions, preparing, preset, unfolded)
@@ -1340,21 +1358,16 @@ fn toggle_chip(
 
 /// The Model card on one line (human design, round 8, 2026-11-30, made one
 /// line 2026-12-06): its title, its size as it goes up, the scale to drag
-/// or type, and Textures as a chip; for a
-/// rigged mesh, a second line of chips: skin weights, joint positions, lock
-/// scale, and the pelvis offset to drag. Every option of the Legacy Viewer's
-/// Upload options tab (floater_model_preview.xml: import scale, dimensions,
-/// include textures, skin weights, joint positions, lock scale, pelvis Z
-/// offset), with its rules: joints need weights, lock scale needs joints.
+/// or type, and Textures as a chip; the rigging options have their own card
+/// (`rigging`). With it, every option of the Legacy Viewer's Upload options
+/// tab (floater_model_preview.xml: import scale, dimensions, include
+/// textures, skin weights, joint positions, lock scale, pelvis Z offset).
 fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
     let (dimensions, limit) = draft.dimensions_and_limit();
-    let avatar_ok = draft.inspector.avatar.valid();
-    let rigged = avatar_ok && draft.options.skin;
     let top = ui.cursor().top();
     let before = draft.options.clone();
     // the whole card on one line (human request, 2026-12-06): its title,
-    // the size, then the scale to drag or type and Textures; the rigging
-    // chips under it for a rigged mesh
+    // the size, then the scale to drag or type and Textures
     egui::Frame::new()
         .fill(crate::imports::ui::type_cards::card_face(p))
         .stroke(crate::imports::ui::type_cards::card_stroke(p))
@@ -1408,91 +1421,155 @@ fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
                     });
                 },
             );
-            if avatar_ok {
-                rig_chips(ui, p, draft, rigged);
-            }
         });
     ui.add_space(8.0);
     super::super::studio::hold_place(ui, egui::Id::unique(("import_model_place", id)), top, before != draft.options);
 }
 
-/// The rigging chips of the Model card: skin weights, joint positions, lock
-/// scale and the pelvis offset.
-fn rig_chips(ui: &mut egui::Ui, p: &Palette, draft: &mut mesh::Draft, rigged: bool) {
-    ui.add_space(6.0);
-    let gap = 6.0;
-    let width = ((ui.available_width() - gap * 3.0) / 4.0).floor();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        let joints = draft.inspector.avatar.joints.len();
-        let note = if draft.options.skin {
-            aurora_i18n::tr!("import-tile-weights-on", count = joints)
-        } else {
-            aurora_i18n::tr!("import-tile-weights-off").to_owned()
-        };
-        if toggle_chip(
-            ui,
-            p,
-            "bone-filled",
-            aurora_i18n::tr!("import-chip-weights"),
-            &mut draft.options.skin,
-            true,
-            &format!("{}: {note}", aurora_i18n::tr!("import-include-weights")),
-            Some(width),
-        ) {
-            draft.preview_weights = draft.options.skin;
-            if !draft.options.skin {
-                draft.options.joints = false;
-                draft.options.lock_scale = false;
-                draft.show_joints = false;
-                draft.show_overrides = false;
+/// The Rigging card of a rigged mesh (round 14 board 5, 2026-12-14): how
+/// it follows the avatar, its bones and Fitted Mesh bones in a pill, then
+/// one row each for skin weights, joint positions, lock scale and the
+/// pelvis offset. The Legacy Viewer's Upload options tab holds the same
+/// four (floater_model_preview.xml), with its rules: joints need weights,
+/// lock scale needs joints.
+fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
+    let avatar = draft.inspector.avatar.clone();
+    let rigged = avatar.valid() && draft.options.skin;
+    let moved = avatar.moved();
+    let bones = avatar.joints.len().saturating_sub(avatar.fitted);
+    let pill = if avatar.fitted > 0 {
+        aurora_i18n::tr!("import-rig-pill-fitted", bones = bones, fitted = avatar.fitted)
+    } else {
+        aurora_i18n::tr!("import-rig-pill", bones = bones)
+    };
+    let top = ui.cursor().top();
+    let before = draft.options.clone();
+    egui::Frame::new()
+        .fill(crate::imports::ui::type_cards::card_face(p))
+        .stroke(crate::imports::ui::type_cards::card_stroke(p))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 22.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    count_pill(ui, p, &pill);
+                    ui.add_space(8.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        super::super::type_cards::card_header(
+                            ui,
+                            p,
+                            aurora_i18n::tr!("import-rig-card"),
+                            aurora_i18n::tr!("import-rig-card-note"),
+                            None,
+                            None,
+                            None,
+                        );
+                    });
+                },
+            );
+            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let state = if draft.options.skin {
+                aurora_i18n::tr!("import-rig-weights-on")
+            } else {
+                aurora_i18n::tr!("import-tile-weights-off")
+            };
+            if super::super::type_cards::option_row(
+                ui,
+                p,
+                "bone-filled",
+                aurora_i18n::tr!("import-rig-weights"),
+                state,
+                &mut draft.options.skin,
+                true,
+            ) {
+                draft.preview_weights = draft.options.skin;
+                if !draft.options.skin {
+                    draft.options.joints = false;
+                    draft.options.lock_scale = false;
+                    draft.show_joints = false;
+                    draft.show_overrides = false;
+                }
             }
-        }
-        let note = if !rigged {
-            aurora_i18n::tr!("import-tile-needs-weights")
-        } else if draft.inspector.avatar.unknown || draft.inspector.avatar.too_many {
-            aurora_i18n::tr!("import-tile-joints-warning")
-        } else {
-            aurora_i18n::tr!("import-tile-joints-state")
-        };
-        if toggle_chip(
-            ui,
-            p,
-            "arrows-vertical",
-            aurora_i18n::tr!("import-chip-joints"),
-            &mut draft.options.joints,
-            rigged,
-            &format!("{}: {note}", aurora_i18n::tr!("import-include-joints")),
-            Some(width),
-        ) {
-            if draft.preview_weights {
-                draft.show_overrides = draft.options.joints;
+            let state = if !rigged {
+                aurora_i18n::tr!("import-tile-needs-weights").to_owned()
+            } else if avatar.unknown || avatar.too_many {
+                aurora_i18n::tr!("import-tile-joints-warning").to_owned()
+            } else if moved > 0 {
+                aurora_i18n::tr!("import-rig-joints-moved", count = moved)
+            } else {
+                aurora_i18n::tr!("import-rig-joints-none").to_owned()
+            };
+            if super::super::type_cards::option_row(
+                ui,
+                p,
+                "arrows-vertical",
+                aurora_i18n::tr!("import-rig-joints"),
+                &state,
+                &mut draft.options.joints,
+                rigged,
+            ) {
+                if draft.preview_weights {
+                    draft.show_overrides = draft.options.joints;
+                }
+                if !draft.options.joints {
+                    draft.options.lock_scale = false;
+                }
             }
-            if !draft.options.joints {
-                draft.options.lock_scale = false;
-            }
-        }
-        let lockable = rigged && draft.options.joints;
-        let note = if lockable {
-            aurora_i18n::tr!("import-tile-lock-state")
-        } else {
-            aurora_i18n::tr!("import-tile-needs-joints")
-        };
-        toggle_chip(
-            ui,
-            p,
-            "lock-filled",
-            aurora_i18n::tr!("import-chip-lock"),
-            &mut draft.options.lock_scale,
-            lockable,
-            &format!("{}: {note}", aurora_i18n::tr!("import-lock-scale")),
-            Some(width),
-        );
-        pelvis_chip(ui, p, &mut draft.options.pelvis, rigged, width);
-    });
+            let lockable = rigged && draft.options.joints;
+            let state = if lockable {
+                aurora_i18n::tr!("import-rig-lock-state")
+            } else {
+                aurora_i18n::tr!("import-tile-needs-joints")
+            };
+            super::super::type_cards::option_row(
+                ui,
+                p,
+                "lock-filled",
+                aurora_i18n::tr!("import-chip-lock"),
+                state,
+                &mut draft.options.lock_scale,
+                lockable,
+            );
+            let state = if !rigged {
+                aurora_i18n::tr!("import-tile-needs-weights")
+            } else if draft.options.pelvis == 0.0 {
+                aurora_i18n::tr!("import-rig-pelvis-drag")
+            } else {
+                aurora_i18n::tr!("import-tile-pelvis-moved")
+            };
+            super::super::type_cards::row_face(
+                ui,
+                p,
+                "arrow-autofit-height-filled",
+                aurora_i18n::tr!("import-rig-pelvis"),
+                state,
+                draft.options.pelvis != 0.0 && rigged,
+                rigged,
+                egui::Sense::hover(),
+                |ui| pelvis_chip(ui, p, &mut draft.options.pelvis, rigged, 96.0),
+            );
+        });
+    ui.add_space(8.0);
+    super::super::studio::hold_place(ui, egui::Id::unique(("import_rigging_place", id)), top, before != draft.options);
 }
 
-/// The pelvis offset as a chip to drag sideways (double click: back to the
+/// A count in a quiet pill at a card header's right end.
+fn count_pill(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), p.muted);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 20.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, p.muted);
+}
+
+/// The pelvis offset as a value to drag sideways (double click: back to the
 /// file's value).
 fn pelvis_chip(ui: &mut egui::Ui, p: &Palette, pelvis: &mut f32, enabled: bool, width: f32) {
     let sense = if enabled {
@@ -1539,17 +1616,10 @@ fn pelvis_chip(ui: &mut egui::Ui, p: &Palette, pelvis: &mut f32, enabled: bool, 
         p.bar
     };
     ui.painter().rect_filled(rect, small, face);
-    widgets::paint_elided(
-        ui,
-        aurora_i18n::tr!("import-chip-pelvis"),
-        egui::pos2(rect.left() + 9.0, rect.center().y),
-        rect.width() * 0.45,
-        egui::FontId::proportional(12.5),
-        fade(p.muted),
-    );
+    // the value alone: its row names it
     ui.painter().text(
-        egui::pos2(rect.right() - 9.0, rect.center().y),
-        egui::Align2::RIGHT_CENTER,
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
         aurora_i18n::tr!(
             "import-pelvis-value",
             value = format!(

@@ -18061,7 +18061,6 @@ import-check-physics = No physics shape
 import-check-physics-detail = Second Life then builds a simple hull around the whole model, so nothing can go into its hollows.
 import-check-physics-fix = Use the Lowest level
 import-check-physics-done = The physics shape is the Lowest level
-import-check-physics-done-detail = Press Calculate price to see its land impact.
 import-check-bad-collision = Bad triangles in the collision shape
 import-check-bad-collision-detail = { $count ->
     [one] { $count } triangle is too small, narrow or collapsed for collision, so the price cannot be calculated.
@@ -18262,11 +18261,42 @@ import-li-fix-physics-detail = The Lowest level is enough for most objects.
 import-li-fix-physics-action = Use the Lowest
 import-li-fix-done = Done. Press Calculate price again to see Second Life's figure.
 import-li-about = about { $delta }
+import-collision-note-worn = worn items never collide: only used when rezzed
+import-li-worn-note = when rezzed; worn, it counts for nothing
+import-li-figures = Land impact is the heaviest of the three, rounded on the parcel. The gains beside a fix are the viewer's estimate; pressing it asks Second Life for its own figures.
+import-rig-card = Rigging
+import-rig-card-note = how it follows the avatar
+import-rig-pill = { $bones ->
+    [one] one bone
+   *[other] { $bones } bones
+}
+import-rig-pill-fitted = { $bones ->
+    [one] one bone
+   *[other] { $bones } bones
+} · { $fitted } Fitted Mesh
+import-rig-weights = Skin weights
+import-rig-weights-on = needed: it is rigged
+import-rig-joints = Joint positions
+import-rig-joints-moved = { $count ->
+    [one] one bone moved by the file
+   *[other] { $count } bones moved by the file
+}
+import-rig-joints-none = the file moves no bone
+import-rig-lock-state = keeps the joints' scale as uploaded
+import-rig-pelvis = Pelvis offset
+import-rig-pelvis-drag = drag sideways
+import-check-joints = { $count ->
+    [one] Joint positions moves one bone
+   *[other] Joint positions moves { $count } bones
+}
+import-check-joints-detail = Whoever wears it takes the file's skeleton for those bones: heads and shoulders can shift.
+import-check-joints-fix = Turn it off
+import-check-joints-done = Joint positions off: it follows each wearer's own skeleton
+import-check-joints-left = Joint positions move bones
 import-li-asking = Asking Second Life for the new figures…
 import-li-fix-less = { $delta } less than before the fix
 import-li-fix-more = { $delta } more than before the fix
 import-li-fix-same = The same as before the fix
-import-li-foot = Land impact is the heaviest of the three, rounded on the parcel. The gains are the viewer's estimate; Calculate price again for Second Life's.
 import-li-reason-pieces = Set by the server: { $count } pieces at 0.5 each. Joined into fewer objects in your 3D software, it would count less.
 import-li-reason-server = Set by the server: already as light as a mesh gets.
 import-li-reason-level = Set by the download: mostly the { $level } level, seen from { $from } to { $to } m away.

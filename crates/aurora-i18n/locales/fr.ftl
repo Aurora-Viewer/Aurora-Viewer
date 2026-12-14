@@ -18067,7 +18067,6 @@ import-check-physics = Aucune forme physique
 import-check-physics-detail = Second Life construit alors une enveloppe simple autour de tout le modèle : rien ne peut entrer dans ses creux.
 import-check-physics-fix = Utiliser le niveau le plus bas
 import-check-physics-done = La forme physique est le niveau le plus bas
-import-check-physics-done-detail = Appuyez sur Calculer le prix pour voir son impact sur le terrain.
 import-check-bad-collision = Triangles invalides dans la forme de collision
 import-check-bad-collision-detail = { $count ->
     [one] { $count } triangle est trop petit, trop étroit ou aplati pour la collision : le prix ne peut pas être calculé.
@@ -18268,11 +18267,42 @@ import-li-fix-physics-detail = Le niveau Très bas suffit pour la plupart des ob
 import-li-fix-physics-action = Utiliser Très bas
 import-li-fix-done = C’est fait. Appuyez à nouveau sur Calculer le prix pour voir le chiffre de Second Life.
 import-li-about = environ { $delta }
+import-collision-note-worn = porté, il ne heurte jamais rien : seulement une fois posé
+import-li-worn-note = une fois posé ; porté, il ne compte pas
+import-li-figures = L’impact sur le terrain est le plus lourd des trois, arrondi sur la parcelle. Les gains à côté d’une correction sont une estimation du viewer ; l’appliquer demande ses propres chiffres à Second Life.
+import-rig-card = Rigging
+import-rig-card-note = comment il suit l’avatar
+import-rig-pill = { $bones ->
+    [one] { $bones } os
+   *[other] { $bones } os
+}
+import-rig-pill-fitted = { $bones ->
+    [one] { $bones } os
+   *[other] { $bones } os
+} · { $fitted } Fitted Mesh
+import-rig-weights = Poids de la peau
+import-rig-weights-on = nécessaire : il est riggé
+import-rig-joints = Positions des articulations
+import-rig-joints-moved = { $count ->
+    [one] { $count } os déplacé par le fichier
+   *[other] { $count } os déplacés par le fichier
+}
+import-rig-joints-none = le fichier ne déplace aucun os
+import-rig-lock-state = garde l’échelle des articulations telle qu’envoyée
+import-rig-pelvis = Décalage du bassin
+import-rig-pelvis-drag = faites glisser sur le côté
+import-check-joints = { $count ->
+    [one] Les positions des articulations déplacent { $count } os
+   *[other] Les positions des articulations déplacent { $count } os
+}
+import-check-joints-detail = Qui le porte prend le squelette du fichier pour ces os : la tête et les épaules peuvent bouger.
+import-check-joints-fix = Les désactiver
+import-check-joints-done = Positions des articulations désactivées : il suit le squelette de chacun
+import-check-joints-left = Les positions des articulations déplacent des os
 import-li-asking = Demande des nouveaux chiffres à Second Life…
 import-li-fix-less = { $delta } de moins qu’avant la correction
 import-li-fix-more = { $delta } de plus qu’avant la correction
 import-li-fix-same = Identique à avant la correction
-import-li-foot = L’impact sur le terrain est le plus lourd des trois, arrondi sur la parcelle. Les gains sont une estimation du viewer ; recalculez le prix pour celle de Second Life.
 import-li-reason-pieces = Fixé par le serveur : { $count } morceaux à 0,5 chacun. Réuni en moins d’objets dans votre logiciel 3D, il compterait moins.
 import-li-reason-server = Fixé par le serveur : déjà aussi léger qu’un mesh peut l’être.
 import-li-reason-level = Fixé par le téléchargement : surtout le niveau { $level }, vu de { $from } à { $to } m.

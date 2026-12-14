@@ -274,6 +274,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "adjustments",
     "alarm-snooze",
     "alert-triangle",
+    "arrow-autofit-height",
     "arrow-big-up",
     "arrow-big-up-lines",
     "app-window",
