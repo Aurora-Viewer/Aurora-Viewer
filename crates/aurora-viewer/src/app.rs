@@ -257,6 +257,7 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+mod owner_derender;
 mod texture_picker;
 mod typing_pointer;
 mod window_drag_cursor;
@@ -1206,6 +1207,8 @@ pub struct App {
     animation_explorer: animation_explorer::ExplorerState,
     avatar_render_settings_ui: ui::avatar_render_settings::AvatarRenderSettings,
     area_search_feed: area_search::Feed,
+    /// Owners of objects read for "Derender everything they own".
+    owner_reads: owner_derender::Reads,
     /// What the regions send (app/interest_list.rs).
     interest_list: interest_list::InterestList,
     /// AURORA_WORN_TRACE (app/worn_trace.rs).
@@ -2685,6 +2688,7 @@ impl App {
             animation_explorer: Default::default(),
             avatar_render_settings_ui: Default::default(),
             area_search_feed: Default::default(),
+            owner_reads: Default::default(),
             interest_list: Default::default(),
             worn_trace: Default::default(),
             worn_complete: Default::default(),
@@ -4973,9 +4977,10 @@ impl App {
             NetEvent::ObjectProperties(props) => {
                 let area_reads: HashSet<_> = props
                     .iter()
-                    .filter(|p| p.full && self.area_search_feed.expects(&p.object_id))
+                    .filter(|p| p.full && (self.area_search_feed.expects(&p.object_id) || self.owner_reads.expects(&p.object_id)))
                     .map(|p| p.object_id)
                     .collect();
+                self.owner_derender_properties(&props);
                 if self.panels.area_search {
                     self.area_search_feed.on_properties(&props);
                 } else {
@@ -12486,6 +12491,7 @@ impl App {
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
+            self.send_owner_lookups(Instant::now());
         }
         if self.in_world() && self.last_social_poll.elapsed() > Duration::from_millis(500) {
             self.last_social_poll = Instant::now();

@@ -351,6 +351,8 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.separator();
         derender_items(ui, id, aurora_i18n::tr!("ui-context-derender"), true);
+        // never on our own objects (world/owner_derender.rs)
+        owner_derender_submenu(ui, id, aurora_i18n::tr!("ui-context-derender-owner-objects"), !o.owned);
         particles_submenu(ui, f);
     });
     ui.separator();
@@ -935,6 +937,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         } else {
             derender_items(ui, id, aurora_i18n::tr!("ui-context-derender-temporarily"), true);
         }
+        owner_derender_submenu(ui, id, aurora_i18n::tr!("ui-context-derender-their-objects"), true);
         ui.check(
             "sparkles-filled",
             aurora_i18n::tr!("common-block-particles"),
@@ -1035,6 +1038,24 @@ fn derender_items(ui: &mut Builder, id: Uuid, temporary: &str, enabled: bool) {
         enabled,
         CtxAction::Derender { id, permanent: true },
     );
+}
+
+/// "Derender everything they own" (world/owner_derender.rs), an Aurora
+/// entry: the owner's objects, those rezzed later included, temporarily or
+/// in the list.
+fn owner_derender_submenu(ui: &mut Builder, id: Uuid, label: &str, enabled: bool) {
+    ui.submenu("eye-closed", label, enabled, |ui| {
+        ui.item(
+            "eye-off",
+            aurora_i18n::tr!("ui-context-derender-temporarily"),
+            CtxAction::DerenderOwner { id, permanent: false },
+        );
+        ui.item(
+            "eye-closed",
+            aurora_i18n::tr!("ui-context-derender-blacklist"),
+            CtxAction::DerenderOwner { id, permanent: true },
+        );
+    });
 }
 
 /// "Save as" (Export Menu) on the prim `id`: Collada and OBJ open the

@@ -294,6 +294,45 @@ impl App {
                     });
                 }
             }
+            // "owner": a griefer's spam rezzed, then one cube's "Derender
+            // temporarily" of "Everything from this owner"; the owners of the
+            // others are read (owner_derender.rs) and they all go, then more
+            // spam comes and goes once read
+            600 if mode == "owner" => {
+                let objects = crate::demo::owner_spam();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects: objects[..8].to_vec(),
+                });
+            }
+            740 if mode == "owner" => {
+                self.context_menu = None;
+                if let Some(first) = crate::demo::owner_spam().first() {
+                    // the menu's object: its properties, as its right click reads them
+                    let key = self
+                        .world
+                        .objects
+                        .index_of_uuid(&first.full_id)
+                        .and_then(|i| self.world.objects.get(i))
+                        .map(|o| o.key);
+                    if let Some(key) = key {
+                        for cmd in self.build.prim_properties_query(&self.world, key) {
+                            self.send(cmd);
+                        }
+                    }
+                    self.on_ctx_action(CtxAction::DerenderOwner {
+                        id: first.full_id,
+                        permanent: false,
+                    });
+                }
+            }
+            770 if mode == "owner" => {
+                let objects = crate::demo::owner_spam();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects: objects[8..].to_vec(),
+                });
+            }
             740 => {
                 let action = match mode {
                     "inspect" => Some(CtxAction::InspectAvatar(wolf)),
@@ -311,12 +350,13 @@ impl App {
                 }
             }
             // the window shows what is derendered
-            800 if matches!(mode, "avatar" | "hat") => {
+            800 if matches!(mode, "avatar" | "hat" | "owner") => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::blacklist::WINDOW, &mut self.panels.asset_blacklist);
             }
             // and puts it back: "Clear temporary", or "Remove selected"
             900 if mode == "avatar" => self.world.clear_temporary_derenders(),
             900 if mode == "hat" => self.world.underender(&[hat]),
+            900 if mode == "owner" => self.world.underender_owners(&[crate::demo::DEMO_NOVA]),
             _ => {}
         }
     }
