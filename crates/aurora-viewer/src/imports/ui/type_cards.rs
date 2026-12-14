@@ -879,12 +879,14 @@ pub(super) fn checks_card(
         for check in &open {
             let (head, detail, action) = words(check);
             open_tip(ui, p, &head, &detail, |ui| {
-                // a suggestion, not the window's main action: neutral
-                if action_button(ui, p, "check", &action, ActionKind::Flat, Vec2::new(0.0, 26.0)).clicked() {
+                // the answer to the warning wears its colour; leaving it is
+                // words alone (human pick, round 14 board 3 "B", 2026-12-14:
+                // two grey buttons on the amber face could not be told apart)
+                if tip_fix_button(ui, p, &action).clicked() {
                     fix = Some(*check);
                 }
                 // what holds the price back cannot be left as it is
-                if !check.kind.blocks() && tool_button(ui, p, aurora_i18n::tr!("import-check-leave"), true).clicked() {
+                if !check.kind.blocks() && tip_text_button(ui, p, aurora_i18n::tr!("import-check-leave")).clicked() {
                     skip = Some(check.kind);
                 }
             });
@@ -977,7 +979,7 @@ fn analyzing_row(ui: &mut egui::Ui, p: &Palette, progress: u32) {
 fn open_tip(ui: &mut egui::Ui, p: &Palette, head: &str, detail: &str, buttons: impl FnMut(&mut egui::Ui)) {
     let width = ui.available_width();
     egui::Frame::new()
-        .fill(check_face(p).lerp_to_gamma(p.warn, 0.07))
+        .fill(tip_face(p))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
@@ -993,6 +995,51 @@ fn open_tip(ui: &mut egui::Ui, p: &Palette, head: &str, detail: &str, buttons: i
                 buttons,
             );
         });
+}
+
+/// The face of a tip waiting for an answer: the rows' face, faintly amber.
+fn tip_face(p: &Palette) -> egui::Color32 {
+    check_face(p).lerp_to_gamma(p.warn, 0.07)
+}
+
+/// A tip's fix: amber, outlined, on the tip's amber face.
+fn tip_fix_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    const HEIGHT: f32 = 26.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), p.amber);
+    let size = Vec2::new(10.0 + 14.0 + 6.0 + galley.size().x + 12.0, HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let lit = if response.hovered() { 0.26 } else { 0.16 };
+    ui.painter().rect_filled(rect, radius, tip_face(p).lerp_to_gamma(p.amber, lit));
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, p.amber.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let icon = egui::Rect::from_center_size(egui::pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(14.0));
+    super::studio::paint_icon(ui, "check", icon, p.amber);
+    ui.painter().galley(
+        egui::pos2(icon.right() + 6.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        p.amber,
+    );
+    response
+}
+
+/// Leaving a tip as it is: words alone, lit on hover.
+fn tip_text_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let width = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), p.muted).size().x;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width + 16.0, 26.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if response.hovered() { p.ink } else { p.muted };
+    ui.painter()
+        .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
+    response
 }
 
 /// The tips answered, as one group: single lines in a shared face, thin
