@@ -320,6 +320,7 @@ mod tests {
     fn stationary_frame(scene: &mut Scene, world: &World) -> Vec<usize> {
         let state = sync_plan::FrameState {
             gpu: &scene.gpu,
+            anchors: &scene.anchors,
             geoms: &scene.geoms,
             textures: &scene.textures,
             mat_gen: scene.materials.generation,

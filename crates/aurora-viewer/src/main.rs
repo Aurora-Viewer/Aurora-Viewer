@@ -307,8 +307,9 @@ fn main() -> anyhow::Result<()> {
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
-    // on Linux, ended here without the libraries' exit handlers, where the
-    // NVIDIA driver crashed after the session was marked closed
+    // on Linux, and on Windows after a GPU loss or stall, ended here without
+    // the libraries' exit, where the NVIDIA driver crashed after the session
+    // was marked closed
     crash::end_process(result)
 }
 
@@ -369,6 +370,9 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // the main and render threads on the cores kept for them on a hybrid
+    // processor (sys_probe/cores.rs)
+    aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.saturating_sub(1).max(2))
         .thread_name(|i| format!("aurora-worker-{i}"))
