@@ -18590,11 +18590,10 @@ impl App {
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportBar => {
-                // the import window itself, not the bar of type buttons
-                // before it (human request, 2026-11-29: files are dropped on
-                // the window or added from its own buttons)
-                self.imports.launcher_open = false;
-                self.imports.toggle_import(&self.egui_ctx, false);
+                // the import window, with or without the floating bar by the
+                // import preference (`Imports::import_block_pressed`)
+                self.imports
+                    .import_block_pressed(&self.egui_ctx, self.settings.imports.use_import_bar);
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportAdvanced => {

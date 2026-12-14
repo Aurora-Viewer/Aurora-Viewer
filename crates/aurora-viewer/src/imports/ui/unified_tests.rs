@@ -1735,6 +1735,30 @@ fn import_with_the_floating_bar_brings_the_bar_and_the_window_only_when_the_queu
     assert!(f.imports.launcher_open && f.imports.open);
 }
 
+/// The import block's shortcut (Ctrl+U as given) and its button: the window
+/// alone with the window's own Add files, the floating bar's rule with the
+/// setting.
+#[test]
+fn the_import_block_shortcut_follows_the_floating_bar_setting() {
+    let mut f = Fixture::new();
+    f.imports.open = false;
+    f.imports.launcher_open = true;
+    f.imports.import_block_pressed(&f.ctx, false);
+    assert!(f.imports.open && !f.imports.launcher_open, "the window's own buttons: the window alone");
+    f.imports.import_block_pressed(&f.ctx, false);
+    assert!(!f.imports.open);
+    let items = std::mem::take(&mut f.imports.entries);
+    f.imports.import_block_pressed(&f.ctx, true);
+    assert!(f.imports.launcher_open && !f.imports.open, "an empty queue: the bar alone");
+    f.imports.import_block_pressed(&f.ctx, true);
+    assert!(!f.imports.launcher_open && !f.imports.open);
+    f.imports.entries = items;
+    f.imports.import_block_pressed(&f.ctx, true);
+    assert!(f.imports.launcher_open && f.imports.open, "items: the window and the bar");
+    f.imports.import_block_pressed(&f.ctx, true);
+    assert!(!f.imports.launcher_open && !f.imports.open);
+}
+
 #[test]
 fn the_floating_import_bar_setting_takes_the_add_buttons_out_of_the_window() {
     let mut f = Fixture::new();

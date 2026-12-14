@@ -904,6 +904,20 @@ impl Imports {
         }
     }
 
+    /// The import block's button and its shortcut (Ctrl+U by default,
+    /// `ui::toolbar::drawers::ensure_import_bar`). With the window's own Add
+    /// files, the window alone, the bar of type buttons put away (human
+    /// request, 2026-11-29: files are dropped on the window or added from
+    /// its buttons); with files coming from the floating bar, as Import
+    /// ([`Self::toggle_import`]): the bar alone for an empty queue, the
+    /// window and the bar with items (human request, round 14 grid test).
+    pub fn import_block_pressed(&mut self, ctx: &egui::Context, with_bar: bool) {
+        if !with_bar {
+            self.launcher_open = false;
+        }
+        self.toggle_import(ctx, with_bar);
+    }
+
     /// The import floating block, shown or hidden (its button, its Ctrl+U).
     pub fn toggle_bar(&mut self, ctx: &egui::Context) {
         crate::ui::widgets::toggle_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
