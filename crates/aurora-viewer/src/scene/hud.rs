@@ -146,6 +146,7 @@ impl Scene {
                     &mut self.lists.hud_select_outline_child
                 };
                 g.collect_outline(
+                    self.anchors.of(idx),
                     root,
                     self.selection_occlusion,
                     solid,

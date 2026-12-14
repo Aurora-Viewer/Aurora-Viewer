@@ -87,6 +87,10 @@ jobs:
       - name: Review queue rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-review-queue.ps1
+      # which comments decide a PR's review state in the PR panel
+      - name: PR panel rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-prs.ps1
       # which CodeRabbit review threads an agent may answer
       - name: CodeRabbit thread rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'

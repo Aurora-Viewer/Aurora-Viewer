@@ -522,6 +522,12 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// The next page of the round that counts one page at a time
+    /// (`Counting::Next`), an index of `Page::ALL`.
+    count_next: usize,
+    /// The frame that opened the window (`cumulative_frame_nr`): all its
+    /// passes are the opening's.
+    opened_frame: Option<u64>,
     count_stale: bool,
     /// "Go to" (search, crumbs, links): the page, its tab, the row to light.
     go_to: Option<(Page, usize, Option<RowFlash>)>,
@@ -1623,6 +1629,33 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     }
 }
 
+/// One page counted again, for the round of `Counting::Next`: its counts
+/// replace its last ones.
+fn count_page(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, page: Page) {
+    let query = st.query.clone();
+    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    run_page(&mut cx, page, None);
+    let counted = std::mem::take(&mut cx.counts);
+    st.counts.replace(page, counted);
+}
+
+/// The pages of the round due this frame, for at most `COUNT_BUDGET`
+/// (one at least).
+fn count_round(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, now: f64) {
+    let started = std::time::Instant::now();
+    loop {
+        count_page(ui, p, s, d, st, r, Page::ALL[st.count_next]);
+        st.count_next += 1;
+        if st.count_next == Page::ALL.len() {
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        if started.elapsed() >= COUNT_BUDGET || !next_due(st, now) {
+            break;
+        }
+    }
+}
+
 /// How long the counts may wait for a change nothing announced (the app's
 /// state behind a row: devices, account, grid).
 const COUNT_REFRESH: f64 = 0.5;
@@ -1647,20 +1680,55 @@ fn interaction(ui: &egui::Ui) -> bool {
     })
 }
 
-/// Whether to count every page again this frame. Running all their rows
-/// costs as much as drawing a page, so it waits for something that can
-/// change the counts: an input (this frame or the last), a change of the
-/// window, another search, or `COUNT_REFRESH` for the rest.
-fn count_due(st: &OptionsUi, now: f64, input: bool) -> bool {
-    input
-        || st.count_stale
-        || st.reveal.is_some()
-        || st.pending_setting.is_some()
-        || st.demo_open_cogs
-        || st
-            .counted
-            .as_ref()
-            .is_none_or(|(at, query)| now - at >= COUNT_REFRESH || now < *at || *query != st.query)
+/// Pages of the round counted in one frame, for at most this long (one at
+/// least).
+const COUNT_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// What the counts do this frame (`counting`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// Every page again: something may have changed them all.
+    All,
+    /// The next pages of the round (`count_round`).
+    Next,
+    /// Nothing.
+    Wait,
+}
+
+/// What to count this frame. Running every page's rows costs as much as
+/// drawing a page (4.8 ms on the frame that first opened the window, at
+/// KB), so all of them wait for something that can change the counts: a
+/// row asked for, another search, an input (this frame or the last) or a
+/// change of the window. The rest (the app's state behind the rows) is a
+/// round of one page at a time, each counted again every
+/// `COUNT_REFRESH`, instead of every page at once twice a second. The
+/// frame that opens the window counts nothing, not even for the click or
+/// the key that opened it: the last counts stay shown, and the round takes
+/// the pages in the frames after it.
+fn counting(st: &OptionsUi, now: f64, input: bool, opening: bool) -> Counting {
+    let searched = st.counted.as_ref().map_or("", |(_, query)| query.as_str());
+    if st.reveal.is_some() || st.pending_setting.is_some() || st.demo_open_cogs || searched != st.query {
+        Counting::All
+    } else if opening {
+        Counting::Wait
+    } else if input || st.count_stale {
+        Counting::All
+    } else if next_due(st, now) {
+        Counting::Next
+    } else {
+        Counting::Wait
+    }
+}
+
+/// Whether the round has a page due: each page is counted again every
+/// `COUNT_REFRESH`, one after the other; never counted, as fast as it
+/// goes.
+fn next_due(st: &OptionsUi, now: f64) -> bool {
+    match &st.counted {
+        None => true,
+        Some((at, _)) if now < *at => true,
+        Some((at, _)) => st.count_next < ((now - at) / COUNT_REFRESH * Page::ALL.len() as f64) as usize,
+    }
 }
 
 /// One frame of `body` outside the window (tests, `describe_settings`), its
@@ -1730,6 +1798,13 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    if *open && !st.was_open {
+        st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+        // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+        if crate::frame_profile::collecting() {
+            log::info!("preferences shown: page {}", st.page.key());
+        }
+    }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
     }
@@ -1756,6 +1831,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     floater.show(ctx, p, open, |ui| {
         body(ui, p, s, &d, st, &mut r, &mut close);
     });
+    let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
     }
@@ -2064,9 +2140,20 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.reveal = reveal;
     }
     let input = interaction(ui);
-    if count_due(st, now, input) {
-        count(ui, p, s, d, st, r);
-        st.counted = Some((now, st.query.clone()));
+    // (by the frame: a second pass of that frame opens it too)
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    match counting(st, now, input, opening) {
+        Counting::All => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count(ui, p, s, d, st, r);
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        Counting::Next => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count_round(ui, p, s, d, st, r, now);
+        }
+        Counting::Wait => {}
     }
     st.demo_open_cogs = false;
 
@@ -2074,12 +2161,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let side = Rect::from_min_max(full.left_top(), pos2(full.left() + SIDEBAR_W, footer.top()));
     let main = Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), footer.top()));
 
+    let t = std::time::Instant::now();
     sidebar(ui, p, s, d, st, r, side, now);
+    let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, close);
     undo_bar(ui, p, s, st, r, content_rect);
-    st.count_stale = input || r.changed;
+    crate::frame_profile::step("options_footer", t);
+    st.count_stale = (input && !opening) || r.changed;
 }
 
 #[allow(clippy::too_many_arguments)]
