@@ -6,7 +6,7 @@
 //   newview/llmoveview.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   [Second Life viewer] newview/lltoolmgr.cpp
+//   [Second Life viewer] newview/llfloatertools.cpp, newview/lltoolmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
