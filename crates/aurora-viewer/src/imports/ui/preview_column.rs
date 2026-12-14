@@ -44,11 +44,8 @@ pub(super) fn show(
         .map(|entry| Caption {
             figures: super::studio::figures(imports, entry, prices),
         });
+    // nothing chosen: the window says it once (studio::empty_message)
     let Some(entry) = imports.active.and_then(|id| imports.entries.iter_mut().find(|e| e.id == id)) else {
-        ui.vertical_centered(|ui| {
-            ui.add_space(full.height() * 0.4);
-            ui.label(RichText::new(aurora_i18n::tr!("import-empty")).color(p.muted));
-        });
         return;
     };
     let caption = caption.unwrap_or_default();

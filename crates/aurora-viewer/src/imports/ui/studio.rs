@@ -211,14 +211,10 @@ pub(super) fn show(
                 }
                 let output = scroll.show(ui, |ui| {
                     ui.set_max_width((ui.available_width() - ui.spacing().item_spacing.x).max(0.0));
+                    // nothing chosen: the window's one message (`empty_message`)
                     if imports.active.is_some() {
                         inspector::details(ui, p, imports, prefs, prices, actions, busy);
                         destination(ui, p, imports, prefs, world, inventory_prefs, busy);
-                    } else {
-                        ui.add_space(height * 0.3);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(aurora_i18n::tr!("import-empty")).color(p.muted));
-                        });
                     }
                 });
                 ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
@@ -251,6 +247,10 @@ pub(super) fn show(
             });
             preview_edge(ui, p, full, queue_w, preview_w);
         }
+        if imports.active.is_none() && imports.tab != Tab::Permissions {
+            let beside = egui::Rect::from_min_max(egui::pos2(left.right(), full.top()), egui::pos2(full.right(), left.bottom()));
+            empty_message(ui, p, imports, beside);
+        }
         queue_edge(ui, p, full, left, queue_target, preview_w);
     });
     if defaults {
@@ -264,6 +264,48 @@ pub(super) fn show(
         imports.cancel_file_picker(Choice::Bulk);
     }
     imports.open = open;
+}
+
+/// What the window says while nothing is chosen, once, centred in what the
+/// queue leaves, whether the preview column shows or not (human request,
+/// 2026-12-14: the queue, the settings and the preview each said it).
+fn empty_message(ui: &mut egui::Ui, p: &Palette, imports: &Imports, rect: egui::Rect) {
+    let nothing = imports.entries.iter().all(|e| !Imports::listed(e)) && imports.pending_files.is_none();
+    let (title, body) = if nothing {
+        (
+            Some(aurora_i18n::tr!("import-empty-title")),
+            aurora_i18n::tr!("import-empty-add"),
+        )
+    } else if imports.visible_indices().is_empty() {
+        (None, aurora_i18n::tr!("import-queue-empty"))
+    } else {
+        (None, aurora_i18n::tr!("import-empty"))
+    };
+    let width = (rect.width() - 48.0).clamp(160.0, 340.0);
+    // centred on its height, measured the frame before (first frame: a guess)
+    let key = egui::Id::unique("import_empty_message_height");
+    let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(if title.is_some() { 90.0 } else { 20.0 });
+    let top = rect.center().y - height / 2.0;
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("import_empty_message")
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(rect.center().x - width / 2.0, top),
+                egui::pos2(rect.center().x + width / 2.0, rect.bottom()),
+            ))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    child.spacing_mut().item_spacing.y = 8.0;
+    if let Some(title) = title {
+        widgets::glyph(&mut child, "file-upload-filled", p.violet_light, 32.0);
+        child.label(RichText::new(title).size(15.0).strong().color(p.ink));
+    }
+    child.add(egui::Label::new(RichText::new(body).size(12.5).color(p.muted)).halign(egui::Align::Center).wrap());
+    let used = child.min_rect().height();
+    if (used - height).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(key, used));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The settings column's scroll, moved by what a card asked to keep its
@@ -1501,12 +1543,6 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if groups.is_empty() && !rail {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(aurora_i18n::tr!("import-queue-empty")).color(p.muted));
-                });
-            }
             for group in &groups {
                 if rail {
                     rail_heading(ui, p, group);
@@ -2363,6 +2399,15 @@ fn footer_bar(
                 let fraction = if all == 0 { 0.0 } else { done as f32 / all as f32 };
                 widgets::progress(ui, p, "import_upload_progress", fraction, 220.0, "", None);
             });
+            return;
+        }
+        // an empty queue: no L$ 0 nor a grey Upload all under the window's
+        // one message (human request, 2026-12-14)
+        if imports.message.is_empty()
+            && imports.spent == 0
+            && imports.pending_files.is_none()
+            && imports.entries.iter().all(|e| !Imports::listed(e))
+        {
             return;
         }
         if !imports.message.is_empty() {
