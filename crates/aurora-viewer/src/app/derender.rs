@@ -323,6 +323,7 @@ impl App {
                     self.on_ctx_action(CtxAction::DerenderOwner {
                         id: first.full_id,
                         permanent: false,
+                        object: true,
                     });
                 }
             }

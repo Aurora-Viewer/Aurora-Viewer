@@ -80,6 +80,9 @@ pub struct OwnerRules {
     known: HashMap<Uuid, Uuid>,
     /// Objects whose owner was asked for and not answered yet.
     asking: HashSet<Uuid>,
+    /// Seats RLVa's `@unsit` held when a rule found them: kept in the world
+    /// whole, also through their next updates, until the rules change.
+    spared: HashSet<Uuid>,
     /// Root objects to read the owner of, taken by the app.
     lookups: Vec<(ObjKey, Uuid)>,
     path: Option<PathBuf>,
@@ -168,14 +171,16 @@ impl OwnerRules {
         self.rules.iter().filter(|(_, e)| e.name.is_empty()).map(|(id, _)| *id).collect()
     }
 
-    pub fn rename(&mut self, owner: &Uuid, name: &str) {
-        let Some(e) = self.rules.get_mut(owner).filter(|e| e.name != name) else {
-            return;
+    /// Whether the name changed.
+    pub fn rename(&mut self, owner: &Uuid, name: &str) -> bool {
+        let Some(e) = self.rules.get_mut(owner).filter(|e| !name.is_empty() && e.name != name) else {
+            return false;
         };
         e.name = name.to_owned();
         if e.permanent {
             self.save();
         }
+        true
     }
 
     /// A rule made again takes the new name (unless the new one is not
@@ -189,6 +194,8 @@ impl OwnerRules {
             entry.name.clone_from(&old.name);
         }
         self.rules.insert(owner, entry);
+        // a seat spared before is looked at again (`take_out_owned`)
+        self.spared.clear();
         if save {
             self.save();
         }
@@ -207,6 +214,7 @@ impl OwnerRules {
             // nothing more to read
             self.lookups.clear();
             self.asking.clear();
+            self.spared.clear();
         }
         if save {
             self.save();
@@ -230,6 +238,9 @@ impl OwnerRules {
 
     /// The rule's owner of this object, when its owner is known and ruled.
     pub(super) fn owner_of(&self, object: &Uuid, update_owner: Uuid) -> Option<Uuid> {
+        if self.spared.contains(object) {
+            return None;
+        }
         self.known_owner(object, update_owner)
             .filter(|owner| self.rules.contains_key(owner))
     }
@@ -243,14 +254,16 @@ impl OwnerRules {
         self.lookups.push((key, object));
     }
 
-    /// The read of this object was lost (no reply, or the object went
-    /// before it was sent): it may be asked again.
+    /// The object went before its read was sent: asked again if it comes
+    /// back.
     pub fn gave_up(&mut self, object: &Uuid) {
         self.asking.remove(object);
     }
 
     /// An object's owner came (ObjectProperties, ObjectPropertiesFamily, or
-    /// an update that names it): whether a rule hides it.
+    /// an update that names it): whether a rule hides it. A group-deeded
+    /// object's owner is its group, remembered too (never a rule's, and not
+    /// read again).
     pub(super) fn note_owner(&mut self, object: Uuid, owner: Uuid) -> bool {
         self.asking.remove(&object);
         if owner.is_nil() {
@@ -261,6 +274,11 @@ impl OwnerRules {
         }
         self.known.insert(object, owner);
         self.rules.contains_key(&owner)
+    }
+
+    /// A seat kept in the world whatever its owner's rule (`spared`).
+    pub(super) fn spare(&mut self, object: Uuid) {
+        self.spared.insert(object);
     }
 
     /// The objects to read the owner of, taken by the app.
@@ -274,7 +292,7 @@ impl super::World {
     /// of theirs already known are returned, to take out (`take_out_owned`,
     /// after the app deselected them); those whose owner is not known yet
     /// are read (`OwnerRules::take_lookups`). Never our own.
-    pub fn add_owner_rule(&mut self, owner: Uuid, entry: Entry) -> Vec<Uuid> {
+    pub fn add_owner_rule(&mut self, owner: Uuid, entry: Entry) -> Vec<(Uuid, Uuid)> {
         if owner == self.agent_id || owner.is_nil() {
             return Vec::new();
         }
@@ -286,10 +304,10 @@ impl super::World {
     }
 
     /// The root objects in the world (of one region, or all) whose owner a
-    /// rule names; those whose owner is not known yet are read. After a new
-    /// rule, and for a parked region back in reach (its objects come back
-    /// without going through the update filter).
-    pub(super) fn owner_pass(&mut self, region: Option<RegionHandle>) -> Vec<Uuid> {
+    /// rule names, with that owner; those whose owner is not known yet are
+    /// read. After a new rule, and for a parked region back in reach (its
+    /// objects come back without going through the update filter).
+    pub(super) fn owner_pass(&mut self, region: Option<RegionHandle>) -> Vec<(Uuid, Uuid)> {
         if self.derender.owners.is_empty() {
             return Vec::new();
         }
@@ -299,11 +317,11 @@ impl super::World {
                 continue;
             }
             // Blender Live's previews and the like: no simulator to ask
-            if !self.regions.contains_key(&o.key.region) || owned_by_us(o.update_flags) {
+            if !self.regions.contains_key(&o.key.region) || never_ruled(o.update_flags) {
                 continue;
             }
             match self.derender.owners.known_owner(&o.full_id, o.owner_id) {
-                Some(owner) if self.derender.owners.contains(&owner) => found.push(o.full_id),
+                Some(owner) if self.derender.owners.contains(&owner) => found.push((o.full_id, owner)),
                 Some(_) => {}
                 None => self.derender.owners.want_owner(o.key, o.full_id),
             }
@@ -321,13 +339,11 @@ impl super::World {
     }
 
     /// Properties of objects (any reader's): the root objects in the world
-    /// of a rule's owner, to take out (`take_out_owned`).
-    pub fn owned_by_rules(&mut self, props: &[aurora_net::build::ObjectProps]) -> Vec<Uuid> {
+    /// of a rule's owner, with that owner, to take out (`take_out_owned`).
+    pub fn owned_by_rules(&mut self, props: &[aurora_net::build::ObjectProps]) -> Vec<(Uuid, Uuid)> {
         let mut found = Vec::new();
         for p in props {
-            // a group-deeded object is owned by its group, never a rule's
-            let owner = if p.owner_id == p.group_id { Uuid::nil() } else { p.owner_id };
-            if !self.derender.owners.note_owner(p.object_id, owner) {
+            if !self.derender.owners.note_owner(p.object_id, p.owner_id) {
                 continue;
             }
             if self
@@ -336,54 +352,58 @@ impl super::World {
                 .and_then(|i| self.objects.get(i))
                 .is_some_and(|o| o.parent_id == 0 && !o.is_avatar())
             {
-                found.push(p.object_id);
+                found.push((p.object_id, p.owner_id));
             }
         }
         found
     }
 
+    /// Whether `take_out_owned` keeps this object: the seat RLVa's `@unsit`
+    /// holds stays whole (the app leaves its selection alone).
+    pub fn owner_rule_spares(&self, id: &Uuid) -> bool {
+        self.objects
+            .index_of_uuid(id)
+            .is_some_and(|idx| self.rlva_seat_derender(idx, false).is_some())
+    }
+
     /// Take these root objects out of the world under their owner's rule.
-    /// The seat RLVa's `@unsit` holds keeps its root and only its other
-    /// prims go, as derenderObject does (FSCommon::isObjectDerenderable).
-    /// Returns true when our avatar sat on one and was taken off.
-    pub fn take_out_owned(&mut self, ids: &[Uuid]) -> bool {
+    /// The seat RLVa's `@unsit` holds stays whole, also through its next
+    /// updates: stricter than derenderObject, which keeps its root and takes
+    /// the other prims (FSCommon::isObjectDerenderable), as an owner rule
+    /// keeps no entry per prim to hide them by. Returns true when our avatar
+    /// sat on one and was taken off.
+    pub fn take_out_owned(&mut self, found: &[(Uuid, Uuid)]) -> bool {
         let mut unseated = false;
-        for id in ids {
-            let Some(idx) = self.objects.index_of_uuid(id) else {
+        for (id, owner) in found {
+            if !self.derender.owners.contains(owner) {
                 continue;
-            };
+            }
             // rezzed roots only: never an attachment (its root hangs from an
             // avatar), a child prim or an avatar
-            let Some(owner) = self
+            let Some(idx) = self
                 .objects
-                .get(idx)
-                .filter(|o| o.parent_id == 0 && !o.is_avatar())
-                .and_then(|o| self.derender.owners.owner_of(&o.full_id, o.owner_id))
+                .index_of_uuid(id)
+                .filter(|&i| self.objects.get(i).is_some_and(|o| o.parent_id == 0 && !o.is_avatar()))
             else {
                 continue;
             };
-            if let Some(prims) = self.rlva_seat_derender(idx, false) {
-                log::info!(
-                    "owner derender {id}: the root of the seat held by @unsit stays, {} linked prim(s) go",
-                    prims.len()
-                );
-                for prim in prims {
-                    if let Some(i) = self.objects.index_of_uuid(&prim) {
-                        unseated |= self.take_out(i, hider(owner));
-                    }
-                }
+            if self.owner_rule_spares(id) {
+                log::info!("owner derender {id}: the seat held by @unsit stays");
+                self.derender.owners.spare(*id);
                 continue;
             }
-            unseated |= self.take_out(idx, hider(owner));
+            unseated |= self.take_out(idx, hider(*owner));
         }
         unseated
     }
 }
 
-/// OBJECT_YOU_OWNER of an object's update flags: ours (or our group's, with
-/// the powers): never read for an owner rule, which never names us.
-pub(super) fn owned_by_us(update_flags: u32) -> bool {
-    update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0
+/// An object no owner rule can name, from its update flags: ours or our
+/// group's with the powers (OBJECT_YOU_OWNER), or deeded to a group
+/// (OBJECT_GROUP_OWNED). Never read.
+pub(super) fn never_ruled(update_flags: u32) -> bool {
+    use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER};
+    update_flags & (OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED) != 0
 }
 
 impl super::derender::Derender {
@@ -507,17 +527,36 @@ mod tests {
         assert!(!world.take_out_owned(&found));
         assert!(theirs.iter().all(|o| !present(&world, &o.full_id)));
         assert!(others.iter().all(|o| present(&world, &o.full_id)));
-        // a later update of a hidden cube names no owner: it stays out
+        // a later update of a hidden cube names no owner: it stays out,
+        // also once its owner is forgotten (the memory's cap): the same
+        // object under the same key is still the rule's
         let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
             handle,
             objects: vec![theirs[0].clone()],
         });
         assert!(!present(&world, &theirs[0].full_id));
-        // nothing else is read again
-        assert!(world.derender.owners.take_lookups().is_empty());
-        // the rule gone, they come back
+        world.derender.owners.known.clear();
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![theirs[1].clone()],
+        });
+        assert!(!present(&world, &theirs[1].full_id));
+        world.derender.owners.take_lookups();
+        // another object under a hidden key is not the rule's until read
+        let mut stranger = theirs[0].clone();
+        stranger.full_id = Uuid::from_u128(0x57A1_6E12);
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![stranger.clone()],
+        });
+        assert!(present(&world, &stranger.full_id));
+        // nothing else is read again but the stranger
+        let again: Vec<Uuid> = world.derender.owners.take_lookups().into_iter().map(|(_, id)| id).collect();
+        assert_eq!(again, vec![stranger.full_id]);
+        // the rule gone, they come back (the first one's key now holds the
+        // stranger, which stays the newer)
         world.underender_owners(&[wolf]);
-        assert!(theirs.iter().all(|o| present(&world, &o.full_id)));
+        assert!(present(&world, &theirs[1].full_id));
     }
 
     #[test]
@@ -528,9 +567,42 @@ mod tests {
         world.add_owner_rule(wolf, entry("Wolf", false));
         let found = world.owned_by_rules(&props([hat], wolf));
         assert!(found.is_empty());
-        world.take_out_owned(&[hat]);
+        world.take_out_owned(&[(hat, wolf)]);
         assert!(world.objects.index_of_uuid(&hat).is_some());
         assert!(world.objects.index_of_uuid(&wolf).is_some());
+    }
+
+    #[test]
+    fn a_group_deeded_object_is_read_once_and_never_hidden() {
+        let wolf = crate::demo::DEMO_LOUP;
+        let (mut world, handle, spam) = spam_world();
+        world.add_owner_rule(wolf, entry("Wolf", false));
+        world.derender.owners.take_lookups();
+        let group = Uuid::from_u128(0x6409);
+        let deeded = aurora_net::build::ObjectProps {
+            object_id: spam[0].full_id,
+            owner_id: group,
+            group_id: group,
+            full: true,
+            ..Default::default()
+        };
+        assert!(world.owned_by_rules(&[deeded]).is_empty());
+        // its next updates ask nothing more
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![spam[0].clone()],
+        });
+        assert!(world.derender.owners.take_lookups().is_empty());
+        // nor is one that says so in its flags ever read
+        let mut flagged = spam[1].clone();
+        flagged.full_id = Uuid::from_u128(0x6410);
+        flagged.local_id = 0x4F10_0000;
+        flagged.update_flags |= crate::ui::context::flags::OBJECT_GROUP_OWNED;
+        let _ = world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![flagged],
+        });
+        assert!(world.derender.owners.take_lookups().is_empty());
     }
 
     #[test]

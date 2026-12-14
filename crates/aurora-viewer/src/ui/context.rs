@@ -616,10 +616,12 @@ pub enum CtxAction {
         permanent: bool,
     },
     /// "Derender everything they own" (world/owner_derender.rs): `id` is the
-    /// owner (an avatar's menu) or an object whose owner it means.
+    /// owner (an avatar's menu), or with `object` an object whose owner it
+    /// means.
     DerenderOwner {
         id: Uuid,
         permanent: bool,
+        object: bool,
     },
 
     /// Firestorm Tools.ScriptInfo: read simulator script statistics via the bridge.
@@ -1420,7 +1422,11 @@ fn avatar_menu_reporting(
                         ("eye-closed", aurora_i18n::tr!("ui-context-derender-blacklist"), true),
                     ] {
                         if menu::item(ui, p, icon, label) {
-                            act(CtxAction::DerenderOwner { id, permanent });
+                            act(CtxAction::DerenderOwner {
+                                id,
+                                permanent,
+                                object: false,
+                            });
                         }
                     }
                 },
