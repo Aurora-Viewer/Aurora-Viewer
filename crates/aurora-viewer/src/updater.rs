@@ -474,9 +474,16 @@ impl Updater {
     pub fn poll(&mut self, settings: &mut Settings, info: &mut LoginInfo, runtime: &tokio::runtime::Handle) -> bool {
         info.can_check_updates = self.enabled;
         // Stable chosen and given up again while a check ran: nothing was
-        // asked, and a settings file restored or reset later asks nothing
-        if settings.update_channel == self.channel {
-            self.back_to_stable_asked = false;
+        // asked, and a settings file restored or reset later asks nothing.
+        // Beta then Stable again during a check leaves the updater on
+        // Stable: the question it asked runs once the check is over.
+        if settings.update_channel == self.channel && self.back_to_stable_asked {
+            if self.channel != Channel::Stable {
+                self.back_to_stable_asked = false;
+            } else if !self.busy() {
+                self.back_to_stable_asked = false;
+                self.check_with(runtime, false, true);
+            }
         }
         // Joining the Beta channel shows its newest beta now; leaving it
         // forgets an offered beta (a stable newer than the installed one
@@ -1208,6 +1215,30 @@ mod tests {
         settings.update_channel = Channel::Stable;
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(!updater.back_to_stable_asked && !updater.open);
+    }
+
+    #[test]
+    fn beta_then_stable_again_during_a_check_still_looks_back_once_it_is_over() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        settings.update_channel = Channel::Stable;
+        // Beta, then Stable again, while the check at launch runs
+        updater.state = State::Checking;
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        settings.update_channel = Channel::Stable;
+        updater.back_to_stable_asked = true;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.back_to_stable_asked, "the question waits for the check");
+        // the check is over: the question starts its own
+        updater.state = State::Current;
+        let generation = updater.generation;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked);
+        assert!(updater.generation > generation, "a check that looks back started");
     }
 
     #[test]
