@@ -7615,13 +7615,14 @@ mod imp {
                 lock(&WIN_SLEEP).fns = None;
             }
             let (lib, lost, start, viewport) = (self.lib, self.lost.clone(), self.start, self.viewport);
-            // (the guides too: the feature reads them until its last
-            // evaluate has run; and frame generation's copies, until its
-            // last present)
+            // (the guides and the exposure too: the feature reads them until
+            // its last evaluate has run; and frame generation's copies,
+            // until its last present)
             let guides = self
                 .rr
                 .as_ref()
                 .map(|rr| (rr.diffuse.clone(), rr.specular.clone(), rr.normals.clone()));
+            let exposure = self.exposure.as_ref().map(|(view, _)| view.clone());
             #[cfg(windows)]
             let fg_inputs = self.fg_win.inputs.clone();
             #[cfg(not(windows))]
@@ -7633,6 +7634,7 @@ mod imp {
                 self.motion.clone(),
                 self.output.clone(),
                 guides,
+                exposure,
                 fg_inputs,
                 self.fg_in.as_ref().and_then(|fg| fg.own.clone()),
             );
