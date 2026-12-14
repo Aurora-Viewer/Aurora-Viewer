@@ -2895,17 +2895,17 @@ app-gpu-stall-software =
     画面已 { $seconds } 秒未更新。当前没有显卡在渲染查看器，而是由处理器（CPU）代为渲染，复杂场景可能就需要耗费这么长时间。Aurora 仍在运行：世界、声音和聊天均正常进行。
 
     你可以尝试以下操作：
-- 稍等片刻：画面会慢慢恢复。
-- 下次启动 Aurora 时，选择其提供的安全图形模式。
-- 若要重新使用显卡，请排查未被使用的原因：登录界面以及“偏好设置 › 图形 › 显卡”中有相关说明。
+    - 稍等片刻：画面会慢慢恢复。
+    - 下次启动 Aurora 时，选择其提供的安全图形模式。
+    - 若要重新使用显卡，请排查未被使用的原因：登录界面以及“偏好设置 › 图形 › 显卡”中有相关说明。
 
     继续等待吗？选择“是”将继续等待；选择“否”将关闭 Aurora 并正常登出。
 app-gpu-stall-software-chosen =
     画面已 { $seconds } 秒未更新。你选择了软件渲染器，因此正由处理器（CPU）渲染查看器，复杂场景可能就需要耗费这么长时间。Aurora 仍在运行：世界、声音和聊天均正常进行。
 
     你可以尝试以下操作：
-- 稍等片刻：画面会慢慢恢复。
-- 若要从下次启动起使用显卡，请在“偏好设置 › 图形 › 显卡”中选择“自动”，如果设置了 AURORA_GPU 也请将其移除。
+    - 稍等片刻：画面会慢慢恢复。
+    - 若要从下次启动起使用显卡，请在“偏好设置 › 图形 › 显卡”中选择“自动”，如果设置了 AURORA_GPU 也请将其移除。
 app-gpu-software-title = 处理器正在代替显卡绘制查看器
 app-gpu-software-failed = Aurora 无法打开 { $gpu }，因此改由处理器（CPU）绘制每一帧。查看器会非常慢，可能无响应。原因见下。更新的显卡驱动可能有帮助，除非该显卡与 Aurora 不兼容。
 app-gpu-software-cannot-present = { $gpu } 无法绘制到查看器窗口，因此改由处理器（CPU）绘制每一帧。查看器会非常慢，可能无响应。请把显示器接到显卡而非主板。
@@ -5247,6 +5247,8 @@ ui-display-name-could-not-set-your-display-name-please-try-again = 无法设置�
 ui-land-options-cannot-disable-scripts-damage-is-enabled-throughout-the-region = 无法禁用脚本。整个区域已启用伤害，因此必须允许脚本才能让武器生效。
 ui-land-files-could-not-read-the-file = 无法读取文件。
 build-mod-cannot-take-objects-from-multiple-regions-at-once = 无法同时从多个区域取得物件
+build-copy-no-permission = 无法复制，因为你没有复制物件“{ $name }”的权限。
+build-copy-no-permission-unnamed = 无法复制，因为你没有复制该物件的权限。
 world-groups-could-not-join-the-session-it-no-longer-exists = 无法加入对话（它已不存在）。
 world-groups-could-not-join-the-session = 无法加入对话{ $value0 }
 ui-contacts-cannot-rename-contact-set-to-the-new-name-is = 无法将联系人分组“{ $set }”重命名为“{ $new }”：新名称无效或已被使用。
@@ -12278,7 +12280,7 @@ ui-land-overview-more = 更多操作
 ui-land-overview-copy-land-id = 复制土地 ID
 ui-land-overview-description = 描述
 ui-land-overview-no-description = 无描述。
-ui-land-overview-covenant = 领地契约
+ui-land-overview-covenant = 契约
 ui-land-overview-read-all = 阅读全部 ›
 ui-land-overview-read-less = 收起 ‹
 ui-land-overview-resell = { $allowed ->
@@ -12301,6 +12303,282 @@ ui-land-overview-none = 无
 ui-land-overview-visitor = 访客
 ui-land-overview-officer = 管理员
 ui-land-overview-view-as = 查看方式
+ui-land-state-on = 开
+ui-land-state-off = 关
+ui-land-head-rename-tip = 重命名地块
+ui-land-head-region-tip = 打开“区域 / 领地”
+ui-land-head-previewing-visitor = 以访客身份预览：无法更改任何内容
+ui-land-head-previewing-officer = 以 { $group } 管理员身份预览：无法更改任何内容
+ui-land-manage-lock-preview-officer = 你正以 { $group } 管理员身份查看地块：无法更改任何内容。请将“查看方式”切回以更改设置。
+ui-land-manage-officers-can-all = 管理员可以更改本页的每一项设置。
+ui-land-manage-officers-cannot = 管理员无法更改：{ $powers }。
+ui-land-who-can = 谁可以
+ui-land-on-this-land = 在此土地上
+ui-land-who-everyone = 所有人
+ui-land-who-group = 群组
+ui-land-who-owner-only = 仅所有者
+ui-land-who-nobody = 没有人
+ui-land-who-bring-objects = 带入物件
+ui-land-who-run-scripts = 运行脚本
+ui-land-who-edit-terrain = 编辑地形
+ui-land-who-terrain-everyone-tip = 任何人都可以编辑此地块的地形。
+ui-land-who-terrain-owner-tip = 只有所有者及拥有该权限的群组成员可以编辑地形。
+ui-land-who-terrain-region-tip = 该区域不允许任何人编辑地形。
+ui-land-who-comes-anyone = 所有人
+ui-land-who-comes-group-and-list = 群组与允许清单
+ui-land-who-comes-list-only = 仅限允许清单
+ui-land-covenant-updated = 更新于 { $date }
+ui-land-covenant-none = 此领地没有契约。
+ui-land-covenant-read = 阅读契约
+ui-land-covenant-resale-allowed = 允许转售
+ui-land-covenant-resale-not-allowed = 不允许转售
+ui-land-covenant-join-allowed = 允许合并与分割
+ui-land-covenant-join-not-allowed = 不允许合并或分割
+ui-land-facts-owner = 所有者
+ui-land-facts-passes = 通行证：{ $price  }L$ / { $hours } 小时
+ui-land-facts-area = 面积
+ui-land-facts-whole-region = 整个区域
+ui-land-facts-region-fraction = 区域的 1/{ $parts }
+ui-land-facts-region-percent = 区域的 { $percent }%
+ui-land-facts-land-impact = 土地影响
+ui-land-facts-of = 共 { $max }
+ui-land-facts-for-sale = 出售
+ui-land-facts-rating = 分级
+ui-land-facts-type = 类型
+ui-land-facts-claimed = 认领自
+ui-land-facts-category = 分类
+ui-land-foot-show-on-map = 在地图上显示
+ui-land-foot-create-landmark = 添加地标
+ui-land-foot-home-here = 站在此地块上即可将其设为你的家。
+ui-land-foot-buy-pass = 购买通行证
+ui-land-foot-buy-land = 购买土地
+ui-land-overview-read-more = 更多
+ui-land-covenant-view = 查看
+ui-land-facts-traffic-daily = 每日更新
+ui-land-details = 详情
+ui-land-details-access = 访问
+ui-land-details-you = { $name }（你）
+ui-land-foot-set-home = 设为出生点
+ui-land-read-description = 描述
+ui-land-m-a-picture = 已设置图片
+ui-land-m-no-picture = 没有图片
+ui-land-m-access-all-sub = 除被封锁的居民外，任何人都可进入。
+ui-land-m-access-group-sub = { $n ->
+    [one] 另有 { $n } 人在允许清单中
+   *[other] 另有 { $n } 人在允许清单中
+    }
+ui-land-m-people = { $n ->
+    [one] { $n } 人
+   *[other] { $n } 人
+    }
+ui-land-m-av-sounds-all = 所有人的姿势与附件都可在此播放声音。
+ui-land-m-av-sounds-group = 只有群组成员的姿势与附件可在此播放声音。
+ui-land-m-av-sounds-none = 姿势与附件在此不播放声音。
+ui-land-m-available = { $n } 个可用
+ui-land-m-build-all = 任何人可在此摆放物件。
+ui-land-m-build-group = 只有群组成员可在此摆放物件。
+ui-land-m-build-you = 只有你可在此摆放物件。
+ui-land-m-entry-all = 来自其他地块的物件可以进入。
+ui-land-m-entry-group = 只有群组成员的物件可从其他地块进入。
+ui-land-m-entry-you = 来自其他地块的物件不能进入。
+ui-land-m-scripts-all = 任何人的脚本都可在此运行。
+ui-land-m-scripts-group = 只有群组成员的脚本可在此运行。
+ui-land-m-scripts-here = 此土地上的脚本
+ui-land-m-scripts-here-says = 查看哪些脚本占用最多内存与时间。
+ui-land-m-scripts-you = 只有你的脚本可在此运行。
+ui-land-m-buy-group-says = 为你的某个群组购买此地块。
+ui-land-m-cap-allow = 谁可以
+ui-land-m-cap-auto-return = 自动归还
+ui-land-m-cap-cannot-undo = 无法撤销
+ui-land-m-cap-damage = 安全
+ui-land-m-cap-day = 昼夜循环
+ui-land-m-cap-impact = 土地影响
+ui-land-m-cap-media = 媒体
+ui-land-m-cap-music = 音乐
+ui-land-m-cap-on-land = 在此土地上
+ui-land-m-cap-owner = 所有者 · { $owner } · 自 { $date }
+ui-land-m-cap-owner-only = 所有者 · { $owner }
+ui-land-m-cap-owners = 物件所有者
+ui-land-m-cap-search = 搜索
+ui-land-m-cap-sell = 出售
+ui-land-m-cap-xp-allowed = 允许的体验
+ui-land-m-cap-xp-blocked = 屏蔽的体验
+ui-land-m-category = 分类
+ui-land-m-category-says = 地块在搜索中列出的分类。
+ui-land-m-count-of = { $n } / { $max } 字符
+ui-land-m-day-cycle = 昼夜循环
+ui-land-m-day-words = 一天 { $length } 小时，偏移 { $offset } 小时
+ui-land-m-days = { $n ->
+    [one] { $n } 天
+   *[other] { $n } 天
+    }
+ui-land-m-hours = { $n ->
+    [one] { $n } 小时
+   *[other] { $n } 小时
+    }
+ui-land-m-minutes = { $n ->
+    [one] { $n } 分钟
+   *[other] { $n } 分钟
+    }
+ui-land-m-deed-abandon = 转让或放弃
+ui-land-m-deed-abandon-says = 将地块交给其群组，或归还给区域。两者都无法撤销。
+ui-land-m-discard = 放弃
+ui-land-m-discard-close = 放弃并关闭
+ui-land-m-edit-sale = 编辑出售
+ui-land-m-empty = 空
+ui-land-m-env-custom-sub = 在此编辑的独立昼夜循环。
+ui-land-m-env-info = 环境更改将在保存后生效。
+ui-land-m-env-inventory-sub = 来自你库存的昼夜循环。
+ui-land-m-env-region-sub = 区域的天空与水体。
+ui-land-m-fix-auto-return = { $time } 后归还
+ui-land-m-fix-terrain = 仅你
+ui-land-m-fly-on = 所有人可在此飞行。
+ui-land-m-fly-off = 只有你可在此飞行。
+ui-land-m-foot-changes = { $n ->
+    [one] { $n } 项未保存的更改
+   *[other] { $n } 项未保存的更改
+    }
+ui-land-m-foot-locked = 此处无法更改任何内容。
+ui-land-m-foot-quiet = 保存后更改生效。
+ui-land-m-foot-saved = 已保存
+ui-land-m-foot-waiting = 正在等待区域响应…
+ui-land-m-for-sale = 出售
+ui-land-m-forget-stream = 忘记
+ui-land-m-group-says = 其成员享有下方的群组选项。
+ui-land-m-impact-n = { $n } 土地容纳量
+ui-land-m-in-search = 在搜索中显示
+ui-land-m-keep-old = 还原
+ui-land-m-media-desc = 媒体描述
+ui-land-m-media-none = 未设置媒体。
+ui-land-m-media-url = 媒体网址
+ui-land-m-music-says = 对地块上的所有人播放。
+ui-land-m-music-url = 音乐流
+ui-land-m-name = 名称
+ui-land-m-no-group-choice = 此设置没有群组选项。
+ui-land-m-no-group-set = 地块没有群组。
+ui-land-m-no-one = 没有人
+ui-land-m-only-you = 仅你
+ui-land-m-out-of = 共 { $max }
+ui-land-m-owned-by-owner = 所有者
+ui-land-m-set-to-group = 群组
+ui-land-m-owned-by-others = 他人
+ui-land-m-selected = 已选
+ui-land-m-parcel-only = 仅地块
+ui-land-m-pass-price = 价格
+ui-land-m-pass-to = 出售给
+ui-land-m-pass-words = { $price } L$ / { $hours } 小时
+ui-land-m-passes-on = 不在清单上的访客可购买通行证进入。
+ui-land-m-passes-off = 不在清单上的访客不能购买通行证。
+ui-land-m-payment-says = 只有登记了支付方式的居民可以进入。
+ui-land-m-put-back = 放回
+ui-land-m-rating = 分级
+ui-land-m-rating-says = 在搜索中把地块标记为“适度成人”。
+ui-land-m-rating-region = 由区域内容分级决定。
+ui-land-m-reclaim-says = 为区域所有者收回地块。
+ui-land-m-recommended = { $value }（推荐）
+ui-land-m-remove = 移除
+ui-land-m-return = 归还
+ui-land-m-return-after = { $time } 后归还
+ui-land-m-return-on = 其他居民的物件会在 { $time } 后归还。
+ui-land-m-return-off = 其他居民的物件会一直停留，直到你归还。
+ui-land-m-risk-access = 现在任何未被封锁的人都可以进入。
+ui-land-m-risk-auto-return = 短于 15 分钟时，访客的物件可能在使用中被归还。
+ui-land-m-risk-build = 现在任何人可在此摆放物件。
+ui-land-m-risk-damage = 现在化身可在此受伤。
+ui-land-m-risk-sale-anyone = 任何人都可以 { $price } L$ 购买此地块。
+ui-land-m-risk-sale-buyer = { $who } 可以 { $price } L$ 购买此地块。
+ui-land-m-risk-sale-objects = 地块上的物件随之一同出售。
+ui-land-m-risk-scripts = 现在任何人的脚本都可在此运行。
+ui-land-m-risk-search = 在搜索中列出每周需 { $fee } L$。
+ui-land-m-risk-terrain = 现在任何人都可以重塑地形。
+ui-land-m-routing-point = 访客总是到达着陆点。
+ui-land-m-routing-anywhere = 访客到达其传送到的位置。
+ui-land-m-routing-blocked = 访客无法传送进入。
+ui-land-m-safe-on = 此处无人会受伤。
+ui-land-m-safe-off = 化身可在此受伤。
+ui-land-m-sale-words = { $price } L$ 出售给 { $who }
+ui-land-m-save-stream = 保存流媒体
+ui-land-m-saved-streams = 已保存：
+ui-land-m-sec-rules = 规则
+ui-land-m-holds-general = 名称、描述与搜索。
+ui-land-m-holds-access = 谁可以进入以及到达位置。
+ui-land-m-holds-rules = 访客可在此做什么。
+ui-land-m-holds-objects = 容纳量与自动归还。
+ui-land-m-holds-media = 语音、音乐与媒体。
+ui-land-m-holds-experiences = 可对访客施加影响的脚本。
+ui-land-m-holds-environment = 天空与水体。
+ui-land-m-holds-ownership = 出售、转让或放弃。
+ui-land-m-save-first = 请先保存或放弃你的更改。
+ui-land-m-day-elsewhere = 未保存：昼夜循环更改仅对你所在区域的土地生效。
+ui-land-m-undo-elsewhere = 未发送撤销：昼夜循环更改仅对你所在区域的土地生效。
+ui-land-env-other-region = 无法更改你所在区域之外土地的环境。请先前往其区域。
+ui-land-m-review-save = { $n ->
+    [one] 保存 { $n } 项更改？
+   *[other] 保存 { $n } 项更改？
+    }
+ui-land-m-access-allowed-only = 仅允许清单
+ui-land-m-cap-visitors = 访客
+ui-land-m-cap-arrival = 到达
+ui-land-m-people-row = 人员
+ui-land-m-people-counts = { $allowed } 允许 · { $banned } 封锁
+ui-land-m-pass-hours = 时长（小时）
+ui-land-m-env-source = 使用
+ui-land-m-sec-general = 常规
+ui-land-m-sec-access = 访问
+ui-land-m-sec-objects = 物件
+ui-land-m-sec-media = 声音与媒体
+ui-land-m-sec-environment = 环境
+ui-land-m-sec-ownership = 所有权
+ui-land-m-see-says = 其他地块上的化身可以看到并与此处的化身聊天。
+ui-land-m-sell-passes = 出售通行证
+ui-land-m-set = 设置
+ui-land-m-sound-local-on = 手势与物件声音仅留在此地块内。
+ui-land-m-sound-local-off = 手势与物件声音会传到地块之外。
+ui-land-m-teleport = 前往该处
+ui-land-m-terrain-on = 任何人都可以编辑地形。
+ui-land-m-terrain-off = 只有你可以编辑地形。
+ui-land-m-type-name = 输入“{ $name }”以确认。
+ui-land-m-undo = 撤销
+ui-land-m-unit-minutes = 分钟
+ui-land-m-unit-hours = 小时
+ui-land-m-voice = 语音
+ui-land-m-voice-on = 化身可以在此用语音交谈。
+ui-land-m-voice-parcel = 语音仅在此地块内被听到。
+ui-land-m-voice-off = 此处语音已关闭。
+ui-land-m-was = 原为 { $value }
+ui-land-m-who-comes-in = 谁可进入
+ui-land-m-worth-a-look = 值得一看
+ui-land-m-worth-build = 任何人都可建造且不会归还，杂物可能堆积。
+ui-land-m-worth-terrain = 任何人都可以重塑地形。
+ui-land-m-xp-allow = 允许
+ui-land-m-xp-block = 屏蔽
+ui-land-m-xp-info = 保存时会发送体验更改。
+ui-land-manage-impact-region = 区域：{ $used } / { $max }
+ui-land-p-of-max = 共 { $max }
+ui-land-p-for = 用于
+ui-land-p-nearby = 附近
+ui-land-p-nearby-tip = 按上方所选时长立即封锁他们。
+ui-land-p-permanent = 永久
+ui-land-p-sent = 封锁与清单更改会立即发送。每项都可撤销。
+ui-land-people-tab = 人员
+ui-land-p-undo-full = 撤销后清单将超过 { $max } 位居民，因此未做更改。
+ui-land-p-did-ban = { $name } 已被封锁。
+ui-land-p-did-allow = { $name } 始终允许。
+ui-land-p-did-remove = { $count ->
+    [one] 已将 { $count } 位居民移出清单。
+   *[other] 已将 { $count } 位居民移出清单。
+    }
+ui-land-p-ban-hint = 输入要封锁的名字，然后按回车
+ui-land-p-allow-hint = 输入要允许的名字，然后按回车
+ui-land-p-dur-hour = 1 小时
+ui-land-p-dur-day = 1 天
+ui-land-p-dur-week = 1 周
+ui-land-p-change-duration = 更改时长
+ui-land-p-remove-tip = 移出清单
+ui-land-p-duration-tip = 更改封锁持续时长
+ui-land-p-searching = 正在搜索…
+ui-land-p-type-more = 输入至少 3 个字母以按名字搜索。
+ui-land-p-nobody = 没有叫这个名字的居民。
 region-title = 区域/领地
 region-help = 您所在区域及其领地：规则、模拟主机状态、契约
 region-people-tab = 人员
@@ -13154,6 +13432,10 @@ ui-group-admin-nobody = 没有角色拥有此权限。
 ui-group-admin-bans-count = 已封锁 { $count }，上限 { $max }
 ui-group-admin-ban-residents = 封锁居民
 ui-group-admin-no-bans = 此群组未封锁任何人。
+ui-group-admin-bans-filter = 筛选被封锁的居民…
+ui-group-admin-bans-col-resident = 居民
+ui-group-admin-bans-col-date = 封锁日期
+ui-group-admin-bans-none-found = 未找到被封锁的居民。
 ui-group-admin-unban = 解除封锁
 ui-group-admin-already-banned = 已封锁：{ $names }
 ui-group-admin-cannot-ban-yourself = 您无法封锁自己。
@@ -14466,6 +14748,7 @@ poser-bone-toe = 脚趾
 poser-mode-rotation = 旋转
 poser-mode-position = 位置
 poser-mode-scale = 缩放
+poser-scale-change = 滑块只显示我的改动（未改动显示 1）
 poser-mirror = 镜像到另一侧
 poser-flip = 翻转
 poser-symmetry-lr = 左 → 右
@@ -14500,6 +14783,9 @@ poser-import-legacy-title = 传统查看器或 Alchemy 姿势文件夹
 poser-legacy-invalid = 此文件不是传统查看器或 Alchemy 姿势。
 poser-imported = 已加入姿势库：{ $added }。已存在并保留：{ $kept }。无法读取：{ $unreadable }。
 poser-saved-to = 姿势已保存到 { $path }。
+poser-saved-with-bvh = 姿势已保存到 { $path }，.bvh 已保存到 { $bvh }。
+poser-export-shown = 你改动的关节现在显示导出所包含的内容：你的改动，不含正在播放的动画。
+poser-lock-needs-export = 同时启用了 .bvh：只有锁定牵动的每个关节都显示导出所包含的内容后，才能锁定关节。请先处理这些关节：{ $joints }。
 poser-save-as = 另存为…
 poser-pose-filter = Aurora 姿势
 poser-format-limits = 本地姿势格式保留缩放与碰撞体积。原生动画与 BVH 不含缩放轨道；BVH 还会省略碰撞体积。上传始终打开常规预览与价格确认。
@@ -14584,6 +14870,8 @@ poser-options-overwrite = 替换姿势前先询问
 poser-show-gizmo = 在所选关节上显示控制柄
 poser-handles = 控制柄
 poser-values-total = 总计
+poser-tip-values-total-scale = 每个滑块显示关节的完整尺寸，包括其起始尺寸。
+poser-tip-values-change-scale = 每个滑块只显示自摆姿势以来你改动的量。未改动显示 1。
 poser-values-change = 变化量
 poser-handles-show = 显示
 poser-handles-hide = 隐藏
@@ -15703,7 +15991,7 @@ ui-context-unfreeze = 解冻
 ui-context-eject-question = 将 { $name } 踢出您的土地？
 ui-context-eject-and-ban = 踢出并封锁
 ui-context-estate-kick = 从领地踢出
-ui-context-estate-teleport-home = 送回其家
+ui-context-estate-teleport-home = 送回家
 ui-context-estate-ban = 从领地封锁
 ui-context-estate-kick-question = 将 { $name } 从此领地踢出？
 ui-context-estate-teleport-home-question = 将 { $name } 送回家？
