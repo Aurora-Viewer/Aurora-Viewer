@@ -876,7 +876,6 @@ impl App {
         let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
             return;
         };
-        let floor = self.photo_floor(renderer, size);
         let Some(job) = self.snapshots.job.as_mut() else {
             return;
         };
@@ -901,9 +900,9 @@ impl App {
         let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
             // the video memory refused the pass's targets (the renderer
             // draws the interface alone and sends no frame back): drawn
-            // again from the start in smaller parts, below the live frame's
-            // size if need be (a card over its budget cannot hold that
-            // either); given up with the device lost, or once the parts
+            // again from the start in smaller parts, below the window's
+            // size if need be (a card over its budget cannot hold the live
+            // frame either); given up with the device lost, or once the parts
             // are down to `snapshot::MIN_REFUSED_PIXELS`. A single pass
             // with the interface or the HUDs is not split either: in parts
             // the photo would be saved without them, and nothing would say so
@@ -954,12 +953,10 @@ impl App {
         // photo is black where nothing is drawn: not checked.
         if !job.cutout
             && snapshot::blank(&pixels)
-            // (the floor the passes are planned with: a lower one here would
-            // plan the same single pass again, for ever)
             && self
                 .snapshots
                 .gpu_cost
-                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), floor)
+                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), renderer.size())
         {
             let part = (job.next + 1, job.tiles.len());
             let tiles = self.photo_tiles(renderer, size);
@@ -1381,7 +1378,7 @@ impl App {
                 size.0,
                 size.1,
                 tiles.len(),
-                self.photo_max_pixels(renderer, size) / 1_000_000,
+                self.photo_max_pixels(renderer) / 1_000_000,
                 snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, self.msaa_samples(renderer)),
                 if self.snapshots.target_bytes.is_some() {
                     "measured"
@@ -1583,7 +1580,7 @@ impl App {
             .max(aurora_render::bloom_tile_reach(bloom))
             .max(dof)
             .max(contact);
-        snapshot::plan(size, self.photo_max_side(renderer), self.photo_max_pixels(renderer, size), guard)
+        snapshot::plan(size, self.photo_max_side(renderer), self.photo_max_pixels(renderer), guard)
     }
 
     /// The largest side drawn in one pass: the card's, or in demo
@@ -1605,22 +1602,12 @@ impl App {
         }
     }
 
-    /// The size no pass of a photo of `size` is planned under
-    /// (`snapshot::pass_floor`).
-    fn photo_floor(&self, renderer: &Renderer, size: (u32, u32)) -> (u32, u32) {
-        let s = &self.settings.snapshot;
-        let window = renderer.size();
-        let overlays = s.huds || (s.interface && snapshot::same_proportions(size, window));
-        snapshot::pass_floor(size, window, self.settings.render_scale_percent, overlays)
-    }
-
-    /// The most pixels drawn in one pass of a photo of `size`
-    /// (`snapshot::pass_pixels`): half of the free video memory, besides what
-    /// the window's frame holds, and what the GPU draws within its time
-    /// (`snapshot::GpuCost`; longer with the interface or the HUDs, which a
-    /// photo in parts leaves out), never fewer than its floor
-    /// (`photo_floor`).
-    fn photo_max_pixels(&self, renderer: &Renderer, size: (u32, u32)) -> u64 {
+    /// The most pixels drawn in one pass (`snapshot::pass_pixels`): half of
+    /// the free video memory, besides what the window's frame holds, and
+    /// what the GPU draws within its time (`snapshot::GpuCost`; longer with
+    /// the interface or the HUDs, which a photo in parts leaves out), never
+    /// fewer than the window's.
+    fn photo_max_pixels(&self, renderer: &Renderer) -> u64 {
         let s = &self.settings.snapshot;
         let ms = if s.interface || s.huds {
             snapshot::OVERLAY_PASS_GPU_MS
@@ -1632,10 +1619,7 @@ impl App {
             .video_memory
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
-        // (the floor is the world frame drawn every frame, at the render
-        // scale: the window's size at 50 % on a 4K screen is four times it)
-        let frame = self.photo_floor(renderer, size);
-        snapshot::pass_pixels(free, per_pixel, frame).min(self.snapshots.gpu_cost.pass_pixels(frame, ms))
+        snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and

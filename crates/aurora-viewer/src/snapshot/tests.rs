@@ -940,42 +940,8 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
 }
 
 #[test]
-fn the_world_frame_is_the_window_at_the_render_scale() {
-    assert_eq!(world_frame((1920, 1080), 100), (1920, 1080));
-    // a 4K window drawn at half scale: the live frame is 2 Mpx, not 8
-    assert_eq!(world_frame((3840, 2126), 50), (1920, 1063));
-    // (the scale is clamped like the setting)
-    assert_eq!(world_frame((3840, 2160), 10), (1920, 1080));
-    assert_eq!(world_frame((3840, 2160), 200), (3840, 2160));
-    assert_eq!(world_frame((1, 1), 50), (1, 1));
-}
-
-#[test]
-fn a_tight_card_at_half_scale_plans_passes_of_the_live_frame() {
-    // the log of the failed photo: 483 MB free (half of it for the pass),
-    // 361 bytes a pixel, a 4K window at 50 %
-    let frame = world_frame((3840, 2126), 50);
-    let max = pass_pixels(483 << 20 >> 1, 361, frame);
-    assert_eq!(max, 1920 * 1063);
-    assert!(max < 3840 * 2126);
-}
-
-#[test]
-fn a_window_sized_photo_with_overlays_keeps_the_windows_floor() {
-    let window = (3840, 2126);
-    // without the interface or the HUDs: the world frame, whatever the size
-    assert_eq!(pass_floor(window, window, 50, false), (1920, 1063));
-    // with them: one pass, as they are lost in parts
-    assert_eq!(pass_floor(window, window, 50, true), window);
-    let floor = pass_floor(window, window, 50, true);
-    assert_eq!(pass_pixels(0, 361, floor), 3840 * 2126);
-    // larger than the window: drawn in parts without them in any case
-    assert_eq!(pass_floor((7680, 4252), window, 50, true), (1920, 1063));
-}
-
-#[test]
-fn a_refused_pass_splits_below_the_live_frame() {
-    // render scale 100 % on a 4K window: the live frame is the window
+fn a_refused_pass_splits_below_the_window() {
+    // a 4K window
     let window = (3840, 2126);
     let mut cost = GpuCost::default();
     let before = cost.pass_pixels(window, PASS_GPU_MS);
@@ -993,7 +959,7 @@ fn a_refused_pass_splits_below_the_live_frame() {
 }
 
 #[test]
-fn a_blank_pass_still_stops_at_the_live_frame() {
+fn a_blank_pass_still_stops_at_the_window() {
     let window = (1920, 1080);
     let mut cost = GpuCost::default();
     assert!(!cost.failed(1920 * 1080, window));
