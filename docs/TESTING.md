@@ -15552,7 +15552,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
 | `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
-| `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
+| `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_EXPOSURE=dlss`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; DLSS's own exposure instead of the viewer's (Details); those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
@@ -15887,6 +15887,17 @@ What the inventory must show with these scenarios:
   normals in its place; by default it keeps its own. `AURORA_DLSS_RR_FAIL=1`
   has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
   super resolution and Preferences shows the refusal and Try again.
+- **DLSS's exposure: `AURORA_DLSS_EXPOSURE=dlss`** (`dlss` feature,
+  docs/DLSS.md): DLSS super resolution works with the viewer's exposure,
+  Preferences' times the automatic one, as the tone mapping applies it
+  (NVIDIA's advice to an engine that has its own); `dlss` gives DLSS's own
+  guess instead, the way before, to compare. The log's `DLSS: exposure …`
+  line names the one in use (Ray Reconstruction takes none). Where the two
+  part, the difference shows: a dark interior or a night, which the
+  automatic exposure lifts, with an avatar or an object moving against the
+  background (trails, a blurred edge), and a change of light, which the
+  viewer's exposure follows over two seconds and DLSS's own at once
+  (a flicker or a pulse in fine detail).
 
 - **Shader reload: `AURORA_SHADER_RELOAD=1|watch`, Dev Toolbox T2,
   `AURORA_DEMO_SHADER_RELOAD=<frame>`** (`aurora-render/src/shader_reload.rs`;

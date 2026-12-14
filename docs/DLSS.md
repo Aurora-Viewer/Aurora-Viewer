@@ -657,4 +657,10 @@ more than K does.
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows
   it also decides whether Streamline loads Reflex at its start.
+- `AURORA_DLSS_EXPOSURE=dlss` has DLSS super resolution guess the
+  exposure itself, as before. By default it is given the viewer's own,
+  Preferences' exposure times the automatic one, the exposure the tone
+  mapping applies, as NVIDIA's DLSS guide advises an engine that has one
+  (Ray Reconstruction takes none). The log's `DLSS: exposure …` line says
+  which.
 - The log's `DLSS:` lines say what was found and why DLSS did not start.
