@@ -6401,7 +6401,6 @@ ui-options-private-edit-beam = Ocultar feixe de edição
 ui-options-private-edit-beam-help = Oculta totalmente o feixe ao editar ou pegar objetos, tanto na sua tela quanto para outras pessoas. Não altera as dicas do alvo nem os feixes ao entregar ou soltar objetos.
 ui-options-private-look-at-help = Outros veem você olhando para frente em vez de para onde você olha
 ui-options-private-local-look-at = Não enviar nenhum alvo, nem mesmo para mim
-ui-options-private-local-look-at-help = A cabeça e os olhos do seu avatar olham diretamente para frente em vez de para onde você olha, também na sua própria visão. Com a configuração acima, nada é enviado
 ui-options-limit-look-at-distance = Limitar distância da cabeça
 ui-options-head-follows-mouse = Cabeça segue o mouse
 ui-options-head-vertical-range = Alcance vertical

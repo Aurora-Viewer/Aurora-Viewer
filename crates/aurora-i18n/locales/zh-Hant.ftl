@@ -6333,7 +6333,6 @@ ui-options-private-edit-beam = 隱藏編輯光束
 ui-options-private-edit-beam-help = 編輯或抓取物件時徹底隱藏編輯光束，自己與其他人都看不到，也不會傳送。不影響選取目標提示以及給予或放下物品時的光束。
 ui-options-private-look-at-help = 他人看到您直視前方，而非看您所看之處
 ui-options-private-local-look-at = 完全不傳送注視目標，連我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的檢視中，化身的頭和眼睛也直視前方，而不朝向您注視的對象。配合上方設定，將完全不傳送任何注視目標
 ui-options-limit-look-at-distance = 限制距頭部距離
 ui-options-head-follows-mouse = 頭部跟隨滑鼠
 ui-options-head-vertical-range = 垂直範圍

@@ -6401,7 +6401,6 @@ ui-options-private-edit-beam = Bearbeitungsstrahl ausblenden
 ui-options-private-edit-beam-help = Blendet den Strahl beim Bearbeiten oder Greifen von Objekten vollständig aus, sowohl bei Ihnen als auch bei anderen. Auswahlziel-Hinweise und Strahlen beim Geben oder Ablegen bleiben unverändert.
 ui-options-private-look-at-help = Andere sehen, dass Sie geradeaus schauen, statt wohin Sie schauen
 ui-options-private-local-look-at = Überhaupt kein Ziel senden, nicht einmal an mich
-ui-options-private-local-look-at-help = Kopf und Augen Ihres Avatars blicken geradeaus statt dorthin, wohin Sie schauen, auch in Ihrer eigenen Ansicht. Mit der Einstellung darüber wird überhaupt nichts gesendet
 ui-options-limit-look-at-distance = Abstand zum Kopf begrenzen
 ui-options-head-follows-mouse = Der Kopf folgt der Maus
 ui-options-head-vertical-range = Vertikaler Bereich

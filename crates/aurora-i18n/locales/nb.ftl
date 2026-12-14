@@ -6344,7 +6344,6 @@ ui-options-private-edit-beam = Skjul redigeringsstråle
 ui-options-private-edit-beam-help = Skjuler strålen helt mens du redigerer eller griper objekter, både på din skjerm og for andre. Valgmålhint og stråler ved overlevering eller slipp påvirkes ikke.
 ui-options-private-look-at-help = Andre ser at du ser rett frem i stedet for dit du ser
 ui-options-private-local-look-at = Ikke send noe mål i det hele tatt, heller ikke til meg
-ui-options-private-local-look-at-help = Hodet og øynene til avataren din ser rett frem i stedet for mot det du ser på, også i din egen visning. Med innstillingen over sendes ingenting i det hele tatt
 ui-options-limit-look-at-distance = Begrens avstanden fra hodet
 ui-options-head-follows-mouse = Hodet følger musen
 ui-options-head-vertical-range = Vertikalt utslag

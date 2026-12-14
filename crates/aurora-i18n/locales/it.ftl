@@ -6344,7 +6344,6 @@ ui-options-private-edit-beam = Nascondi raggio di modifica
 ui-options-private-edit-beam-help = Nasconde completamente il raggio durante la modifica o la presa di oggetti, sia sul tuo schermo sia per gli altri. Non modifica gli indizi del bersaglio né i raggi per consegna o rilascio.
 ui-options-private-look-at-help = Gli altri vedono l'avatar guardare dritto davanti a sé invece che dove si sta guardando.
 ui-options-private-local-look-at = Non inviare nessuno sguardo, nemmeno a me
-ui-options-private-local-look-at-help = La testa e gli occhi dell'avatar guardano dritto davanti invece che verso ciò che si guarda, anche nella propria visuale. Con l'opzione qui sopra, non viene inviato proprio nulla
 ui-options-limit-look-at-distance = Limita la distanza (dalla testa)
 ui-options-head-follows-mouse = La testa segue il mouse
 ui-options-head-vertical-range = Intervallo verticale
