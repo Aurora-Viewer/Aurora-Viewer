@@ -1518,6 +1518,7 @@ pub struct App {
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
+    demo_shirts: Option<crate::scene::animesh::DemoShirts>,
     inventory_ui: ui::inventory::InventoryUi,
     /// Independent browsing and selection state for the dual-panel inventory.
     dual_inventory_ui: ui::inventory::InventoryUi,
@@ -2872,6 +2873,7 @@ impl App {
             env_applying: None,
             env_beacons_saved: None,
             demo: false,
+            demo_shirts: None,
             inventory_ui: Default::default(),
             dual_inventory_ui: ui::inventory::InventoryUi::dual_pane(),
             inventory_mutation_editor: None,
@@ -11915,6 +11917,17 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.demo_shirts.is_some()
+            && let Some(g) = &mut self.gfx
+        {
+            // Pump native events without advancing the demo or its capture
+            // clock before the initial levels are ready for presentation.
+            if !crate::scene::animesh::DemoShirts::poll(&mut self.demo_shirts, &mut self.scene, &mut g.renderer) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
+                return;
+            }
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
         // minimised and gaming mode's rate out of sight: while both are off
@@ -11958,6 +11971,7 @@ impl App {
         self.scene.textures.set_card_sharing(!self.demo && !timed);
         self.scene.textures.set_peers(&self.instances.peers());
         aurora_render::frame_priority::apply();
+        aurora_render::frame_priority::frame_thread_turn();
         self.world.anti_spam.configure(self.settings.anti_spam);
         self.update_rlva();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
@@ -12417,6 +12431,9 @@ impl App {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
+            if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
@@ -16069,6 +16086,16 @@ impl App {
             if let Some((avatar, animations)) = crate::demo::deform::reset_at(self.frame_count, mode) {
                 self.on_ctx_action(ui::context::CtxAction::ResetSkeleton { avatar, animations });
             }
+            // the root's body offset just before and after the list change
+            if mode.legs
+                && [crate::demo::deform::REMEASURE_FRAME - 10, crate::demo::deform::REMEASURE_FRAME + 20].contains(&self.frame_count)
+            {
+                log::info!(
+                    "demo deform: frame {} body offset {:.3} m",
+                    self.frame_count,
+                    self.world.avatar_shape_dz.get(&mode.avatar()).copied().unwrap_or(0.0)
+                );
+            }
         }
         if self.demo
             && let Some(mode) = crate::demo::emote::mode()
@@ -18133,6 +18160,16 @@ impl App {
                 let old = self.sync_alt.is_multiple_of(3);
                 aurora_render::frame_priority::set_raised(!old);
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_FRAME_CORES=alt: cores kept for the main and render
+            // threads two seconds in three (sys_probe/cores.rs)
+            {
+                use crate::sys_probe::cores::{FrameCores, set_kept};
+                if FrameCores::from_env() == FrameCores::Alternate {
+                    let old = self.sync_alt.is_multiple_of(3);
+                    set_kept(!old);
+                    self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+                }
             }
             // AURORA_RIGGED_BLEND=alt: the rigged blended faces drawn as
             // `runs` (#966) one second in three
@@ -24562,6 +24599,10 @@ impl ApplicationHandler for App {
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
         // without VR when the last start ended in its VR step (#6217)
         self.vr_start_crash_at_start();
+        // Build dense offline shirts while the graphics device starts.
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
@@ -24962,10 +25003,15 @@ impl ApplicationHandler for App {
                     self.settings.avatar_physics = false;
                 }
             }
-            if crate::demo::deform::mode().is_some() {
+            if let Some(mode) = crate::demo::deform::mode() {
+                let pose = if mode.legs {
+                    crate::demo::deform::legs_animation(&rig)
+                } else {
+                    crate::demo::deform::animation(&rig)
+                };
                 self.scene.anims.insert(
                     crate::demo::deform::DEFORM_ANIM,
-                    Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::deform::animation(&rig), &rig)),
+                    Arc::new(crate::scene::anim::BoundAnim::bind(pose, &rig)),
                 );
             }
             if let Some(mode) = crate::demo::emote::mode() {
@@ -25588,7 +25634,9 @@ impl ApplicationHandler for App {
                     self.world.group_data.set_read(group, read);
                     self.group_profile_ui.show_notices(compose);
                 }
-                if crate::demo::group::admin_tab() {
+                if crate::demo::group::bans_section() {
+                    self.group_profile_ui.show_bans();
+                } else if crate::demo::group::admin_tab() {
                     self.group_profile_ui.show_admin(crate::demo::group::identity_section());
                 }
                 if crate::demo::group::experiences_tab() {
@@ -27599,14 +27647,16 @@ impl ApplicationHandler for App {
                 let rigged = std::env::var_os("AURORA_DEMO_ANIMESH").is_some();
                 // (<n>,<worn>: dancers dressed in rigged meshes)
                 if let Some((_, triangles)) = crate::demo::crowd_worn().filter(|_| rigged) {
-                    if let Some(g) = &mut self.gfx {
+                    if self.demo_shirts.is_none()
+                        && let Some(g) = &mut self.gfx
+                    {
                         self.scene
                             .install_demo_rigged_mesh(&mut g.renderer, crate::demo::CROWD_DENSE_MESH, Some(triangles));
                     }
                     let rig = self.scene.avatar_lib.rig.clone();
                     self.scene.anims.insert(
                         crate::demo::CROWD_DANCE_ANIM,
-                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &rig)),
+                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_skin::dance(), &rig)),
                     );
                 }
                 for ev in crate::demo::crowd_events(n, rigged) {

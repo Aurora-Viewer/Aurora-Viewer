@@ -143,6 +143,70 @@ fn skin_binds_range(dirty: std::ops::Range<usize>, len: usize) -> std::ops::Rang
     dirty.start.min(len)..dirty.end.min(len)
 }
 
+/// Merge changes to the current palettes in place and return the ranges
+/// to seed in the previous palettes. Every range is in matrices. With a
+/// larger buffer all slots start from this pose. If growth failed the
+/// retained prefix still gets one full upload, but its history is valid
+/// except for the slots that have just changed hands.
+fn palette_uploads(
+    current: &mut Vec<std::ops::Range<usize>>,
+    posed: &[usize],
+    fresh: &[usize],
+    per: usize,
+    len: usize,
+    capacity: usize,
+    grew: bool,
+) -> Vec<std::ops::Range<usize>> {
+    let fits = len.min(capacity);
+    let mut previous = Vec::new();
+    let slot = |&s: &usize| {
+        let start = s.saturating_mul(per);
+        start..start.saturating_add(per).min(fits)
+    };
+    if grew {
+        previous.push(0..fits);
+    } else {
+        previous.extend(fresh.iter().map(slot).filter(|r| r.start < r.end));
+        crate::rt_shadows::merge(&mut previous);
+    }
+    if grew || fits < len {
+        current.clear();
+        if fits != 0 {
+            current.push(0..fits);
+        }
+    } else {
+        current.extend_from_slice(&previous);
+        current.extend(posed.iter().map(slot));
+        current.retain_mut(|r| {
+            r.end = r.end.min(fits);
+            r.start < r.end
+        });
+        crate::rt_shadows::merge(current);
+    }
+    previous
+}
+
+/// Only the GPU needs the bits of a live morph mask. RT's CPU motion
+/// estimate compares palette values as distances, so keep its original
+/// 0/1 moving flags. Only skeleton slots have them, never the static
+/// delta bank or slots of rigid movers.
+fn rt_moving_flags(palettes: &mut [[[f32; 4]; 4]], slots: impl Iterator<Item = u32>, count: usize) {
+    if palettes.is_empty() || count == 0 {
+        return;
+    }
+    let end = crate::types::AVATAR_SNOW as usize;
+    let first = end - count.div_ceil(16);
+    debug_assert!(first >= crate::types::LIVE_MORPH_WEIGHTS as usize);
+    for slot in slots {
+        let base = slot as usize * crate::types::PALETTE_STRIDE as usize;
+        if let Some(tail) = palettes.get_mut(base + first..base + end) {
+            for flag in tail.iter_mut().flatten().flatten().rev().take(count) {
+                *flag = f32::from(*flag != 0.0);
+            }
+        }
+    }
+}
+
 /// Packet buffers kept for the next frames (one in flight, one being built).
 const SPARE_PACKETS: usize = 2;
 
@@ -226,23 +290,24 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
-    avatar_wet: &wgpu::Buffer,
     bind_generation: u64,
 ) -> SceneGpu {
+    debug_assert!(prev_palettes.size() >= palettes.size());
+    let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
-        avatar_wet: avatar_wet.clone(),
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
+        skin_products: records.skin_products.frame(),
         prev_models: records.prev_models.clone(),
         prev_palettes: prev_palettes.clone(),
         records_key: (records.generation, bind_generation),
         faces: records.faces.buffer().clone(),
-        face_count: records.faces.len(),
+        face_count,
         objects: cull.objects.buffer().clone(),
-        object_count: cull.objects.len(),
+        object_count: cull.objects.gpu_len(),
         joint_boxes: cull.boxes.buffer().clone(),
-        record_slots: records.slot_count(),
+        record_slots,
         textures: textures.bind_group.clone(),
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),
@@ -272,7 +337,16 @@ pub struct Renderer {
     /// them (vram.rs).
     pub video_memory: crate::vram::VideoMemoryProbe,
     /// The skin bind or palette buffer could not grow: when to try again.
-    table_backoff: crate::gpu_alloc::Backoff,
+    palette_backoff: crate::gpu_alloc::Backoff,
+    previous_backoff: crate::gpu_alloc::Backoff,
+    /// Use the current pose for both samples until the history can
+    /// accommodate every joint the vertex and compute shaders can read.
+    history_short: bool,
+    /// Keep optional skinning allocations behind pending uploads, even
+    /// while a failed allocation is waiting for its retry.
+    palettes_short: bool,
+    binds_short: bool,
+    skin_bind_backoff: crate::gpu_alloc::Backoff,
     /// The scene's tables of the GPU-driven draw lists (gpu_cull.rs).
     pub cull: CullTables,
     /// Queue writes of the frame being built (writes.rs).
@@ -283,9 +357,6 @@ pub struct Renderer {
     /// (`motion_history.rs`). The same size, unless video memory was full
     /// when the palettes grew.
     prev_palette_buffer: wgpu::Buffer,
-    /// The avatars' wet memory (scene/avatar_wet.rs in the viewer), one
-    /// block per avatar wet at once (types.rs `AVATAR_WET_BLOCKS`).
-    avatar_wet_buffer: wgpu::Buffer,
     /// What `palette_buffer` holds, kept when the device traces: the
     /// ray-traced shadows build a skeleton again only when it moved
     /// (rt_shadows.rs).
@@ -866,12 +937,6 @@ impl Renderer {
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
         let skin_bind_buffer = Self::make_skin_bind_buffer(&device, 256);
-        let avatar_wet_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("avatar wet memory"),
-            size: (crate::types::AVATAR_WET_BLOCKS * crate::types::AVATAR_WET_JOINTS * 16) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         // staging memory of the streamed uploads, created once here: fewer
         // chunks where the CPU can map little video memory (no Resizable
         // BAR), which the large pool would fill alone (#2171)
@@ -917,8 +982,14 @@ impl Renderer {
         )
         .filter(|_| !crate::device_lost::DEMO_HANG_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed))
         .map(|frame| (frame, queue.clone()));
+        // The six single texels are allocated in order, followed by a
+        // 256x256 ramp. If any allocation failed, the last single texel
+        // is missing or occupied by that ramp. Don't trust the reserved
+        // alpha values in a partially populated table, even before replay.
+        let missing_defaults = textures.size_of(crate::textures::MISSING) != Some((1, 1));
         let backend = Backend::new(BackendInit {
             vr: vr.clone(),
+            lost_fixed_alpha: Arc::new(missing_defaults.into()),
             gpu_frames: gpu_frames.clone(),
             small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
             device: device.clone(),
@@ -948,7 +1019,6 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
-                &avatar_wet_buffer,
                 0,
             ),
             anim_clock,
@@ -989,12 +1059,16 @@ impl Renderer {
             records,
             textures,
             video_memory,
-            table_backoff: Default::default(),
+            palette_backoff: Default::default(),
+            previous_backoff: Default::default(),
+            history_short: false,
+            palettes_short: false,
+            binds_short: false,
+            skin_bind_backoff: Default::default(),
             cull,
             writes,
             palette_buffer,
             prev_palette_buffer,
-            avatar_wet_buffer,
             motion_cut: false,
             world_shift: [0.0; 2],
             rt_rebased: false,
@@ -1096,9 +1170,12 @@ impl Renderer {
             &self.textures,
             &self.geometry,
             &self.palette_buffer,
-            &self.prev_palette_buffer,
+            if self.history_short {
+                &self.palette_buffer
+            } else {
+                &self.prev_palette_buffer
+            },
             &self.skin_bind_buffer,
-            &self.avatar_wet_buffer,
             self.bind_generation,
         )
     }
@@ -1116,57 +1193,38 @@ impl Renderer {
         }
     }
 
-    /// A larger table buffer (skin binds, palettes), or None when video
-    /// memory is full: the caller keeps the one it has and writes what fits
-    /// in it, and the growth is tried again a little later.
-    fn grow_table(&mut self, desc: &wgpu::BufferDescriptor) -> Option<wgpu::Buffer> {
-        let now = std::time::Instant::now();
-        if !self.table_backoff.ready(now) {
-            return None;
-        }
-        match crate::gpu_alloc::try_buffer(&self.device, desc) {
-            Ok(b) => {
-                self.table_backoff.succeeded();
-                Some(b)
-            }
-            Err(e) => {
-                if !self.table_backoff.waiting() {
-                    log::warn!(
-                        "{} not grown to {} MB ({e}): video memory is full, what does not fit is not drawn until it grows",
-                        desc.label.unwrap_or("buffer"),
-                        desc.size >> 20
-                    );
-                }
-                self.table_backoff.failed(now);
-                None
-            }
-        }
-    }
-
     /// Upload the skin bindings (inverse bind matrix + palette joint per
     /// mesh joint) referenced by `DrawRecord::flags[2]` of skinned records.
     /// Only the `dirty` entries of the list are written (a rigged mesh sets
     /// the range of its joints, at the end or in the place of a mesh gone),
     /// unless the buffer had to grow. The whole list sent again for every
     /// new rigged mesh was megabytes a frame while a crowd loads.
-    pub fn set_skin_binds(&mut self, binds: &[SkinBind], dirty: std::ops::Range<usize>) {
+    /// Call even with no dirty ranges to retry a failed allocation.
+    pub fn set_skin_binds(&mut self, binds: &[SkinBind], dirty: &[std::ops::Range<usize>]) {
         let size = std::mem::size_of::<SkinBind>();
-        let mut dirty = skin_binds_range(dirty, binds.len());
-        if std::mem::size_of_val(binds) as u64 > self.skin_bind_buffer.size() {
-            let mut n = (self.skin_bind_buffer.size() as usize / size).max(1);
-            while n < binds.len() {
-                n *= 2;
-            }
-            if let Some(b) = self.grow_table(&Self::skin_bind_desc(n)) {
-                self.skin_bind_buffer = b;
-                self.bind_generation += 1;
-                dirty = 0..binds.len();
-            }
+        let bytes = std::mem::size_of_val(binds) as u64;
+        self.binds_short = false;
+        if bytes > self.skin_bind_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.skin_bind_buffer,
+                &mut self.skin_bind_backoff,
+                "skin binds",
+                bytes,
+            )
+        {
+            self.bind_generation += 1;
+            self.writes.write_buffer(&self.skin_bind_buffer, 0, bytemuck::cast_slice(binds));
+            return;
         }
         // (what the buffer has no room for waits for its growth)
         let fits = self.skin_bind_buffer.size() as usize / size;
-        let dirty = dirty.start.min(fits)..dirty.end.min(fits);
-        if !dirty.is_empty() {
+        self.binds_short = binds.len() > fits;
+        for range in dirty {
+            let dirty = skin_binds_range(range.clone(), binds.len().min(fits));
+            if dirty.is_empty() {
+                continue;
+            }
             self.writes.write_buffer(
                 &self.skin_bind_buffer,
                 (dirty.start * size) as u64,
@@ -1195,25 +1253,6 @@ impl Renderer {
             size: (matrices.max(1) * 64) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        }
-    }
-
-    /// Palette slots given to new skeletons, after this frame's palette
-    /// uploads: each is written whole, as its pose and as its previous
-    /// pose, or it would seem to come from the last owner's (or from
-    /// nothing).
-    pub fn seed_palette_slots(&mut self, mats: &[[[f32; 4]; 4]], slots: &[usize], per: usize) {
-        let fits = mats.len().min(self.palette_buffer.size() as usize / 64);
-        let prev_fits = fits.min(self.prev_palette_buffer.size() as usize / 64);
-        for &slot in slots {
-            let a = slot * per;
-            for (buffer, end) in [(&self.palette_buffer, fits), (&self.prev_palette_buffer, prev_fits)] {
-                let b = ((slot + 1) * per).min(end);
-                if a < b {
-                    self.writes.write_buffer(buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-                }
-            }
-            self.mirror_palettes(mats, a, ((slot + 1) * per).min(fits));
         }
     }
 
@@ -1259,10 +1298,11 @@ impl Renderer {
         self.rt_poses.behind(base, &self.rt_palettes)
     }
 
-    /// Our avatar's palette (its first matrix), whose traced levels are
-    /// built again before any other's (rt_shadows.rs `choose_rebuilds`).
-    pub fn set_rt_own_palette(&mut self, base: Option<u32>) {
-        self.rt_poses.own = base;
+    /// Finish the CPU mirror after the upload, and prioritise our avatar
+    /// when rebuilding traced levels (rt_shadows.rs `choose_rebuilds`).
+    pub fn set_rt_avatar_palettes(&mut self, own: Option<u32>, slots: impl Iterator<Item = u32>, moving_flags: usize) {
+        self.rt_poses.own = own;
+        rt_moving_flags(&mut self.rt_palettes, slots, moving_flags);
     }
 
     /// Whether the ray tracer drew the last frame that came back: not while
@@ -1285,70 +1325,68 @@ impl Renderer {
         self.rt_written.push(a..b);
     }
 
-    /// Upload joint palettes (column-major matrices). Indices referenced by
-    /// `DrawRecord::flags[1]` of skinned records.
-    pub fn set_palettes(&mut self, mats: &[[[f32; 4]; 4]]) {
+    /// Upload the final matrices of this frame in one batch. Each posed
+    /// slot already includes its anchors, weights, snow and water. A new
+    /// slot, even one whose pose is held, also seeds its motion history.
+    pub fn set_palette_updates(
+        &mut self,
+        mats: &[[[f32; 4]; 4]],
+        posed: &[usize],
+        fresh: &[usize],
+        per: usize,
+        mut moved: Vec<std::ops::Range<usize>>,
+    ) {
         if mats.is_empty() {
+            self.palettes_short = false;
             return;
         }
-        let bytes = (mats.len() * 64) as u64;
-        if bytes > self.palette_buffer.size() {
-            let mut n = (self.palette_buffer.size() / 64) as usize;
-            while n * 64 < bytes as usize {
-                n *= 2;
-            }
-            if let Some(b) = self.grow_table(&Self::palette_desc(n)) {
-                self.palette_buffer = b;
-                self.bind_generation += 1;
-                // (the whole set is written below: the previous palettes
-                // start from it, no skeleton moves in this frame)
-                match crate::gpu_alloc::try_buffer(&self.device, &Self::prev_palette_desc(n)) {
-                    Ok(prev) => self.prev_palette_buffer = prev,
-                    Err(e) => log::warn!("previous joint palettes not grown ({e}): the skeletons past them get no motion"),
-                }
-                let prev = &mats[..mats.len().min(self.prev_palette_buffer.size() as usize / 64)];
-                self.writes.write_buffer(&self.prev_palette_buffer, 0, bytemuck::cast_slice(prev));
-            }
+        let bytes = std::mem::size_of_val(mats) as u64;
+        let grew = bytes > self.palette_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.palette_buffer,
+                &mut self.palette_backoff,
+                "joint palettes",
+                bytes,
+            );
+        // History can fail to grow independently. Retry it even when the
+        // current poses already fit. Reading both samples from the same
+        // palette meanwhile avoids bogus motion from an out-of-range read.
+        // A newly bound mesh can have a job in the unused tail before
+        // its first pose. Give both bindings the same addressable range.
+        let history_bytes = self.palette_buffer.size();
+        self.palettes_short = bytes > history_bytes;
+        let history_grew = history_bytes > self.prev_palette_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.prev_palette_buffer,
+                &mut self.previous_backoff,
+                "previous joint palettes",
+                history_bytes,
+            );
+        let short = history_bytes > self.prev_palette_buffer.size();
+        let reset = grew || history_grew || short != self.history_short;
+        if reset {
+            self.bind_generation += 1;
+            self.history_short = short;
         }
-        let mats = &mats[..mats.len().min(self.palette_buffer.size() as usize / 64)];
-        self.writes.write_buffer(&self.palette_buffer, 0, bytemuck::cast_slice(mats));
-        self.palettes_uploaded += (mats.len() * 64) as u64;
-        self.mirror_palettes(mats, 0, mats.len());
-    }
-
-    /// Upload only some palettes (`per` matrices each, by slot index): the
-    /// skeletons posed this frame. Everything when the buffer must grow.
-    pub fn set_palette_slots(&mut self, mats: &[[[f32; 4]; 4]], slots: &[usize], per: usize) {
-        if (mats.len() * 64) as u64 > self.palette_buffer.size() {
-            self.set_palettes(mats);
+        let capacity = (self.palette_buffer.size() / 64) as usize;
+        let previous = palette_uploads(&mut moved, posed, fresh, per, mats.len(), capacity, reset);
+        for r in moved {
+            self.writes
+                .write_buffer(&self.palette_buffer, (r.start * 64) as u64, bytemuck::cast_slice(&mats[r.clone()]));
+            self.palettes_uploaded += (r.len() * 64) as u64;
+            self.mirror_palettes(mats, r.start, r.end);
+        }
+        if short {
             return;
         }
-        let mut sorted = slots.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        let mut i = 0;
-        while i < sorted.len() {
-            // neighbouring slots in one write
-            let first = sorted[i];
-            let mut last = first;
-            while i + 1 < sorted.len() && sorted[i + 1] == last + 1 {
-                i += 1;
-                last = sorted[i];
-            }
-            i += 1;
-            let (a, b) = (first * per, ((last + 1) * per).min(mats.len()));
-            if a < b {
-                self.writes
-                    .write_buffer(&self.palette_buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-                self.palettes_uploaded += ((b - a) * 64) as u64;
-                self.mirror_palettes(mats, a, b);
-            }
+        for r in previous {
+            self.writes
+                .write_buffer(&self.prev_palette_buffer, (r.start * 64) as u64, bytemuck::cast_slice(&mats[r]));
         }
     }
 
-    /// Upload one range of the palette matrices (the anchors of the objects
-    /// an avatar wears, when its joints were not posed again). Everything
-    /// when the buffer must grow.
     /// Write block `block` of the avatars' wet memory (`cells`: at most
     /// `AVATAR_WET_JOINTS` entries, types.rs).
     pub fn set_avatar_wet(&mut self, block: usize, cells: &[[u32; 4]]) {
@@ -1358,24 +1396,10 @@ impl Renderer {
         }
         let cells = &cells[..cells.len().min(AVATAR_WET_JOINTS)];
         self.writes.write_buffer(
-            &self.avatar_wet_buffer,
+            &self.records.skin_products.buffer,
             (block * AVATAR_WET_JOINTS * 16) as u64,
             bytemuck::cast_slice(cells),
         );
-    }
-
-    pub fn set_palette_range(&mut self, mats: &[[[f32; 4]; 4]], range: std::ops::Range<usize>) {
-        if (mats.len() * 64) as u64 > self.palette_buffer.size() {
-            self.set_palettes(mats);
-            return;
-        }
-        let (a, b) = (range.start.min(mats.len()), range.end.min(mats.len()));
-        if a < b {
-            self.writes
-                .write_buffer(&self.palette_buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-            self.palettes_uploaded += ((b - a) * 64) as u64;
-            self.mirror_palettes(mats, a, b);
-        }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -2025,9 +2049,19 @@ impl Renderer {
             ui.textures_delta = held;
         }
         // ---- the scene's mirrors join the journal of this frame
-        self.records.flush(&self.device, &mut self.writes);
         self.cull.objects.flush(&self.device, &mut self.writes);
         self.cull.boxes.flush(&self.device, &mut self.writes);
+        let budget = if self.binds_short || self.palettes_short {
+            crate::skin_products::Budget::Direct
+        } else if self.history_short
+            || self.cull.objects.gpu_len() < self.cull.objects.len()
+            || self.cull.boxes.gpu_len() < self.cull.boxes.len()
+        {
+            crate::skin_products::Budget::Existing
+        } else {
+            crate::skin_products::Budget::Grow
+        };
+        self.records.flush_frame(&self.device, &mut self.writes, budget);
         self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
         // (what the frame asks of video memory besides its passes)
         let mut memory_work = self.textures.take_work();
@@ -2065,6 +2099,14 @@ impl Renderer {
         std::mem::swap(&mut self.writes, &mut spent.writes);
         self.textures.writes_sent(self.frames);
         spent.lists.copy_from(lists);
+        // A late material edit may have changed a tint since sorting.
+        // Use the records that went into this packet, not a scene hint.
+        let rigged = &lists.blend[..lists.blend_depth.min(lists.blend.len())];
+        spent.lists.blend_coverage.clear();
+        spent
+            .lists
+            .blend_coverage
+            .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let capture = match self.snapshot_request {
@@ -2192,6 +2234,17 @@ impl Renderer {
         };
         self.frames += 1;
         let built = t0.elapsed();
+        // Reflex by Streamline (Windows): the frame leaves this thread, the
+        // end of its simulation, whose start its sleep marked (dlss.rs
+        // `win_simulation_end`); before the hand-over's wait for the render
+        // thread, which is not the simulation's work. Every frame: its sleep
+        // came before the main thread knew whether it would be the window's
+        // or a photo drawn offscreen, and a start is never left open (the
+        // render thread marks the submit of the window's frames alone)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            crate::dlss::win_simulation_end(index as u32);
+        }
 
         // ---- to the backend
         let mut results: [Option<Box<FrameResult>>; 2] = [None, None];
@@ -3204,6 +3257,53 @@ mod tests {
         // a smaller total, and never under the 64 pages of the bindless minimum
         assert_eq!(texture_page_limit(&limits, Some(262_144)), 4094);
         assert_eq!(texture_page_limit(&limits, Some(1000)), 64);
+    }
+
+    #[test]
+    fn rt_palette_motion_ignores_mask_bits_but_keeps_real_weights() {
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let last = stride + crate::types::AVATAR_SNOW as usize - 1;
+        let mut palettes = vec![[[3.0; 4]; 4]; 3 * stride];
+        palettes[last][2] = [-1.25, 2.5, 0.5, 257.0];
+        palettes[last][3] = [0.0, 1.0, 256.0, 16777215.0];
+        let mut expected = palettes.clone();
+        expected[last][2][3] = 1.0;
+        expected[last][3] = [0.0, 1.0, 1.0, 1.0];
+        // Slot zero is the bank, two contains movers, three did not fit.
+        rt_moving_flags(&mut palettes, [1, 3].into_iter(), 5);
+        assert_eq!(palettes, expected);
+        palettes[last][2][3] = 0.0;
+        palettes[last][3][1] = 257.0;
+        rt_moving_flags(&mut palettes, [1].into_iter(), 5);
+        expected[last][2][3] = 0.0;
+        assert_eq!(palettes, expected);
+    }
+
+    #[test]
+    fn palette_uploads_keep_the_union_without_filling_gaps_in_held_poses() {
+        // The bank, two changes on a held pose, and tails covered by a
+        // new and a posed slot. The last new slot is still unsized.
+        let mut current = vec![0..10, 23..25, 24..26, 28..29, 34..36, 44..46, 60..62];
+        let previous = palette_uploads(&mut current, &[1, 4, 1], &[3, 5, 3, 7], 10, 60, 80, false);
+        assert_eq!(current, [0..20, 23..26, 28..29, 30..60]);
+        assert_eq!(previous, [30..40, 50..60]);
+    }
+
+    #[test]
+    fn palette_growth_seeds_the_whole_history_only_on_success() {
+        let mut current = vec![12..15, 20..24, 31..32];
+        let previous = palette_uploads(&mut current, &[1], &[2, 3, 4], 10, 50, 37, false);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0], 0..37);
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0], 20..37);
+
+        // No changes left when the retry finally succeeds.
+        current.clear();
+        let previous = palette_uploads(&mut current, &[], &[], 10, 50, 64, true);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0], 0..50);
+        assert_eq!(previous, current);
     }
 
     #[test]
