@@ -1965,6 +1965,7 @@ mod imp {
     fn fg_forget() {
         FG_VIEWPORT.store(false, Ordering::Relaxed);
         FG_HELD.store(false, Ordering::Relaxed);
+        FG_WAITING.store(false, Ordering::Relaxed);
         FG_DROP.store(false, Ordering::Relaxed);
     }
 
@@ -1980,6 +1981,13 @@ mod imp {
     /// not count it as running, its feature not made.
     pub(crate) fn fg_held_for_memory() -> bool {
         FG_HELD.load(Ordering::Relaxed)
+    }
+
+    /// Frame generation's feature waits for a reading of the video memory
+    /// ([`fg_room_for`]): none is made yet, and the crash reports do not
+    /// count it as running until the evaluate that makes it.
+    pub(crate) fn fg_waiting_for_memory() -> bool {
+        FG_WAITING.load(Ordering::Relaxed)
     }
 
     /// Frees frame generation's viewport `fg`, taken from the start
@@ -7813,6 +7821,9 @@ mod imp {
                     } else {
                         "held for video memory"
                     };
+                    // (no evaluate this frame: not running, the window
+                    // frame's flag set before the gate answered)
+                    crate::dlss_fg::set_running(false);
                     return Some(Ok(Fg::Held(old, why)));
                 }
                 fg.live = true;
@@ -8001,6 +8012,10 @@ mod imp {
     }
 
     pub(crate) fn fg_held_for_memory() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_waiting_for_memory() -> bool {
         false
     }
 
@@ -8526,9 +8541,9 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 }
 
 pub(crate) use imp::{
-    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named,
-    hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory,
-    request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
+    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
+    folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
+    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
     rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here,
     snapshot_rr_targets_refused, support, support_on, wanted,
 };

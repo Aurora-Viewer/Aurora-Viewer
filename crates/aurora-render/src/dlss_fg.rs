@@ -50,10 +50,11 @@ pub(crate) fn set_running(on: bool) {
 }
 
 /// Whether the window frame counts frame generation running: on it
-/// (`on`), and neither held for video memory (no feature made) nor owed a
-/// resize's release (its evaluate skipped, the frame as drawn).
-pub(crate) fn runs_on_frame(on: bool, held_for_memory: bool, resize_owed: bool) -> bool {
-    on && !held_for_memory && !resize_owed
+/// (`on`), and neither held for video memory or waiting for a reading of
+/// it (`no_feature`: none made) nor owed a resize's release (its evaluate
+/// skipped, the frame as drawn).
+pub(crate) fn runs_on_frame(on: bool, no_feature: bool, resize_owed: bool) -> bool {
+    on && !no_feature && !resize_owed
 }
 
 /// DLSS frame generation runs in the window, under Fifo (the crash
