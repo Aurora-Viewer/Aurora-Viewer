@@ -711,11 +711,12 @@ impl ProfileUi {
     }
 
     /// The "Feed" page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         self.windows
             .iter_mut()
             .find(|w| w.open && w.tab == TAB_FEED && w.web.focused)
-            .and_then(|w| w.web.plugin_mut())
+            .map(|w| &mut w.web)
+            .filter(|web| web.running())
     }
 
     #[allow(clippy::too_many_arguments)]

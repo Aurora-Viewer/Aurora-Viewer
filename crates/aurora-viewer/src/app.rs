@@ -18945,7 +18945,7 @@ impl App {
 
     /// LLMediaCtrl::handleKeyHere / handleUnicodeCharHere: the clicked page
     /// receives keys before chat, gestures or viewer commands.
-    fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    fn focused_web(&mut self) -> Option<&mut ui::web_view::WebView> {
         self.signup_ui
             .focused_web()
             .or_else(|| self.profile_ui.focused_web())
@@ -27776,7 +27776,7 @@ impl ApplicationHandler for App {
                         let _ = self.settings.keybinds.update_held_input(&mut self.down, &input, pressed, mods);
                     }
                     // Releases always go through so keys never get stuck.
-                    let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
+                    let typing = ui::web_view::keyboard_taken(&self.egui_ctx);
                     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                     let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
                     if !pressed && let Some(key) = gesture_key {
@@ -27822,7 +27822,9 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web {
+                    // (a press sent to the page counts as a click on it for
+                    // the new windows it may open, `WebView::forward_key`)
+                    if let Some(p) = web.and_then(|w| w.forward_key(typing, pressed, ke.repeat)) {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
                         if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)

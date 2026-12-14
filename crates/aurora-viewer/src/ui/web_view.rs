@@ -280,6 +280,23 @@ impl WebView {
         self.plugin.as_mut()
     }
 
+    /// The browser a key is sent to, by the app's key handler, when this
+    /// page has the keyboard (the windows' `focused_web`). `taken`: a field,
+    /// a dialog or a menu of the interface reads the keyboard
+    /// (`keyboard_taken`), so the key is not the page's and nothing is sent.
+    /// A new press sent to the page (Enter on a link) is the resident's
+    /// activation, like a click (`take_gesture`); a key meant for another
+    /// control never is, even while `focused` is still set.
+    pub fn forward_key(&mut self, taken: bool, pressed: bool, repeat: bool) -> Option<&mut MediaPlugin> {
+        if taken {
+            return None;
+        }
+        if pressed && !repeat {
+            self.gesture = Some(Instant::now());
+        }
+        self.plugin.as_mut()
+    }
+
     /// The browser runs (a page was asked and the plugin started).
     pub fn running(&self) -> bool {
         self.plugin.is_some()
@@ -646,23 +663,6 @@ impl WebView {
             }
         }
         if self.focused {
-            // a key typed in the page (Enter on a link) counts as a press:
-            // the keys reach the page while it has the keyboard
-            let key = ui.input(|i| {
-                i.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        egui::Event::Key {
-                            pressed: true,
-                            repeat: false,
-                            ..
-                        }
-                    )
-                })
-            });
-            if key {
-                self.gesture = Some(Instant::now());
-            }
             ui.painter()
                 .rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.violet), egui::StrokeKind::Inside);
         }
@@ -917,6 +917,12 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
+/// A field, a dialog's field or a menu of the interface reads the keyboard:
+/// the keys are not sent to the page that has it (`WebView::forward_key`).
+pub fn keyboard_taken(ctx: &egui::Context) -> bool {
+    ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx)
+}
+
 const NEW_WINDOWS_OPEN: &str = "web_view_new_windows_open";
 
 /// Whether the built-in browsers may open the new windows their pages ask
@@ -1073,6 +1079,45 @@ mod tests {
             now + GESTURE_WINDOW + std::time::Duration::from_millis(1)
         ));
         assert_eq!(gesture, None, "spent even when too late");
+    }
+
+    /// Review of PR #5705: a key typed in another control (a text field took
+    /// the keyboard while the page still says it is focused) is neither sent
+    /// to the page nor counted as a press on it, so a page's `window.open`
+    /// loop gets nothing from it; a key the page does get counts once.
+    #[test]
+    fn a_key_for_another_widget_is_not_a_press_on_the_page() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("another widget");
+        let frame = |ctx: &egui::Context| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+            }));
+        };
+        frame(&ctx);
+        assert!(!keyboard_taken(&ctx), "nothing reads the keyboard yet");
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        assert!(page.forward_key(keyboard_taken(&ctx), true, false).is_none());
+        assert!(page.gesture.is_some(), "a key the page gets is a press on it");
+        assert!(take_gesture(&mut page.gesture, Instant::now()));
+        // the text field takes the keyboard; the page keeps its `focused`
+        ctx.memory_mut(|m| m.request_focus(field));
+        frame(&ctx);
+        assert!(keyboard_taken(&ctx), "the field reads the keyboard");
+        assert!(page.focused);
+        assert!(page.forward_key(keyboard_taken(&ctx), true, false).is_none());
+        assert_eq!(page.gesture, None, "the field's key is not the page's");
+        // nor does a held key's repeat count, or a release
+        ctx.memory_mut(|m| m.surrender_focus(field));
+        frame(&ctx);
+        assert!(!keyboard_taken(&ctx));
+        page.forward_key(false, true, true);
+        page.forward_key(false, false, false);
+        assert_eq!(page.gesture, None);
     }
 
     /// Review of PR #5705: before login (the sign-up window), and until the

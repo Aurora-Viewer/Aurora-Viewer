@@ -666,10 +666,8 @@ impl SearchUi {
     }
 
     /// The web page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
-        (self.tab() == Tab::Web && self.web.focused)
-            .then(|| self.web.plugin_mut())
-            .flatten()
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
+        (self.tab() == Tab::Web && self.web.focused && self.web.running()).then_some(&mut self.web)
     }
 
     /// Demo: the text typed in the tab's field (the price field of the land
