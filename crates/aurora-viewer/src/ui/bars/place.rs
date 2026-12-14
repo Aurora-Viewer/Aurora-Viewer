@@ -718,14 +718,7 @@ fn place(
 /// rating's name), About Land, the SLURL to copy, a destination to type,
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
-fn place_menu(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    icons: &Icons,
-    panels: &mut Panels,
-    st: &StatusInfo,
-    compact: bool,
-) -> Option<BarAction> {
+fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo, compact: bool) -> Option<BarAction> {
     // the menu keeps the width of its cards: a recent place's or a
     // landmark's long name is cut in its row, which widened the frame past
     // them (an empty band at the right of About Land and the two fields)

@@ -403,7 +403,8 @@ fn composed(
         child.set_clip_rect(rect);
         // a narrow row keeps the wolf, the place and the first readout, and
         // hides the bug report and the balance (#2737)
-        let compact = !classic && !row.editing && !ToolbarUi::dragging(ui.ctx()) && !ToolbarUi::editing(ui.ctx()) && compact_row(ui.ctx());
+        // both styles' composed rows turn compact, Aurora and Legacy (#4001)
+        let compact = !row.editing && !ToolbarUi::dragging(ui.ctx()) && !ToolbarUi::editing(ui.ctx()) && compact_row(ui.ctx());
         super::chrome::set_top_compact(ui.ctx(), compact);
         let shown = if compact {
             compact_buttons(ui.ctx(), buttons)
