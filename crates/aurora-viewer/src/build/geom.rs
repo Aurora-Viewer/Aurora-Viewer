@@ -454,6 +454,13 @@ mod tests {
         }
     }
 
+    /// The same rotation by components, either sign: a dot product near 1
+    /// cannot tell 0.01° apart in f32 (1 - cos(θ/2) is below its epsilon).
+    fn same_rotation(a: Quat, b: Quat) -> bool {
+        let b = if a.dot(b) < 0.0 { -b } else { b };
+        a.abs_diff_eq(b, 1e-6)
+    }
+
     /// LLPanelObject::sendRotation rounds each typed angle to 0.05° before
     /// setQuat, halves upward (`ll_round`).
     #[test]
@@ -467,7 +474,7 @@ mod tests {
         for (typed, rounded) in cases {
             let got = rotation_from_typed_degrees(Vec3::from_array(typed));
             let want = rotation_from_euler(Vec3::from_array(rounded).map(f32::to_radians));
-            assert!(got.dot(want).abs() > 1.0 - 1e-6, "{typed:?}");
+            assert!(same_rotation(got, want), "{typed:?}: {got} vs {want}");
         }
     }
 
@@ -480,7 +487,7 @@ mod tests {
             let q = rotation_from_typed_degrees(Vec3::new(d, 0.0, d));
             assert!(q.is_finite() && q.is_normalized(), "{d}: {q}");
             let want = rotation_from_typed_degrees(Vec3::new(held, 0.0, held));
-            assert!(q.dot(want).abs() > 1.0 - 1e-6, "{d}");
+            assert!(same_rotation(q, want), "{d}: {q} vs {want}");
         }
     }
 
