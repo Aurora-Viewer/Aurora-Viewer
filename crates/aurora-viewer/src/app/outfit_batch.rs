@@ -648,7 +648,7 @@ impl App {
                         missing,
                     })
                 } else if now.saturating_duration_since(since) >= SHOT_LIMIT {
-                    Some(State::Failed(super::snapshot::DrawFailure::Late.message()))
+                    Some(State::Failed(aurora_i18n::tr!("photo-draw-failed").into()))
                 } else {
                     None
                 }
