@@ -120,19 +120,32 @@ fn vs_main(
 struct Cover {
     // part of the pixel where nothing of the scene is in front (0 to 1)
     part: f32,
-    // the least and the most of the four texels' answers (0 or 1 each)
+    // the least and the most of the answers of the texels that weigh in
+    // the part (0 or 1 each)
     lo: f32,
     hi: f32,
     // the nearest of the four texels' depths (reverse-Z: the largest)
     near: f32,
 }
 
+// A label that stands nowhere in the world (the highlighted text, what is
+// painted for the tracking beacon): never hidden.
+fn stands_nowhere(depth: f32) -> bool {
+    return depth > 1.5;
+}
+
+// Below this weight a texel changes the part by less than a step of an
+// 8-bit colour: it does not bound the history either. With no jitter on an
+// axis (the first phase of the Halton sequence, at the window's own size)
+// two of the four texels weigh nothing, and a wall's edge between them would
+// otherwise let the last frames' part through where this frame's is 0.
+const TAP_WEIGHT_MIN: f32 = 1.0 / 256.0;
+
 // The four texels of the scene's depth around the pixel at `frag`, against
 // `depth`: their answers weighted like a bilinear lookup, so that a wall
 // cuts a label along a smooth edge.
 fn cover(frag: vec2<f32>, depth: f32) -> Cover {
-    // a label that stands nowhere in the world is never hidden
-    if depth > 1.5 {
+    if stands_nowhere(depth) {
         return Cover(1.0, 1.0, 1.0, 0.0);
     }
     let size = vec2<f32>(textureDimensions(scene_depth));
@@ -148,8 +161,10 @@ fn cover(frag: vec2<f32>, depth: f32) -> Cover {
         // reverse-Z: a surface in front of the label has a larger depth
         let behind = select(0.0, 1.0, scene <= depth);
         c.part += weight * behind;
-        c.lo = min(c.lo, behind);
-        c.hi = max(c.hi, behind);
+        if weight >= TAP_WEIGHT_MIN {
+            c.lo = min(c.lo, behind);
+            c.hi = max(c.hi, behind);
+        }
         c.near = max(c.near, scene);
     }
     return c;
@@ -253,19 +268,29 @@ fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
 // frame. Nothing is discarded: the history keeps where a label is hidden too.
 struct SteadyOut {
     @location(0) color: vec4<f32>,
-    @location(1) part: f32,
+    // the part in red; the history target blends with the alpha
+    // (label_depth.rs `HISTORY_BLEND`)
+    @location(1) part: vec4<f32>,
+}
+
+// What a label leaves in the history: its part, over what is there. A label
+// that stands nowhere is drawn after the others, over them (the highlighted
+// text): its alpha 0 leaves the part of the label under it as it was, which
+// would otherwise take the text's 1 into its next frames.
+fn history_out(part: f32, depth: f32) -> vec4<f32> {
+    return vec4<f32>(encode_part(part), 0.0, 0.0, select(1.0, 0.0, stands_nowhere(depth)));
 }
 
 @fragment
 fn fs_steady_linear_framebuffer(in: VertexOutput) -> SteadyOut {
     let gamma = color_gamma(in);
     let part = steady(in.position.xy, in.depth);
-    return SteadyOut(vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part, encode_part(part));
+    return SteadyOut(vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part, history_out(part, in.depth));
 }
 
 @fragment
 fn fs_steady_gamma_framebuffer(in: VertexOutput) -> SteadyOut {
     let gamma = color_gamma(in);
     let part = steady(in.position.xy, in.depth);
-    return SteadyOut(gamma * part, encode_part(part));
+    return SteadyOut(gamma * part, history_out(part, in.depth));
 }

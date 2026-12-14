@@ -220,6 +220,13 @@ struct History {
 
 const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
+/// The history takes a label's part over what is there by the fragment's
+/// alpha (`history_out` in labels.wgsl): 1 for a label the scene can hide,
+/// which replaces it; 0 for one that stands nowhere (the highlighted text,
+/// drawn over the plates), which leaves the plate's part under it as it was.
+/// The target has no alpha of its own: the alpha factor is not used.
+const HISTORY_BLEND: wgpu::BlendState = wgpu::BlendState::ALPHA_BLENDING;
+
 /// Whether the history the frame `frame` reads holds the frame just before
 /// it: written by the last frame, and no cut since.
 fn history_holds_last_frame(written: Option<u64>, frame: u64, reset: bool) -> bool {
@@ -528,10 +535,9 @@ impl LabelDepth {
             &format!("fs_steady_{framebuffer}"),
             &[
                 Some(surface),
-                // (the part shown, as it is: no blending)
                 Some(wgpu::ColorTargetState {
                     format: HISTORY_FORMAT,
-                    blend: None,
+                    blend: Some(HISTORY_BLEND),
                     write_mask: wgpu::ColorWrites::ALL,
                 }),
             ],
@@ -999,6 +1005,39 @@ mod tests {
         assert_eq!(offset("dithering"), Some(std::mem::offset_of!(Locals, dithering)));
         assert_eq!(offset("history"), Some(std::mem::offset_of!(Locals, history)));
         assert_eq!(offset("reproj"), Some(std::mem::offset_of!(Locals, reproj)));
+    }
+
+    /// The history target blends with the source's alpha: the steady entry
+    /// points must give one (a pipeline whose blend reads an alpha the
+    /// shader does not write is refused at its creation, on the GPU only).
+    #[test]
+    fn the_history_output_carries_the_alpha_its_blend_reads() {
+        assert_eq!(HISTORY_BLEND.color.src_factor, wgpu::BlendFactor::SrcAlpha);
+        assert_eq!(HISTORY_BLEND.color.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let steady: Vec<_> = module.entry_points.iter().filter(|e| e.name.starts_with("fs_steady_")).collect();
+        assert_eq!(steady.len(), 2, "one per kind of framebuffer");
+        for entry in steady {
+            let result = entry.function.result.as_ref().expect("a steady entry point's output");
+            let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+                panic!("{}: the colour and the history", entry.name);
+            };
+            let history = members
+                .iter()
+                .find(|m| matches!(m.binding, Some(naga::Binding::Location { location: 1, .. })))
+                .expect("the history at location 1");
+            assert!(
+                matches!(
+                    module.types[history.ty].inner,
+                    naga::TypeInner::Vector {
+                        size: naga::VectorSize::Quad,
+                        ..
+                    }
+                ),
+                "{}: the history output has an alpha",
+                entry.name
+            );
+        }
     }
 
     /// A frame reads the history only when the frame just before wrote it,
