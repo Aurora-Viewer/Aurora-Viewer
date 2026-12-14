@@ -732,8 +732,11 @@ mod tests {
 
     #[test]
     fn nearest_hit_filtered_skips_rejected_front_triangles() {
-        // two layers, the front one rejected: the kept hit is the rear
-        // layer's, as testing every triangle with the same filter finds
+        // two layers, the front one (met first on this ray, from above)
+        // rejected: the kept hit is the rear layer's at t=4, as testing
+        // every triangle with the same filter finds. The traversal also
+        // visits the nearer layer first here, so a rejected hit that
+        // wrongly tightened the bound would lose the rear hit.
         let positions = [
             [-1.0, -1.0, 1.0],
             [1.0, -1.0, 1.0],
@@ -745,28 +748,29 @@ mod tests {
         // (enough copies to put the layers in different leaves)
         let indices: Vec<u16> = (0..20).flat_map(|_| [0, 1, 2, 3, 4, 5]).collect();
         let accel = Accel::build(&positions, &indices);
-        let kept = accel.nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, f32::INFINITY, |tri, hit| {
+        let (o, d) = (Vec3::new(0.0, 0.0, 5.0), -Vec3::Z);
+        let kept = accel.nearest_hit_filtered(&positions, &indices, o, d, true, f32::INFINITY, |tri, hit| {
             assert!(hit.u >= 0.0 && hit.v >= 0.0);
-            tri[0] >= 3
+            tri[0] < 3
         });
-        assert_eq!(kept.map(|(h, _)| h.t), Some(2.0));
+        assert_eq!(kept.map(|(h, _)| h.t), Some(4.0));
         // nothing accepted: no hit. A bound beyond the rear layer
         // still finds it (the rejected front layer tightens nothing),
         // and one before it finds nothing nearer than the bound.
         assert!(
             accel
-                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, f32::INFINITY, |_, _| false)
+                .nearest_hit_filtered(&positions, &indices, o, d, true, f32::INFINITY, |_, _| false)
                 .is_none()
         );
         assert_eq!(
             accel
-                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, 2.5, |tri, _| tri[0] >= 3)
+                .nearest_hit_filtered(&positions, &indices, o, d, true, 4.5, |tri, _| tri[0] < 3)
                 .map(|(h, _)| h.t),
-            Some(2.0)
+            Some(4.0)
         );
         assert!(
             accel
-                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, 1.5, |tri, _| tri[0] >= 3)
+                .nearest_hit_filtered(&positions, &indices, o, d, true, 3.5, |tri, _| tri[0] < 3)
                 .is_none()
         );
     }

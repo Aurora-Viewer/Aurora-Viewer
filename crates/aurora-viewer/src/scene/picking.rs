@@ -1329,9 +1329,11 @@ impl Scene {
     /// pool's build slots, as the hover search does) when it is not there
     /// yet; `None` until built, and for a flexible prim (its triangles
     /// change each frame, so a hierarchy would never be ready and asking
-    /// for one would only spam jobs).
+    /// for one would only spam jobs), and under a legacy hover
+    /// (`AURORA_HOVER_LEGACY`): its old phase measures the search without
+    /// hierarchies, clicks included, so the baseline stays honest.
     fn face_accel_for<'a>(&self, geom: &Arc<GpuGeom>, idx: usize, f: &FaceTris<'a>) -> Option<&'a pick_accel::Accel> {
-        if f.indices.len() < pick_accel::MIN_TRIANGLES * 3 || self.flexibles.contains_key(&idx) {
+        if f.indices.len() < pick_accel::MIN_TRIANGLES * 3 || self.flexibles.contains_key(&idx) || self.hover.legacy() {
             return None;
         }
         f.accel.and_then(|a| a.for_ray(&self.jobs, geom, f.face))
@@ -5114,45 +5116,50 @@ pub(crate) mod tests {
         // comes back without the walk.
         let (world, mut scene, front, _) = scene_with_two_objects();
         const N: u16 = 24;
-        let mut positions = Vec::new();
-        let mut uvs = Vec::new();
-        for y in 0..=N {
-            for z in 0..=N {
-                positions.push([-0.5, y as f32 / N as f32 - 0.5, z as f32 / N as f32 - 0.5]);
-                uvs.push([z as f32 / N as f32, y as f32 / N as f32]);
-            }
-        }
-        let mut indices = Vec::new();
-        for y in 0..N {
-            for z in 0..N {
-                let a = y * (N + 1) + z;
-                let b = a + N + 1;
-                // Face the ray at negative X, as the visible mesh does.
-                indices.extend([a, a + 1, b, a + 1, b + 1, b]);
-            }
-        }
-        let tris = indices.len() as u64 / 3;
+        let tris = 2 * N as u64 * N as u64;
         assert!(tris >= super::super::pick_accel::MIN_TRIANGLES as u64);
-        let key = GeomKey::Mesh {
-            id: Uuid::from_u128(6478),
-            lod: 0,
-            alt: 0,
+        // a fresh copy of the grid face under a new key, with its
+        // hierarchy not asked for yet: each mode gets its own cold trace,
+        // so neither can race the other's background build
+        let grid_key = |scene: &mut Scene, suffix: u128| {
+            let mut positions = Vec::new();
+            let mut uvs = Vec::new();
+            for y in 0..=N {
+                for z in 0..=N {
+                    positions.push([-0.5, y as f32 / N as f32 - 0.5, z as f32 / N as f32 - 0.5]);
+                    uvs.push([z as f32 / N as f32, y as f32 / N as f32]);
+                }
+            }
+            let mut indices = Vec::new();
+            for y in 0..N {
+                for z in 0..N {
+                    let a = y * (N + 1) + z;
+                    let b = a + N + 1;
+                    // Face the ray at negative X, as the visible mesh does.
+                    indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+                }
+            }
+            let key = GeomKey::Mesh {
+                id: Uuid::from_u128(6478 + suffix),
+                lod: 0,
+                alt: 0,
+            };
+            scene.geoms.insert(
+                key,
+                GeomEntry {
+                    refs: 1,
+                    zero_since: 0,
+                    state: GeomState::Ready(Arc::new(GpuGeom {
+                        faces: vec![None],
+                        min: -Vec3::splat(0.5),
+                        max: Vec3::splat(0.5),
+                        joint_bounds: Vec::new(),
+                        pick_faces: vec![Some(PickFace::new(positions, uvs, indices))],
+                    })),
+                },
+            );
+            key
         };
-        scene.geoms.insert(
-            key,
-            GeomEntry {
-                refs: 1,
-                zero_since: 0,
-                state: GeomState::Ready(Arc::new(GpuGeom {
-                    faces: vec![None],
-                    min: -Vec3::splat(0.5),
-                    max: Vec3::splat(0.5),
-                    joint_bounds: Vec::new(),
-                    pick_faces: vec![Some(PickFace::new(positions, uvs, indices))],
-                })),
-            },
-        );
-        scene.gpu[front].geom = Some(key);
         let ray = (Vec3::new(0.0, 0.13, 50.21), Vec3::X);
         let now = Instant::now();
         let same_hit = |a: &pick::FaceHit, b: &pick::FaceHit| {
@@ -5161,29 +5168,33 @@ pub(crate) mod tests {
             assert_eq!(a.normal, b.normal);
             assert_eq!(a.binormal, b.binormal);
         };
-        // cold: every triangle, and the hierarchy is asked for
         let take_counts = |scene: &Scene| {
             (
                 scene.exact_tests.triangles.swap(0, Relaxed),
                 scene.exact_tests.hierarchies.swap(0, Relaxed),
             )
         };
-        take_counts(&scene);
-        let cold_surface = scene.face_hit(&world, front, ray, now, true).expect("the grid is hit");
-        assert_eq!(take_counts(&scene), (tris, 0));
-        let cold_left = scene
-            .face_hit_mode(&world, front, ray, now, true, FacePick::Left)
-            .expect("the grid is hit");
-        same_hit(&cold_left, &cold_surface);
-        // build the hierarchy the cold traces asked for
-        let geom = scene.geom_ready(&key).unwrap();
-        let face = geom.pick_faces[0].as_ref().unwrap();
-        face.accel.build(&face.positions, &face.indices);
-        // warm: the same hits through the hierarchy, no triangle walked
-        for mode in [FacePick::Surface, FacePick::Left] {
+        let mut cold_reference: Option<pick::FaceHit> = None;
+        for (suffix, mode) in [(0, FacePick::Surface), (1, FacePick::Left)] {
+            let key = grid_key(&mut scene, suffix);
+            scene.gpu[front].geom = Some(key);
+            // cold: every triangle, and the hierarchy is asked for
+            take_counts(&scene);
+            let cold = scene.face_hit_mode(&world, front, ray, now, true, mode).expect("the grid is hit");
+            assert_eq!(take_counts(&scene), (tris, 0));
+            if let Some(reference) = &cold_reference {
+                same_hit(&cold, reference);
+            } else {
+                cold_reference = Some(cold);
+            }
+            // build the hierarchy the cold trace asked for
+            let geom = scene.geom_ready(&key).unwrap();
+            let face = geom.pick_faces[0].as_ref().unwrap();
+            face.accel.build(&face.positions, &face.indices);
+            // warm: the same hit through the hierarchy, no triangle walked
             take_counts(&scene);
             let warm = scene.face_hit_mode(&world, front, ray, now, true, mode).expect("the grid is hit");
-            same_hit(&warm, &cold_surface);
+            same_hit(&warm, &cold);
             assert_eq!(take_counts(&scene), (0, 1));
         }
     }
