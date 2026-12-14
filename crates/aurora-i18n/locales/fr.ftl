@@ -7147,7 +7147,7 @@ ui-inventory-dialogs-replace-links-none = Aucun élément de ce type ne correspo
 ui-inventory-dialogs-replace-links-refused = Cet élément ne peut pas remplacer ces liens : choisissez un élément du même type, hors de la Corbeille et de la Bibliothèque.
 ui-inventory-dialogs-replace-links-delete-only = Supprimer les liens uniquement
 ui-inventory-dialogs-replace-links-delete-to = { "Supprimer les liens vers « " }{ $value0 }{ " »" }
-ui-inventory-dialogs-replace-links-delete-help = Chaque lien vers cet élément est supprimé, sans rien à sa place, sauf ceux du dossier Tenue actuelle. L’élément lui-même reste.
+ui-inventory-dialogs-replace-links-delete-help = Chaque lien vers cet élément est supprimé, sans rien à sa place, sauf ceux du dossier Tenue actuelle et de la Corbeille. L’élément lui-même reste.
 ui-inventory-dialogs-replace-links-delete-found = { $count ->
     [one] { $number } lien trouvé
    *[other] { $number } liens trouvés
