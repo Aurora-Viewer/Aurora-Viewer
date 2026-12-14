@@ -1,5 +1,6 @@
 //! The triangles of a picking face in a bounding volume hierarchy, for the
-//! hover search and foot placement.
+//! hover search, the foot placement and every other `face_hit_in` mode
+//! (picking.rs).
 //!
 //! `pick::ray_faces` tests every triangle of an object once the ray meets
 //! its box: 20,000 to 100,000 for a mesh body, a building or a landscape,
@@ -13,9 +14,11 @@
 //! rules out those whose box the ray misses or meets farther than the
 //! nearest hit), a few dozen triangles tested instead of all. It is built
 //! by a background job when a ray meets a large face and the pool has
-//! room ([`PickAccel::for_ray`]). Until it is there,
-//! every triangle is tested as before. Indexed left-click queries reuse
-//! ready hierarchies; AURORA_HOVER_CHECK independently tests every triangle.
+//! room ([`PickAccel::for_ray`]). Until it is there, every triangle is
+//! tested as before. A click over a many-triangle build pays it again
+//! per candidate until then (#6478), which is why the click searches
+//! go through the hierarchies too; the tests below compare them with
+//! testing every triangle.
 
 use super::{GpuGeom, jobs::Jobs};
 use crate::media::pick::{TriangleHit, ray_triangle};
@@ -223,8 +226,9 @@ impl Accel {
 
     /// The nearest triangle the ray `o + t d` (object space) meets
     /// nearer than `best`, with its hit and indices: `nearest_filtered`
-    /// without a filter, keeping the hit (the support traces need its
-    /// barycentric coordinates for the uv and the normal).
+    /// without a filter, keeping the hit (the support traces and the
+    /// other `face_hit_in` modes need its barycentric coordinates for
+    /// the uv and the normal).
     pub fn nearest_hit(
         &self,
         positions: &[[f32; 3]],
@@ -233,6 +237,24 @@ impl Accel {
         d: Vec3,
         two_sided: bool,
         best: f32,
+    ) -> Option<(TriangleHit, [u16; 3])> {
+        self.nearest_hit_filtered(positions, indices, o, d, two_sided, best, |_, _| true)
+    }
+
+    /// `nearest_hit` keeping only hits `accepts` takes: a rejected hit
+    /// tightens nothing, so the search goes on behind it, including
+    /// folds of the same face (as `nearest_filtered` and the full
+    /// search's filter do).
+    #[allow(clippy::too_many_arguments)]
+    pub fn nearest_hit_filtered(
+        &self,
+        positions: &[[f32; 3]],
+        indices: &[u16],
+        o: Vec3,
+        d: Vec3,
+        two_sided: bool,
+        best: f32,
+        accepts: impl Fn([u16; 3], &TriangleHit) -> bool,
     ) -> Option<(TriangleHit, [u16; 3])> {
         // (the traversal of `nearest_filtered`, tracking the hit)
         let pad = 1e-4 * (o.abs().max_element() + self.extent);
@@ -285,6 +307,7 @@ impl Accel {
                 if let Some(hit) = ray_triangle(o, d, p0, p1, p2, two_sided)
                     && hit.t > 0.0
                     && (hit.t < bound || (hit.t == bound && number < best_number))
+                    && accepts([t[0], t[1], t[2]], &hit)
                 {
                     bound = hit.t;
                     best_number = number;
@@ -705,6 +728,47 @@ mod tests {
         let face = PickAccel::default();
         let built = face.get_or_build(&positions, &indices) as *const Accel;
         assert!(std::ptr::eq(face.ready().unwrap(), built));
+    }
+
+    #[test]
+    fn nearest_hit_filtered_skips_rejected_front_triangles() {
+        // two layers, the front one rejected: the kept hit is the rear
+        // layer's, as testing every triangle with the same filter finds
+        let positions = [
+            [-1.0, -1.0, 1.0],
+            [1.0, -1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [-1.0, -1.0, 2.0],
+            [1.0, -1.0, 2.0],
+            [0.0, 1.0, 2.0],
+        ];
+        // (enough copies to put the layers in different leaves)
+        let indices: Vec<u16> = (0..20).flat_map(|_| [0, 1, 2, 3, 4, 5]).collect();
+        let accel = Accel::build(&positions, &indices);
+        let kept = accel.nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, f32::INFINITY, |tri, hit| {
+            assert!(hit.u >= 0.0 && hit.v >= 0.0);
+            tri[0] >= 3
+        });
+        assert_eq!(kept.map(|(h, _)| h.t), Some(2.0));
+        // nothing accepted: no hit. A bound beyond the rear layer
+        // still finds it (the rejected front layer tightens nothing),
+        // and one before it finds nothing nearer than the bound.
+        assert!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, f32::INFINITY, |_, _| false)
+                .is_none()
+        );
+        assert_eq!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, 2.5, |tri, _| tri[0] >= 3)
+                .map(|(h, _)| h.t),
+            Some(2.0)
+        );
+        assert!(
+            accel
+                .nearest_hit_filtered(&positions, &indices, Vec3::ZERO, Vec3::Z, true, 1.5, |tri, _| tri[0] >= 3)
+                .is_none()
+        );
     }
 
     #[test]
