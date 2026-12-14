@@ -281,3 +281,23 @@ fn show_in_inventory_finds_a_purchase_in_its_folder() {
         assert_eq!(w.take_inventory_reveal(Instant::now()), Some(box_id), "delivery {n}");
     }
 }
+
+#[test]
+fn pending_offers_past_the_limit_let_only_the_oldest_go() {
+    let mut p = Purchases {
+        folder: PURCHASES,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    p.paid(MERCHANT, Uuid::from_u128(1), now);
+    let offer = object_offer(MERCHANT, 6);
+    for id in 0..=LIMIT as u64 {
+        p.offer(&offer, id, now);
+    }
+    assert_eq!(p.offers.len(), LIMIT);
+    assert!(!p.offers.contains(&0), "the oldest is let go");
+    assert!(
+        p.offers.contains(&1) && p.offers.contains(&(LIMIT as u64)),
+        "the newer keep their routing"
+    );
+}

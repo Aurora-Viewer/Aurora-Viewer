@@ -41,7 +41,7 @@ use super::World;
 use super::inventory::{Inventory, actions};
 use super::notifications::im;
 use aurora_net::{InstantMessage, NetCommand};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -60,7 +60,9 @@ pub struct Purchases {
     /// The owners of the objects we paid, with when.
     paid: VecDeque<(Uuid, Instant)>,
     /// Offers judged deliveries of a purchase when they arrived.
-    offers: HashSet<u64>,
+    /// Oldest first: past `LIMIT` the oldest is let go, the newer keep
+    /// their routing.
+    offers: VecDeque<u64>,
 }
 
 impl Purchases {
@@ -87,11 +89,12 @@ impl Purchases {
             .iter()
             .any(|(owner, when)| *owner == offer.from_agent_id && now.saturating_duration_since(*when) <= WINDOW);
         if paid {
-            // offers never answered (expired, cleared) are let go in bulk
+            // an offer never answered (expired, cleared) is let go, the
+            // oldest first, so the newer ones keep their routing
             if self.offers.len() >= LIMIT {
-                self.offers.clear();
+                self.offers.pop_front();
             }
-            self.offers.insert(id);
+            self.offers.push_back(id);
         }
     }
 
@@ -140,9 +143,10 @@ impl World {
     /// chosen folder. Returns whether it did, so that Received items filing
     /// leaves it there.
     pub(crate) fn purchase_answer(&mut self, id: u64, commands: &mut [NetCommand]) -> bool {
-        if !self.purchases.offers.remove(&id) {
+        let Some(at) = self.purchases.offers.iter().position(|o| *o == id) else {
             return false;
-        }
+        };
+        self.purchases.offers.remove(at);
         let mut routed = false;
         for command in commands.iter_mut() {
             if let NetCommand::SendImDialog {

@@ -39,12 +39,15 @@ use super::*;
 pub(crate) const PICKER: Uuid = Uuid::from_u128(0x7e3c_51a0_4d92_4b6e_9f08_3a1d_c0de_4896);
 
 /// The preferences a picker's menu may change, written back when it did
-/// (the protected folders, the upload folders, the menus' layout, the
-/// explorer's pins).
+/// (the protected folders, the upload folders, the purchase folder, the
+/// menus' layout, the explorer's pins).
 #[derive(Default)]
 struct Changed {
     protected: bool,
     upload_folders: bool,
+    /// Apart from the upload folders: a change of one never writes back the
+    /// other, which the main window may have changed meanwhile.
+    purchase_folder: bool,
     context_menus: bool,
     pinned: bool,
 }
@@ -147,6 +150,8 @@ pub(super) fn receive(
         }
         if changed.upload_folders {
             prefs.upload_folders = host.prefs.upload_folders;
+        }
+        if changed.purchase_folder {
             prefs.purchase_folder = host.prefs.purchase_folder;
         }
         if changed.context_menus {
@@ -348,7 +353,8 @@ impl Before {
 
     fn compare(self, prefs: &InventoryPreferences, changed: &mut Changed) {
         changed.protected |= self.protected != prefs.protected;
-        changed.upload_folders |= self.upload_folders != prefs.upload_folders || self.purchase_folder != prefs.purchase_folder;
+        changed.upload_folders |= self.upload_folders != prefs.upload_folders;
+        changed.purchase_folder |= self.purchase_folder != prefs.purchase_folder;
         changed.context_menus |= self.context_menus != prefs.context_menus;
         changed.pinned |= self.pinned != prefs.pinned;
     }
