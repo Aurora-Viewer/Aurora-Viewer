@@ -762,19 +762,23 @@ fn floater_title_name(
         }
         response.rect
     } else {
-        let label = egui::Label::new(title);
-        let response = ui.add(if truncate { label.truncate() } else { label });
+        // Through the elided label like the other one-line names: a
+        // right-to-left or stray-marked title (#4156) keeps its reading
+        // order there, where egui's own label would take the script of
+        // the first marked character for the run. A title that is not
+        // cut keeps the whole width (a fixed floater is as wide as its
+        // title), as the plain label before it did.
+        let width = if truncate { ui.available_width() } else { f32::INFINITY };
+        let response = ui.add(elided_label(ui, title, width));
         // A truncating label may occupy a whole row; target only visible glyphs.
-        let text_width = ui
-            .painter()
-            .layout_no_wrap(
-                displayed.to_owned(),
-                egui::FontId::proportional(TITLE_SIZE),
-                ui.visuals().text_color(),
-            )
-            .size()
-            .x
-            + 8.0;
+        let text_width = super::bidi::no_wrap(
+            ui.ctx(),
+            displayed.to_owned(),
+            egui::FontId::proportional(TITLE_SIZE),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x + 8.0;
         egui::Rect::from_min_size(
             response.rect.min,
             Vec2::new(text_width.min(response.rect.width()), response.rect.height()),

@@ -93,7 +93,8 @@ pub const RTL_SAMPLES: &[Sample] = &[
     },
     Sample {
         title: "Aurora Viewer",
-        display_name: "ليلى",
+        // #4156: Arabic combining marks on the spaces of a Latin-script name (invented)
+        display_name: "\u{10E6} \u{06E3}\u{06DC}K\u{03B9}r\u{03B1} \u{06E3}\u{06DC}L\u{03C5}n\u{03B1} \u{10E6}",
         chat: "الحفلة الساعة 8:30 مساءً في المنطقة رقم 42 (الطابق الثاني)",
     },
     Sample {
@@ -178,7 +179,16 @@ pub fn events(mode: Mode) -> Vec<NetEvent> {
     let mut events = Vec::new();
     let mut lines = Vec::new();
     for (k, sample) in samples(mode.rtl).iter().enumerate() {
-        let (far, slot) = (k % 2 == 1, (k / 2) % 4);
+        // The stray-marks resident (index 3, #4156) stands in the near
+        // row: in the far row the torus prop hides its nameplate.
+        let pk = if k == 0 {
+            3
+        } else if k == 3 {
+            0
+        } else {
+            k
+        };
+        let (far, slot) = (pk % 2 == 1, (pk / 2) % 4);
         let p = start + ahead * if far { 11.5 } else { 7.5 } + right * if far { FAR[slot] } else { NEAR[slot] };
         let mut a = prim(
             120_000 + k as u32,

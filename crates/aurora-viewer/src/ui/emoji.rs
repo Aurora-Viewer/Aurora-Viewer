@@ -587,7 +587,11 @@ impl Emoji {
         if text.is_empty() {
             return false;
         }
-        if !self.available() || super::bidi::has_rtl(text) || !text.chars().any(|c| self.has(c)) {
+        // A stray-marked text still takes the pictures: its paragraph
+        // reads left to right and the pieces below are laid out through
+        // the bidi layer. Only a right-to-left letter sends the preview
+        // to the plain text path, whose piece order would be wrong.
+        if !self.available() || super::bidi::has_rtl_letters(text) || !text.chars().any(|c| self.has(c)) {
             return super::widgets::paint_elided(ui, text, left_center, width, font, color);
         }
         // less room than the ellipsis itself: nothing readable to paint
@@ -601,7 +605,7 @@ impl Emoji {
             Text(&'a str, std::sync::Arc<egui::Galley>),
             Emoji(egui::TextureHandle),
         }
-        let layout = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), color));
+        let layout = |t: &str| super::bidi::no_wrap(ui.ctx(), t.to_owned(), font.clone(), color);
         let mut pieces = Vec::new();
         let mut total = 0.0;
         let mut start = 0;
