@@ -2189,7 +2189,7 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 impl App {
     /// Keep the window's least size in step with the windows' and the bars'
     /// scales when either changes (#4001).
-    fn apply_window_min_size(&self) {
+    fn apply_window_min_size(&mut self) {
         let Some(window) = self.current_window.upgrade() else {
             return;
         };
@@ -2201,7 +2201,17 @@ impl App {
             // raise only the axis below the floor: asking for the least size
             // on both would also shrink the axis that is already larger (#4001)
             let size = winit::dpi::LogicalSize::new(current.width.max(f64::from(w)), current.height.max(f64::from(h)));
-            let _ = window.request_inner_size(size);
+            if let Some(size) = window.request_inner_size(size) {
+                // applied at once, as on Wayland, where winit sends no Resized
+                // event: the renderer and the geometry work are told here, as
+                // the demo's window-size step does (#4001)
+                ui::menu::window_geometry_changed(&self.egui_ctx);
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.renderer.resize(size.width, size.height);
+                }
+                self.geom_changed = Some(Instant::now());
+                self.sync_minimized_mute();
+            }
         }
     }
 
@@ -24532,8 +24542,8 @@ impl ApplicationHandler for App {
             let sf = m.scale_factor();
             let (mw, mh) = (size.width as f64 / sf, size.height as f64 / sf);
             if w as f64 >= mw * 0.95 && h as f64 >= mh * 0.9 {
-                w = (mw * 0.8) as u32;
-                h = (mh * 0.8) as u32;
+                w = ((mw * 0.8) as u32).max(min_w);
+                h = ((mh * 0.8) as u32).max(min_h);
                 let p = m.position();
                 pos = Some((
                     p.x + ((size.width as f64 - w as f64 * sf) / 2.0) as i32,
