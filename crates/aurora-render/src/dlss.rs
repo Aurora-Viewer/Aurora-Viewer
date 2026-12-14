@@ -8292,8 +8292,8 @@ pub(crate) fn after_streamline<T: Send + 'static>(queue: &wgpu::Queue, held: T) 
 
 /// The main thread's last reading of the video memory, for frame
 /// generation's gate: when the driver query that gave it began, its budget
-/// and usage, and the bytes wgpu had allocated as that query began, read
-/// at a frame before it ([`fg_then`]).
+/// and usage, and the bytes wgpu had allocated as that query ran, read by
+/// the sampling thread around it (vram.rs `baseline`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FgReading {
     began: std::time::Instant,
@@ -8304,16 +8304,6 @@ struct FgReading {
 
 /// The last reading ([`fg_memory`]); None without one.
 static FG_READING: std::sync::Mutex<Option<FgReading>> = std::sync::Mutex::new(None);
-
-/// wgpu's bytes allocated at the main thread's last frames, and when,
-/// oldest first ([`fg_memory`]): a new reading's baseline is taken from
-/// the last frame before its query began ([`fg_then`]).
-static FG_FRAMES: std::sync::Mutex<std::collections::VecDeque<(std::time::Instant, u64)>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
-
-/// How many frames [`FG_FRAMES`] keeps: [`FG_SAMPLE_WAIT`] at 240 frames a
-/// second, so a slow driver query still finds a frame before it.
-const FG_FRAMES_KEPT: usize = 512;
 
 /// When render targets, a DLSS feature or frame generation's images were
 /// last made ([`fg_allocated`]): the driver's usage counts them only from
@@ -8332,46 +8322,18 @@ const FG_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The main thread's reading of the video memory, at each frame of a Linux
 /// build with DLSS: the sampler's budget and usage, when its query began,
-/// and wgpu's bytes allocated now (None: no reading, nothing held). A
-/// reading is new when its query began at another time, whatever its
-/// figures; its baseline is wgpu's bytes at the last frame before that
-/// query ([`fg_then`]).
+/// and wgpu's bytes allocated as it ran (None: no reading, nothing held).
 #[cfg_attr(
     not(all(feature = "dlss", target_os = "linux")),
     allow(dead_code, reason = "Linux builds with DLSS only")
 )]
-pub(crate) fn fg_memory(reading: Option<(u64, u64, u64, std::time::Instant)>) {
-    let now = std::time::Instant::now();
-    let mut frames = FG_FRAMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut seen = FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *seen = reading.map(|(budget, usage, allocated, began)| match *seen {
-        Some(old) if old.began == began => old,
-        _ => FgReading {
-            began,
-            budget,
-            usage,
-            then: fg_then(&frames, began, allocated),
-        },
+pub(crate) fn fg_memory(reading: Option<(u64, u64, std::time::Instant, u64)>) {
+    *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reading.map(|(budget, usage, began, then)| FgReading {
+        began,
+        budget,
+        usage,
+        then,
     });
-    if let Some((_, _, allocated, _)) = reading {
-        if frames.len() == FG_FRAMES_KEPT {
-            frames.pop_front();
-        }
-        frames.push_back((now, allocated));
-    }
-}
-
-/// wgpu's bytes allocated as a reading's query began (`began`), from the
-/// main thread's last `frames` (oldest first) and `now`'s: those of the
-/// last frame before it. What was allocated between that frame and the
-/// query then counts twice (in the usage and since), never not at all.
-/// Before every frame kept, the least of them and of now's.
-fn fg_then(frames: &std::collections::VecDeque<(std::time::Instant, u64)>, began: std::time::Instant, now: u64) -> u64 {
-    frames
-        .iter()
-        .rev()
-        .find(|(at, _)| *at <= began)
-        .map_or_else(|| frames.iter().map(|&(_, b)| b).fold(now, u64::min), |&(_, b)| b)
 }
 
 /// Render targets, a DLSS feature or frame generation's images were made
@@ -8730,7 +8692,7 @@ impl DlssExposure {
 mod tests {
     use super::{
         Answers, DlssExposure, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits, fg_need,
-        fg_retry_due, fg_room_at, fg_room_now, fg_then, lock_within, refused, render_size, unavailable_of,
+        fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
 
@@ -8780,26 +8742,13 @@ mod tests {
         assert_eq!(fg_room_now(1_000 * MB, 1_200 * MB, 0, 0), -200 * MB as i64);
     }
 
-    /// What wgpu allocated between the reading's query and the main
-    /// thread's first look at it is counted (as allocated since).
+    /// What wgpu allocated after the reading's query began is counted
+    /// (as allocated since).
     #[test]
     fn the_room_for_frame_generation_counts_from_before_the_reading_began() {
-        use std::time::{Duration, Instant};
-        let t0 = Instant::now();
-        let at = |ms| t0 + Duration::from_millis(ms);
-        let frames: std::collections::VecDeque<_> = [(at(2), 2_000 * MB), (at(8), 2_200 * MB)].into();
-        // the query began between the two frames: the frame before it
-        assert_eq!(fg_then(&frames, at(5), 2_300 * MB), 2_000 * MB);
-        // after both: the last of them
-        assert_eq!(fg_then(&frames, at(9), 2_300 * MB), 2_200 * MB);
-        // before every frame kept: the least, now's among them
-        assert_eq!(fg_then(&frames, t0, 2_300 * MB), 2_000 * MB);
-        assert_eq!(fg_then(&frames, t0, 1_500 * MB), 1_500 * MB);
-        assert_eq!(fg_then(&std::collections::VecDeque::new(), t0, 1_500 * MB), 1_500 * MB);
         // 800 MB free at the sample, 200 MB of textures made after its
-        // query began and before the main thread saw it: 600 MB, short of
-        // 4K's 725
-        let room = fg_room_now(10_000 * MB, 9_200 * MB, 2_200 * MB, fg_then(&frames, at(5), 2_200 * MB));
+        // query: 600 MB, short of 4K's 725
+        let room = fg_room_now(10_000 * MB, 9_200 * MB, 2_200 * MB, 2_000 * MB);
         assert_eq!(room, 600 * MB as i64);
         assert!(!fg_fits(Some(room), fg_need((3840, 2160))));
     }
