@@ -1442,8 +1442,9 @@ impl<'a> Floater<'a> {
             // laid out from its own width again. egui's Resize keeps the width
             // the window last had and only ever grows it, so a preview drawn
             // wide once (#6179, before the fix above) opened as wide forever,
-            // across restarts and resets. Held for that one frame, the width
-            // is stored back at the default, and the content grows it again
+            // across restarts and resets. Held on those frames (the cascade's
+            // first two of a new window, the reset's one), the width is
+            // stored back at the default, and the content grows it again
             // from there as for a new window.
             if reset || opening.is_some() {
                 w = w.max_width(self.default_size.x);
