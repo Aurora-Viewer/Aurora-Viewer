@@ -25,6 +25,7 @@ $steps = @(
     @{ Name = 'Task clean-up (last build, PR)'; Run = { & "$PSScriptRoot\test-task-cleanup.ps1" } },
     @{ Name = 'Review claim rules'; Run = { & "$PSScriptRoot\test-review-claim.ps1" } },
     @{ Name = 'Review queue rules'; Run = { & "$PSScriptRoot\test-review-queue.ps1" } },
+    @{ Name = 'PR panel rules'; Run = { & "$PSScriptRoot\test-prs.ps1" } },
     @{ Name = 'CodeRabbit thread rules'; Run = { & "$PSScriptRoot\test-review-threads.ps1" } },
     @{ Name = 'Issue lure guard rules'; Run = { & "$PSScriptRoot\test-issue-lure-guard.ps1" } },
     @{ Name = 'Runner job hook rules'; Run = { & "$PSScriptRoot\test-runner-job-hook.ps1" } },
