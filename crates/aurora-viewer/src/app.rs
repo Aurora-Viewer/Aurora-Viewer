@@ -1553,6 +1553,12 @@ pub struct App {
     /// The AO window's pass ran this frame (`ao_preview_stage`): without it
     /// (the interface hidden, a full-frame photo view), the copy goes.
     ao_preview_seen: bool,
+    /// The import window's pass ran this frame (`import_own_stage`):
+    /// without it its preview copy goes (app/ao_preview.rs).
+    import_preview_seen: bool,
+    /// When the import preview last looked at the parts of our body its
+    /// stage shows, and whether some show (app/ao_preview.rs).
+    import_preview_body: Option<(std::time::Instant, bool)>,
     ao_catalog: crate::ao::inventory::Catalog,
     ao_bootstrap: crate::ao::bootstrap::Bootstrap,
     ao_runtime: crate::ao::runtime::Runtime,
@@ -2892,6 +2898,8 @@ impl App {
             ao_ui: Default::default(),
             ao_preview_body: None,
             ao_preview_light: None,
+            import_preview_seen: false,
+            import_preview_body: None,
             ao_preview_seen: false,
             ao_catalog: Default::default(),
             ao_bootstrap: Default::default(),
@@ -4245,6 +4253,9 @@ impl App {
             for entry in &imports.entries {
                 for asset in &entry.local_mesh_ids {
                     self.scene.meshes.remove_local(asset);
+                }
+                for look in entry.local_mesh_materials.iter().flatten().flatten() {
+                    self.scene.materials.remove_local(look);
                 }
                 if entry.local_published {
                     self.scene.materials.remove_local(&entry.id);
@@ -9700,6 +9711,13 @@ impl App {
             self.capture_shape_pick();
             return true;
         }
+        // the import window's preview anchor: the click places its cube, as
+        // the Create tool's would, with the build tools closed
+        if self.anchor_armed() && !self.alt && !self.object_view && !self.build.open && self.gfx.is_some() {
+            self.left_down = true;
+            self.place_preview_anchor();
+            return true;
+        }
         // Object view takes the camera tool even while Build is open, as
         // activate_camera_tool / LLToolMgr::getCurrentTool give the transient
         // LLToolCamera priority (llfloatercamera.cpp / lltoolmgr.cpp, LGPL 2.1).
@@ -13846,6 +13864,7 @@ impl App {
                     .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
                 // (the keyboard in any of the viewer's windows: the Create tool is
                 // chosen in the build tools' window, which may be outside)
+                let anchor_armed = self.anchor_armed();
                 let preview = if (self.in_front() || self.demo && self.capture.is_some())
                     && !covered
                     && !self.camera.mouselook()
@@ -13855,22 +13874,40 @@ impl App {
                     && self.cursor_pos.0 < w as f32
                     && self.cursor_pos.1 < h as f32
                     && !bare
-                    && self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
+                    && (self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
+                        || (anchor_armed && !over_ui && !(mods.shift || mods.ctrl || mods.alt)))
                 {
+                    // an armed preview anchor shows its cube where it will go, as
+                    // the Create tool shows its shape
+                    let anchor;
+                    let settings = if anchor_armed && !self.build.open {
+                        anchor = crate::build::BuildTool::anchor_settings(&self.settings.build, self.anchor_size());
+                        &anchor
+                    } else {
+                        &self.settings.build
+                    };
                     let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
                     let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
                     let surface = self
                         .scene
                         .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
                     self.scene.creation_preview.candidates = candidates;
+                    let anchor_mesh = (anchor_armed && !self.build.open).then(|| self.anchor_mesh()).flatten();
                     surface.and_then(|(point, target)| {
-                        let hit = crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target);
-                        crate::scene::creation_preview::Placement::new(&self.world, &self.settings.build, hit)
+                        let hit = crate::build::place::creation_hit(&self.world, &self.scene, settings, ray, point, target);
+                        let placement = crate::scene::creation_preview::Placement::new(&self.world, settings, hit)?;
+                        Some(match anchor_mesh {
+                            Some(asset) => placement.with_mesh(asset),
+                            None => placement,
+                        })
                     })
                 } else {
                     None
                 };
-                self.scene.creation_preview.update(&mut gfx.renderer, preview);
+                let mesh = preview
+                    .and_then(|_| self.anchor_mesh())
+                    .and_then(|asset| self.scene.meshes.view(&asset));
+                self.scene.creation_preview.update(&mut gfx.renderer, preview, mesh);
                 self.scene.creation_preview.append(&mut self.scene.lists);
                 self.scene.spinning_cat.append(&mut self.scene.lists);
                 // the build tools' holograms: where Place on surface would put
@@ -18550,7 +18587,11 @@ impl App {
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportBar => {
-                self.imports.toggle_bar(&self.egui_ctx);
+                // the import window itself, not the bar of type buttons
+                // before it (human request, 2026-11-29: files are dropped on
+                // the window or added from its own buttons)
+                self.imports.launcher_open = false;
+                self.imports.toggle_import(&self.egui_ctx);
                 self.egui_ctx.request_repaint();
             }
             BarAction::ImportAdvanced => {

@@ -1132,7 +1132,6 @@ import-textures = Texturen
 import-edges = Kanten
 import-uv-guide = UV-Overlay
 import-pause = Pausieren / Fortsetzen
-import-preview-own-avatar = Auch auf meinem Avatar abspielen
 import-local = Lokale Vorschauen
 import-load-settings = Einstellungen laden
 import-auto-weights = Gewichte automatisch aktivieren
@@ -1247,13 +1246,9 @@ import-sound-too-long = Limit: { $limit } s pro Import. Trimmen oder teilen Sie 
 import-sound-clipping = Orangefarbene Spitzen überschreiten die Obergrenze und werden abgeschnitten.
 import-sound-start = Starten
 import-sound-end = Ende
-import-sound-selection = Auswahl: { $duration } s
-import-sound-crop-help = Ziehen Sie die Start- und Endmarkierungen, um den Ton zuzuschneiden.
 import-sound-edit-invalid = Wählen Sie ein gültiges, nicht leeres Tonintervall.
 import-animation-hands = Handpose
 import-animation-expression = Ausdruck
-import-animation-seconds = Sekunden
-import-animation-frame = Frame
 import-animation = Animation
 import-material = PBR-Material
 import-mesh = Mesh
@@ -1334,7 +1329,6 @@ import-animation-info =
         [one] Gelenk
        *[other] Gelenke
     }
-import-animation-frames = { $frames } Bilder · { $rate } fps
 import-priority = Priorität
 import-loop = Schleife
 import-loop-in = Schleifenstart

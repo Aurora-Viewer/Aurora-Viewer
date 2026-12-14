@@ -533,6 +533,21 @@ impl Imports {
             }
         }
     }
+    /// The local previews the registry keeps: those of their own, and a
+    /// queue row's twin (`try_on`) only while it shows something in the
+    /// world. The queue is not kept, so a shown twin comes back as a local
+    /// preview of its own, still shown; one shown on nothing would come back
+    /// as a stray row.
+    fn kept_local(&self, entry: &Entry) -> bool {
+        entry.local
+            && (entry.twin_of.is_none()
+                || self.local_targets.values().any(|target| target.entry == entry.id)
+                || self
+                    .local_appearance_targets
+                    .values()
+                    .any(|appearance| appearance.contains(entry.id)))
+    }
+
     pub fn save_local_registry(&mut self, force: bool) {
         self.save_local_registry_at(force, unix_now());
     }
@@ -554,7 +569,7 @@ impl Imports {
         // never re-encodes material assets or allocates a JSON snapshot.
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        for entry in self.entries.iter().filter(|entry| entry.local) {
+        for entry in self.entries.iter().filter(|entry| self.kept_local(entry)) {
             (
                 entry.id,
                 &entry.path,
@@ -609,7 +624,12 @@ impl Imports {
             return;
         }
         self.persistence.observed = Some(observed);
-        let assets: Vec<_> = self.entries.iter().filter(|entry| entry.local).map(Asset::capture).collect();
+        let assets: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| self.kept_local(entry))
+            .map(Asset::capture)
+            .collect();
         let ids: HashSet<_> = assets.iter().map(|asset| asset.id).collect();
         let mut meshes: Vec<_> = self
             .local_targets

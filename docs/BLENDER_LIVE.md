@@ -307,7 +307,7 @@ line (link, revision, time since the last snapshot, **Enable preview** or
   Only you see them: nothing is sent or saved, and they go when you remove
   them or log out. To test another mesh body, wear it.
   Then the shape transfer (below).
-- **Import**: the selected object frozen into the mesh importer, with the
+- **Import**: the selected object sent to the Import window, with the
   triangles of its four levels of detail once Blender has prepared them.
 - **Plugins**: the plug-in in each Blender found, and the manual ZIP.
 
@@ -327,13 +327,27 @@ Older plug-ins use names as their identity, so renaming starts a new entry.
 **Import** (the **Import** tab's button, or the card's **…** menu) takes the
 selected object.
 With plug-in 0.11.0+, it asks Blender to prepare the current object and all
-three lower LODs, then opens them in the normal mesh importer. All four levels
-are assigned automatically. All parts, weights, inverse binds, UVs, colors and
-image pixels belong to that draft; later live edits cannot alter a pending
-quote or upload. Existing drafts remain available, and the new draft is
-selected alone. Review the LODs, physics, scale, destination and permissions,
-calculate the cost, then confirm the upload normally. Opening the draft
-does not request a quote, charge money or create an inventory item.
+three lower LODs, then opens them in the Import window. All four levels
+are assigned automatically. The Import window's **Live from Blender** group
+also lists every object Blender sends that is not in the queue yet, dimmed,
+with **Add**, which does the same.
+
+An added object follows Blender: when you change it and then pause for two
+seconds, Aurora asks Blender for its levels again and the row takes them,
+keeping what you chose in the window (name, folder, size, collision, the
+levels you set yourself). The price goes back to **Calculate price**. The
+**LiveMesh** card at the top of the row's settings says where it stands, and
+**Get updates from Blender** turns this off. With plug-in 0.16.2 or later the
+levels are prepared in Object Mode, Edit Mode and the paint modes alike, from
+the mesh as it is being edited, and Blender stays in the mode you work in; it
+waits only while a move, rotate or scale is under way. Importing from the
+LiveMesh window brings the Import window to the front once the row is
+updated. The row stops following while its price is
+asked, while the price confirmation is open (the snapshot: changes made in
+Blender from then on stay out of the upload) and during the upload, so what
+is paid for is what was priced. Importing an object that already has a row
+updates that row. Adding or following an object does not request a quote,
+charge money or create an inventory item.
 
 Select a source in Blender's synchronization list and expand **Import / LOD**.
 Each source retains its own Medium, Low and Lowest settings in the `.blend`:

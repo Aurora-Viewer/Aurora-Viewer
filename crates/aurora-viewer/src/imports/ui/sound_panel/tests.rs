@@ -1,137 +1,356 @@
 use super::*;
 
 #[test]
-fn sound_preview_seek_and_crop_dispatch_separate_controls() {
-    let ctx = egui::Context::default();
-    let theme = crate::theme::Theme::default();
-    theme.apply(&ctx, 1.0);
+fn the_bars_rules_go_both_ways() {
+    for gain in [0.0, 0.35, 0.5, 1.0] {
+        assert!((bar_gain(gain_position(gain)) - gain).abs() < 0.026, "{gain}");
+    }
+    assert_eq!(bar_gain(1.5), 1.0, "past the end: as loud as the file, never louder");
+    assert_eq!(gain_position(2.0), 1.0);
+    assert_eq!(gain_position(0.5), 0.5);
+}
+
+#[test]
+fn typed_numbers_and_clock() {
+    assert_eq!(typed_number("150"), Some(150.0));
+    assert_eq!(typed_number(" 1,25 s"), Some(1.25));
+    assert_eq!(typed_number("2.5 %"), Some(2.5));
+    assert_eq!(typed_number("s"), None);
+    assert_eq!(typed_number(""), None);
+    assert_eq!(clock(3.24), "0:03.2");
+    assert_eq!(clock(75.0), "1:15.0");
+    assert_eq!(clock(59.97), "1:00.0");
+    assert_eq!(clock(-1.0), "0:00.0");
+}
+
+#[test]
+fn pieces_cover_the_part_kept_without_gaps() {
+    let whole = sound::Options::default();
+    assert_eq!(piece_bounds(whole, 3.2), vec![(0.0, 3.2)]);
+    let cut = sound::Options {
+        start: 0.2,
+        end: Some(3.0),
+        segment: Some(1.0),
+        ..Default::default()
+    };
+    let bounds = piece_bounds(cut, 3.2);
+    assert_eq!(bounds.len(), 3);
+    assert_eq!(bounds[0].0, 0.2);
+    assert!((bounds[2].1 - 3.0).abs() < 1e-6);
+    for pair in bounds.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0);
+    }
     let source = Sound {
         source_channels: 1,
         source_bits: Some(16),
-        mono: vec![0.5; 44100],
+        mono: vec![0.1; (sound::RATE as f32 * 3.2) as usize],
     };
-    let id = Uuid::from_u128(50);
-    let mut editor = sound::Editor::new(Some(&Source::Sound(Arc::new(source.clone()))));
-    let frame = |editor: &mut sound::Editor, events| {
+    assert_eq!(cut.pieces(&source).expect("pieces"), bounds.len(), "the same count as the upload");
+    let exact = sound::Options {
+        segment: Some(1.0),
+        end: Some(3.0),
+        ..Default::default()
+    };
+    assert_eq!(piece_bounds(exact, 3.2).len(), 3, "an exact multiple makes no empty piece");
+}
+
+struct Harness {
+    ctx: egui::Context,
+    theme: crate::theme::Theme,
+    source: Sound,
+    id: Uuid,
+}
+
+impl Harness {
+    fn new(mono: Vec<f32>) -> Self {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        Self {
+            ctx,
+            theme,
+            source: Sound {
+                source_channels: 2,
+                source_bits: Some(16),
+                mono,
+            },
+            id: Uuid::from_u128(50),
+        }
+    }
+
+    fn editor(&self) -> sound::Editor {
+        let mut editor = sound::Editor::new(Some(&Source::Sound(Arc::new(self.source.clone()))));
+        for _ in 0..3 {
+            drop(self.frame(&mut editor, Vec::new()));
+        }
+        editor
+    }
+
+    /// One frame of the cards (left) and the preview card (right).
+    fn frame(&self, editor: &mut sound::Editor, events: Vec<egui::Event>) -> (egui::FullOutput, Vec<Action>) {
         let mut actions = Vec::new();
-        let mut output = ctx.run_ui(
+        let mut output = self.ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 900.0))),
                 events,
                 ..Default::default()
             },
             |ui| {
-                ui.set_width(540.0);
-                show(ui, &theme.palette(), id, "Sound", &source, editor, 30, &mut actions);
+                let p = self.theme.palette();
+                let cards = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(500.0, 900.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(cards), |ui| {
+                    show(ui, &p, self.id, "Creak", &self.source, editor, 30, &mut actions);
+                });
+                let column = egui::Rect::from_min_size(egui::pos2(520.0, 0.0), Vec2::new(430.0, 900.0));
+                preview(ui, &p, self.id, &self.source, editor, column, &mut actions);
             },
         );
         output.textures_delta.clear();
         (output, actions)
-    };
-    for _ in 0..3 {
-        drop(frame(&mut editor, Vec::new()));
     }
-    let wave = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("sound_waveform", id))))
-        .expect("waveform");
-    let crop = wave.left_center() + Vec2::new(wave.width() * 0.25, 0.0);
-    let click = |pos, pressed| {
-        vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]
-    };
-    let mut actions = Vec::new();
-    for pressed in [true, false] {
-        actions.extend(frame(&mut editor, click(crop, pressed)).1);
+
+    fn rect(&self, key: impl std::hash::Hash + std::fmt::Debug + 'static) -> egui::Rect {
+        self.ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(key)))
+            .expect("laid out")
     }
-    assert!((editor.options.start - 0.25).abs() < 0.001);
-    assert!(
+
+    fn click(&self, editor: &mut sound::Editor, pos: egui::Pos2) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for pressed in [true, false] {
+            actions.extend(self.frame(editor, press(pos, pressed)).1);
+        }
         actions
-            .iter()
-            .any(|action| matches!(action, Action::Play(entry, false) if *entry == id))
-    );
-    editor.options.gain = 0.4;
-    let (output, _) = frame(&mut editor, Vec::new());
-    let reset = output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("common-reset") => Some(text.pos + text.galley.size() * 0.5),
-            _ => None,
-        })
-        .expect("reset sound edit");
-    actions.clear();
-    for pressed in [true, false] {
-        actions.extend(frame(&mut editor, click(reset, pressed)).1);
     }
-    assert_eq!(editor.options, sound::Options::default());
-    assert!(
-        actions
-            .iter()
-            .any(|action| matches!(action, Action::SoundGain(entry) if *entry == id))
-    );
-    assert_eq!(source.mono, vec![0.5; 44100], "the original PCM is intact");
-    let (output, _) = frame(&mut editor, Vec::new());
-    let split = output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-sound-split") => {
-                Some(text.pos + text.galley.size() * 0.5)
-            }
-            _ => None,
-        })
-        .expect("split option");
-    for pressed in [true, false] {
-        drop(frame(&mut editor, click(split, pressed)));
-    }
-    assert_eq!(editor.options.segment, Some(1.0));
-    editor.options.gain = 2.5;
-    let (output, _) = frame(&mut editor, Vec::new());
-    assert!(
-        output.shapes.iter().any(
-            |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-sound-clipping"))
+
+    /// The point of the stage's wave at `fraction` of the sound.
+    fn wave_at(&self, fraction: f32) -> egui::Pos2 {
+        let wave = self.rect(("sound_waveform", self.id));
+        egui::pos2(
+            wave.left() + PAD_X + (wave.width() - PAD_X * 2.0) * fraction,
+            wave.center().y + 30.0,
         )
-    );
+    }
+}
 
-    editor.options.start = 0.125;
-    editor.options.end = Some(0.625);
-    let options = editor.options;
-    let preview = options.render(&source).expect("trimmed preview");
-    editor.start(aurora_audio::SoundClip::from_pcm(&preview.mono, 1, sound::RATE), preview.duration());
-    drop(frame(&mut editor, Vec::new()));
-    let slider = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("sound_seek_slider", id))))
-        .expect("seek slider");
-    assert!(slider.top() >= wave.bottom(), "seek slider is below the waveform");
-    assert_eq!(slider.x_range(), wave.x_range(), "the rail spans the waveform");
+fn press(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
 
-    let end = slider.center();
-    let (_, pressed) = frame(&mut editor, click(slider.left_center() + Vec2::new(24.0, 0.0), true));
-    let (drag_frame, dragged) = frame(&mut editor, vec![egui::Event::PointerMoved(end)]);
-    let (_, released) = frame(&mut editor, click(end, false));
-    assert!(pressed.is_empty() && dragged.is_empty(), "the audio keeps playing while dragging");
-    assert!(matches!(&released[..], [Action::SeekSound(entry, position)]
-        if *entry == id && (*position - 0.375).abs() < 0.01));
-    assert_eq!(editor.options, options, "seeking preserves the edited selection");
+fn text_at(output: &egui::FullOutput, wanted: &str) -> Option<egui::Pos2> {
+    output.shapes.iter().find_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) if text.galley.text() == wanted => Some(text.pos + text.galley.size() * 0.5),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_trim_handles_set_the_part_kept() {
+    let h = Harness::new(vec![0.5; 44100 * 2]);
+    let mut editor = h.editor();
+    let wave = h.rect(("sound_waveform", h.id));
+    let handle = h.rect(("sound_trim_handle_rect", h.id, true));
+    assert!(wave.contains(handle.center()), "the start handle is on the stage");
+    // drag the start handle a quarter of the way in
+    let target = egui::pos2(h.wave_at(0.25).x, handle.center().y);
+    let mut actions = h.frame(&mut editor, press(handle.center(), true)).1;
+    actions.extend(h.frame(&mut editor, vec![egui::Event::PointerMoved(target)]).1);
+    actions.extend(h.frame(&mut editor, press(target, false)).1);
+    assert!((editor.options.start - 0.5).abs() < 0.02, "{}", editor.options.start);
     assert!(
-        drag_frame.shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::LineSegment { points, stroke }
-            if stroke.color == theme.palette().ink && points.iter().all(|point| (point.x - end.x).abs() < 0.01))
-        }),
-        "the playhead is directly above the dragged thumb even after trimming"
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Play(entry, false) if *entry == h.id)),
+        "a new part kept stops the preview"
+    );
+    // the end handle, dragged to three quarters
+    let end = h.rect(("sound_trim_handle_rect", h.id, false));
+    let target = egui::pos2(h.wave_at(0.75).x, end.center().y);
+    drop(h.frame(&mut editor, press(end.center(), true)));
+    drop(h.frame(&mut editor, vec![egui::Event::PointerMoved(target)]));
+    drop(h.frame(&mut editor, press(target, false)));
+    assert!(
+        editor.options.end.is_some_and(|end| (end - 1.5).abs() < 0.02),
+        "{:?}",
+        editor.options.end
+    );
+    assert!((editor.options.start - 0.5).abs() < 0.02, "the start stays");
+    assert_eq!(h.source.mono, vec![0.5; 44100 * 2], "the original PCM is intact");
+}
+
+#[test]
+fn volume_goes_down_but_never_above_the_file() {
+    let h = Harness::new(vec![0.5; 44100]);
+    let mut editor = h.editor();
+    let volume = h.rect(("sound_volume_bar", h.id));
+    // the bar runs from silent to 100 %: a click at its middle is 50 %
+    let actions = h.click(&mut editor, volume.center());
+    assert!((editor.options.gain - 0.5).abs() < 0.001, "{}", editor.options.gain);
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::SoundGain(entry) if *entry == h.id))
+    );
+    // the number on the right turns into a field; 250 % is held at 100 %
+    let field = egui::pos2(volume.right() + GAP + 18.0 + GAP + AFTER * 0.5, volume.center().y);
+    let typed = |text: &str, editor: &mut sound::Editor| {
+        drop(h.click(editor, field));
+        drop(h.frame(editor, Vec::new()));
+        let mut actions = h
+            .frame(
+                editor,
+                vec![
+                    egui::Event::Text(text.into()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .1;
+        actions.extend(h.frame(editor, Vec::new()).1);
+        actions
+    };
+    let actions = typed("250", &mut editor);
+    assert_eq!(editor.options.gain, 1.0, "never louder than the file");
+    assert!(
+        actions.iter().any(|action| matches!(action, Action::SoundGain(_))),
+        "a typed volume is heard"
+    );
+    drop(typed("40", &mut editor));
+    assert!((editor.options.gain - 0.4).abs() < 0.001, "{}", editor.options.gain);
+    assert!(editor.options.render(&h.source).is_ok(), "the backend takes it");
+}
+
+#[test]
+fn equal_pieces_hold_their_count_within_the_grid_limit() {
+    // 10 s in 3: 3.34 s each, so the count holds and the last is shorter
+    assert!((equal_length(10.0, 3, 30.0) - 3.34).abs() < 1e-4);
+    assert_eq!(piece_bounds_of(10.0, equal_length(10.0, 3, 30.0)), 3);
+    // never longer than the grid plays, never shorter than the backend takes
+    assert_eq!(equal_length(100.0, 1, 30.0), 30.0);
+    assert_eq!(equal_length(0.3, 50, 30.0), SHORTEST_PIECE);
+    // 74 s needs 3 pieces at least; 30 s exactly fits in one
+    assert_eq!(count_range(74.0, 30.0).0, 3);
+    assert_eq!(count_range(30.0, 30.0).0, 1);
+    assert_eq!(count_range(1.0, 30.0), (1, 10));
+}
+
+fn piece_bounds_of(kept: f32, length: f32) -> usize {
+    let options = sound::Options {
+        end: Some(kept),
+        segment: Some(length),
+        ..Default::default()
+    };
+    piece_bounds(options, kept).len()
+}
+
+#[test]
+fn pieces_rows_and_strip_pick_what_the_preview_plays() {
+    let h = Harness::new(vec![0.2; 44100 * 3]);
+    let mut editor = h.editor();
+    let split = h.rect(("sound_split", h.id)).center();
+    drop(h.click(&mut editor, split));
+    assert_eq!(editor.options.segment, Some(1.5), "on: two equal pieces");
+    let (output, _) = h.frame(&mut editor, Vec::new());
+    assert!(text_at(&output, &aurora_i18n::tr!("import-pieces-count", count = 2)).is_some());
+    // + adds a piece, the pieces staying equal
+    let more = h.rect(("sound_piece_more", h.id)).center();
+    drop(h.click(&mut editor, more));
+    assert_eq!(editor.options.segment, Some(1.0));
+    // A set length: + lengthens by half a second
+    let (output, _) = h.frame(&mut editor, Vec::new());
+    let set_length = text_at(&output, aurora_i18n::tr!("import-pieces-set-length")).expect("mode");
+    drop(h.click(&mut editor, set_length));
+    drop(h.click(&mut editor, more));
+    let seconds = editor.options.segment.expect("cut");
+    assert!((seconds - 1.5).abs() < 1e-4, "{seconds}");
+    drop(h.frame(&mut editor, Vec::new()));
+    let second = h.rect(("sound_piece_row", h.id, 1usize));
+    let actions = h.click(&mut editor, second.center());
+    assert_eq!(editor.preview_piece, Some(1));
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Play(entry, true) if *entry == h.id))
+    );
+    let (output, _) = h.frame(&mut editor, Vec::new());
+    assert!(
+        text_at(&output, aurora_i18n::tr!("import-sound-whole")).is_some(),
+        "the strip has a Whole tab"
     );
     assert!(
-        drag_frame.shapes.iter().any(|shape| {
-            matches!(&shape.shape, egui::Shape::Text(text)
-            if text.galley.text().ends_with("/ 0.50 s") && text.pos.y >= slider.bottom())
-        }),
-        "the playback time is with the controls below the rail"
+        text_at(&output, &sound::piece_name("Creak", 1)).is_some(),
+        "rows are named as uploaded"
     );
+    // the preview plays only that piece; the upload keeps them all
+    let piece = editor.preview_options(&h.source);
+    assert!((piece.duration(&h.source) - seconds).abs() < 0.001);
+    assert_eq!(editor.options.piece, None);
+    // the strip's Whole tab goes back to the whole
+    let whole = text_at(&output, aurora_i18n::tr!("import-sound-whole")).expect("whole tab");
+    drop(h.click(&mut editor, whole));
+    assert_eq!(editor.preview_piece, None);
+}
+
+#[test]
+fn a_sound_longer_than_the_grid_plays_is_always_cut() {
+    let h = Harness::new(vec![0.2; 44100 * 40]);
+    let mut editor = h.editor();
+    assert_eq!(editor.options.segment, Some(20.0), "40 s: two pieces of 20 s");
+    // the switch is held on
+    let split = h.rect(("sound_split", h.id)).center();
+    drop(h.click(&mut editor, split));
+    assert_eq!(editor.options.segment, Some(20.0));
+    let (output, _) = h.frame(&mut editor, Vec::new());
+    assert!(text_at(&output, &aurora_i18n::tr!("import-pieces-must", limit = 30)).is_some());
+    // − cannot go below what the grid takes
+    let more = h.rect(("sound_piece_more", h.id));
+    let less = more.center() - Vec2::new(more.width() + 2.0 + 84.0 + 2.0, 0.0);
+    drop(h.click(&mut editor, less));
+    assert_eq!(editor.options.segment, Some(20.0));
+}
+
+#[test]
+fn the_stage_listens_from_a_click_and_pause_keeps_the_place() {
+    let h = Harness::new(vec![0.3; 44100 * 4]);
+    let mut editor = h.editor();
+    let actions = h.click(&mut editor, h.wave_at(0.5));
+    assert!(
+        editor.start_at.is_some_and(|start| (start - 2.0).abs() < 0.05),
+        "{:?}",
+        editor.start_at
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::Play(entry, true) if *entry == h.id))
+    );
+    // the audition starts there; a second click seeks within it
+    let clip = aurora_audio::SoundClip::from_pcm(&h.source.mono, 1, sound::RATE);
+    let _ = editor.start(clip, 4.0);
+    assert!(editor.position().is_some_and(|position| position >= 1.95));
+    let actions = h.click(&mut editor, h.wave_at(0.25));
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, Action::SeekSound(entry, position) if *entry == h.id && (*position - 1.0).abs() < 0.05)),
+        "a second click seeks"
+    );
+    // pause keeps the place for the next play
+    let play = h.rect(("sound_play_button", h.id)).center();
+    let actions = h.click(&mut editor, play);
+    assert!(actions.iter().any(|action| matches!(action, Action::Play(_, false))));
+    assert!(editor.start_at.is_some_and(|start| start >= 0.9), "paused where it was");
 }

@@ -224,6 +224,73 @@ impl App {
                 .clear_appearance_targets(&mut self.world.objects, &[crate::demo::action_id(970)], None);
         }
         self.poll_local_rez(ctx);
+        // `try`: the mesh row put on a demo object through Try it on's own
+        // path (its twin), as the band's "On my selection" does
+        if self.demo
+            && self.imports.demo_mode == "try"
+            && !self.imports.demo_local_applied
+            && let Some(id) = self.imports.active
+            && self
+                .imports
+                .entries
+                .iter()
+                .any(|entry| entry.id == id && entry.source.is_some() && matches!(entry.status, crate::imports::Status::Ready))
+            && let Some(index) = self.world.objects.index_of_uuid(&crate::demo::action_id(970))
+            && let Some(key) = self.world.objects.get(index).map(|object| object.key)
+        {
+            self.build.selection = vec![key];
+            if let Some(twin) = self.imports.ensure_twin(id) {
+                self.put_local_on_selection(twin, false, ctx);
+            }
+            self.imports.demo_local_applied = true;
+        }
+        // `try-anchor`: nothing selected, the dock's Preview
+        if self.demo
+            && self.imports.demo_mode == "try-anchor"
+            && !self.imports.demo_local_applied
+            && let Some(id) = self.imports.active
+            && self
+                .imports
+                .entries
+                .iter()
+                .any(|entry| entry.id == id && entry.source.is_some() && matches!(entry.status, crate::imports::Status::Ready))
+        {
+            self.build.selection.clear();
+            if let Some(twin) = self.imports.ensure_twin(id) {
+                self.create_preview_anchor(twin, ctx);
+            }
+            self.imports.demo_local_applied = true;
+        }
+        // then the pointer on the ground ahead of the avatar and to its
+        // right (the hologram shows the mesh there), and a click at frame 400
+        if self.demo && self.imports.demo_mode == "try-anchor" && self.frame_count <= 400 && self.anchor_armed() {
+            let agent = &self.world.agent;
+            let forward = {
+                let f = agent.forward();
+                glam::Vec3::new(f.x, f.y, 0.0).try_normalize().unwrap_or(glam::Vec3::X)
+            };
+            let mut point = agent.position + forward * 3.0 + forward.cross(glam::Vec3::Z) * 1.5;
+            point.z = self.world.ground_height(point).unwrap_or(point.z - 0.8);
+            if let Some(at) = self.build.cam.project_px(point) {
+                self.cursor_pos = at;
+                if self.frame_count == 400 {
+                    self.place_preview_anchor();
+                }
+            }
+        }
+        if self.demo && self.imports.demo_mode.starts_with("try") && self.frame_count.is_multiple_of(120) {
+            let row = self.imports.active.unwrap_or_default();
+            log::info!(
+                "demo try: twin={} shown_on={} published={} build_open={}",
+                self.imports.shown_by(row).is_some_and(|twin| twin != row),
+                self.imports.shown_on(row),
+                self.imports
+                    .shown_by(row)
+                    .and_then(|twin| self.imports.entries.iter().find(|entry| entry.id == twin))
+                    .is_some_and(|entry| entry.local_published),
+                self.build.open
+            );
+        }
         if local_demo
             && self.imports.demo_mode != "local-restored"
             && !self.imports.demo_local_applied
@@ -242,6 +309,7 @@ impl App {
                 self.imports.local_rez = Some(crate::imports::local::Rez {
                     entry: id,
                     known: Default::default(),
+                    anchor: None,
                 });
                 if let Some(object) = self.world.objects.get_mut(index) {
                     object.owner_id = self.world.agent_id;
@@ -337,8 +405,9 @@ impl App {
                 continue;
             };
             if let Some(engine) = &self.audio_engine {
-                engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &clip, false, (1.0, 1.0));
-                editor.start(clip, duration);
+                let looped = editor.looping;
+                let played = editor.start(clip, duration);
+                engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &played, looped, (1.0, 1.0));
                 self.imports.sound_playing = Some(entry);
             } else {
                 editor.stop();
@@ -363,6 +432,14 @@ impl App {
             for id in animations {
                 self.imports.play(id, &self.scene.jobs, ctx, self.scene.avatar_lib.rig.clone());
             }
+            // what our AO plays now, for the previews' AO base pose
+            let ao: Vec<uuid::Uuid> = self
+                .world
+                .animations_of(&self.world.agent_id)
+                .iter()
+                .filter(|a| self.ao_runtime.plays(&a.id))
+                .map(|a| a.id)
+                .collect();
             for entry in &mut self.imports.entries {
                 let mesh_visible = active_before.contains(&entry.id)
                     || self.imports.preview_zoom.is_some_and(|(id, slot)| id == entry.id && slot.is_none());
@@ -384,6 +461,11 @@ impl App {
                         entry.player.playing = false;
                         self.imports.demo_animation_positioned = true;
                     }
+                    if entry.player.ao != ao {
+                        entry.player.ao.clone_from(&ao);
+                        // (the pose built from the old AO goes)
+                        entry.player.pose = None;
+                    }
                     entry.player.tick(
                         entry.id,
                         &self.scene.avatar_lib.rig,
@@ -396,7 +478,15 @@ impl App {
                 }
             }
         }
+        // Try it on: the twins follow their rows, and leave with them
+        for orphan in self.imports.sync_twins() {
+            self.remove_import_entry(orphan);
+        }
+        if self.imports.open {
+            self.imports.try_context = self.try_context();
+        }
         let was_open = self.imports.any_window_open();
+        self.import_own_stage(ctx);
         let mut actions = crate::imports::ui::show(
             ctx,
             palette,
@@ -529,9 +619,9 @@ impl App {
                             .entries
                             .iter_mut()
                             .find(|entry| entry.id == id)
-                            .and_then(|entry| entry.sound.seek(position));
-                        if let Some(clip) = clip {
-                            engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &clip, false, (1.0, 1.0));
+                            .and_then(|entry| Some((entry.sound.seek(position)?, entry.sound.looping)));
+                        if let Some((clip, looped)) = clip {
+                            engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &clip, looped, (1.0, 1.0));
                         } else {
                             engine.stop_world(SOUND_PREVIEW);
                             self.imports.sound_playing = None;
@@ -599,63 +689,16 @@ impl App {
                             self.settings.save();
                         }
                     } else {
-                        self.imports
-                            .mesh_file_path(id, self.settings.imports.mesh_physics_preset.clone().into(), &self.scene.jobs, ctx);
+                        // nothing saved, or the file is gone: nothing to
+                        // load, as Firestorm's user preset (no error line)
+                        let path = std::path::PathBuf::from(&self.settings.imports.mesh_physics_preset);
+                        if path.is_file() {
+                            self.imports.mesh_file_path(id, path, &self.scene.jobs, ctx);
+                        }
                     }
                 }
                 Action::Open(id) => self.inventory_ui.show_original(&self.world.inventory, id),
-                Action::Local(id) => {
-                    // Firestorm's local mesh targets a selected object, whereas
-                    // textures/materials follow the build selection's faces/linksets.
-                    let selected = if self
-                        .imports
-                        .entries
-                        .iter()
-                        .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Mesh(_))))
-                    {
-                        self.build
-                            .selection
-                            .iter()
-                            .filter_map(|key| self.world.objects.index_of(key))
-                            .collect()
-                    } else {
-                        self.build.sel_prims(&self.world)
-                    };
-                    let targets: Vec<_> = selected
-                        .into_iter()
-                        .filter_map(|index| self.world.objects.get(index))
-                        .filter(|object| object.pcode == aurora_prim::params::LL_PCODE_VOLUME)
-                        // an empty list is the whole object, a prim kept selected
-                        // with no face takes nothing
-                        .filter(|object| self.build.faces.get(&object.key).is_none_or(|faces| !faces.is_empty()))
-                        .map(|object| (object.full_id, self.build.faces.get(&object.key).cloned().unwrap_or_default()))
-                        .collect();
-                    if targets.is_empty() {
-                        self.imports.message = aurora_i18n::tr!("import-local-mesh-selection").into();
-                        continue;
-                    }
-                    let use_scale = self
-                        .imports
-                        .entries
-                        .iter()
-                        .find(|entry| entry.id == id)
-                        .is_some_and(|entry| entry.local_use_scale);
-                    for (target, faces) in targets {
-                        self.imports.target_local(id, target, &faces, use_scale);
-                    }
-                    self.apply_local_mesh_targets();
-                    self.imports.apply_appearance_targets(&mut self.world.objects);
-                    if self
-                        .imports
-                        .entries
-                        .iter()
-                        .find(|e| e.id == id)
-                        .is_some_and(|e| e.local_published && e.local_generation == e.preview_generation)
-                    {
-                        continue;
-                    }
-                    self.publish_local_import(id, ctx);
-                }
+                Action::Local(id) => self.put_local_on_selection(id, false, ctx),
                 Action::ClearLocal(entry) => {
                     let ids: Vec<_> = self
                         .build
@@ -673,23 +716,43 @@ impl App {
                     self.imports.clear_appearance_targets(&mut self.world.objects, &ids, Some(entry));
                 }
                 Action::RezLocal(id) => {
-                    if self.imports.entries.iter().any(|entry| entry.id == id && entry.source.is_some()) {
-                        self.imports.local_rez = Some(crate::imports::local::Rez {
-                            entry: id,
-                            known: self
-                                .world
-                                .objects
-                                .iter()
-                                .filter(|(_, object)| {
-                                    object.owner_id == self.world.agent_id && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-                                })
-                                .map(|(_, object)| object.full_id)
-                                .collect(),
-                        });
-                        self.build.open_by_user(crate::build::Tool::Create, &self.settings.build);
+                    if self.place_local(id) {
                         self.imports.message = aurora_i18n::tr!("import-local-mesh-rez-hint").into();
                     }
                 }
+                // Try it on (human design, 2026-12-04): a row of the queue
+                // is shown through its twin, a local preview of its own
+                Action::TryOn(row) | Action::PutOnSelection(row) => {
+                    let worn = matches!(action, Action::TryOn(_));
+                    if let Some(id) = self.imports.ensure_twin(row) {
+                        self.put_local_on_selection(id, worn, ctx);
+                    }
+                }
+                Action::CreateAnchor(row) => {
+                    if let Some(id) = self.imports.ensure_twin(row) {
+                        self.create_preview_anchor(id, ctx);
+                    }
+                }
+                Action::TakeOff(row) => {
+                    if let Some(id) = self.imports.shown_by(row) {
+                        if self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id) {
+                            self.imports.local_rez = None;
+                        }
+                        self.take_local_off(id);
+                    }
+                }
+                Action::CancelAnchor(row) => {
+                    if let Some(id) = self.imports.shown_by(row)
+                        && self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id)
+                    {
+                        self.imports.local_rez = None;
+                    }
+                }
+                Action::StageLocal(id) => {
+                    self.imports
+                        .stage_local_entry(id, &self.world, &self.settings.inventory, &self.settings.imports);
+                }
+                Action::AskLive(source) => self.imports.want_live(source),
                 Action::MapFile(id, slot) => self.imports.map_file(id, slot, &self.scene.jobs, ctx),
                 Action::Resume | Action::ResumeFor(_) => {
                     let choice = if let Action::ResumeFor(choice) = action {
@@ -704,58 +767,11 @@ impl App {
                     }
                 }
                 Action::Remove(id) => {
-                    if self
-                        .imports
-                        .entries
-                        .iter()
-                        .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Sound(_))))
-                    {
-                        self.imports.play_request = None;
-                        self.stop_import_sound();
-                    }
-                    let targets: Vec<_> = self
-                        .imports
-                        .local_targets
-                        .iter()
-                        .filter(|(_, target)| target.entry == id)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    self.clear_local_mesh_targets(&targets);
-                    let targets: Vec<_> = self
-                        .imports
-                        .local_appearance_targets
-                        .iter()
-                        .filter(|(_, appearance)| appearance.contains(id))
-                        .map(|((id, _), _)| *id)
-                        .collect();
-                    self.imports.clear_appearance_targets(&mut self.world.objects, &targets, Some(id));
-                    self.build.forget_local_picker_asset(id);
-                    self.texture_library.forget_local_asset(id);
-                    if let Some(index) = self.imports.entries.iter().position(|e| e.id == id) {
-                        let mut entry = self.imports.entries.remove(index);
-                        if let Some(Source::Mesh(draft)) = &mut entry.source {
-                            draft.invalidate();
-                            self.imports.discarded_quotes.append(&mut draft.discarded_quotes);
-                        }
-                        if let Some((_, false)) = self.world.local_assets.remove(&id) {
-                            self.wearable_ui.preview.forget_local_texture(id);
-                        }
-                        self.ui_images.remove(&id);
-                        if entry.local_published {
-                            self.scene.materials.remove_local(&id);
-                        }
-                        for asset in &entry.local_mesh_ids {
-                            self.scene.meshes.remove_local(asset);
-                        }
-                        for (asset, slot) in &entry.local_slots {
-                            if !self.imports.entries.iter().any(|entry| entry.local_slots.contains_key(asset)) {
-                                self.imports.retired_local_slots.push((*asset, *slot));
-                            }
-                        }
-                        self.scene.jobs.discard(entry);
-                        if self.imports.active == Some(id) {
-                            self.imports.reconcile_active();
-                        }
+                    // a row's twin (Try it on) goes with it
+                    let twin = self.imports.entries.iter().find(|e| e.twin_of == Some(id)).map(|e| e.id);
+                    self.remove_import_entry(id);
+                    if let Some(twin) = twin {
+                        self.remove_import_entry(twin);
                     }
                 }
                 Action::MapInventory(id, slot) => {
@@ -956,7 +972,7 @@ impl App {
             .iter()
             .find(|e| {
                 self.imports.entry_visible(e.id)
-                    && self.settings.imports.preview_on_avatar
+                    && self.settings.imports.preview_in_world(self.imports.demo_started)
                     && e.player.request.is_some()
                     && e.player.request == self.imports.play_request
             })
@@ -964,7 +980,10 @@ impl App {
         if self.imports.own_avatar_preview != desired.as_ref().map(|(id, _, _)| *id) {
             if let Some(id) = self.imports.own_avatar_preview.take() {
                 self.world.preview_animation(id, false);
-                if let Some(bound) = self.scene.anims.remove_local(&id) {
+                // (the import stage's copy may still play it)
+                if self.imports.own_stage_bound != Some(id)
+                    && let Some(bound) = self.scene.anims.remove_local(&id)
+                {
                     self.scene.jobs.discard(bound);
                 }
             }
@@ -1002,28 +1021,71 @@ impl App {
             self.imports.local_rez = None;
             return;
         }
-        let target = self
-            .build
-            .selection
-            .iter()
-            .filter_map(|key| self.world.objects.index_of(key))
-            .filter_map(|index| self.world.objects.get(index))
-            .find(|object| {
-                object.pcode == aurora_prim::params::LL_PCODE_VOLUME
-                    && object.owner_id == self.world.agent_id
-                    && object.parent_id == 0
-                    && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-                    && !pending.known.contains(&object.full_id)
-            })
-            .map(|object| object.full_id);
-        let Some(target) = target else {
-            if !self.build.open || self.build.tool != crate::build::Tool::Create {
+        if pending.anchor == Some(crate::imports::local::Anchor::Armed) {
+            // waiting for the click; Escape in the world puts the pointer
+            // back, and so does opening the build tools (their own tool takes
+            // the clicks then)
+            if self.build.open || (ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none())) {
                 self.imports.local_rez = None;
-                self.imports.message.clear();
+            }
+            return;
+        }
+        let target = if pending.anchor.is_some() {
+            // the anchor the window created: the tools are closed, so it is
+            // not selected; FLAGS_CREATE_SELECTED is addressed to the creating
+            // client only (LLViewerObjectList::processObjectUpdate)
+            self.world
+                .objects
+                .iter()
+                .map(|(_, object)| object)
+                .find(|object| {
+                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                        && object.parent_id == 0
+                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+                        && !pending.known.contains(&object.full_id)
+                })
+                .map(|object| object.full_id)
+        } else {
+            self.build
+                .selection
+                .iter()
+                .filter_map(|key| self.world.objects.index_of(key))
+                .filter_map(|index| self.world.objects.get(index))
+                .find(|object| {
+                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                        && object.owner_id == self.world.agent_id
+                        && object.parent_id == 0
+                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+                        && !pending.known.contains(&object.full_id)
+                })
+                .map(|object| object.full_id)
+        };
+        let Some(target) = target else {
+            match pending.anchor {
+                // no prim after 15 s (the region refused it: no rights to
+                // build here, or the parcel is full), as the build tools
+                // stop waiting for a created prim
+                Some(crate::imports::local::Anchor::Sent(at)) if at.elapsed().as_secs() >= 15 => {
+                    self.imports.local_rez = None;
+                    self.imports.message = aurora_i18n::tr!("import-try-anchor-failed").into();
+                }
+                Some(_) => {}
+                None if !self.build.open || self.build.tool != crate::build::Tool::Create => {
+                    self.imports.local_rez = None;
+                    self.imports.message.clear();
+                }
+                None => {}
             }
             return;
         };
         let pending = self.imports.local_rez.take().expect("pending rez");
+        if pending.anchor.is_some()
+            && let Some(index) = self.world.objects.index_of_uuid(&target)
+        {
+            let at = self.world.objects.get(index).map(|object| object.position);
+            log::info!("import: preview anchor {target} created at {at:?}");
+            self.build.apply_anchor_defaults(&mut self.world, index, &self.settings.build);
+        }
         self.imports.target_local(pending.entry, target, &[], true);
         if self
             .imports
@@ -1065,6 +1127,7 @@ impl App {
             } else {
                 None
             };
+            let materials = crate::imports::local::face_looks(entry, (!target.scene).then_some(target.model));
             let Some(idx) = self.world.objects.index_of_uuid(id) else {
                 continue;
             };
@@ -1077,6 +1140,7 @@ impl App {
                     .is_some_and(|s| s.texture == asset)
                     && object.render.local_scale == scale
                     && object.render.local_fit == fit
+                    && object.render.local_mesh_materials == materials
             }) {
                 continue;
             }
@@ -1089,6 +1153,8 @@ impl App {
             object.render.local_volume = Some(Box::new(volume));
             object.render.local_scale = scale;
             object.render.local_fit = fit;
+            object.render.local_mesh_materials = materials;
+            object.material_dirty = true;
             object.shape_dirty = true;
             object.render.needs_records = true;
             // counted again from the local mesh (face stepping, texturing)
@@ -1096,6 +1162,290 @@ impl App {
         }
         self.clear_local_mesh_targets(&invalid);
     }
+    /// What the build selection offers Try it on: the same objects and
+    /// faces `put_local_on_selection` would use.
+    fn try_context(&self) -> crate::imports::try_on::Context {
+        let volume = |index: usize| {
+            self.world
+                .objects
+                .get(index)
+                .is_some_and(|object| object.pcode == aurora_prim::params::LL_PCODE_VOLUME)
+        };
+        let objects: Vec<usize> = self
+            .build
+            .selection
+            .iter()
+            .filter_map(|key| self.world.objects.index_of(key))
+            .filter(|&index| volume(index))
+            .collect();
+        let faces = self.build.sel_prims(&self.world).into_iter().any(|index| {
+            volume(index)
+                && self
+                    .world
+                    .objects
+                    .get(index)
+                    .is_some_and(|object| self.build.faces.get(&object.key).is_none_or(|faces| !faces.is_empty()))
+        });
+        crate::imports::try_on::Context {
+            worn: objects.iter().any(|&index| crate::interaction::own_attachment(&self.world, index)),
+            object: !objects.is_empty(),
+            faces,
+        }
+    }
+
+    /// Shows a local preview on the selection, as LLLocalMeshObject /
+    /// LLLocalBitmap do on the selected object or faces (Firestorm's local
+    /// mesh targets the selected objects, textures and materials the
+    /// selected faces). `worn`: only the prims we wear (Try it on).
+    fn put_local_on_selection(&mut self, id: uuid::Uuid, worn: bool, ctx: &egui::Context) {
+        let mesh = self
+            .imports
+            .entries
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Mesh(_))));
+        let selected: Vec<usize> = if mesh {
+            self.build
+                .selection
+                .iter()
+                .filter_map(|key| self.world.objects.index_of(key))
+                .collect()
+        } else {
+            self.build.sel_prims(&self.world)
+        };
+        let targets: Vec<_> = selected
+            .into_iter()
+            .filter(|&index| !worn || crate::interaction::own_attachment(&self.world, index))
+            .filter_map(|index| self.world.objects.get(index))
+            .filter(|object| object.pcode == aurora_prim::params::LL_PCODE_VOLUME)
+            // an empty list is the whole object, a prim kept selected
+            // with no face takes nothing
+            .filter(|object| self.build.faces.get(&object.key).is_none_or(|faces| !faces.is_empty()))
+            .map(|object| (object.full_id, self.build.faces.get(&object.key).cloned().unwrap_or_default()))
+            .collect();
+        if targets.is_empty() {
+            self.imports.message = if worn {
+                aurora_i18n::tr!("import-try-worn-needed")
+            } else {
+                aurora_i18n::tr!("import-local-mesh-selection")
+            }
+            .into();
+            return;
+        }
+        let use_scale = self
+            .imports
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .is_some_and(|entry| entry.local_use_scale);
+        for (target, faces) in targets {
+            self.imports.target_local(id, target, &faces, use_scale);
+        }
+        self.apply_local_mesh_targets();
+        self.imports.apply_appearance_targets(&mut self.world.objects);
+        if self
+            .imports
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .is_some_and(|e| e.local_published && e.local_generation == e.preview_generation)
+        {
+            return;
+        }
+        self.publish_local_import(id, ctx);
+    }
+
+    /// The prims flagged created-selected for us now: a new one is ours.
+    fn created_known(&self) -> std::collections::HashSet<uuid::Uuid> {
+        self.world
+            .objects
+            .iter()
+            .filter(|(_, object)| object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0)
+            .map(|(_, object)| object.full_id)
+            .collect()
+    }
+
+    /// The next prim we rez with the Create tool takes this local mesh
+    /// (a support prim, as Firestorm's local mesh needs one to show on).
+    fn place_local(&mut self, id: uuid::Uuid) -> bool {
+        if !self.imports.entries.iter().any(|entry| entry.id == id && entry.source.is_some()) {
+            return false;
+        }
+        self.imports.local_rez = Some(crate::imports::local::Rez {
+            entry: id,
+            known: self.created_known(),
+            anchor: None,
+        });
+        self.build.open_by_user(crate::build::Tool::Create, &self.settings.build);
+        true
+    }
+
+    /// "Preview" (human design, 2026-12-04): the pointer is
+    /// made ready to place a plain cube, as the Create tool's is, without the
+    /// build tools and their shapes; the cube the next world click places
+    /// takes this local mesh. Escape, or Remove Preview, puts the pointer back.
+    fn create_preview_anchor(&mut self, id: uuid::Uuid, ctx: &egui::Context) -> bool {
+        if !self.imports.entries.iter().any(|entry| entry.id == id && entry.source.is_some()) {
+            return false;
+        }
+        // the local mesh made now, while the pointer looks for its place:
+        // the hologram shows it, and the click finds it ready
+        if self
+            .imports
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .is_some_and(|e| !e.local_published || e.local_generation != e.preview_generation)
+        {
+            self.publish_local_import(id, ctx);
+        }
+        self.imports.local_rez = Some(crate::imports::local::Rez {
+            entry: id,
+            known: self.created_known(),
+            anchor: Some(crate::imports::local::Anchor::Armed),
+        });
+        self.imports.message.clear();
+        true
+    }
+
+    /// The local mesh an armed preview anchor will carry: what the
+    /// placement hologram draws in place of the cube.
+    pub(super) fn anchor_mesh(&self) -> Option<uuid::Uuid> {
+        if !self.anchor_armed() {
+            return None;
+        }
+        let rez = self.imports.local_rez.as_ref()?;
+        let entry = self.imports.entries.iter().find(|entry| entry.id == rez.entry)?;
+        let target = crate::imports::local::Target {
+            entry: entry.id,
+            model: entry.local_model,
+            use_scale: entry.local_use_scale,
+            scene: entry.local_scene,
+        };
+        target.mesh(entry).map(|(asset, _)| asset)
+    }
+
+    /// The size of the mesh an armed preview anchor will carry, as it is
+    /// uploaded (the model's size times the window's scale; the whole
+    /// scene's for a scene preview): the anchor's cube takes it, so the
+    /// mesh, which fills its prim, keeps its proportions (human report,
+    /// 2026-12-04: a cube stretched it).
+    pub(super) fn anchor_size(&self) -> Option<glam::Vec3> {
+        let rez = self.imports.local_rez.as_ref()?;
+        rez.anchor?;
+        let entry = self.imports.entries.iter().find(|entry| entry.id == rez.entry)?;
+        if entry.local_scene {
+            return entry.local_scene_size;
+        }
+        let Some(Source::Mesh(draft)) = &entry.source else { return None };
+        draft
+            .scene
+            .instances
+            .iter()
+            .find(|i| i.model == entry.local_model)
+            .map(|i| i.transform.to_scale_rotation_translation().0.abs() * draft.options.scale)
+    }
+
+    /// Whether the next world click places a preview anchor.
+    pub(super) fn anchor_armed(&self) -> bool {
+        self.imports
+            .local_rez
+            .as_ref()
+            .is_some_and(|rez| rez.anchor == Some(crate::imports::local::Anchor::Armed))
+    }
+
+    /// The armed preview anchor's click: the Create tool's surface under the
+    /// pointer (`creation_surface`, as the build tools' click), a plain cube
+    /// placed on it. A click on nothing (the sky) leaves the pointer ready.
+    pub(super) fn place_preview_anchor(&mut self) {
+        let (x, y) = self.cursor_pos;
+        let ray = self.build.cam.ray(x, y);
+        let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
+        let surface = self
+            .scene
+            .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+        self.scene.creation_preview.candidates = candidates;
+        let size = self.anchor_size();
+        let settings = crate::build::BuildTool::anchor_settings(&self.settings.build, size);
+        self.build.creation_hit =
+            surface.map(|(point, target)| crate::build::place::creation_hit(&self.world, &self.scene, &settings, ray, point, target));
+        let Some((point, target)) = surface else { return };
+        log::info!("import: preview anchor placed at {point:?}");
+        if self
+            .build
+            .place_anchor(&mut self.world, &self.settings.build, size, Some(point), target, self.cursor_pos)
+        {
+            self.flush_build();
+            if let Some(rez) = self.imports.local_rez.as_mut() {
+                rez.anchor = Some(crate::imports::local::Anchor::Sent(std::time::Instant::now()));
+            }
+        }
+    }
+    /// Takes a local preview off everything it is shown on.
+    fn take_local_off(&mut self, id: uuid::Uuid) {
+        let targets: Vec<_> = self
+            .imports
+            .local_targets
+            .iter()
+            .filter(|(_, target)| target.entry == id)
+            .map(|(id, _)| *id)
+            .collect();
+        self.clear_local_mesh_targets(&targets);
+        let targets: Vec<_> = self
+            .imports
+            .local_appearance_targets
+            .iter()
+            .filter(|(_, appearance)| appearance.contains(id))
+            .map(|((id, _), _)| *id)
+            .collect();
+        self.imports.clear_appearance_targets(&mut self.world.objects, &targets, Some(id));
+    }
+
+    /// Takes an entry out of the imports: its sound stopped, what it shows
+    /// in the world taken off, its local assets and jobs dropped.
+    fn remove_import_entry(&mut self, id: uuid::Uuid) {
+        if self
+            .imports
+            .entries
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Sound(_))))
+        {
+            self.imports.play_request = None;
+            self.stop_import_sound();
+        }
+        self.take_local_off(id);
+        self.build.forget_local_picker_asset(id);
+        self.texture_library.forget_local_asset(id);
+        if let Some(index) = self.imports.entries.iter().position(|e| e.id == id) {
+            let mut entry = self.imports.entries.remove(index);
+            if let Some(Source::Mesh(draft)) = &mut entry.source {
+                draft.invalidate();
+                self.imports.discarded_quotes.append(&mut draft.discarded_quotes);
+            }
+            if let Some((_, false)) = self.world.local_assets.remove(&id) {
+                self.wearable_ui.preview.forget_local_texture(id);
+            }
+            self.ui_images.remove(&id);
+            if entry.local_published {
+                self.scene.materials.remove_local(&id);
+            }
+            for asset in &entry.local_mesh_ids {
+                self.scene.meshes.remove_local(asset);
+            }
+            for look in entry.local_mesh_materials.iter().flatten().flatten() {
+                self.scene.materials.remove_local(look);
+            }
+            for (asset, slot) in &entry.local_slots {
+                if !self.imports.entries.iter().any(|entry| entry.local_slots.contains_key(asset)) {
+                    self.imports.retired_local_slots.push((*asset, *slot));
+                }
+            }
+            self.scene.jobs.discard(entry);
+            if self.imports.active == Some(id) {
+                self.imports.reconcile_active();
+            }
+        }
+    }
+
     fn clear_local_mesh_targets(&mut self, ids: &[uuid::Uuid]) {
         for id in ids {
             self.imports.local_targets.remove(id);
@@ -1105,6 +1455,8 @@ impl App {
                 object.render.local_volume = None;
                 object.render.local_scale = None;
                 object.render.local_fit = None;
+                object.render.local_mesh_materials = None;
+                object.material_dirty = true;
                 object.shape_dirty = true;
                 object.render.needs_records = true;
             }
@@ -1117,7 +1469,8 @@ impl App {
             self.scene.textures.unregister_local(&asset);
             renderer.free_texture(slot);
         }
-        self.imports.install_local_meshes(&mut self.scene.meshes, &self.scene.jobs);
+        self.imports
+            .install_local_meshes(&mut self.scene.meshes, &mut self.scene.materials, &self.scene.jobs);
         if self.imports.local_uploads.is_empty() {
             self.apply_local_mesh_targets();
             self.imports.apply_appearance_targets(&mut self.world.objects);
@@ -1208,6 +1561,8 @@ impl App {
                 if prepared.meshes.is_empty() {
                     self.world.local_assets.insert(entry.id, (entry.name.clone(), material));
                 } else {
+                    entry.local_scene_size = prepared.scene_size;
+                    entry.install_mesh_materials(prepared.mesh_materials, &mut self.scene.materials);
                     for id in entry.local_mesh_ids.drain(..) {
                         self.scene.meshes.remove_local(&id);
                     }
@@ -1302,17 +1657,10 @@ impl App {
     }
 
     fn publish_local_import(&mut self, id: uuid::Uuid, ctx: &egui::Context) {
-        if self
-            .imports
-            .entries
-            .iter()
-            .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Mesh(_))))
-        {
-            self.imports.publish_local(id, &self.scene.jobs, ctx, None);
-        } else {
-            self.imports
-                .publish_local(id, &self.scene.jobs, ctx, self.scene.textures.staging.clone());
-        }
+        // a mesh stages its faces' textures too (Include textures); without
+        // a pool it shows their colours only (`local::prepare`)
+        self.imports
+            .publish_local(id, &self.scene.jobs, ctx, self.scene.textures.staging.clone());
     }
 
     pub(super) fn sync_local_picker_bindings(&mut self) {

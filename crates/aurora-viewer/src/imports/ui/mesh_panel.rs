@@ -19,7 +19,10 @@
 
 use super::*;
 
+mod cards;
+mod impact;
 mod panels;
+pub(super) use cards::{card as card_frame, card_hint, card_marked, level_triangles, show as cards};
 use panels::{avatar_controls, journal_controls};
 
 pub(super) fn show(
@@ -67,7 +70,7 @@ pub(super) fn show(
                 preview_colors_button(ui, p, entry.id, prefs);
                 widgets::icon_menu(ui, p, "settings-filled", aurora_i18n::tr!("import-preview-settings"), |ui| {
                     ui.set_min_width(230.0);
-                    preview_controls(ui, p, entry);
+                    preview_controls(ui, p, entry, true);
                 });
             });
         });
@@ -147,7 +150,9 @@ fn mesh_summary(ui: &mut egui::Ui, p: &Palette, draft: &mesh::Draft) {
     }
 }
 
-fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry) {
+/// The preview's options. `views`: with the edges, the collision shape and
+/// the skin weights, which the import window's view switch shows instead.
+pub(super) fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, views: bool) {
     let Some(Source::Mesh(draft)) = &mut entry.source else { return };
     let old_preview = (
         draft.preview_lod,
@@ -192,13 +197,19 @@ fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry) {
             checkbox(ui, p, &mut entry.local_use_scale, aurora_i18n::tr!("import-local-mesh-scale"));
         });
     }
-    checkbox(ui, p, &mut entry.view.edges, aurora_i18n::tr!("import-edges"));
+    if views {
+        checkbox(ui, p, &mut entry.view.edges, aurora_i18n::tr!("import-edges"));
+    }
     checkbox(ui, p, &mut draft.show_textures, aurora_i18n::tr!("import-textures"));
-    checkbox(ui, p, &mut draft.preview_physics, aurora_i18n::tr!("import-physics-preview"));
+    if views {
+        checkbox(ui, p, &mut draft.preview_physics, aurora_i18n::tr!("import-physics-preview"));
+    }
     checkbox(ui, p, &mut entry.view.uv, aurora_i18n::tr!("import-uv-guide"));
     let skinned = draft.inspector.avatar.valid() && draft.options.skin;
     ui.add_enabled_ui(skinned, |ui| {
-        checkbox(ui, p, &mut draft.preview_weights, aurora_i18n::tr!("import-preview-weights"));
+        if views {
+            checkbox(ui, p, &mut draft.preview_weights, aurora_i18n::tr!("import-preview-weights"));
+        }
         checkbox(ui, p, &mut draft.show_joints, aurora_i18n::tr!("import-preview-joints"));
         checkbox(ui, p, &mut draft.show_overrides, aurora_i18n::tr!("import-preview-overrides"));
         ui.add(egui::Slider::new(&mut draft.preview_bend, 0.0..=90.0).text(aurora_i18n::tr!("import-preview-bend")));
@@ -222,15 +233,9 @@ fn preview_controls(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry) {
     }
 }
 
-fn preview(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    entry: &mut Entry,
-    prefs: &mut Preferences,
-    width: f32,
-    height: f32,
-    __actions: &mut Vec<Action>,
-) {
+/// The view's colours for a mesh: the preview colours, and the physics
+/// shape's fill and edges while it is shown.
+pub(super) fn prepare_view(entry: &mut Entry, p: &Palette, prefs: &Preferences) {
     let Some(Source::Mesh(draft)) = &entry.source else { return };
     apply_preview_colors(&mut entry.view, p, prefs);
     entry.view.material = draft.preview_physics.then(|| aurora_render::preview::Material {
@@ -241,11 +246,24 @@ fn preview(
     if draft.preview_physics {
         entry.view.edge_color = prefs.preview_physics_edges.unwrap_or_else(|| palette_color(p.ink));
     }
+}
+
+pub(super) fn preview(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    entry: &mut Entry,
+    prefs: &mut Preferences,
+    width: f32,
+    height: f32,
+    __actions: &mut Vec<Action>,
+) {
+    prepare_view(entry, p, prefs);
+    let Some(Source::Mesh(draft)) = &entry.source else { return };
     let response = if let Some(model) = &entry.model {
-        aurora_render::preview::paint_with_pose(
+        super::preview_column::paint_fitted(
             ui,
             ui.scope_id().with(("mesh_preview", entry.id)),
-            model.clone(),
+            model,
             &mut entry.view,
             Vec2::new(width, height),
             entry.mesh_player.pose.clone(),
@@ -258,20 +276,30 @@ fn preview(
         }
         response
     };
-    ui.painter().text(
-        response.rect.left_top() + Vec2::splat(8.0),
-        egui::Align2::LEFT_TOP,
-        aurora_i18n::tr!("import-lod-level", level = lod_label(draft.preview_lod)),
-        egui::TextStyle::Body.resolve(ui.style()),
-        p.muted,
-    );
+    // the import window's full-height preview shows the level on its strip
+    // and the gestures over its foot
+    let column = height > 300.0;
+    if !column {
+        ui.painter().text(
+            response.rect.left_top() + Vec2::splat(8.0),
+            egui::Align2::LEFT_TOP,
+            aurora_i18n::tr!("import-lod-level", level = lod_label(draft.preview_lod)),
+            egui::TextStyle::Body.resolve(ui.style()),
+            p.muted,
+        );
+    }
     let canvas_rect = response.rect;
     response.on_hover_text(aurora_i18n::tr!("import-preview-camera-help"));
     if entry.preview_pending || entry.preview_not_before.is_some() {
+        // in the column, under its floating tools
+        let top = if column { 56.0 } else { 2.0 };
         ui.put(
-            egui::Rect::from_min_size(canvas_rect.right_top() + Vec2::new(-18.0, 2.0), Vec2::splat(14.0)),
+            egui::Rect::from_min_size(canvas_rect.right_top() + Vec2::new(-26.0, top), Vec2::splat(14.0)),
             egui::Spinner::new().size(14.0),
         );
+    }
+    if column {
+        return;
     }
     let mut hint_painter = ui.painter().clone();
     let hint = hint_painter.layout(
@@ -294,6 +322,8 @@ fn lod_source(source: mesh::LodSource) -> &'static str {
         mesh::LodSource::Reliable => aurora_i18n::tr!("import-lod-reliable"),
         mesh::LodSource::Legacy => aurora_i18n::tr!("import-lod-auto"),
         mesh::LodSource::Above => aurora_i18n::tr!("import-lod-above"),
+        mesh::LodSource::Precise => aurora_i18n::tr!("import-lod-gen-precise"),
+        mesh::LodSource::Sloppy => aurora_i18n::tr!("import-lod-gen-sloppy"),
     }
 }
 fn mesh_section(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) -> usize {
@@ -749,7 +779,7 @@ fn mesh_controls(
         load_settings(ui, p, prefs);
     }
     if section == 3 {
-        avatar_controls(ui, p, id, draft);
+        avatar_controls(ui, p, id, draft, true);
     }
     if section == 4 {
         journal_controls(ui, p, id, draft);

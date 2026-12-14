@@ -35,6 +35,10 @@ pub enum LodSource {
     /// Automatic generation retains the Legacy Viewer's chain and saved identity.
     #[serde(alias = "Auto", alias = "Combine", alias = "Fast")]
     Legacy,
+    /// The Legacy Viewer's "Generate Precise" and "Generate Sloppy"
+    /// (MeshOptCombine and MeshOptSloppy in floater_model_preview.xml).
+    Precise,
+    Sloppy,
 }
 /// Lowest, Low, Medium and High targets, following
 /// LLModelPreview::genMeshOptimizerLODs (indra/newview/llmodelpreview.cpp):
@@ -47,6 +51,58 @@ pub fn default_lod_targets(high_triangles: usize, minimum_triangles: usize) -> [
 
 pub fn minimum_lod_triangles(scene: &Scene) -> usize {
     scene.models.iter().map(process::minimum_lod_triangles).sum()
+}
+
+/// Whether a level is generated with a number of triangles as its limit.
+fn by_triangles(lod: &Lod) -> bool {
+    !matches!(lod.source, LodSource::File | LodSource::Above) && !lod.error_mode
+}
+
+/// The most triangles generated level `level` (0 Lowest … 3 High) may keep:
+/// what the nearest level above it keeps (its file's triangles, or its
+/// target), `whole` (the model's) for High or when nothing above says. A
+/// level using the one above, or limited by error (no number of triangles to
+/// compare), is passed over.
+///
+/// The Legacy Viewer takes each level's limit as typed
+/// (LLModelPreview::genMeshOptimizerLODs), so a lower level may ask for more
+/// than the one above; Aurora keeps them in order (human decision,
+/// 2026-11-30): a farther level never holds more detail than a nearer one.
+pub fn lod_ceiling(lods: &[Lod; 4], level: usize, whole: usize) -> usize {
+    for lod in lods.iter().skip(level + 1) {
+        match lod.source {
+            LodSource::Above => {}
+            LodSource::File => {
+                return lod
+                    .file
+                    .as_ref()
+                    .map_or(whole, |scene| scene.models.iter().map(Model::triangles).sum());
+            }
+            _ if lod.error_mode => {}
+            _ => return lod.triangles.min(whole),
+        }
+    }
+    whole
+}
+
+/// Sets generated level `level`'s triangle target, kept between `minimum`
+/// and the level above it, then pulls the levels under it down to it when
+/// they now ask for more (human rule, 2026-11-30: moving a level to the left
+/// moves the ones beneath with it). True when a target changed.
+pub fn set_lod_target(lods: &mut [Lod; 4], level: usize, triangles: usize, whole: usize, minimum: usize) -> bool {
+    let before = lods.each_ref().map(|lod| lod.triangles);
+    let ceiling = lod_ceiling(lods, level, whole);
+    lods[level].triangles = triangles.min(ceiling).max(minimum.min(ceiling));
+    for lower in (0..level).rev() {
+        if !by_triangles(&lods[lower]) {
+            continue;
+        }
+        let ceiling = lod_ceiling(lods, lower, whole);
+        if lods[lower].triangles > ceiling {
+            lods[lower].triangles = ceiling;
+        }
+    }
+    before != lods.each_ref().map(|lod| lod.triangles)
 }
 
 /// Reserve every model's material faces before sharing the reducible triangles.
@@ -140,6 +196,10 @@ pub struct Draft {
     pub prepared: Option<Arc<Prepared>>,
     pub quote: Option<aurora_net::inventory::mesh_upload::Quote>,
     pub quoted_at: Option<std::time::Instant>,
+    /// The figures of the last price answer once a change made it stale:
+    /// the land impact card shows them dimmed until Calculate price runs
+    /// again, so a one-press fix can be seen and undone.
+    pub previous_quote: Option<aurora_llsd::Llsd>,
     pub discarded_quotes: Vec<Uuid>,
     pub pending: Option<(Uuid, u64)>,
     pub cancel: Arc<AtomicBool>,
@@ -233,6 +293,7 @@ impl Draft {
             prepared: None,
             quote: None,
             quoted_at: None,
+            previous_quote: None,
             discarded_quotes: Vec::new(),
             pending: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -260,6 +321,15 @@ impl Draft {
         self.invalidate_quote();
         self.prepared = None;
     }
+    /// The most triangles generated level `level` may keep: see [`lod_ceiling`].
+    pub fn lod_ceiling(&self, level: usize) -> usize {
+        lod_ceiling(&self.lods, level, self.scene.models.iter().map(Model::triangles).sum())
+    }
+    /// Sets a generated level's triangle target: see [`set_lod_target`].
+    pub fn set_lod_target(&mut self, level: usize, triangles: usize) -> bool {
+        let whole = self.scene.models.iter().map(Model::triangles).sum();
+        set_lod_target(&mut self.lods, level, triangles, whole, minimum_lod_triangles(&self.scene))
+    }
     pub fn finish_edit(&mut self, previous: &Options, lod_changed: bool) -> bool {
         if !lod_changed && *previous == self.options {
             return false;
@@ -285,6 +355,7 @@ impl Draft {
         self.progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
         self.pending = None;
         if let Some(quote) = self.quote.take() {
+            self.previous_quote = Some(quote.data);
             self.discarded_quotes.push(quote.token);
         }
         self.quoted_at = None;
@@ -495,17 +566,18 @@ pub fn prepare(draft: &Draft) -> Result<Prepared, AssetError> {
                         .and_then(Option::as_ref)
                         .cloned()
                         .ok_or_else(|| AssetError::invalid("high LOD cannot use the LOD above"))?,
-                    source @ (LodSource::Legacy | LodSource::Reliable) => process::lod(
+                    source @ (LodSource::Legacy | LodSource::Reliable | LodSource::Precise | LodSource::Sloppy) => process::lod(
                         high,
                         process::LodOptions {
                             triangles: if spec.error_mode { 0 } else { targets[level][index] },
                             // Firestorm uses 100% error in triangle-budget mode;
                             // the saved error threshold applies only to error mode.
                             error: if spec.error_mode { spec.error } else { 1.0 },
-                            method: if source == LodSource::Legacy {
-                                process::Method::Legacy
-                            } else {
-                                process::Method::Reliable
+                            method: match source {
+                                LodSource::Legacy => process::Method::Legacy,
+                                LodSource::Precise => process::Method::Precise,
+                                LodSource::Sloppy => process::Method::Sloppy,
+                                _ => process::Method::Reliable,
                             },
                             crease_angle: None,
                             error_only: spec.error_mode,
@@ -542,16 +614,15 @@ pub fn prepare(draft: &Draft) -> Result<Prepared, AssetError> {
                 0..=3 => lods[options.physics_source as usize].clone(),
                 4 | 6 => Some(box_model(high)),
                 7 => Some(hex_model(high)),
-                5 | 8 => Some(file_model(
-                    draft,
-                    draft
-                        .physics_file
-                        .as_deref()
-                        .ok_or_else(|| AssetError::invalid("physics file missing"))?,
-                    index,
-                    false,
-                    None,
-                )?),
+                // No file chosen yet: no physics shape, as LLModelPreview
+                // leaves the physics LOD empty until one is loaded
+                // (indra/newview/llmodelpreview.cpp); the check of the
+                // settings column asks for one.
+                5 | 8 => draft
+                    .physics_file
+                    .as_deref()
+                    .map(|scene| file_model(draft, scene, index, false, None))
+                    .transpose()?,
                 _ => return Err(AssetError::invalid("physics source")),
             };
             if let Some(model) = &mut physics

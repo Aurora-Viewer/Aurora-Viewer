@@ -1147,7 +1147,6 @@ import-textures = Текстури
 import-edges = Ребра
 import-uv-guide = UV-сітка
 import-pause = Пауза / продовжити
-import-preview-own-avatar = Відтворювати також на моєму аватарі
 import-local = Локальні попередні перегляди
 import-load-settings = Завантажити налаштування
 import-auto-weights = Автоматично вмикати ваги
@@ -1262,13 +1261,9 @@ import-sound-too-long = Межа: { $limit } с на один імпорт. Об
 import-sound-clipping = Помаранчеві піки перевищують стелю й будуть обрізані.
 import-sound-start = Початок
 import-sound-end = Кінець
-import-sound-selection = Виділено: { $duration } с
-import-sound-crop-help = Перетягніть маркери початку й кінця, щоб обрізати звук.
 import-sound-edit-invalid = Виберіть правильний непорожній проміжок звуку.
 import-animation-hands = Поза кистей
 import-animation-expression = Вираз обличчя
-import-animation-seconds = Секунди
-import-animation-frame = Кадр
 import-animation = Анімація
 import-material = Матеріал PBR
 import-mesh = Меш
@@ -1351,7 +1346,6 @@ import-animation-info = { $duration } с · { $joints } { $joints ->
     [many] суглобів
    *[other] суглоба
     }
-import-animation-frames = Кадрів: { $frames } · { $rate } кадр/с
 import-priority = Пріоритет
 import-loop = Повтор
 import-loop-in = Початок повтору

@@ -251,3 +251,58 @@ fn local_texture_references_become_upload_dependencies_and_server_references_sta
     assert_eq!(value.base_color_texture, Some(id));
     assert!(imports.queue.is_empty() && imports.spent == 0);
 }
+
+#[test]
+fn add_to_the_upload_moves_a_local_row_into_the_queue_and_keeps_its_world_preview() {
+    let world = world();
+    let mut mesh = local(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture())));
+    mesh.local_model = 1;
+    mesh.local_use_scale = true;
+    mesh.preview_generation = 7;
+    mesh.local_live = true;
+    mesh.watch = Some(crate::imports::local::Watch::new(vec![mesh.path.clone()]));
+    let local_id = mesh.id;
+    let mut imports = Imports {
+        entries: vec![mesh],
+        ..Default::default()
+    };
+    imports.local_targets.insert(
+        Uuid::new_v4(),
+        crate::imports::local::Target {
+            entry: local_id,
+            model: 1,
+            use_scale: true,
+            scene: false,
+        },
+    );
+    assert_eq!(
+        imports.stage_local_entry(local_id, &world, &Default::default(), &Preferences::default()),
+        1
+    );
+    let row = imports.active.expect("the new row is selected");
+    assert_ne!(row, local_id);
+    // listed once: the file left "Only in your viewer" for the queue
+    let listed: Vec<_> = imports.entries.iter().filter(|e| Imports::listed(e)).map(|e| e.id).collect();
+    assert_eq!(listed, vec![row]);
+    let twin = imports.entries.iter().find(|e| e.id == local_id).expect("kept as the row's twin");
+    assert!(twin.local && twin.twin_of == Some(row) && !twin.local_live && twin.watch.is_none());
+    let copy = imports.entries.iter().find(|e| e.id == row).expect("row");
+    assert!(
+        !copy.local && copy.local_live && copy.watch.is_some(),
+        "the file watch moved to the row"
+    );
+    assert_eq!((copy.local_model, copy.local_use_scale, copy.preview_generation), (1, true, 7));
+    // still shown where it was, now through the row, and nothing to redo
+    assert_eq!(imports.shown_by(row), Some(local_id));
+    assert_eq!(imports.shown_on(row), 1);
+    assert!(imports.sync_twins().is_empty());
+    assert_eq!(
+        imports.entries.iter().find(|e| e.id == local_id).map(|e| e.preview_generation),
+        Some(7)
+    );
+    // a twin already moved is not staged again
+    assert_eq!(
+        imports.stage_local_entry(local_id, &world, &Default::default(), &Preferences::default()),
+        0
+    );
+}

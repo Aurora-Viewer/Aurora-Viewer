@@ -28,17 +28,25 @@ use egui::{RichText, Vec2};
 
 const IMPORT_POSITION: egui::Pos2 = egui::Pos2 { x: 48.0, y: 80.0 };
 
+mod animation_controls;
 pub(super) mod destination;
 mod folder_panel;
 mod folder_preview;
 mod footer;
 mod inspector;
 pub(crate) mod launcher;
+mod live_card;
 pub(crate) mod local_status;
+mod preview_column;
 mod queue;
 mod source_root;
+mod studio;
+mod try_band;
+mod type_cards;
 
-pub(crate) const WINDOW: &str = "asset_imports_v7";
+/// The import window (`studio`); v8 since the three-column redesign, so the
+/// saved geometry of the old one does not apply.
+pub(crate) const WINDOW: &str = "asset_imports_v8";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -156,6 +164,20 @@ pub enum Action {
     ClearLocal(Uuid),
     RezLocal(Uuid),
     StageLocalUploads,
+    /// "Add to the upload" on a local preview's row.
+    StageLocal(Uuid),
+    /// Try it on: a rigged row on the prim we wear that is selected.
+    TryOn(Uuid),
+    /// A static mesh row on a plain cube the next world click places.
+    CreateAnchor(Uuid),
+    /// A row on the selected object (a mesh) or faces (texture, material).
+    PutOnSelection(Uuid),
+    /// The row taken off everything it is shown on.
+    TakeOff(Uuid),
+    /// The preview anchor waiting for its click put back (Cancel, as Esc).
+    CancelAnchor(Uuid),
+    /// Add a LiveMesh object to the queue, or ask Blender again (Try again).
+    AskLive(Uuid),
     MapFile(Uuid, usize),
     MapInventory(Uuid, usize),
     MapDrop(Uuid, usize, crate::ui::resource_drop::Target),
@@ -351,8 +373,15 @@ pub fn show(
     ctx.data_mut(|data| data.remove::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")));
     let mut actions = Vec::new();
     let old_permissions = prefs.clone();
-    if imports.choice != Choice::Local {
-        imports.choice = Choice::Bulk;
+    // one queue: the local previews are its rows too (human design,
+    // 2026-12-04), so a way in that asked for them shows everything
+    if imports.choice == Choice::Local {
+        imports.type_filters = [true; 5];
+    }
+    imports.choice = Choice::Bulk;
+    // the toolbar's local preview: its files are asked for at once
+    if std::mem::take(&mut imports.pick_local) {
+        actions.push(Action::Choose(Choice::Local));
     }
     imports.sync_destinations(prefs, world, inventory_prefs);
     imports.reconcile_active();
@@ -363,7 +392,7 @@ pub fn show(
     };
     let prices = prices.with_fallback(world.upload_cost);
     launcher::show(ctx, imports);
-    inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
+    studio::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
     for choice in windows::TYPES {
         if imports.window_open(choice) {
             let mut window_actions = Vec::new();
@@ -386,7 +415,13 @@ pub fn show(
             }
         }
     }
-    if imports.confirm {
+    // The import window asks inline, in its footer; the type windows keep
+    // the dialog.
+    if imports.confirm
+        && imports
+            .confirm_choice
+            .is_some_and(|choice| choice != Choice::Bulk && choice != Choice::Local)
+    {
         let choice = imports.confirm_choice.unwrap_or(imports.choice);
         imports.with_choice(choice, |imports| {
             let modal = widgets::Modal::new(egui::Id::unique("import_confirmation")).show(ctx, |ui| {
@@ -762,469 +797,6 @@ fn linear_color(color: [f32; 4]) -> [f32; 4] {
     // The egui preview target stores gamma RGB. PBR factors use linear RGB.
     egui::Rgba::from(color32(color)).to_rgba_unmultiplied()
 }
-fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
-    let old = entry.image_size_limit;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(if matches!(entry.source, Some(Source::Texture(_))) {
-            aurora_i18n::tr!("import-image-size-single")
-        } else {
-            aurora_i18n::tr!("import-image-size-limit")
-        });
-        let label = |limit| match limit {
-            ImageSizeLimit::Default => aurora_i18n::tr!("import-image-size-inherit", size = limit.maximum(prefs.limit_texture_size)),
-            limit => aurora_i18n::tr!("import-image-size-pixels", size = limit.maximum(prefs.limit_texture_size)),
-        };
-        let response = egui::ComboBox::from_id_salt(("import_image_size_limit", entry.id))
-            .width(210.0)
-            .selected_text(label(entry.image_size_limit))
-            .show_ui(ui, |ui| {
-                for limit in [ImageSizeLimit::Default, ImageSizeLimit::Size1024, ImageSizeLimit::Size2048] {
-                    let response = selection(ui, &mut entry.image_size_limit, limit, label(limit));
-                    #[cfg(test)]
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(egui::Id::unique(("import_image_size_choice", entry.id, limit)), response.rect);
-                    });
-                    let _ = response;
-                }
-            })
-            .response
-            .on_hover_text(aurora_i18n::tr!("import-image-size-inherit-help"));
-        #[cfg(test)]
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::unique(("import_image_size_limit", entry.id)), response.rect);
-        });
-        let _ = response;
-    });
-    if old != entry.image_size_limit {
-        entry.sync_image_size(prefs.limit_texture_size);
-    }
-}
-
-fn texture(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: Uuid,
-    image: &DecodedImage,
-    empty_alpha: bool,
-    options: &mut import_texture::Options,
-    preview: &Option<egui::TextureHandle>,
-    actions: &mut Vec<Action>,
-    generation: &mut u64,
-    target: &mut usize,
-    model: &Option<Arc<aurora_render::preview::Model>>,
-    view: &mut aurora_render::preview::View,
-) {
-    widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("import-preview"));
-    let old = *options;
-    let old_target = *target;
-    let labels = [
-        aurora_i18n::tr!("import-preview-image"),
-        aurora_i18n::tr!("import-preview-hair"),
-        aurora_i18n::tr!("import-preview-female-head"),
-        aurora_i18n::tr!("import-preview-female-upper"),
-        aurora_i18n::tr!("import-preview-female-lower"),
-        aurora_i18n::tr!("import-preview-male-head"),
-        aurora_i18n::tr!("import-preview-male-upper"),
-        aurora_i18n::tr!("import-preview-male-lower"),
-        aurora_i18n::tr!("import-preview-skirt"),
-        aurora_i18n::tr!("import-preview-sculpt"),
-    ];
-    egui::ComboBox::from_id_salt("import_texture_target")
-        .selected_text(labels[(*target).min(9)])
-        .show_ui(ui, |ui| {
-            for (index, label) in labels.into_iter().enumerate() {
-                selection(ui, target, index, label);
-            }
-        });
-    let (width, height) = import_texture::dimensions(image.width, image.height, *options);
-    ui.label(aurora_i18n::tr!("import-texture-size", width = width, height = height));
-    if width * height <= 128 * 128 {
-        checkbox(ui, p, &mut options.lossless_small, aurora_i18n::tr!("import-lossless"));
-    }
-    if empty_alpha {
-        checkbox(ui, p, &mut options.strip_alpha, aurora_i18n::tr!("import-strip-alpha"));
-    }
-    if old != *options || old_target != *target {
-        *generation += 1;
-        actions.push(Action::Preview(id));
-    }
-    if *target != 0 {
-        if let Some(model) = model {
-            let response = aurora_render::preview::paint(
-                ui,
-                ui.scope_id().with(("texture_preview", id)),
-                model.clone(),
-                view,
-                Vec2::new(ui.available_width(), 260.0),
-            );
-            widgets::local_texture::paint(ui, p, response.rect);
-            preview_camera_controls(ui, p, view);
-        } else {
-            ui.spinner();
-        }
-    } else if let Some(texture) = preview {
-        let size = texture.size_vec2();
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::drag());
-        let painter = ui.painter().with_clip_rect(rect);
-        for y in 0..(rect.height() / 16.0).ceil() as i32 {
-            for x in 0..(rect.width() / 16.0).ceil() as i32 {
-                painter.rect_filled(
-                    egui::Rect::from_min_size(rect.min + Vec2::new(x as f32 * 16.0, y as f32 * 16.0), Vec2::splat(16.0)),
-                    0.0,
-                    if (x + y) % 2 == 0 { p.field } else { p.raised },
-                );
-            }
-        }
-        if response.dragged() {
-            let delta = ui.input(|i| i.pointer.delta());
-            view.pan[0] += delta.x;
-            view.pan[1] += delta.y;
-        }
-        if response.hovered() {
-            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-            if wheel != 0.0 {
-                view.distance = (view.distance * (-wheel * 0.002).exp()).clamp(0.2, 20.0);
-                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
-            }
-        }
-        if response.double_clicked() {
-            view.distance = 3.0;
-            view.pan = [0.0; 2];
-        }
-        let scale = (rect.width() / size.x).min(rect.height() / size.y) * 3.0 / view.distance;
-        let image_rect = egui::Rect::from_center_size(rect.center() + Vec2::from(view.pan), size * scale);
-        painter.image(
-            texture.id(),
-            image_rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            widgets::PICTURE_TINT,
-        );
-        widgets::local_texture::paint(ui, p, rect);
-    } else {
-        ui.spinner();
-    }
-}
-
-fn animation_model_controls(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: Uuid,
-    model: &super::animation_model::Selection,
-    saved: &[super::animation_model::Saved],
-    actions: &mut Vec<Action>,
-) {
-    ui.label(aurora_i18n::tr!("import-animation-model"));
-    let mut selected = model.saved;
-    let name = saved
-        .iter()
-        .find(|saved| Some(saved.id) == selected)
-        .map(|saved| saved.name.as_str())
-        .or_else(|| {
-            model
-                .current
-                .as_ref()
-                .and_then(|current| current.path.file_stem())
-                .and_then(|name| name.to_str())
-        })
-        .unwrap_or(aurora_i18n::tr!("import-animation-model-default"));
-    if ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(egui::Id::unique(("animation_model_list_open", id))))
-        .unwrap_or(false)
-    {
-        // Scripted captures keep the list visible after startup focus changes.
-        // Any human interaction returns the demo to ordinary popup behaviour.
-        if ui.input(|input| {
-            input.pointer.any_pressed()
-                || input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
-        }) {
-            ui.ctx()
-                .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique(("animation_model_list_open", id))));
-        } else {
-            egui::Popup::open_id(
-                ui.ctx(),
-                ui.make_persistent_id(egui::IdSalt::new(("animation_models", id))).with("popup"),
-            );
-        }
-    }
-    let list = egui::ComboBox::from_id_salt(("animation_models", id))
-        .width(ui.available_width())
-        .selected_text(name)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            if selection(ui, &mut selected, None, aurora_i18n::tr!("import-animation-model-default")).clicked() {
-                ui.close();
-            }
-            for saved in saved {
-                ui.push_id(saved.id, |ui| {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 26.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let label = aurora_i18n::tr!("import-animation-model-remove", name = saved.name.clone());
-                            let remove =
-                                action_button(ui, p, "trash-filled", "", ActionKind::Flat, Vec2::splat(26.0)).on_hover_text(&label);
-                            remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
-                            let row =
-                                selection(ui, &mut selected, Some(saved.id), &saved.name).on_hover_text(saved.path.display().to_string());
-                            ui.ctx().data_mut(|data| {
-                                data.insert_temp(egui::Id::unique(("animation_model_remove", id, saved.id)), remove.rect);
-                                data.insert_temp(egui::Id::unique(("animation_model_row", id, saved.id)), row.rect);
-                            });
-                            if remove.clicked() {
-                                actions.push(Action::RemoveAnimationModel(saved.id));
-                            }
-                            if row.clicked() {
-                                ui.close();
-                            }
-                        },
-                    );
-                });
-            }
-        })
-        .response
-        .on_hover_text(aurora_i18n::tr!("import-animation-model-help"));
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(egui::Id::unique(("animation_model_list", id)), list.rect));
-    if selected != model.saved {
-        if let Some(saved) = selected {
-            actions.push(Action::SelectAnimationModel(id, saved));
-        } else {
-            actions.push(Action::DefaultAnimationModel(id));
-        }
-    }
-    ui.horizontal(|ui| {
-        let choose = tool_button(ui, p, aurora_i18n::tr!("import-animation-model-choose"), !model.pending);
-        if choose.clicked() {
-            actions.push(Action::AnimationModel(id));
-        }
-        let reset = tool_button(
-            ui,
-            p,
-            aurora_i18n::tr!("import-animation-model-default"),
-            model.current.is_some() || model.pending,
-        );
-        if reset.clicked() {
-            actions.push(Action::DefaultAnimationModel(id));
-        }
-        ui.ctx().data_mut(|data| {
-            data.insert_temp(egui::Id::unique(("animation_model_choose", id)), choose.rect);
-            data.insert_temp(egui::Id::unique(("animation_model_reset", id)), reset.rect);
-        });
-        if model.pending {
-            ui.spinner();
-        }
-    });
-    if let Some(error) = &model.error {
-        ui.label(RichText::new(error).small().color(p.danger));
-        ui.label(
-            RichText::new(aurora_i18n::tr!("import-animation-model-kept"))
-                .small()
-                .color(p.muted),
-        );
-    }
-}
-
-fn animation_transport(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: Uuid,
-    player: &mut super::animation::Player,
-    animation: &Animation,
-    preview_on_avatar: &mut bool,
-) -> Vec<Action> {
-    let mut actions = Vec::new();
-    ui.horizontal_wrapped(|ui| {
-        if flat_button(ui, p, aurora_i18n::tr!("common-play")).clicked() {
-            actions.push(Action::Play(id, true));
-        }
-        if flat_button(ui, p, aurora_i18n::tr!("common-stop")).clicked() {
-            player.playing = false;
-            player.seek(0.0);
-            actions.push(Action::Play(id, false));
-        }
-        if flat_button(ui, p, aurora_i18n::tr!("import-pause")).clicked() {
-            player.playing = !player.playing;
-        }
-    });
-    let mut position = animation.local_time(f64::from(player.position)) as f32;
-    if ui
-        .add(egui::Slider::new(&mut position, 0.0..=animation.duration).suffix(" s"))
-        .changed()
-    {
-        player.seek(position);
-    }
-    checkbox(ui, p, preview_on_avatar, aurora_i18n::tr!("import-preview-own-avatar"));
-    actions
-}
-
-fn animation_controls(ui: &mut egui::Ui, p: &Palette, animation: &mut Animation, bvh: Option<&BvhInfo>, joint_count: usize) {
-    widgets::section_header(
-        ui,
-        p,
-        "adjustments-filled",
-        if bvh.is_some() {
-            aurora_i18n::tr!("import-animation-settings")
-        } else {
-            aurora_i18n::tr!("import-animation")
-        },
-    );
-    ui.label(
-        RichText::new(aurora_i18n::tr!(
-            "import-animation-info",
-            duration = format!("{:.3}", animation.duration),
-            joints = joint_count
-        ))
-        .small()
-        .color(p.muted),
-    );
-    if let Some(bvh) = bvh {
-        ui.label(
-            RichText::new(aurora_i18n::tr!(
-                "import-animation-frames",
-                frames = bvh.frames,
-                rate = format!("{:.2}", if bvh.frame_time > 0.0 { 1.0 / bvh.frame_time } else { 0.0 })
-            ))
-            .small()
-            .color(p.muted),
-        );
-    }
-    ui.add_space(12.0);
-    egui::Grid::new("animation_identity")
-        .num_columns(2)
-        .spacing(Vec2::new(12.0, 8.0))
-        .show(ui, |ui| {
-            ui.label(aurora_i18n::tr!("import-priority"));
-            egui::ComboBox::from_id_salt("animation_priority")
-                .selected_text(animation.base_priority.to_string())
-                .show_ui(ui, |ui| {
-                    for priority in 0..=6 {
-                        selection(ui, &mut animation.base_priority, priority, priority.to_string());
-                    }
-                });
-            ui.end_row();
-            ui.label(aurora_i18n::tr!("import-animation-hands"));
-            let hands = super::animation::hands();
-            egui::ComboBox::from_id_salt("animation_hand")
-                .width(180.0)
-                .selected_text(hands[(animation.hand_pose as usize).min(13)])
-                .show_ui(ui, |ui| {
-                    for (index, label) in hands.into_iter().enumerate() {
-                        selection(ui, &mut animation.hand_pose, index as u32, label);
-                    }
-                });
-            ui.end_row();
-            ui.label(aurora_i18n::tr!("import-animation-expression"));
-            let emotes = super::animation::emotes();
-            egui::ComboBox::from_id_salt("animation_emote")
-                .width(180.0)
-                .selected_text(
-                    emotes
-                        .iter()
-                        .find(|(name, _, _)| *name == animation.emote_name)
-                        .map(|(_, _, label)| *label)
-                        .unwrap_or(aurora_i18n::tr!("import-emote-none")),
-                )
-                .show_ui(ui, |ui| {
-                    for (name, _, label) in emotes {
-                        selection(ui, &mut animation.emote_name, name.into(), label);
-                    }
-                });
-            ui.end_row();
-        });
-    ui.add_space(12.0);
-    checkbox(ui, p, &mut animation.looping, aurora_i18n::tr!("import-loop"));
-    ui.add_enabled_ui(animation.looping, |ui| {
-        egui::Grid::new("animation_loop")
-            .num_columns(if bvh.is_some() { 4 } else { 3 })
-            .spacing(Vec2::new(10.0, 8.0))
-            .show(ui, |ui| {
-                ui.label("");
-                ui.label(RichText::new(aurora_i18n::tr!("import-animation-seconds")).small().color(p.muted));
-                ui.label(RichText::new("%").small().color(p.muted));
-                if bvh.is_some() {
-                    ui.label(RichText::new(aurora_i18n::tr!("import-animation-frame")).small().color(p.muted));
-                }
-                ui.end_row();
-                for (label, value) in [
-                    (aurora_i18n::tr!("import-loop-in"), &mut animation.loop_in),
-                    (aurora_i18n::tr!("import-loop-out"), &mut animation.loop_out),
-                ] {
-                    ui.label(label);
-                    ui.add_sized(
-                        Vec2::new(64.0, 26.0),
-                        egui::DragValue::new(value)
-                            .range(0.0..=animation.duration)
-                            .speed(bvh.map_or(0.01, |info| info.frame_time))
-                            .fixed_decimals(3),
-                    );
-                    let mut percent = if animation.duration > 0.0 {
-                        *value / animation.duration * 100.0
-                    } else {
-                        0.0
-                    };
-                    if ui
-                        .add_sized(
-                            Vec2::new(58.0, 26.0),
-                            egui::DragValue::new(&mut percent).range(0.0..=100.0).fixed_decimals(1),
-                        )
-                        .changed()
-                    {
-                        *value = percent / 100.0 * animation.duration;
-                    }
-                    if let Some(bvh) = bvh {
-                        let mut frame = if bvh.frame_time > 0.0 {
-                            (*value / bvh.frame_time).round() as usize
-                        } else {
-                            0
-                        };
-                        if ui
-                            .add_sized(
-                                Vec2::new(52.0, 26.0),
-                                egui::DragValue::new(&mut frame).range(0..=bvh.frames.saturating_sub(2)),
-                            )
-                            .changed()
-                        {
-                            *value = frame as f32 * bvh.frame_time;
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
-        animation.loop_out = animation.loop_out.max(animation.loop_in);
-    });
-    ui.add_space(12.0);
-    egui::Grid::new("animation_ease")
-        .num_columns(2)
-        .spacing(Vec2::new(12.0, 8.0))
-        .show(ui, |ui| {
-            for (label, value) in [
-                (aurora_i18n::tr!("import-ease-in"), &mut animation.ease_in),
-                (aurora_i18n::tr!("import-ease-out"), &mut animation.ease_out),
-            ] {
-                ui.label(label);
-                ui.add(
-                    egui::DragValue::new(value)
-                        .range(
-                            0.0..=if animation.looping {
-                                super::animation::MAX_LOOP_FADE_INPUT
-                            } else {
-                                animation.duration
-                            },
-                        )
-                        .clamp_existing_to_range(!animation.looping)
-                        .suffix(" s")
-                        .speed(0.01)
-                        .fixed_decimals(3),
-                );
-                ui.end_row();
-            }
-        });
-}
-
 fn map_label(slot: usize) -> &'static str {
     match slot {
         0 => aurora_i18n::tr!("import-base-color"),

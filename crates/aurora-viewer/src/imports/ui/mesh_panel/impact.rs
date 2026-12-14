@@ -1,0 +1,564 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llfloatermodelpreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The Land impact card: the three weights of the price answer side by
+//! side, the one that sets the land impact lit, where it comes from, and a
+//! one-press fix with its estimated gain (human design, round 7,
+//! 2026-11-29; made compact as version H, 2026-12-05).
+//!
+//! The weights are the ones LLFloaterModelPreview shows after its fee
+//! request (indra/newview/llfloatermodelpreview.cpp, originally LGPL 2.1);
+//! the level shares follow LLMeshCostData (indra/newview/llmeshrepository.cpp,
+//! originally LGPL 2.1), see `imports::land_impact`. A fix only changes a
+//! setting the Levels and Collision cards already have.
+
+use super::*;
+use crate::imports::land_impact::{self, Sets, Weights};
+use crate::ui::widgets::ActionKind;
+
+/// A fix pressed in this card, kept so that it can be undone while the
+/// figures are from before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Applied {
+    /// A level made lighter: its source, triangle limit and criterion before.
+    Level {
+        level: usize,
+        source: mesh::LodSource,
+        triangles: usize,
+        error_mode: bool,
+    },
+    /// The collision shape before it became the Lowest level.
+    Physics { source: i32, decompose: bool },
+}
+
+/// A fix the figures call for.
+#[derive(Clone, Copy, PartialEq)]
+enum Fix {
+    /// Generate this level with a quarter of its triangles.
+    Level { level: usize, triangles: usize, gain: f64 },
+    /// Bump with the Lowest level.
+    Physics,
+}
+
+/// The share of its triangles a lighter level keeps.
+const LIGHTER: f64 = 0.25;
+
+/// A tile's height: the number beside the tiles shares it.
+const TILE: f32 = 54.0;
+
+/// The card, compact (version H, human pick 2026-12-05): the number beside
+/// a tile per weight, the heaviest lit; one sentence for where it comes
+/// from; the Download tile opens one bar of the four levels; a fix on one
+/// line. The foot is the (i) by the title. True when a fix changed a level
+/// (the preview rebuilds).
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, triangles: usize) -> bool {
+    let memory = egui::Id::unique(("import_land_impact_fix", id));
+    let mut applied: Option<Applied> = ui.ctx().data(|data| data.get_temp(memory));
+    let fresh = draft.quote.as_ref().map(|quote| &quote.data);
+    // a new price answer is the server's word on a fix: nothing left to undo
+    if fresh.is_some() && applied.is_some() {
+        applied = None;
+        ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
+    }
+    let stale = fresh.is_none();
+    let data = fresh.or(draft.previous_quote.as_ref()).cloned();
+    let weights = data.as_ref().and_then(Weights::from_quote);
+    let mut changed = false;
+    card_hint(
+        ui,
+        p,
+        aurora_i18n::tr!("import-li-card"),
+        aurora_i18n::tr!("import-li-foot"),
+        |ui| {
+            let (Some(data), Some(weights)) = (data.as_ref(), weights) else {
+                ui.horizontal(|ui| {
+                    number_block(ui, p, "?", true, None);
+                    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-not-yet")).small().color(p.muted)).wrap());
+                });
+                return;
+            };
+            let radius = land_impact::radius(draft);
+            let bytes = land_impact::quote_bytes(data);
+            let shares = bytes.map(|bytes| land_impact::level_shares(bytes, radius));
+            let sets = weights.sets();
+            // the server counts 0.5 for each object the model goes up as
+            let pieces = draft.scene.instances.len();
+            let reason = match sets {
+                Sets::Download => shares.map_or_else(
+                    || aurora_i18n::tr!("import-li-reason-download").to_owned(),
+                    |shares| {
+                        let hot = heaviest(&shares);
+                        let level = shares[hot];
+                        if hot == 3 {
+                            aurora_i18n::tr!("import-li-reason-near", level = lod_label(hot), to = metres(level.to))
+                        } else {
+                            aurora_i18n::tr!(
+                                "import-li-reason-level",
+                                level = lod_label(hot),
+                                from = metres(level.from),
+                                to = metres(level.to)
+                            )
+                        }
+                    },
+                ),
+                Sets::Physics => aurora_i18n::tr!("import-li-reason-physics").to_owned(),
+                Sets::Server if pieces > 1 => aurora_i18n::tr!("import-li-reason-pieces", count = pieces),
+                Sets::Server => aurora_i18n::tr!("import-li-reason-server").to_owned(),
+            };
+            let exact = aurora_i18n::tr!("import-li-exactly", value = aurora_i18n::number(weights.land_impact, 2));
+            let open_key = egui::Id::unique(("import_li_download_open", id));
+            let mut open = ui.data(|data| data.get_temp::<bool>(open_key)).unwrap_or(false) && shares.is_some();
+            ui.horizontal(|ui| {
+                number_block(ui, p, &weights.rounded().to_string(), stale, Some(&exact));
+                if tiles(ui, p, id, &weights, stale, shares.is_some(), open) {
+                    open = !open;
+                }
+            });
+            ui.data_mut(|data| data.insert_temp(open_key, open));
+            if let Some(shares) = shares.as_ref().filter(|_| open) {
+                ui.add_space(2.0);
+                levels(ui, p, shares);
+            }
+            if stale {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    super::super::studio::paint_icon(ui, "refresh", rect, p.amber);
+                    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-stale")).small().color(p.amber)).wrap());
+                });
+            }
+            ui.add_space(2.0);
+            // a quiet line under the figures (human request, 2026-12-06)
+            ui.add(egui::Label::new(RichText::new(reason).size(11.0).color(p.muted_dim)).wrap());
+            let minimum = mesh::minimum_lod_triangles(&draft.scene);
+            let fix = if stale {
+                None
+            } else {
+                proposed(draft, &weights, bytes, radius, shares, triangles, minimum)
+            };
+            if let Some(done) = applied {
+                ui.add_space(4.0);
+                if fix_line(ui, p, aurora_i18n::tr!("import-li-fix-done"), &applied_words(done), None, None) {
+                    changed |= undo(draft, done);
+                    ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
+                }
+            } else if let Some(fix) = fix {
+                ui.add_space(4.0);
+                let (head, detail, action) = fix_words(fix);
+                let delta = match fix {
+                    Fix::Level { gain, .. } => Some(aurora_i18n::tr!(
+                        "import-li-about",
+                        delta = format!("−{}", aurora_i18n::number(gain, 2))
+                    )),
+                    Fix::Physics => None,
+                };
+                if fix_line(ui, p, &head, &detail, delta.as_deref(), Some(&action)) {
+                    let done = apply(draft, fix);
+                    changed |= matches!(done, Applied::Level { .. });
+                    ui.ctx().data_mut(|data| data.insert_temp(memory, done));
+                }
+            }
+        },
+    );
+    changed
+}
+
+/// The land impact as the parcel counts it, large and alone (human
+/// request, 2026-12-06): the exact figure on hover, dimmed while the
+/// figures are from before a change.
+fn number_block(ui: &mut egui::Ui, p: &Palette, number: &str, dim: bool, exact: Option<&str>) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(62.0, TILE), egui::Sense::hover());
+    let galley = ui.painter().layout_no_wrap(
+        number.to_owned(),
+        egui::FontId::new(40.0, crate::ui::fonts::semibold(ui.ctx())),
+        if dim { p.muted_dim } else { p.ink },
+    );
+    // centred in its place (human request, 2026-12-06)
+    let at = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, p.ink);
+    if let Some(exact) = exact {
+        if dim {
+            response.on_hover_text(format!("{exact}\n{}", aurora_i18n::tr!("import-li-stale")));
+        } else {
+            response.on_hover_text(exact);
+        }
+    }
+}
+
+/// The three weights as tiles: name over value and a thin bar, the one that
+/// sets the land impact lit violet. The Download tile opens the levels'
+/// bar when the answer has them. True when it was pressed.
+fn tiles(ui: &mut egui::Ui, p: &Palette, id: Uuid, weights: &Weights, stale: bool, folds: bool, open: bool) -> bool {
+    let tiles = [
+        (
+            Sets::Download,
+            "download-filled",
+            aurora_i18n::tr!("import-li-download"),
+            aurora_i18n::tr!("import-li-download-help"),
+            weights.download,
+        ),
+        (
+            Sets::Physics,
+            "bounce-right-filled",
+            aurora_i18n::tr!("import-li-physics"),
+            aurora_i18n::tr!("import-li-physics-help"),
+            weights.physics,
+        ),
+        (
+            Sets::Server,
+            "cloud-filled",
+            aurora_i18n::tr!("import-li-server"),
+            aurora_i18n::tr!("import-li-server-help"),
+            weights.server,
+        ),
+    ];
+    let gap = 6.0;
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TILE), egui::Sense::hover());
+    let width = (row.width() - gap * 2.0) / 3.0;
+    let most = weights.download.max(weights.physics).max(weights.server).max(0.5) * 1.15;
+    let sets = weights.sets();
+    let radius = ui.visuals().window_corner_radius;
+    let small = ui.visuals().widgets.inactive.corner_radius;
+    let strength = if stale { 0.5 } else { 1.0 };
+    let mut pressed = false;
+    for (index, (kind, icon, name, help, value)) in tiles.into_iter().enumerate() {
+        let rect = egui::Rect::from_min_size(row.min + Vec2::new(index as f32 * (width + gap), 0.0), Vec2::new(width, TILE));
+        let lit = kind == sets;
+        let opens = folds && kind == Sets::Download;
+        let sense = if opens { egui::Sense::click() } else { egui::Sense::hover() };
+        let response = ui
+            .interact(rect, egui::Id::unique(("import_li_tile", id, index)), sense)
+            .on_hover_text(help);
+        pressed |= opens && response.clicked();
+        let painter = ui.painter();
+        // quiet beside the number (human request, 2026-12-06): a light
+        // tint for the one that sets it, no outline
+        if lit {
+            painter.rect_filled(rect, radius, p.violet.gamma_multiply(0.10 * strength));
+        } else {
+            painter.rect_filled(rect, radius, p.bar.gamma_multiply(0.6));
+            if opens && open {
+                painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
+            }
+        }
+        if opens && response.hovered() {
+            painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.25));
+        }
+        // the name's line
+        let top = rect.top() + 15.0;
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 10.0 + 6.0, top), Vec2::splat(12.0));
+        super::super::studio::paint_icon(ui, icon, icon_rect, if lit { p.violet_light } else { p.muted_dim });
+        let chevron = if opens { 18.0 } else { 0.0 };
+        let name_left = icon_rect.right() + 5.0;
+        widgets::paint_elided(
+            ui,
+            name,
+            egui::pos2(name_left, top),
+            (rect.right() - 10.0 - chevron - name_left).max(0.0),
+            egui::FontId::proportional(11.5),
+            p.muted_dim,
+        );
+        if opens {
+            let at = egui::Rect::from_center_size(egui::pos2(rect.right() - 10.0 - 6.5, top), Vec2::splat(13.0));
+            super::super::studio::paint_icon(
+                ui,
+                if open { "chevron-up" } else { "chevron-down" },
+                at,
+                if open || response.hovered() { p.violet_pale } else { p.muted_dim },
+            );
+        }
+        // the value and its bar
+        let bottom = rect.bottom() - 16.0;
+        let painter = ui.painter();
+        let figure = painter.layout_no_wrap(
+            aurora_i18n::number(value, 2),
+            egui::FontId::proportional(13.5),
+            if lit { p.ink.gamma_multiply(0.9) } else { p.muted },
+        );
+        let value_width = figure.size().x;
+        painter.galley(egui::pos2(rect.left() + 10.0, bottom - figure.size().y / 2.0), figure, p.ink);
+        let track = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 10.0 + value_width + 8.0, bottom - 1.5),
+            egui::pos2(rect.right() - 10.0, bottom + 1.5),
+        );
+        if track.width() > 8.0 {
+            painter.rect_filled(track, small, p.raised);
+            let fraction = (value / most).clamp(0.0, 1.0) as f32;
+            let fill = track.with_max_x(track.left() + track.width() * fraction);
+            if lit {
+                let strength = strength * 0.75;
+                gradient(
+                    painter,
+                    fill,
+                    p.violet.gamma_multiply(strength),
+                    p.violet_light.gamma_multiply(strength),
+                );
+            } else {
+                painter.rect_filled(fill, small, p.raised.lerp_to_gamma(p.muted, 0.35));
+            }
+        }
+    }
+    pressed
+}
+
+/// A rectangle shaded from `left` to `right`.
+fn gradient(painter: &egui::Painter, rect: egui::Rect, left: egui::Color32, right: egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), left);
+    mesh.colored_vertex(rect.right_top(), right);
+    mesh.colored_vertex(rect.right_bottom(), right);
+    mesh.colored_vertex(rect.left_bottom(), left);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Where the download weight comes from: one bar of the four levels, High
+/// first, the heaviest in gold, and each level's part and distances under
+/// it.
+fn levels(ui: &mut egui::Ui, p: &Palette, shares: &[land_impact::LevelShare; 4]) {
+    let hot = heaviest(shares);
+    let small = ui.visuals().widgets.inactive.corner_radius;
+    // High first: the levels run from 3 (High) down to 0 (Lowest)
+    let order = [3usize, 2, 1, 0];
+    let shade = |index: usize| p.raised.lerp_to_gamma(p.muted, 0.25 + index as f32 * 0.2);
+    egui::Frame::new()
+        .fill(p.bar)
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(aurora_i18n::tr!("import-li-levels-head")).small().color(p.muted));
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), egui::Sense::hover());
+            let gap = 2.0;
+            let parts: Vec<f64> = order.iter().map(|level| shares[*level].share.max(0.015)).collect();
+            let sum: f64 = parts.iter().sum();
+            let room = bar.width() - gap * 3.0;
+            let mut x = bar.left();
+            for (index, level) in order.iter().enumerate() {
+                let w = room * (parts[index] / sum) as f32;
+                let rect = egui::Rect::from_min_size(egui::pos2(x, bar.top()), Vec2::new(w.max(1.0), bar.height()));
+                ui.painter()
+                    .rect_filled(rect, small, if *level == hot { p.amber } else { shade(index) });
+                x += w + gap;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (index, level) in order.iter().enumerate() {
+                    let share = shares[*level];
+                    let lit = *level == hot;
+                    let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
+                    ui.painter().rect_filled(dot, small, if lit { p.amber } else { shade(index) });
+                    let part = format!("{} {} %", lod_label(*level), aurora_i18n::number(share.share * 100.0, 0));
+                    let text = RichText::new(part).small().color(if lit { p.amber } else { p.ink });
+                    ui.label(if lit { text.strong() } else { text });
+                    let range = if share.to - share.from < 0.05 {
+                        aurora_i18n::tr!("import-li-range-never").to_owned()
+                    } else {
+                        aurora_i18n::tr!("import-li-range", from = metres(share.from), to = metres(share.to))
+                    };
+                    ui.label(RichText::new(range).small().color(p.muted_dim));
+                    ui.add_space(8.0);
+                }
+            });
+        });
+}
+
+/// The level with the largest part of the download weight.
+fn heaviest(shares: &[land_impact::LevelShare; 4]) -> usize {
+    (0..4).max_by(|a, b| shares[*a].share.total_cmp(&shares[*b].share)).unwrap_or(0)
+}
+
+/// The level that makes most of the download weight, and its part (0 to 1),
+/// from the last price answer (or the one before a change): the Levels card
+/// lights it in gold, tied to this card. None before a price answer, or when
+/// no level holds half of it.
+pub(super) fn hot_level(draft: &mesh::Draft) -> Option<(usize, f64)> {
+    let data = draft.quote.as_ref().map(|quote| &quote.data).or(draft.previous_quote.as_ref())?;
+    let shares = land_impact::level_shares(land_impact::quote_bytes(data)?, land_impact::radius(draft));
+    let hot = heaviest(&shares);
+    (shares[hot].share >= 0.5).then_some((hot, shares[hot].share))
+}
+
+fn metres(value: f64) -> String {
+    aurora_i18n::number(value, if value < 10.0 { 1 } else { 0 })
+}
+
+/// The fix the figures call for, if a setting can lighten what sets the
+/// land impact: a level that holds a quarter or more of the download weight
+/// (never High, which is the model itself), or a collision shape other than
+/// the Lowest level or the simple hull.
+fn proposed(
+    draft: &mesh::Draft,
+    weights: &Weights,
+    bytes: Option<[f64; 4]>,
+    radius: f64,
+    shares: Option<[land_impact::LevelShare; 4]>,
+    triangles: usize,
+    minimum: usize,
+) -> Option<Fix> {
+    match weights.sets() {
+        Sets::Download => {
+            let (bytes, shares) = (bytes?, shares?);
+            let level = (0..3)
+                .filter(|level| shares[*level].share >= 0.25)
+                .max_by(|a, b| shares[*a].share.total_cmp(&shares[*b].share))?;
+            let now = level_triangles(draft, level, triangles)?;
+            let target = ((now as f64 * LIGHTER).round() as usize).max(minimum);
+            if target >= now {
+                return None;
+            }
+            let download = land_impact::download_after(weights.download, bytes, radius, level, target as f64 / now as f64);
+            let after = download.max(weights.physics).max(weights.server);
+            let gain = weights.land_impact - after;
+            (gain >= 0.01).then_some(Fix::Level {
+                level,
+                triangles: target,
+                gain,
+            })
+        }
+        Sets::Physics => (!matches!(draft.options.physics_source, -1 | 0)).then_some(Fix::Physics),
+        Sets::Server => None,
+    }
+}
+
+fn fix_words(fix: Fix) -> (String, String, String) {
+    match fix {
+        Fix::Level { level, .. } => (
+            aurora_i18n::tr!("import-li-fix-level", level = lod_label(level)),
+            aurora_i18n::tr!("import-li-fix-level-detail").to_owned(),
+            aurora_i18n::tr!("import-li-fix-level-action").to_owned(),
+        ),
+        Fix::Physics => (
+            aurora_i18n::tr!("import-li-fix-physics").to_owned(),
+            aurora_i18n::tr!("import-li-fix-physics-detail").to_owned(),
+            aurora_i18n::tr!("import-li-fix-physics-action").to_owned(),
+        ),
+    }
+}
+
+fn applied_words(done: Applied) -> String {
+    match done {
+        Applied::Level { level, .. } => aurora_i18n::tr!("import-li-fix-level", level = lod_label(level)),
+        Applied::Physics { .. } => aurora_i18n::tr!("import-li-fix-physics").to_owned(),
+    }
+}
+
+/// A fix on one line: what it does (the detail on hover), its estimated
+/// gain and its button, or Undo once pressed. True when the button was
+/// pressed.
+fn fix_line(ui: &mut egui::Ui, p: &Palette, head: &str, detail: &str, delta: Option<&str>, action: Option<&str>) -> bool {
+    let mut pressed = false;
+    egui::Frame::new()
+        .fill(p.bar)
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 6,
+            top: 5,
+            bottom: 5,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // one row as tall as its button: a right-to-left layout alone
+            // would take all the height below it
+            let row = Vec2::new(ui.available_width(), 26.0);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                pressed = match action {
+                    // a suggestion, not the window's main action: neutral
+                    Some(label) => widgets::action_button(ui, p, "check", label, ActionKind::Flat, Vec2::new(0.0, 26.0)).clicked(),
+                    None => tool_button(ui, p, aurora_i18n::tr!("import-check-undo"), true).clicked(),
+                };
+                if let Some(delta) = delta {
+                    ui.label(RichText::new(delta).strong().color(p.success));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (icon, colour) = if action.is_some() {
+                        ("bulb-filled", p.amber)
+                    } else {
+                        ("circle-check-filled", p.success)
+                    };
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    super::super::studio::paint_icon(ui, icon, rect, colour);
+                    let text = if action.is_some() {
+                        RichText::new(head).strong()
+                    } else {
+                        RichText::new(head).small().color(p.muted)
+                    };
+                    ui.add(egui::Label::new(text).truncate()).on_hover_text(detail);
+                });
+            });
+        });
+    pressed
+}
+
+/// Presses a fix and returns what it changed, for Undo.
+fn apply(draft: &mut mesh::Draft, fix: Fix) -> Applied {
+    match fix {
+        Fix::Level { level, triangles, .. } => {
+            let lod = &mut draft.lods[level];
+            let before = Applied::Level {
+                level,
+                source: lod.source,
+                triangles: lod.triangles,
+                error_mode: lod.error_mode,
+            };
+            // generated by triangles; a level of its own file or of the one
+            // above is generated the Legacy way
+            if matches!(
+                lod.source,
+                mesh::LodSource::File | mesh::LodSource::Above | mesh::LodSource::Reliable
+            ) {
+                lod.source = mesh::LodSource::Legacy;
+            }
+            lod.error_mode = false;
+            lod.triangles = triangles;
+            draft.preview_lod = level;
+            before
+        }
+        Fix::Physics => {
+            let before = Applied::Physics {
+                source: draft.options.physics_source,
+                decompose: draft.options.decompose,
+            };
+            // the Lowest level, as the Legacy Viewer's physics combo names it
+            draft.options.physics_source = 0;
+            draft.options.decompose = false;
+            before
+        }
+    }
+}
+
+/// Puts back what a fix changed. True when a level changed.
+fn undo(draft: &mut mesh::Draft, done: Applied) -> bool {
+    match done {
+        Applied::Level {
+            level,
+            source,
+            triangles,
+            error_mode,
+        } => {
+            let lod = &mut draft.lods[level];
+            lod.source = source;
+            lod.triangles = triangles;
+            lod.error_mode = error_mode;
+            true
+        }
+        Applied::Physics { source, decompose } => {
+            draft.options.physics_source = source;
+            draft.options.decompose = decompose;
+            false
+        }
+    }
+}

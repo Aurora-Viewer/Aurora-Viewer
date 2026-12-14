@@ -88,8 +88,8 @@ pub use pills::{
 };
 pub use text_field::text_field;
 pub use tracks::{
-    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, labelled_choice, paint_tile_button, track_button,
-    wide_button_track,
+    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, icon_track_inline, labelled_choice, paint_tile_button,
+    track_button, wide_button_track,
 };
 pub use unread::{CountSize, UnreadCount, unread_count};
 pub use volume::{VolumeScale, perceptual_override, set_perceptual_volume, volume_slider, volume_slider_with};
@@ -4745,6 +4745,10 @@ pub enum ActionKind {
     /// A wash of the danger color with its text in it, full when hovered:
     /// a destructive action that stays in view among flat ones (Leave).
     SoftDanger,
+    /// A wash of the accent with its text in pale violet: an action that
+    /// leads its own area of a window whose one solid violet button is
+    /// elsewhere (the import window's Preview beside Calculate price).
+    SoftAccent,
 }
 
 /// Filled button with a Tabler icon before its label: every kind is a plain
@@ -4966,6 +4970,7 @@ fn action_button_inner(
         ActionKind::FlatDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger => (p.danger.gamma_multiply(0.14), p.danger),
+        ActionKind::SoftAccent => (p.violet.gamma_multiply(if hot { 0.34 } else { 0.22 }), p.violet_pale),
         ActionKind::Flat | ActionKind::FlatDanger => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
     };
     let fade = if enabled { 1.0 } else { 0.45 };
@@ -4973,7 +4978,12 @@ fn action_button_inner(
     ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
     // high contrast: the dark faces get the buttons' light border, white
     // when hovered (the accent's and the states' faces stand out already)
-    if p.high_contrast && matches!(kind, ActionKind::Flat | ActionKind::FlatDanger | ActionKind::SoftDanger) {
+    if p.high_contrast
+        && matches!(
+            kind,
+            ActionKind::Flat | ActionKind::FlatDanger | ActionKind::SoftDanger | ActionKind::SoftAccent
+        )
+    {
         let edge = if hot { p.ink } else { p.muted_dim };
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);

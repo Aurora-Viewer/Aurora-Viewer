@@ -1121,7 +1121,6 @@ import-textures = Teksturer
 import-edges = Kanter
 import-uv-guide = UV-guide
 import-pause = Pause / fortsett
-import-preview-own-avatar = Spill også av på avataren min
 import-local = Lokale forhåndsvisninger
 import-load-settings = Last inn innstillinger
 import-auto-weights = Aktiver vekter automatisk
@@ -1236,13 +1235,9 @@ import-sound-too-long = Grense: { $limit } s per import. Klipp til eller del opp
 import-sound-clipping = Oransje topper overstiger taket og vil bli klippet.
 import-sound-start = Start
 import-sound-end = Slutt
-import-sound-selection = Utvalg: { $duration } s
-import-sound-crop-help = Dra start- og sluttmarkørene for å klippe til lyden.
 import-sound-edit-invalid = Velg et gyldig lydintervall som ikke er tomt.
 import-animation-hands = Håndstilling
 import-animation-expression = Ansiktsuttrykk
-import-animation-seconds = Sekunder
-import-animation-frame = Bilde
 import-animation = Animasjon
 import-material = PBR-materiale
 import-mesh = Mesh
@@ -1321,7 +1316,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] ledd
     *[other] ledd
     }
-import-animation-frames = { $frames } bilder · { $rate } fps
 import-priority = Prioritet
 import-loop = Gjenta
 import-loop-in = Start på gjentakelse

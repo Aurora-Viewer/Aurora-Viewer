@@ -51,14 +51,25 @@ impl Choice {
 }
 
 impl Imports {
+    /// A type's entry point (the toolbar's typed imports, a quick import that
+    /// needs its window): the import window replaces the type windows (human
+    /// design, 2026-11-28), shown on that type's category.
     pub fn open_type_window(&mut self, ctx: &egui::Context, choice: Choice) {
-        let Some(index) = choice.window_index() else {
-            self.open_window(ctx);
-            return;
-        };
-        crate::ui::widgets::open_floater(ctx, choice.window_id(), &mut self.windows[index].open);
-        self.reconcile_window(choice);
-        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(choice.window_id())));
+        if choice == Choice::Local {
+            // the local previews are rows of the one queue (human design,
+            // 2026-12-04): the window opens on everything and asks for the
+            // files to show
+            self.choice = Choice::Bulk;
+            self.type_filters = [true; 5];
+            self.pick_local = true;
+        } else if let Some(index) = Self::type_index(choice) {
+            self.choice = Choice::Bulk;
+            self.type_filters = [false; 5];
+            self.type_filters[index] = true;
+        }
+        self.tab = ui::Tab::Batch;
+        self.active = None;
+        self.open_window(ctx);
     }
 
     pub fn window_open(&self, choice: Choice) -> bool {

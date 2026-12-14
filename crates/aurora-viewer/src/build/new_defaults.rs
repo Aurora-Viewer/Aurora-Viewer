@@ -84,6 +84,16 @@ impl BuildTool {
         self.new_poses.push_back(exact);
     }
 
+    /// The import window's preview anchor (`place_anchor`) arrived: it takes
+    /// the new objects' look and flags as a Create tool prim does. Firestorm
+    /// applies them outside the build tools too
+    /// (LLViewerObjectList::processUpdateCore, FSCommon::sObjectAddMsg).
+    /// (`place` asked for them already: the build tools are closed, so
+    /// `pick_up_created` does not run.)
+    pub fn apply_anchor_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings) {
+        self.apply_new_defaults(world, idx, s);
+    }
+
     /// An object rezzed from inventory: nothing the Create tool asked for is
     /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
     /// parms from being applied due to lost packet").

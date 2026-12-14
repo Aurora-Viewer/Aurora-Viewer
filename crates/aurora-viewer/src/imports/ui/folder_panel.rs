@@ -90,7 +90,7 @@ pub(super) fn destination_row(
     imports.sync_destinations(prefs, world, inventory);
 }
 
-fn layout_label(layout: Layout) -> &'static str {
+pub(super) fn layout_label(layout: Layout) -> &'static str {
     match layout {
         Layout::Mirror => aurora_i18n::tr!("import-folders-mirror"),
         Layout::Type => aurora_i18n::tr!("import-folders-type"),

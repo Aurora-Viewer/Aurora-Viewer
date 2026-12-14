@@ -1120,7 +1120,6 @@ import-textures = 紋理
 import-edges = 邊
 import-uv-guide = UV 參考線
 import-pause = 暫停/繼續
-import-preview-own-avatar = 也在我的化身上播放
 import-local = 本地預覽
 import-load-settings = 載入設定
 import-auto-weights = 自動啟用權重
@@ -1235,13 +1234,9 @@ import-sound-too-long = 上限：每次匯入 { $limit } 秒。請裁剪或分�
 import-sound-clipping = 橙色峰值超出上限，將被削波。
 import-sound-start = 起始
 import-sound-end = 結束
-import-sound-selection = 所選：{ $duration } 秒
-import-sound-crop-help = 拖動起始與結束標記以裁剪聲音。
 import-sound-edit-invalid = 請選擇有效且非空的聲音區間。
 import-animation-hands = 手部姿勢
 import-animation-expression = 表情
-import-animation-seconds = 秒
-import-animation-frame = 影格
 import-animation = 動畫
 import-material = PBR 材質
 import-mesh = 網格模型
@@ -1320,7 +1315,6 @@ import-animation-info = { $duration } 秒 · { $joints } { $joints ->
     [one] 個關節
     *[other] 個關節
     }
-import-animation-frames = { $frames } 影格 · { $rate } fps
 import-priority = 優先順序
 import-loop = 循環
 import-loop-in = 循環起點

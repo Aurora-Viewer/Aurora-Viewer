@@ -12,6 +12,9 @@
 //! Render-only placement hologram (#854). Geometry is prepared once per
 //! shape on rayon; pointer motion only updates one GPU placement record.
 //! Uses the loading shader's own HOLOGRAM mode, independently of Rez::enabled.
+//! The import window's preview anchor shows the mesh it will carry instead
+//! of its cube (human request, 2026-12-04): that local mesh's finest level,
+//! decoded on rayon once per asset, in a cube of the mesh's own size.
 
 use crate::build::BuildSettings;
 use crate::world::World;
@@ -30,6 +33,8 @@ pub struct Placement {
     scale: Vec3,
     bottom: f32,
     height: f32,
+    /// The mesh drawn in place of the shape (a local mesh asset).
+    mesh: Option<uuid::Uuid>,
 }
 
 impl Placement {
@@ -60,7 +65,15 @@ impl Placement {
             scale,
             bottom: position.z - half_height,
             height: half_height * 2.0,
+            mesh: None,
         })
+    }
+
+    /// The same placement showing `mesh` (a local mesh fills its prim:
+    /// the placement already has the mesh's size).
+    pub fn with_mesh(mut self, mesh: uuid::Uuid) -> Self {
+        self.mesh = Some(mesh);
+        self
     }
 
     fn record(self, start: u32) -> DrawRecord {
@@ -96,6 +109,24 @@ fn shape_key(shape: &aurora_prim::RawShape) -> [u32; 6] {
     ]
 }
 
+/// What a hologram's geometry is prepared from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Shape([u32; 6]),
+    Mesh(uuid::Uuid),
+}
+
+/// A mesh's finest level, decoded into faces (`mesh_to_faces`); empty when
+/// it cannot be read.
+fn mesh_faces(view: &super::meshes::MeshView) -> Prepared {
+    let Some(section) = view.lod_section(3) else { return Vec::new() };
+    let Ok(faces) = aurora_assets::decode_mesh_lod(section) else {
+        return Vec::new();
+    };
+    let (faces, _, _) = super::jobs::mesh_to_faces(&faces, None, None);
+    faces.into_iter().flatten().collect()
+}
+
 enum Geometry {
     Pending(Receiver<Prepared>),
     Ready(Vec<MeshAlloc>),
@@ -103,22 +134,42 @@ enum Geometry {
 
 #[derive(Default)]
 pub struct CreationPreview {
-    shapes: HashMap<[u32; 6], Geometry>,
+    shapes: HashMap<Key, Geometry>,
     record: Option<u32>,
     start: Option<u32>,
-    active: Option<[u32; 6]>,
+    active: Option<Key>,
     pub candidates: Vec<usize>,
 }
 
 impl CreationPreview {
-    pub fn update(&mut self, renderer: &mut Renderer, placement: Option<Placement>) {
+    /// `mesh`: the bytes of the placement's mesh, when it shows one (a
+    /// placement whose mesh is not held yet shows its shape meanwhile).
+    pub fn update(&mut self, renderer: &mut Renderer, placement: Option<Placement>, mesh: Option<super::meshes::MeshView>) {
         self.active = None;
         let Some(placement) = placement else {
             self.start = None;
             return;
         };
         let start = *self.start.get_or_insert_with(|| renderer.anim_clock().ms(Instant::now()));
-        let key = shape_key(&placement.shape);
+        let key = match (placement.mesh, mesh) {
+            (Some(asset), Some(view)) => {
+                let key = Key::Mesh(asset);
+                if !self.shapes.contains_key(&key) {
+                    // one mesh at a time: a new generation of the local mesh
+                    // has a new asset, the old one is not drawn again
+                    self.free_meshes(renderer);
+                    let (send, receive) = crossbeam_channel::bounded(1);
+                    rayon::spawn(move || {
+                        let faces = mesh_faces(&view);
+                        log::info!("creation preview: mesh {asset} with {} faces", faces.len());
+                        let _ = send.send(faces);
+                    });
+                    self.shapes.insert(key, Geometry::Pending(receive));
+                }
+                key
+            }
+            _ => Key::Shape(shape_key(&placement.shape)),
+        };
         let geometry = self.shapes.entry(key).or_insert_with(|| {
             let params = placement.shape.to_params();
             let (send, receive) = crossbeam_channel::bounded(1);
@@ -172,6 +223,21 @@ impl CreationPreview {
             record,
             bounds: [0.0; 4],
         }));
+    }
+
+    /// Frees the meshes' geometry (the shapes' stays: there are few).
+    fn free_meshes(&mut self, renderer: &mut Renderer) {
+        self.shapes.retain(|key, geometry| {
+            if !matches!(key, Key::Mesh(_)) {
+                return true;
+            }
+            if let Geometry::Ready(meshes) = geometry {
+                for mesh in meshes.drain(..) {
+                    renderer.free_mesh(mesh);
+                }
+            }
+            false
+        });
     }
 
     pub fn clear(&mut self, renderer: &mut Renderer) {

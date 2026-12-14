@@ -8207,6 +8207,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
 | `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete\|voicelevel` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures, menu access and the voice level gestures |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens independent type windows |
+| `AURORA_DEMO_IMPORT_SCROLL=<px>` | Scrolls the import window's settings column down by that many points, for captures of its lower cards |
+| `AURORA_DEMO_IMPORT_QUEUE=<px>` | Sets the import window's queue column to that width, for captures of a narrow queue or of its rail (64 or less) |
+| `AURORA_DEMO_IMPORT_PREVIEW=<px>` | Sets the import window's preview column to that width (240 at least), for captures of a narrow preview; `0` hides it, as the Settings page's Compact layout does |
+| `AURORA_DEMO_IMPORT_CHECKS=<state>` | Puts the import window's "Checked for you" card in a state for captures: `answered` or `analyzing` |
 | `AURORA_DEMO_IMPORT_FILE=<path>` | Local asset to open in the demo flow |
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
 | `AURORA_DEMO_LOCAL_APPEARANCES=1\|menu\|reveal\|confirm\|remove\|cancel\|deleted` | Applied-local-appearance warning, highlight toggle, confirmed removal and object deletion |
@@ -8650,6 +8654,13 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   without passes, `own`: the avatar's; both show a notice saying why instead
   of the question. Capture at frame 620. `AURORA_DEMO_RCLICK="x,y"` on the
   ground shows the entry in the menu.
+- **`AURORA_DEMO_IMPORT_CHECKS=answered|analyzing`** sets the "Checked for
+  you" card of the selected row, with any `AURORA_DEMO_IMPORTS` flow:
+  `answered` presses the fix of every open tip once, so the answered tips
+  show as their one quiet group of single lines with Undo; `analyzing` shows
+  the shape as still being checked (the spinner row in the card, "checking
+  the shape…" in its header, the spinner beside Calculate price). With
+  `mesh-degenerate`, the bad triangles' tip shows without either.
 - **`AURORA_DEMO_IMPORTS=launcher|settings`** opens the empty unified import
   window or its Permissions tab. Build > Import and its Preferences shortcut
   open the upload window; the import floating block's own Ctrl+U goes first.
@@ -8739,7 +8750,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   Cancel. Cancel takes the two files out of the queue; Upload sends them.
 - **`AURORA_DEMO_IMPORTS=inspectors`** loads every type, including local
   previews, in the same window. Queue selection replaces the former type tabs.
-- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed`**:
+- **`AURORA_DEMO_IMPORTS=texture|destination|material|material-cube|material-aurora|material-maps|material-loading|material-zoom|material-texture-zoom|mesh|mesh-normals|mesh-zoom|mesh-low|mesh-error|mesh-physics|mesh-degenerate|mesh-options|mesh-avatar|mesh-avatar-rigged|mesh-journal|mesh-priced|mesh-priced-physics|mesh-priced-server|permissions|animation|animation-native-metadata|animation-own|sound|bulk|bulk-mesh-denied|bulk-upload|bulk-failed|local|local-mesh|local-mesh-applied|local-mesh-removed|try|live`**:
   writes files specific to this launch into `.scratch/import-demo/<uuid>/`
   then opens the chosen flow: RGBA image, PBR material, Collada cube,
   BVH / `.anim` animations and synthetic WAV sound. Check the settings, the
@@ -8786,6 +8797,11 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   links/reparse points are skipped. Files and materials have no aggregate count
   or decoded-memory quota, like ordinary file imports. Directory scans still
   stop explicitly beyond 100,000 entries or 64 directory levels.
+  **`AURORA_DEMO_IMPORTS=folders-kit`** imports a Spring dress folder as a texturing tool
+  leaves it: the dress mesh with its level files, its maps side by side
+  (`Dress_BaseColor`, `Dress_Normal`, `Dress_Roughness`, `Dress_Metallic`), a sound
+  and an animation. The maps become one Dress material (roughness and metallic
+  packed into one ORM map), not four textures; the queue groups the kit.
   **`AURORA_DEMO_IMPORTS=folders|folders-lods|folders-type|folders-flat|folders-upload`** supplies a
   nested Creator Pack with equal Fabric names in Coat and Hat, a mesh, an
   animation and a sound. Recognized configured LOD/physics companions are
@@ -8848,14 +8864,22 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   through the viewer's common picker: the palette remains open and the preview
   updates immediately. Background, edges, physics fill/edges and degenerate
   fill/edges follow their selected colors without rebuilding the model.
-  `sound` loads a six-second decaying tone: inspect the waveform, drag crop
-  markers, change numeric bounds, adjust import volume up to 400% and reset. The playhead
-  follows the prepared clip; cropping stops it until Play is clicked again.
-  Gain commits restart playback with the processed, ceiling-limited PCM.
-  `sound-split` selects 0.25–5.5 seconds, boosts to 200% and splits at two
-  seconds: verify orange peak indication, division markers, three named assets
-  (`_01`–`_03`), the short tail and a three-asset price. Split length is limited
-  to the grid's asset maximum; long WAV sources enable splitting on load.
+  `sound` loads a six-second decaying tone: the Volume card's bar from silent
+  to 100% (never louder than the file; click the % to type it), and the
+  preview card at the top of the column: drag the violet trim handles, click
+  the wave to listen from there, pause (the next play starts where it
+  stopped), back to the start and loop. Cropping stops the preview; volume
+  commits restart it with the processed PCM.
+  `sound-split` selects 0.25–5.5 seconds, sets 80% and splits at two
+  seconds: verify the division markers with the piece numbers, the Cut into
+  pieces card open on A set length at 2.0 s with "2.0 s each, the last 1.2 s",
+  − and + (half a second, or one piece under Equal pieces), three named
+  piece rows (`_01`–`_03`) with their waves that play on a click (the number
+  turns into the pause mark), the strip's Whole and 1–3 tabs and a
+  three-asset price. Split length is limited to the grid's asset maximum; a
+  part kept longer than it holds the switch on, with the reason, and − stops
+  at the fewest pieces the grid takes. `sound-spectrum` opens the preview on
+  its Spectrum tab (40 Hz at the bottom, 16 kHz at the top).
   `animation` shows aligned settings beside its preview, with loop units
   labelled and easing fields aligned. A mixed queue containing meshes needs their
   quotes before confirmation. Ctrl+U shows and hides the import floating block
@@ -8944,6 +8968,31 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   and `local-material-applied|local-material-removed|local-material-rez`
   follow the same demo object: active GPU texture/material, then restoration
   or detection of the supporting prim. They require `AURORA_DEMO_ACTIONS=1`.
+  `try`, with `AURORA_DEMO_ACTIONS=1`, loads the static mesh as a row of the
+  queue, selects the demo object and puts the row on it through Try it on's
+  own path (the row's hidden twin, a local preview of its own): the dock at the
+  foot of the settings column shows a teal "1 object" tile with Remove
+  Preview, the row's thumbnail carries a violet dot, the object takes the mesh
+  file's materials (with the dock's Upload switch, only what the upload
+  keeps: the faces' colours, and their textures with Include textures), and
+  the log's
+  `demo try:` lines show `twin=true shown_on=1 published=true`.
+  `try-anchor`, with `AURORA_DEMO_ACTIONS=1`, selects nothing and presses
+  Preview, which makes the pointer ready to place a cube with
+  the build tools closed, and points at the ground ahead of the avatar: the
+  placement hologram shows the row's mesh (`AURORA_CAPTURE_FRAMES=380`, and
+  the log's `creation preview: mesh` line); at frame 400 the demo clicks. The log has an `import: preview anchor placed at` line, then
+  `import: preview anchor … created at`, and `demo try:` lines with
+  `shown_on=1 build_open=false`.
+  `live`, with `AURORA_DEMO_BLENDER_LIVE=static-repaint`, lists the demo's
+  LiveMesh objects in the queue's "Live from Blender" group and adds the
+  static one (the rigged shell stays listed, dimmed, with Add). The demo has
+  no plug-in to prepare levels: the streamed object's High stands in for
+  each. At frame 600 Blender repaints the object violet; the LiveMesh card
+  reads "Changed in Blender" until the object has been still for two
+  seconds, then the row takes the new version. The log's `demo live:` lines
+  show `status=[Some(UpToDate)]`, then `Waiting`, then `UpToDate` with a
+  higher `generation`.
   The traces also check that the server data received no local UUID.
   Add `AURORA_DEMO_LOCAL_APPEARANCES=1|menu|reveal|confirm|remove|cancel|deleted`
   to `local-material-applied` (or `local-texture-applied`) to hide the import,
@@ -9146,6 +9195,16 @@ whose skin controller has no scene instance: the model must load rather than
 show a file error. On the grid, upload a single mesh and a multi-object file;
 the completed object must appear in inventory with no false verification
 failure. Grid validation and any paid upload are performed by the human.
+`AURORA_DEMO_IMPORTS=mesh-priced|mesh-priced-physics|mesh-priced-server` loads
+the demo cube with a made-up price answer, so the Land impact card shows
+without a grid: the download weight sets it (mostly the Lowest level, with the
+distance rings and each level's share), the physics weight sets it (the High
+level as the collision shape, with the "Use the Lowest" fix), or the server
+weight sets it. Press the fix: the figures dim with "From before your
+changes" and Undo puts the shape back. On the grid, press Calculate price on a
+small detailed item (Download sets it) and on one with a detailed collision
+shape (Physics sets it), and compare the three weights with the Legacy
+Viewer's upload window.
 
 - **Local import fixtures**: the ignored test
   `local_asset_directory_loads_and_prepares_supported_files` reads the folder

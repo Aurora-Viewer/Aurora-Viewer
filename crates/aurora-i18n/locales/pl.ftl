@@ -1147,7 +1147,6 @@ import-textures = Tekstury
 import-edges = Krawędzie
 import-uv-guide = Siatka UV
 import-pause = Wstrzymaj / wznów
-import-preview-own-avatar = Odtwarzaj także na własnym awatarze
 import-local = Lokalne podglądy
 import-load-settings = Ustawienia wczytywania
 import-auto-weights = Automatycznie włączaj wagi
@@ -1262,13 +1261,9 @@ import-sound-too-long = Limit: { $limit } s na import. Przytnij lub podziel zazn
 import-sound-clipping = Pomarańczowe szczyty przekraczają pułap i zostaną obcięte.
 import-sound-start = Początek
 import-sound-end = Koniec
-import-sound-selection = Zaznaczenie: { $duration } s
-import-sound-crop-help = Przeciągnij znaczniki początku i końca, aby przyciąć dźwięk.
 import-sound-edit-invalid = Wybierz prawidłowy, niepusty fragment dźwięku.
 import-animation-hands = Poza dłoni
 import-animation-expression = Ekspresja
-import-animation-seconds = Sekundy
-import-animation-frame = Klatka
 import-animation = Animacja
 import-material = Materiał PBR
 import-mesh = Mesz
@@ -1351,7 +1346,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [many] stawów
     *[other] stawu
     }
-import-animation-frames = Klatki: { $frames } · { $rate } kl./s
 import-priority = Priorytet
 import-loop = Pętla
 import-loop-in = Start pętli

@@ -221,6 +221,10 @@ impl Default for Live {
     }
 }
 impl Live {
+    /// Whether the plug-in is connected now.
+    pub fn connected(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| server.shared.status.lock().connected)
+    }
     pub(crate) fn shape_connection(&self) -> Result<Arc<Shared>, String> {
         let shared = self
             .server

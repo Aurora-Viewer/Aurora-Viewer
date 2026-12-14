@@ -366,6 +366,12 @@ the common normalization dimensions; `Object::visual_scale` and
 The ordinary scene geometry, culling, selection and picking paths consume
 that same visual scale. The registry saves the whole-scene choice separately
 from individual-model mode; older bindings retain their previous behavior.
+`imports/try_on.rs` lets a row of the import queue be tried in the world
+through those local previews: the row gets a hidden local copy (its twin,
+`Entry::twin_of`) that `sync_twins` refreshes from the row each frame and
+removes with it; `imports/ui/try_band.rs` draws the band under the preview
+(Try it on, Place in the world, On my selection, Take it off) from the
+selection the app reports in `Imports::try_context`. `imports/ui/animation_controls.rs` holds the animation preview's controls: the preview model menu (our own avatar by default), the player and Preview in-world, drawn over the preview column's stage, or in a Preview card of the settings while the column is hidden. Our own avatar is shown on Inspect's stage, posed by a second client-only copy of our avatar (`world/ao_preview.rs`, `CopySlot::Import`, kept by `app/ao_preview.rs`) that plays the animation at the player's clock.
 
 Experience generic-message documents accept standard spaced, case-insensitive
 LLSD codec headers. Full pushed environments retain receipt order independently
@@ -1767,9 +1773,15 @@ source and a transient request UUID; `blender/aurora_live/lods.py` resolves its
 per-entry settings and prepares existing or disposable reduced rest meshes.
 `blender_live/import.rs` validates the four-level reply on the transport worker,
 unifies bind/material layouts, and pads missing surfaces with NoGeometry.
-`imports/live.rs` freezes those scenes into the existing mesh draft with all
-four File LODs already assigned. Preparation never requests a quote or upload;
-the normal review, quote and confirmed upload workflow follows. Preview-only
+`imports/live.rs` turns those scenes into a mesh row with all four File LODs
+already assigned. The app reports the streamed objects each frame
+(`app/blender_live.rs`, `follow_live_rows`); the window lists those without a
+row and asks Blender, one request at a time, for an added object or for a
+followed row whose object changed and has been still for `live::QUIET`. The
+new levels replace the row's own (`live::follow`), keeping its settings, unless
+it is held: quote pending, price confirmation open, or uploading.
+Preparation never requests a quote or upload; the normal review, quote and
+confirmed upload workflow follows. Preview-only
 elbow/knee flexion inspects skinning without altering the uploaded mesh.
 Hidden/removed sources keep receiving edits, with no simulator traffic.
 The LiveMesh floater (`blender_live/ui.rs`) is built like the Director's

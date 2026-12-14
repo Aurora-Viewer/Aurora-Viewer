@@ -178,6 +178,23 @@ def _editing(context=None):
                for window in windows for operator in getattr(window, "modal_operators", ()))
 
 
+# Modes whose mesh a level preparation can read as it is: Edit Mode is synced
+# first (exporter._mesh calls update_from_editmode), the paint modes write to
+# the mesh itself. Aurora's import window asks again on its own after an edit,
+# so Edit Mode must not hold the request back.
+IMPORT_MODES = {"OBJECT", "EDIT_MESH", "PAINT_WEIGHT", "PAINT_VERTEX", "PAINT_TEXTURE"}
+
+
+def _import_ready(context=None):
+    context = context or bpy.context
+    if context.mode not in IMPORT_MODES:
+        return False
+    # not in the middle of a grab, rotate or scale
+    return not any(operator.bl_idname.startswith("TRANSFORM_OT_")
+                   for window in context.window_manager.windows
+                   for operator in getattr(window, "modal_operators", ()))
+
+
 def _update():
     global _dirty, _revision, _last_capture, _exporting, _error, _material_signature, _object_signature
     global _force_capture, _last_snapshot, _incoming_shape
@@ -186,7 +203,7 @@ def _update():
         return None
     status, supported = _client.state()
     scene = bpy.context.scene
-    request = _client.take_import(ready=bpy.context.mode == "OBJECT")
+    request = _client.take_import(ready=_import_ready())
     if request is not None:
         _exporting = True
         try:

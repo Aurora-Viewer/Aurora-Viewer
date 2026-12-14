@@ -853,3 +853,247 @@ fn the_toolbar_import_buttons_do_what_the_bar_does() {
     assert!(!f.imports.open_folder_import(&f.ctx));
     assert_eq!(f.imports.tab, Tab::Permissions, "left where it was");
 }
+
+#[test]
+fn texture_size_tiles_leave_out_sizes_a_small_file_cannot_reach() {
+    let options = aurora_assets::import_texture::Options::default();
+    let sizes = |width, height| -> Vec<(u32, u32)> {
+        type_cards::size_tiles(width, height, options, false)
+            .into_iter()
+            .map(|(_, size)| size)
+            .collect()
+    };
+    // a picture is never made bigger than its file: one tile, not three alike
+    assert_eq!(sizes(512, 256), vec![(512, 256)]);
+    assert_eq!(sizes(1024, 1024), vec![(512, 512), (1024, 1024)]);
+    assert_eq!(sizes(4096, 2048), vec![(512, 256), (1024, 512), (2048, 1024)]);
+    // each tile keeps the limit that gives its size
+    let tiles = type_cards::size_tiles(2048, 2048, options, false);
+    assert_eq!(
+        tiles.iter().map(|(limit, _)| *limit).collect::<Vec<_>>(),
+        vec![ImageSizeLimit::Size512, ImageSizeLimit::Size1024, ImageSizeLimit::Size2048]
+    );
+}
+
+#[test]
+fn land_impact_fix_changes_the_collision_shape_and_undo_puts_it_back() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        // the High level as its collision shape: the physics weight sets it
+        draft.options.physics_source = 3;
+        let mut data = aurora_llsd::Llsd::new_map();
+        for (key, value) in [
+            ("model_streaming_cost", 0.62),
+            ("physics_cost", 2.31),
+            ("simulation_cost", 0.5),
+            ("resource_cost", 2.31),
+        ] {
+            data.insert(key, aurora_llsd::Llsd::Real(value));
+        }
+        draft.quote = Some(aurora_net::inventory::mesh_upload::Quote {
+            token: Uuid::new_v4(),
+            cost: 15,
+            data,
+        });
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    assert!(
+        output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-li-reason-physics"))),
+        "the card says physics sets it"
+    );
+    let press = |f: &mut Fixture, output: &egui::FullOutput, label: &str| {
+        let pos = text_position(output, label) + Vec2::new(5.0, 5.0);
+        for pressed in [true, false] {
+            f.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    };
+    press(&mut f, &output, aurora_i18n::tr!("import-li-fix-physics-action"));
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert_eq!(draft.options.physics_source, 0, "the Lowest level");
+    assert!(draft.quote.is_none(), "the old price no longer stands");
+    assert!(draft.previous_quote.is_some(), "its figures stay, dimmed");
+    let output = f.settle();
+    // the figures are said to be from before the change, and Undo is offered
+    text_position(&output, aurora_i18n::tr!("import-li-stale"));
+    press(&mut f, &output, aurora_i18n::tr!("import-check-undo"));
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert_eq!(draft.options.physics_source, 3, "Undo puts the High level back");
+}
+
+#[test]
+fn a_collision_tile_keeps_its_place_when_the_cards_above_change_height() {
+    let mut f = Fixture::new();
+    f.ctx
+        .all_styles_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        // a level as its collision shape: no "no physics shape" tip yet
+        draft.options.physics_source = 3;
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let column = text_position(&output, aurora_i18n::tr!("import-li-card")) + Vec2::new(20.0, 10.0);
+    // the collision card well inside the column, above the try band
+    f.frame(vec![
+        egui::Event::PointerMoved(column),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -480.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    // the wheel's scroll is spread over frames: let it end
+    for _ in 0..6 {
+        f.settle();
+    }
+    let output = f.settle();
+    let hull = aurora_i18n::tr!("import-shape-hull");
+    let tile = text_position(&output, hull);
+    for pressed in [true, false] {
+        f.frame(vec![
+            egui::Event::PointerMoved(tile + Vec2::new(4.0, 4.0)),
+            egui::Event::PointerButton {
+                pos: tile + Vec2::new(4.0, 4.0),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert_eq!(draft.options.physics_source, -1, "the simple hull is chosen");
+    let output = f.settle();
+    let moved = text_position(&output, hull).y - tile.y;
+    assert!(moved.abs() < 1.0, "the tile stayed under the pointer, moved {moved}");
+}
+
+impl Fixture {
+    fn click_at(&mut self, at: egui::Pos2) {
+        // egui hits what the frame before drew: a cell enabled by the last
+        // click needs one frame first
+        self.frame(Vec::new());
+        for pressed in [true, false] {
+            self.frame(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+
+    fn rect(&self, key: impl std::hash::Hash + std::fmt::Debug) -> egui::Rect {
+        self.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))).expect("drawn")
+    }
+}
+
+#[test]
+fn the_settings_page_hides_the_preview_column_and_the_window_gives_its_room_back() {
+    let mut f = Fixture::new();
+    f.imports.active = Some(f.imports.entries[0].id);
+    f.imports.tab = Tab::Permissions;
+    f.settle();
+    let wide = crate::ui::widgets::floater_size(&f.ctx, WINDOW).expect("drawn");
+    assert!(f.prefs.show_preview, "shown by default");
+    assert!(
+        f.ctx
+            .data(|d| d.get_temp::<String>(egui::Id::unique("import_footer_figures")))
+            .is_none(),
+        "the figures stay in the preview while it is shown"
+    );
+    f.click_at(f.rect(("import_layout_choice", false)).center());
+    assert!(!f.prefs.show_preview);
+    f.settle();
+    let narrow = crate::ui::widgets::floater_size(&f.ctx, WINDOW).expect("drawn");
+    assert!(
+        (wide.x - narrow.x - super::studio::PREVIEW).abs() < 1.5,
+        "narrower by the preview's width: {wide:?} -> {narrow:?}"
+    );
+    assert_eq!(
+        f.ctx.data(|d| d.get_temp::<String>(egui::Id::unique("import_footer_figures"))),
+        Some(aurora_i18n::tr!("import-not-calculated").to_owned()),
+        "the land impact in the footer"
+    );
+    f.click_at(f.rect(("import_layout_choice", true)).center());
+    assert!(f.prefs.show_preview);
+    f.settle();
+    let back = crate::ui::widgets::floater_size(&f.ctx, WINDOW).expect("drawn");
+    assert!((back.x - wide.x).abs() < 1.5, "the room is taken again: {back:?}");
+}
+
+#[test]
+fn the_settings_page_locks_transfer_while_copy_is_off() {
+    let mut f = Fixture::new();
+    f.imports.tab = Tab::Permissions;
+    f.settle();
+    let mesh = Kind::Mesh;
+    let click = |f: &mut Fixture, column: usize| {
+        let cell = f.rect(("import_permission", mesh, column));
+        f.click_at(cell.center());
+        f.prefs.next_owner_for(mesh)
+    };
+    assert!(!f.prefs.next_owner_for(mesh).copy, "no Copy by default");
+    assert!(click(&mut f, 2).transfer, "Copy off: Transfer locked on");
+    assert!(click(&mut f, 1).copy);
+    let row = click(&mut f, 2);
+    assert!(row.copy && !row.transfer, "Copy on: Transfer free");
+    let row = click(&mut f, 1);
+    assert!(!row.copy && row.transfer, "Copy off again: Transfer back on");
+    // a sharing column becomes the type's own
+    f.click_at(f.rect(("import_permission", mesh, 3usize)).center());
+    assert_eq!(f.prefs.next_owner_for(mesh).share_group, Some(true));
+    assert!(!f.prefs.share_group, "the shared choice is left alone");
+}
+
+#[test]
+fn the_floating_import_bar_setting_takes_the_add_buttons_out_of_the_window() {
+    let mut f = Fixture::new();
+    let shows = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+    };
+    let output = f.settle();
+    assert!(
+        shows(&output, aurora_i18n::tr!("import-add-files")),
+        "the window's own buttons by default"
+    );
+    f.prefs.use_import_bar = true;
+    let output = f.settle();
+    assert!(
+        !shows(&output, aurora_i18n::tr!("import-add-files")),
+        "the floating bar brings the files"
+    );
+    assert!(!f.imports.launcher_open, "the bar is left to its shortcut");
+}

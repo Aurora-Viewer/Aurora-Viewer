@@ -26,6 +26,7 @@ use std::{fs::File, io::Read, path::Path};
 
 mod folder;
 mod lods;
+mod loose_material;
 pub(super) mod texture_names;
 pub(super) use folder::load as load_folder;
 
@@ -1004,6 +1005,14 @@ pub(super) fn load_paths(
     filters: [bool; 5],
 ) -> Vec<Entry> {
     let mut entries = Vec::new();
+    // several map images of one material dropped or chosen together
+    let paths = if choice == Choice::Bulk && !local && paths.len() > 1 {
+        let (materials, consumed) = loose_material::extract(&paths, options);
+        entries.extend(materials.into_iter().map(|(_, entry)| entry));
+        paths.into_iter().filter(|path| !consumed.contains(path)).collect()
+    } else {
+        paths
+    };
     for path in paths {
         match load_selected(&path, choice, options, sound_limit, prefs, local, filters) {
             Ok(mut loaded) => entries.append(&mut loaded),

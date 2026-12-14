@@ -4,7 +4,10 @@ use super::*;
 use std::{ops::Range, time::Instant};
 
 pub const RATE: u32 = 44100;
-pub const MAX_GAIN: f32 = 4.0;
+/// The loudest a sound may go up: as loud as its file, never louder (human
+/// decision, 2026-12-03: a boost would make sounds louder than the file
+/// their creator made). The volume only turns a sound down.
+pub const MAX_GAIN: f32 = 1.0;
 pub const SOURCE_LIMIT: u32 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +105,17 @@ pub struct Editor {
     /// Acknowledged pieces of the last confirmed edit, retained across retry.
     pub completed: std::collections::HashSet<usize>,
     pub completed_options: Options,
+    /// The piece the preview plays and shows, when cut; None plays the
+    /// whole part kept. Only the preview: the upload takes every piece.
+    pub preview_piece: Option<usize>,
+    /// The preview plays over and over (the preview's loop button).
+    pub looping: bool,
+    /// Where the next preview starts, in seconds from the start of what it
+    /// plays (a click on the wave while it is silent).
+    pub start_at: Option<f32>,
+    /// The sound's spectrum, `SPECTRUM_FRAMES` columns of `SPECTRUM_BANDS`
+    /// levels (0 to 1), low bands first: the preview's Spectrum view.
+    pub spectrum: Arc<[f32]>,
 }
 
 struct Audition {
@@ -123,19 +137,48 @@ impl Editor {
         } else {
             Vec::new()
         };
+        let spectrum = if let Some(Source::Sound(sound)) = source {
+            spectrum(&sound.mono)
+        } else {
+            Vec::new()
+        };
         Self {
             peaks: peaks.into(),
+            spectrum: spectrum.into(),
             ..Default::default()
         }
     }
-    pub fn start(&mut self, clip: aurora_audio::SoundClip, duration: f32) {
+    /// The options the preview plays: the piece shown, or the whole part
+    /// kept (a piece past the last one plays the whole).
+    pub fn preview_options(&self, sound: &Sound) -> Options {
+        let count = self.options.pieces(sound).unwrap_or(1);
+        let piece = self
+            .preview_piece
+            .filter(|piece| self.options.segment.is_some() && *piece < count)
+            .or(self.options.piece);
+        Options { piece, ..self.options }
+    }
+    /// Starts the audition of `clip`, `duration` long, from `start_at` when
+    /// one was asked for: the clip to hand to the audio engine.
+    pub fn start(&mut self, clip: aurora_audio::SoundClip, duration: f32) -> aurora_audio::SoundClip {
         self.preparing = false;
+        let offset = self
+            .start_at
+            .take()
+            .filter(|offset| offset.is_finite() && *offset > 0.0 && *offset < duration)
+            .unwrap_or(0.0);
+        let played = if offset > 0.0 {
+            clip.rotated(offset / duration)
+        } else {
+            clip.clone()
+        };
         self.audition = Some(Audition {
             clip,
             started: Instant::now(),
-            offset: 0.0,
+            offset,
             duration,
         });
+        played
     }
     pub fn stop(&mut self) {
         self.audition = None;
@@ -145,6 +188,9 @@ impl Editor {
     pub fn position(&self) -> Option<f32> {
         let audition = self.audition.as_ref()?;
         let position = audition.offset + audition.started.elapsed().as_secs_f32();
+        if self.looping && audition.duration > 0.0 {
+            return Some(position % audition.duration);
+        }
         (position < audition.duration).then_some(position)
     }
     /// Starts a one-shot voice at a selection-relative time using shared PCM.
@@ -169,6 +215,94 @@ impl Editor {
     }
 }
 
+/// The spectrum's columns over the whole sound, and its bands.
+pub const SPECTRUM_FRAMES: usize = 200;
+pub const SPECTRUM_BANDS: usize = 48;
+/// The window of each column, and the bands' span in Hz.
+const SPECTRUM_WINDOW: usize = 1024;
+const SPECTRUM_LOW: f32 = 40.0;
+const SPECTRUM_HIGH: f32 = 16_000.0;
+
+/// The level of each band, frame after frame (`SPECTRUM_FRAMES` ×
+/// `SPECTRUM_BANDS`, low bands first): the loudest bin of a Hann-windowed
+/// FFT in log-spaced bands from 40 Hz to 16 kHz, from -50 dB to +20 dB
+/// mapped to 0..1. The frames are spread over the sound whatever its
+/// length, so the cost is fixed (about 200 FFTs of 1024 points).
+pub fn spectrum(mono: &[f32]) -> Vec<f32> {
+    const N: usize = SPECTRUM_WINDOW;
+    let mut out = Vec::with_capacity(SPECTRUM_FRAMES * SPECTRUM_BANDS);
+    if mono.is_empty() {
+        return out;
+    }
+    let window: Vec<f32> = (0..N)
+        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())
+        .collect();
+    let band_hz = |band: f32| SPECTRUM_LOW * (SPECTRUM_HIGH / SPECTRUM_LOW).powf(band / (SPECTRUM_BANDS - 1) as f32);
+    let bins: Vec<(usize, usize)> = (0..SPECTRUM_BANDS)
+        .map(|band| {
+            let bin = |hz: f32| (hz / RATE as f32 * N as f32) as usize;
+            let low = bin(band_hz(band as f32 - 0.5)).max(1);
+            let high = (bin(band_hz(band as f32 + 0.5)) + 1).max(low + 1).min(N / 2);
+            (low.min(high - 1), high)
+        })
+        .collect();
+    let mut re = vec![0.0_f32; N];
+    let mut im = vec![0.0_f32; N];
+    let span = mono.len().saturating_sub(N);
+    for frame in 0..SPECTRUM_FRAMES {
+        let at = frame * span / SPECTRUM_FRAMES;
+        for i in 0..N {
+            re[i] = mono.get(at + i).copied().unwrap_or(0.0) * window[i];
+            im[i] = 0.0;
+        }
+        fft(&mut re, &mut im);
+        for &(low, high) in &bins {
+            let power = (low..high).map(|bin| re[bin] * re[bin] + im[bin] * im[bin]).fold(0.0_f32, f32::max);
+            out.push(((10.0 * (power + 1e-14).log10() + 50.0) / 70.0).clamp(0.0, 1.0));
+        }
+    }
+    out
+}
+
+/// An in-place radix-2 FFT; `re.len()` is a power of two.
+fn fft(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let angle = -std::f32::consts::TAU / len as f32;
+        let (w_im, w_re) = angle.sin_cos();
+        for start in (0..n).step_by(len) {
+            let (mut c_re, mut c_im) = (1.0_f32, 0.0_f32);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let v_re = re[b] * c_re - im[b] * c_im;
+                let v_im = re[b] * c_im + im[b] * c_re;
+                re[b] = re[a] - v_re;
+                im[b] = im[a] - v_im;
+                re[a] += v_re;
+                im[a] += v_im;
+                let next = c_re * w_re - c_im * w_im;
+                c_im = c_re * w_im + c_im * w_re;
+                c_re = next;
+            }
+        }
+        len <<= 1;
+    }
+}
+
 pub fn piece_name(name: &str, index: usize) -> String {
     let suffix = format!("_{:02}", index + 1);
     let mut end = name.len().min(63 - suffix.len());
@@ -186,7 +320,7 @@ mod tests {
     fn sound_preview_seek_uses_a_playback_offset_within_the_selection() {
         let clip = aurora_audio::SoundClip::from_pcm(&vec![0.25; 48_000 * 4], 1, 48_000);
         let mut editor = Editor::default();
-        editor.start(clip, 4.0);
+        let _ = editor.start(clip, 4.0);
 
         let tail = editor.seek(1.0).expect("offset voice");
         assert_eq!(tail.played_duration().as_secs_f32(), 3.0);
@@ -233,14 +367,14 @@ mod tests {
         }
     }
     #[test]
-    fn boosted_pieces_are_contiguous_bounded_and_keep_the_short_tail() {
+    fn quieter_pieces_are_contiguous_bounded_and_keep_the_short_tail() {
         let source = Sound {
             source_channels: 1,
             source_bits: Some(16),
             mono: vec![0.4; RATE as usize * 8],
         };
         let options = Options {
-            gain: 3.0,
+            gain: 0.5,
             start: 0.25,
             end: Some(7.5),
             segment: Some(2.0),
@@ -274,20 +408,29 @@ mod tests {
             .render(&source)
             .expect("render");
             assert!(piece.duration() <= 2.0);
-            assert_eq!(piece.mono[0], 1.0, "gain is baked and the ceiling is enforced");
+            assert_eq!(piece.mono[0], 0.2, "the gain is baked in");
             assert!(piece.encode().expect("Vorbis").starts_with(b"OggS"));
             assert_eq!(piece_name("Sound", index), format!("Sound_{:02}", index + 1));
         }
         assert_eq!(source.mono[0], 0.4);
         assert_eq!(
             Options {
-                gain: 2.0,
+                gain: 0.25,
                 ..Default::default()
             }
             .render(&source)
-            .expect("boost")
+            .expect("quieter")
             .mono[0],
-            0.8
+            0.1
+        );
+        assert!(
+            Options {
+                gain: 1.5,
+                ..Default::default()
+            }
+            .render(&source)
+            .is_err(),
+            "never louder than the file"
         );
         let long = "é".repeat(32);
         assert!(piece_name(&long, 99).len() <= 63);
@@ -302,5 +445,79 @@ mod tests {
             );
         }
         assert!(Options { piece: Some(4), ..options }.render(&source).is_err());
+    }
+
+    #[test]
+    fn a_preview_starts_where_it_was_asked_and_loops_when_told() {
+        let clip = aurora_audio::SoundClip::from_pcm(&vec![0.25; 48_000 * 4], 1, 48_000);
+        let mut editor = Editor {
+            start_at: Some(1.0),
+            ..Default::default()
+        };
+        let played = editor.start(clip.clone(), 4.0);
+        assert_eq!(played.played_duration().as_secs_f32(), 3.0, "it starts 1 s in");
+        assert!(editor.start_at.is_none(), "the start is used once");
+        assert!(editor.position().is_some_and(|position| position >= 1.0));
+        // a start past the end plays from the beginning
+        editor.start_at = Some(9.0);
+        assert_eq!(editor.start(clip.clone(), 4.0).played_duration().as_secs_f32(), 4.0);
+        // a loop never ends: its position wraps
+        editor.looping = true;
+        editor.audition.as_mut().expect("playing").offset = 9.0;
+        assert!(editor.position().is_some_and(|position| (0.0..4.0).contains(&position)));
+        editor.looping = false;
+        assert!(editor.position().is_none(), "past the end without the loop");
+    }
+
+    #[test]
+    fn the_preview_plays_the_piece_shown_and_the_upload_keeps_every_piece() {
+        let sound = Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.4; RATE as usize * 5],
+        };
+        let mut editor = Editor {
+            options: Options {
+                segment: Some(2.0),
+                ..Default::default()
+            },
+            preview_piece: Some(2),
+            ..Default::default()
+        };
+        assert_eq!(
+            editor.preview_options(&sound).duration(&sound),
+            1.0,
+            "the third piece is the 1 s tail"
+        );
+        assert_eq!(editor.options.piece, None, "the upload's options are untouched");
+        editor.preview_piece = Some(3);
+        assert_eq!(
+            editor.preview_options(&sound).duration(&sound),
+            5.0,
+            "past the last piece: the whole"
+        );
+        editor.preview_piece = Some(1);
+        editor.options.segment = None;
+        assert_eq!(editor.preview_options(&sound).duration(&sound), 5.0, "not cut: the whole");
+    }
+
+    #[test]
+    fn the_spectrum_lights_the_band_of_a_tone() {
+        let tone: Vec<f32> = (0..RATE as usize)
+            .map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin() * 0.5)
+            .collect();
+        let levels = spectrum(&tone);
+        assert_eq!(levels.len(), SPECTRUM_FRAMES * SPECTRUM_BANDS);
+        let frame = &levels[..SPECTRUM_BANDS];
+        let loudest = (0..SPECTRUM_BANDS).max_by(|a, b| frame[*a].total_cmp(&frame[*b])).expect("bands");
+        let hz = SPECTRUM_LOW * (SPECTRUM_HIGH / SPECTRUM_LOW).powf(loudest as f32 / (SPECTRUM_BANDS - 1) as f32);
+        assert!((800.0..1250.0).contains(&hz), "the loudest band is about 1 kHz: {hz}");
+        assert!(frame[0] < frame[loudest] * 0.5, "40 Hz stays dark");
+        assert!(spectrum(&[]).is_empty());
+        assert_eq!(
+            spectrum(&[0.1; 10]).len(),
+            SPECTRUM_FRAMES * SPECTRUM_BANDS,
+            "shorter than a window"
+        );
     }
 }

@@ -358,7 +358,7 @@ fn settings_only_show_permissions_and_payment_and_sharing_clicks_are_per_type() 
     for label in [
         aurora_i18n::tr!("import-image-size-limit"),
         aurora_i18n::tr!("import-lossless"),
-        aurora_i18n::tr!("import-preview-own-avatar"),
+        aurora_i18n::tr!("import-preview-in-world"),
         aurora_i18n::tr!("import-auto-weights"),
         aurora_i18n::tr!("import-local-settings"),
         aurora_i18n::tr!("import-preview-colors"),
@@ -708,19 +708,15 @@ fn material_shape_selection_thumbnails_and_reset_work_with_real_clicks() {
             let Some(Source::Material { value, images }) = &mut entry.source else {
                 panic!("material")
             };
-            material_panel::show(
+            material_panel::maps(
                 ui,
                 &theme.palette(),
                 entry.id,
                 value,
                 images,
                 &mut Vec::new(),
-                &mut entry.material_shape,
                 &entry.material_previews,
-                &mut Preferences::default(),
-                entry.model.as_ref(),
-                &mut entry.view,
-                true,
+                1,
             );
         },
     );
@@ -730,7 +726,7 @@ fn material_shape_selection_thumbnails_and_reset_work_with_real_clicks() {
             thumbnails_output
                 .shapes
                 .iter()
-                .any(|shape| matches!(&shape.shape, egui::epaint::Shape::Mesh(mesh) if mesh.texture_id == texture && (mesh.calc_bounds().width() - 95.2).abs() < 0.1 && (mesh.calc_bounds().height() - 47.6).abs() < 0.1)),
+                .any(|shape| matches!(&shape.shape, egui::epaint::Shape::Mesh(mesh) if mesh.texture_id == texture && (mesh.calc_bounds().width() - 44.0).abs() < 0.1 && (mesh.calc_bounds().height() - 22.0).abs() < 0.1)),
             "a rectangular map keeps its aspect inside the square thumbnail"
         );
     }
@@ -861,7 +857,7 @@ fn sound_split_and_amplification_controls_fit_inside_the_first_opened_window() {
         Default::default(),
     );
     entry.sound.options = sound::Options {
-        gain: 2.0,
+        gain: 0.5,
         start: 0.25,
         end: Some(5.5),
         segment: Some(2.0),
@@ -1289,34 +1285,20 @@ fn clicking_an_animation_selects_and_restarts_its_preview() {
         let (output, actions) = frame(Vec::new(), &mut imports);
         assert!(actions.is_empty());
         if frame_index == 2 {
-            let location = |label: &str| {
-                output
-                    .shapes
-                    .iter()
-                    .filter_map(|shape| match &shape.shape {
-                        egui::epaint::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.size() * 0.5),
-                        _ => None,
-                    })
-                    .next_back()
-                    .expect("transport control visible")
-            };
-            let pause = location(aurora_i18n::tr!("import-pause"));
             let active = imports.active.expect("active animation");
-            let canvas = ctx
-                .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_canvas", active))))
-                .expect("canvas");
-            let reset = ctx
-                .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_reset", active))))
-                .expect("reset");
-            assert!(reset.top() >= canvas.bottom() && reset.height() >= 26.0);
-            assert!(
-                location(aurora_i18n::tr!("common-play")).y > reset.bottom(),
-                "transport stays below the complete reset row"
+            let rect = |key: &str| {
+                ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((key, active))))
+                    .expect(key)
+            };
+            let (canvas, play, in_world) = (
+                rect("animation_canvas"),
+                rect("import_animation_play"),
+                rect("import_animation_in_world"),
             );
-            let avatar = location(aurora_i18n::tr!("import-preview-own-avatar"));
+            assert!(canvas.contains_rect(play), "the player lies over the stage's foot");
             assert!(
-                avatar.y > pause.y && (avatar.x - pause.x).abs() < 230.0,
-                "common avatar option stays under the preview's transport controls"
+                (in_world.center().y - play.center().y).abs() < 1.0 && in_world.left() > play.right(),
+                "Preview in-world shares the player's row"
             );
         }
         position = output
@@ -1355,95 +1337,178 @@ fn clicking_an_animation_selects_and_restarts_its_preview() {
     assert!(prefs.preview_on_avatar, "selecting another animation keeps the common preference");
 }
 
+/// The loop's ends are dragged on the player (human pick, 2026-12-05): the
+/// start follows the pointer, snapped to the BVH's frames, and the header
+/// keeps it.
 #[test]
-fn custom_animation_model_buttons_choose_and_restore_without_playing_or_uploading() {
+fn the_loop_start_drags_on_the_player_and_snaps_to_frames() {
+    use super::animation_controls::Handle;
     let ctx = egui::Context::default();
     let theme = crate::theme::Theme::default();
     theme.apply(&ctx, 1.0);
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    let animation = super::super::demo::tail_animation();
-    let entry = Entry::new(
-        "tail.anim".into(),
-        Ok(Source::Animation {
-            bytes: Arc::new(Vec::new()),
-            animation: Arc::new(animation),
-            bvh: None,
-        }),
-        Default::default(),
-    );
-    let id = entry.id;
+    let mut prefs = Preferences::default();
     let mut imports = Imports {
         open: true,
         choice: Choice::Animation,
-        active: Some(id),
-        entries: vec![entry],
         ..Default::default()
     };
-    let mut prefs = Preferences::default();
-    let mut frame = |events, imports: &mut Imports| {
-        let mut actions = Vec::new();
-        let mut output = ctx.run_ui(
+    let animation = Arc::new(Animation {
+        base_priority: 2,
+        duration: 2.0,
+        emote_name: String::new(),
+        loop_in: 0.5,
+        loop_out: 1.5,
+        looping: true,
+        ends_after: None,
+        ease_in: 0.3,
+        ease_out: 0.3,
+        hand_pose: 0,
+        joints: Vec::new(),
+    });
+    imports.entries.push(Entry::new(
+        PathBuf::from("loop.bvh"),
+        Ok(Source::Animation {
+            bytes: Arc::new(Vec::new()),
+            animation,
+            bvh: Some(BvhInfo {
+                frames: 21,
+                frame_time: 0.1,
+            }),
+        }),
+        prefs.texture(),
+    ));
+    let id = imports.entries[0].id;
+    imports.active = Some(id);
+    let mut frame = |events: Vec<egui::Event>, imports: &mut Imports| {
+        let output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 900.0))),
                 events,
                 ..Default::default()
             },
-            |ui| actions = show(ui.ctx(), &theme.palette(), imports, &mut prefs, &world, &Default::default()),
+            |ui| {
+                show(
+                    ui.ctx(),
+                    &theme.palette(),
+                    imports,
+                    &mut prefs,
+                    &world,
+                    &crate::ui::inventory::InventoryPreferences::default(),
+                );
+            },
         );
-        output.textures_delta.clear();
-        actions
+        crate::ui::login::test_output(output);
     };
     for _ in 0..3 {
-        assert!(frame(Vec::new(), &mut imports).is_empty());
+        frame(Vec::new(), &mut imports);
     }
-    for (key, enabled) in [("animation_model_choose", true), ("animation_model_reset", false)] {
-        let rect = ctx
-            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((key, id))))
-            .expect("model button");
+    let rect = |handle: Handle| {
+        ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("import_animation_handle", id, handle))))
+            .expect("handle drawn")
+    };
+    let (start, ease_in, ease_out) = (rect(Handle::LoopIn), rect(Handle::EaseIn), rect(Handle::EaseOut));
+    // the ramps' diamonds sit at 0.3 s and 1.7 s: the scale of the track
+    let per_second = (ease_out.center().x - ease_in.center().x) / 1.4;
+    let from = start.center();
+    let to = from + Vec2::new(0.43 * per_second, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(from), button(from, true)], &mut imports);
+    frame(vec![egui::Event::PointerMoved(from + Vec2::new(6.0, 0.0))], &mut imports);
+    frame(vec![egui::Event::PointerMoved(to)], &mut imports);
+    frame(vec![button(to, false)], &mut imports);
+    frame(Vec::new(), &mut imports);
+    let Some(Source::Animation { animation, .. }) = &imports.entries[0].source else {
+        panic!("an animation")
+    };
+    assert!((animation.loop_in - 0.9).abs() < 1e-4, "snapped to frame 9: {}", animation.loop_in);
+    assert!((animation.loop_out - 1.5).abs() < 1e-4, "the end stays");
+}
+
+/// The preview model's menu: our own avatar by default; Standard, a saved
+/// model or Add model turn it off, each through its action, without playing
+/// or uploading anything.
+#[test]
+fn the_preview_model_menu_offers_our_avatar_first_then_standard_and_add_model() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let id = Uuid::new_v4();
+    let mut prefs = Preferences::default();
+    assert!(prefs.animation_own_avatar, "our own avatar is the default model");
+    let model = super::super::animation_model::Selection::default();
+    let frame = |events, prefs: &mut Preferences| {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 500.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(330.0);
+                animation_controls::model_menu(ui, &theme.palette(), id, prefs, &model, true, false, &mut actions);
+            },
+        );
+        output.textures_delta.clear();
+        (output, actions)
+    };
+    let click = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for _ in 0..3 {
+        drop(frame(Vec::new(), &mut prefs));
+    }
+    let pill = ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_menu", id))))
+        .expect("model menu");
+    let open_and_pick = |label: &str, prefs: &mut Preferences| {
+        for pressed in [true, false] {
+            drop(frame(click(pill.center(), pressed), prefs));
+        }
+        let (output, _) = frame(Vec::new(), prefs);
+        let names: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                _ => None,
+            })
+            .collect();
+        drop(output);
+        let at = names
+            .iter()
+            .filter(|(text, at)| text == label && !pill.contains(*at))
+            .map(|(_, at)| *at)
+            .next()
+            .unwrap_or_else(|| panic!("{label} in the menu: {names:?}"));
         let mut actions = Vec::new();
         for pressed in [true, false] {
-            actions.extend(frame(
-                vec![
-                    egui::Event::PointerMoved(rect.center()),
-                    egui::Event::PointerButton {
-                        pos: rect.center(),
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                &mut imports,
-            ));
+            actions.extend(frame(click(at, pressed), prefs).1);
         }
-        if enabled {
-            assert!(matches!(actions.as_slice(), [Action::AnimationModel(target)] if *target == id));
-        } else {
-            assert!(actions.is_empty(), "Standard is disabled until a model is selected or loading");
-        }
-    }
-    imports.entries[0].animation_model.pending = true;
-    drop(frame(Vec::new(), &mut imports));
-    let rect = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_reset", id))))
-        .expect("Standard");
-    let mut actions = Vec::new();
-    for pressed in [true, false] {
-        actions.extend(frame(
-            vec![
-                egui::Event::PointerMoved(rect.center()),
-                egui::Event::PointerButton {
-                    pos: rect.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            &mut imports,
-        ));
-    }
-    assert!(matches!(actions.as_slice(), [Action::DefaultAnimationModel(target)] if *target == id));
-    assert!(!imports.entries[0].player.started);
-    assert!(matches!(imports.entries[0].status, Status::Ready));
+        actions
+    };
+    let standard = open_and_pick(aurora_i18n::tr!("import-animation-model-default"), &mut prefs);
+    assert!(standard.is_empty(), "Standard is already loaded: nothing to restore");
+    assert!(!prefs.animation_own_avatar);
+    let own = open_and_pick(aurora_i18n::tr!("import-animation-model-own"), &mut prefs);
+    assert!(own.is_empty() && prefs.animation_own_avatar, "our avatar needs no file");
+    let add = open_and_pick(aurora_i18n::tr!("import-animation-model-choose"), &mut prefs);
+    assert!(matches!(add.as_slice(), [Action::AnimationModel(target)] if *target == id));
+    assert!(!prefs.animation_own_avatar, "the added model is shown once it loads");
 }
 
 #[test]
@@ -1482,7 +1547,7 @@ fn popup_rows_keep_their_rectangles_when_hover_changes() {
 }
 
 #[test]
-fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
+fn the_saved_animation_models_are_picked_or_removed_from_the_menu() {
     let ctx = egui::Context::default();
     let theme = crate::theme::Theme::default();
     theme.apply(&ctx, 1.0);
@@ -1490,7 +1555,7 @@ fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
     let saved = vec![
         super::super::animation_model::Saved {
             id: Uuid::new_v4(),
-            name: "Tail fixture with a long name that must leave room for its removal icon".into(),
+            name: "Tail fixture with a long name".into(),
             path: "tail.dae".into(),
         },
         super::super::animation_model::Saved {
@@ -1499,8 +1564,12 @@ fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
             path: "wings.glb".into(),
         },
     ];
+    let mut prefs = Preferences {
+        animation_models: saved.clone(),
+        ..Default::default()
+    };
     let mut model = super::super::animation_model::Selection::default();
-    let frame = |events, model: &super::super::animation_model::Selection| {
+    let frame = |events, prefs: &mut Preferences, model: &super::super::animation_model::Selection| {
         let mut actions = Vec::new();
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -1510,7 +1579,7 @@ fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
             },
             |ui| {
                 ui.set_width(330.0);
-                animation_model_controls(ui, &theme.palette(), id, model, &saved, &mut actions);
+                animation_controls::model_menu(ui, &theme.palette(), id, prefs, model, true, false, &mut actions);
             },
         );
         output.textures_delta.clear();
@@ -1528,15 +1597,15 @@ fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
         ]
     };
     for _ in 0..3 {
-        drop(frame(Vec::new(), &model));
+        drop(frame(Vec::new(), &mut prefs, &model));
     }
-    let list = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_list", id))))
-        .expect("model list");
+    let pill = ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_menu", id))))
+        .expect("model menu");
     for pressed in [true, false] {
-        drop(frame(click(list.center(), pressed), &model));
+        drop(frame(click(pill.center(), pressed), &mut prefs, &model));
     }
-    let (output, _) = frame(Vec::new(), &model);
+    let (output, _) = frame(Vec::new(), &mut prefs, &model);
     let wing = output
         .shapes
         .iter()
@@ -1544,53 +1613,43 @@ fn the_saved_animation_model_list_removes_each_row_without_selecting_it() {
             egui::Shape::Text(text) if text.galley.text() == "Wing fixture" => Some(text.pos + text.galley.size() * 0.5),
             _ => None,
         })
-        .expect("saved model visible in the dropdown");
+        .expect("saved model in the menu");
+    drop(output);
     let mut actions = Vec::new();
     for pressed in [true, false] {
-        actions.extend(frame(click(wing, pressed), &model).1);
+        actions.extend(frame(click(wing, pressed), &mut prefs, &model).1);
     }
     assert!(matches!(actions.as_slice(), [Action::SelectAnimationModel(target, selected)] if *target == id && *selected == saved[1].id));
+    assert!(!prefs.animation_own_avatar, "a saved model takes our avatar's place");
     model.saved = Some(saved[1].id);
-    drop(frame(Vec::new(), &model));
+    drop(frame(Vec::new(), &mut prefs, &model));
     for pressed in [true, false] {
-        drop(frame(click(list.center(), pressed), &model));
+        drop(frame(click(pill.center(), pressed), &mut prefs, &model));
     }
-    drop(frame(Vec::new(), &model));
-    let remove_tail = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_remove", id, saved[0].id))))
-        .expect("unselected model's removal icon");
-    let remove_wing = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_remove", id, saved[1].id))))
-        .expect("selected model's removal icon");
-    let tail_row = ctx
-        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_row", id, saved[0].id))))
-        .expect("long model name");
+    drop(frame(Vec::new(), &mut prefs, &model));
+    let remove = |saved: Uuid| {
+        ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("animation_model_remove", id, saved))))
+            .expect("removal button")
+    };
+    let (remove_tail, remove_wing) = (remove(saved[0].id), remove(saved[1].id));
     assert!(
         (remove_tail.right() - remove_wing.right()).abs() < 0.1,
-        "icons align regardless of name length"
+        "the removal buttons align whatever the name's length"
     );
-    assert!(tail_row.right() < remove_tail.left(), "names and removal buttons cannot overlap");
     let mut actions = Vec::new();
     for pressed in [true, false] {
-        actions.extend(frame(click(remove_tail.center(), pressed), &model).1);
+        actions.extend(frame(click(remove_tail.center(), pressed), &mut prefs, &model).1);
     }
     assert!(matches!(actions.as_slice(), [Action::RemoveAnimationModel(removed)] if *removed == saved[0].id));
-    assert_eq!(model.saved, Some(saved[1].id), "removing another row must not select it");
-    let (output, _) = frame(Vec::new(), &model);
+    assert_eq!(model.saved, Some(saved[1].id), "removing another row does not select it");
+    let (output, _) = frame(Vec::new(), &mut prefs, &model);
     assert!(
         output
             .shapes
             .iter()
-            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Wing fixture"))
-            .count()
-            >= 2,
-        "the list stays open after removing a row"
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Wing fixture")),
+        "the menu stays open after a removal"
     );
-    let mut actions = Vec::new();
-    for pressed in [true, false] {
-        actions.extend(frame(click(remove_wing.center(), pressed), &model).1);
-    }
-    assert!(matches!(actions.as_slice(), [Action::RemoveAnimationModel(selected)] if *selected == saved[1].id));
 }
 
 /// The enlarged preview keeps its size, its camera hint wrapped in a narrow

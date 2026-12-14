@@ -193,7 +193,7 @@ pub(super) fn show(
     ui.cursor().top() - footer_start
 }
 
-fn image_size_global(ui: &mut egui::Ui, imports: &mut Imports, prefs: &mut Preferences, busy: bool) {
+pub(super) fn image_size_global(ui: &mut egui::Ui, imports: &mut Imports, prefs: &mut Preferences, busy: bool) {
     let old = prefs.limit_texture_size;
     let label = aurora_i18n::tr!("import-image-size-limit");
     let label_width = ui

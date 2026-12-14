@@ -817,6 +817,11 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
+        if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
         jobs.execute(move || {
             let result = (|| {
                 let prepared = if let Source::Mesh(draft) = &mut source {

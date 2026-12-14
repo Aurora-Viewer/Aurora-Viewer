@@ -690,6 +690,7 @@ fn individual_image_limits_override_the_shared_choice_in_both_directions_in_ever
                                 2048
                             }
                         }
+                        ImageSizeLimit::Size512 => 512,
                         ImageSizeLimit::Size1024 => 1024,
                         ImageSizeLimit::Size2048 => 2048,
                     };
@@ -1280,7 +1281,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
     let mut entry = Entry::new("Track.wav".into(), Ok(Source::Sound(source.clone())), Default::default());
     entry.folder = folder;
     entry.sound.options = sound::Options {
-        gain: 2.0,
+        gain: 0.5,
         start: 0.5,
         end: Some(6.0),
         segment: Some(2.0),
@@ -1307,7 +1308,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
         );
         let rendered = step.sound_options.render(sound).expect("piece");
         assert!(rendered.duration() <= 2.0);
-        assert_eq!(rendered.mono[0], 0.6, "confirmed gain remains frozen");
+        assert_eq!(rendered.mono[0], 0.15, "confirmed gain remains frozen");
     }
     imports.entries[0].sound.options = edit;
     let request = Uuid::new_v4();

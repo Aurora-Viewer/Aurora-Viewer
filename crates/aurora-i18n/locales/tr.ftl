@@ -1122,7 +1122,6 @@ import-textures = Dokular
 import-edges = Kenarlar
 import-uv-guide = UV kılavuzu
 import-pause = Duraklat / devam et
-import-preview-own-avatar = Avatarımda da oynat
 import-local = Yerel önizlemeler
 import-load-settings = Ayarları yükle
 import-auto-weights = Ağırlıkları otomatik olarak etkinleştir
@@ -1237,13 +1236,9 @@ import-sound-too-long = Sınır: içeri aktarma başına { $limit } s. Seçimi k
 import-sound-clipping = Turuncu tepeler tavanı aşıyor ve kırpılacak.
 import-sound-start = Başlangıç
 import-sound-end = Son
-import-sound-selection = Seçim: { $duration } s
-import-sound-crop-help = Sesi kırpmak için başlangıç ve bitiş işaretçilerini sürükleyin.
 import-sound-edit-invalid = Geçerli, boş olmayan bir ses aralığı seçin.
 import-animation-hands = El pozu
 import-animation-expression = İfade
-import-animation-seconds = Saniye
-import-animation-frame = Kare
 import-animation = Animasyon
 import-material = PBR malzemesi
 import-mesh = Örgü
@@ -1322,7 +1317,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] eklem
     *[other] eklem
     }
-import-animation-frames = { $frames } kare · { $rate } fps
 import-priority = Öncelik
 import-loop = Döngü
 import-loop-in = Döngü başlangıcı

@@ -9,10 +9,77 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Freeze one live Blender source into the ordinary mesh import workflow.
-//! No quote or paid request is sent here (LLFloaterModelPreview's separate
-//! calculate/upload steps, indra/newview/llfloatermodelpreview.cpp).
+//! LiveMesh objects in the import queue. An object Blender (or Maya) streams
+//! is listed in the queue's "Live from Blender" group; once added, its row
+//! follows the object (human design, 2026-12-04): when the object has been
+//! still for `QUIET`, the viewer asks Blender for its levels again and the
+//! row takes them, keeping the settings chosen in the window. The row stops
+//! following while its price is asked, while the price confirmation is open
+//! (the snapshot of the 2026-11-28 design) and during the upload, so what is
+//! paid for is what was priced. No quote or paid request is sent here
+//! (LLFloaterModelPreview's separate calculate/upload steps,
+//! indra/newview/llfloatermodelpreview.cpp).
 use super::*;
+use std::time::{Duration, Instant};
+
+/// How long an object stays unchanged in Blender before its row asks for
+/// new levels: a drag in Blender sends many revisions, and each request
+/// makes Blender prepare four levels.
+pub const QUIET: Duration = Duration::from_secs(2);
+
+/// An object LiveMesh streams now, as the app reports it each frame.
+#[derive(Clone, Debug)]
+pub struct Streamed {
+    pub id: Uuid,
+    pub name: String,
+    pub digest: u64,
+    pub rigged: bool,
+    pub triangles: usize,
+    /// When its digest last changed.
+    pub since: Instant,
+}
+
+/// What the import window knows of LiveMesh.
+#[derive(Default)]
+pub struct Follow {
+    pub streamed: Vec<Streamed>,
+    /// The object whose levels Blender is preparing for the queue: its
+    /// digest when asked, and whether a person asked (Add, or Import in the
+    /// LiveMesh window) rather than the row following on its own.
+    pub asking: Option<Ask>,
+    /// Objects a person asked for, waiting for Blender to be free.
+    pub wanted: Vec<Uuid>,
+    /// The last request that failed: not asked again on its own until the
+    /// object changes or Try again is pressed.
+    pub failed: Option<(Uuid, u64, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub source: Uuid,
+    pub digest: u64,
+    pub explicit: bool,
+}
+
+/// Where a LiveMesh row stands, for the band at the top of its settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveStatus {
+    /// The row holds what Blender shows.
+    UpToDate,
+    /// Changed in Blender: updated once the object is still.
+    Waiting,
+    /// Blender is preparing its new levels.
+    Updating,
+    /// Its price is being asked, the confirmation is open or it is being
+    /// uploaded: it no longer changes.
+    Held,
+    /// Blender no longer sends the object (closed, disconnected): the row
+    /// keeps its last levels.
+    Gone,
+    /// Follow Blender is off.
+    Paused,
+    Failed(String),
+}
 use crate::blender_live::protocol::{PreparedImage, PreparedSource};
 
 fn entry(source: PreparedSource, images: Vec<PreparedImage>, prefs: &Preferences) -> Entry {
@@ -46,10 +113,261 @@ fn entry(source: PreparedSource, images: Vec<PreparedImage>, prefs: &Preferences
             lod.source = mesh::LodSource::Reliable;
         }
     }
+    let id = source.id;
+    let digest = source.digest;
     let mut entry = Entry::new(PathBuf::new(), Ok(Source::Mesh(Box::new(draft))), prefs.texture());
     entry.name = crate::text_validation::generated_name(&source.name, 63);
     entry.from_live = true;
+    entry.live_source = Some(id);
+    entry.live_digest = digest;
     entry
+}
+
+/// A row made from the demo's static LiveMesh object, with its streamed
+/// source (for the tests of the window).
+#[cfg(test)]
+pub(crate) fn fixture_row() -> (Entry, crate::blender_live::protocol::PreparedSource) {
+    let lib = crate::scene::avatar::AvatarLibrary::load();
+    let prepared = crate::blender_live::demo_static_fixture(&lib.rig, false).expect("static object");
+    let high = prepared.sources[0].clone();
+    let lods = std::array::from_fn(|_| high.scene.clone());
+    (entry_lods(high.clone(), prepared.images, &Preferences::default(), Some(lods)), high)
+}
+
+/// A LiveMesh row takes the levels Blender prepared again, and keeps what
+/// was chosen in the window: the name, description and folder, the options
+/// (size, textures, rigging, collision), and each level the person set
+/// themselves (generated, or from a file) rather than left to Blender.
+pub(super) fn follow(row: &mut Entry, mut updated: Entry, digest: u64, discarded: &mut Vec<Uuid>, jobs: &crate::scene::jobs::Jobs) {
+    let (Some(Source::Mesh(old)), Some(Source::Mesh(new))) = (&mut row.source, &mut updated.source) else {
+        return;
+    };
+    old.invalidate_quote();
+    discarded.append(&mut old.discarded_quotes);
+    new.options = old.options.clone();
+    new.lod_suffixes.clone_from(&old.lod_suffixes);
+    new.upload_timeout = old.upload_timeout;
+    new.physics_file = old.physics_file.clone();
+    new.physics_path.clone_from(&old.physics_path);
+    for level in 0..3 {
+        if !blender_level(&old.lods[level]) {
+            new.lods[level] = old.lods[level].clone();
+        }
+    }
+    new.previous_quote = old.previous_quote.take();
+    new.preview_lod = old.preview_lod;
+    new.preview_physics = old.preview_physics;
+    new.show_textures = old.show_textures;
+    new.explode = old.explode;
+    new.preview_weights = old.preview_weights;
+    new.preview_bend = old.preview_bend;
+    new.show_joints = old.show_joints;
+    new.show_overrides = old.show_overrides;
+    new.clamp_scale();
+    jobs.discard(row.source.take());
+    row.source = updated.source.take();
+    row.live_digest = digest;
+    row.status = Status::Ready;
+    row.preview = None;
+    row.preview_generation += 1;
+    row.preview_pending = false;
+    row.preview_error = None;
+    row.model = None;
+}
+
+/// A level Blender prepared (its "Blender" source in the levels card), not
+/// one the person generated or loaded from a file.
+fn blender_level(lod: &mesh::Lod) -> bool {
+    lod.source == mesh::LodSource::File && lod.path.is_none() && lod.file.is_some()
+}
+
+impl Imports {
+    /// Each frame, from the app: the objects LiveMesh streams (none when it
+    /// is not connected).
+    pub fn report_streamed(&mut self, sources: impl IntoIterator<Item = (Uuid, String, u64, bool, usize)>, now: Instant) {
+        let old = std::mem::take(&mut self.live.streamed);
+        self.live.streamed = sources
+            .into_iter()
+            .map(|(id, name, digest, rigged, triangles)| Streamed {
+                since: old.iter().find(|s| s.id == id && s.digest == digest).map_or(now, |s| s.since),
+                id,
+                name,
+                digest,
+                rigged,
+                triangles,
+            })
+            .collect();
+    }
+
+    /// The row that holds this LiveMesh object, if one is in the queue and
+    /// not uploaded yet.
+    pub fn live_row(&self, source: Uuid) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|e| e.live_source == Some(source) && e.twin_of.is_none() && !matches!(e.status, Status::Done(_)))
+    }
+
+    /// The streamed objects no row holds: listed dimmed, with Add.
+    pub fn live_not_added(&self) -> impl Iterator<Item = &Streamed> {
+        self.live.streamed.iter().filter(|s| self.live_row(s.id).is_none())
+    }
+
+    /// Whether a row no longer changes: its price is being asked, the price
+    /// confirmation is open, or it is being uploaded.
+    pub fn live_held(&self, entry: &Entry) -> bool {
+        self.confirm
+            || self.busy()
+            || !matches!(entry.status, Status::Ready)
+            || matches!(&entry.source, Some(Source::Mesh(draft)) if draft.pending.is_some())
+    }
+
+    /// Add, or Import in the LiveMesh window: the object's levels are asked
+    /// of Blender as soon as it is free.
+    pub fn want_live(&mut self, source: Uuid) {
+        if self.live.failed.as_ref().is_some_and(|(id, ..)| *id == source) {
+            self.live.failed = None;
+        }
+        if !self.live.wanted.contains(&source) && self.live.asking.is_none_or(|ask| ask.source != source) {
+            self.live.wanted.push(source);
+        }
+    }
+
+    /// The next object to ask Blender for, once it is free: one a person
+    /// asked for first, then a followed row whose object changed and has
+    /// been still for `QUIET`.
+    pub fn next_live_ask(&mut self, now: Instant) -> Option<Uuid> {
+        if self.live.asking.is_some() {
+            return None;
+        }
+        let digest = |source| self.live.streamed.iter().find(|s| s.id == source).map(|s| s.digest);
+        if !self.live.wanted.is_empty() {
+            let source = self.live.wanted.remove(0);
+            self.live.asking = Some(Ask {
+                source,
+                digest: digest(source).unwrap_or_default(),
+                explicit: true,
+            });
+            return Some(source);
+        }
+        let ask = self.live.streamed.iter().find_map(|streamed| {
+            let row = self.live_row(streamed.id)?;
+            let failed = self
+                .live
+                .failed
+                .as_ref()
+                .is_some_and(|(id, digest, _)| *id == streamed.id && *digest == streamed.digest);
+            (row.live_follow
+                && streamed.digest != row.live_digest
+                && now.duration_since(streamed.since) >= QUIET
+                && !failed
+                && !self.live_held(row))
+            .then_some(Ask {
+                source: streamed.id,
+                digest: streamed.digest,
+                explicit: false,
+            })
+        })?;
+        // a new attempt: the last one's error goes
+        if self.live.failed.as_ref().is_some_and(|(id, ..)| *id == ask.source) {
+            self.live.failed = None;
+        }
+        self.live.asking = Some(ask);
+        Some(ask.source)
+    }
+
+    /// Blender could not prepare the levels asked for.
+    pub fn live_ask_failed(&mut self, message: String) {
+        if let Some(ask) = self.live.asking.take() {
+            self.live.failed = Some((ask.source, ask.digest, message));
+        }
+    }
+
+    /// Levels Blender prepared. A row that holds the object takes them, if it
+    /// still follows and is not held; otherwise a new row is added. The levels
+    /// come back when the window cannot take a new row yet.
+    pub fn receive_live(
+        &mut self,
+        bundle: crate::blender_live::import::Bundle,
+        jobs: &crate::scene::jobs::Jobs,
+        ctx: &egui::Context,
+    ) -> Option<crate::blender_live::import::Bundle> {
+        let source = bundle.high.id;
+        let ask = self.live.asking.filter(|ask| ask.source == source);
+        let digest = ask.map_or_else(
+            || {
+                self.live
+                    .streamed
+                    .iter()
+                    .find(|s| s.id == source)
+                    .map(|s| s.digest)
+                    .unwrap_or_default()
+            },
+            |ask| ask.digest,
+        );
+        let explicit = ask.is_none_or(|ask| ask.explicit);
+        if let Some(row) = self.live_row(source) {
+            // a row being priced or paid for keeps what was priced; it asks
+            // again once free, since its digest is still the old one
+            let take = !self.live_held(row) && (row.live_follow || explicit);
+            let id = row.id;
+            self.live.asking = None;
+            if !take {
+                return None;
+            }
+            // Import in the LiveMesh window (or Add): the window comes forward
+            // on the row it updated
+            if explicit {
+                self.active = Some(id);
+                self.show_window(ctx);
+            }
+            let prefs = self.load_preferences.clone();
+            let tx = self.tx.clone();
+            let wake = ctx.clone();
+            jobs.execute(move || {
+                let updated = entry_lods(bundle.high, bundle.images, &prefs, Some(bundle.lods));
+                let _ = tx.send(Worker::LiveUpdated(id, Box::new(updated), digest));
+                wake.request_repaint();
+            });
+            return None;
+        }
+        if self.pending_files.is_some() || self.busy() || self.entries.len() >= 512 {
+            return Some(bundle);
+        }
+        self.live.asking = None;
+        self.open_live_mesh_lods(bundle.high, bundle.images, Some(bundle.lods), digest, jobs, ctx);
+        self.show_window(ctx);
+        None
+    }
+
+    /// The import window open, in front, even reduced to its title bar.
+    fn show_window(&mut self, ctx: &egui::Context) {
+        self.open = true;
+        crate::ui::widgets::bring_floater_front(ctx, Choice::Bulk.window_id());
+    }
+
+    /// Where a LiveMesh row stands; `None` for any other row.
+    pub fn live_status(&self, id: Uuid) -> Option<LiveStatus> {
+        let row = self.entries.iter().find(|e| e.id == id)?;
+        let source = row.live_source?;
+        let streamed = self.live.streamed.iter().find(|s| s.id == source);
+        Some(if !row.live_follow {
+            LiveStatus::Paused
+        } else if self.live_held(row) {
+            LiveStatus::Held
+        } else if self.live.asking.is_some_and(|ask| ask.source == source) {
+            LiveStatus::Updating
+        } else if let Some((_, digest, message)) = self.live.failed.as_ref().filter(|(id, ..)| *id == source)
+            && streamed.is_none_or(|s| s.digest == *digest)
+        {
+            LiveStatus::Failed(message.clone())
+        } else {
+            match streamed {
+                None => LiveStatus::Gone,
+                Some(s) if s.digest != row.live_digest => LiveStatus::Waiting,
+                Some(_) => LiveStatus::UpToDate,
+            }
+        })
+    }
 }
 
 impl Imports {
@@ -60,11 +378,8 @@ impl Imports {
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
     ) {
-        self.open_live_mesh_lods(source, images, None, jobs, ctx);
-    }
-
-    pub fn open_blender_lods(&mut self, bundle: crate::blender_live::import::Bundle, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
-        self.open_live_mesh_lods(bundle.high, bundle.images, Some(bundle.lods), jobs, ctx);
+        let digest = source.digest;
+        self.open_live_mesh_lods(source, images, None, digest, jobs, ctx);
     }
 
     fn open_live_mesh_lods(
@@ -72,6 +387,7 @@ impl Imports {
         source: PreparedSource,
         images: Vec<PreparedImage>,
         lods: Option<[Arc<aurora_assets::import_mesh::Scene>; 3]>,
+        digest: u64,
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
     ) {
@@ -92,6 +408,7 @@ impl Imports {
         jobs.execute(move || {
             let mut entry = entry_lods(source, images, &prefs, lods);
             entry.id = id;
+            entry.live_digest = digest;
             let _ = tx.send(Worker::Loaded(request, vec![entry]));
             wake.request_repaint();
         });
@@ -120,6 +437,167 @@ fn entry_lods(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn static_bundle() -> (crate::blender_live::protocol::PreparedSource, crate::blender_live::import::Bundle) {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let prepared = crate::blender_live::demo_static_fixture(&lib.rig, false).expect("static object");
+        let high = prepared.sources[0].clone();
+        let bundle = crate::blender_live::import::Bundle {
+            lods: std::array::from_fn(|_| high.scene.clone()),
+            high: high.clone(),
+            images: prepared.images,
+        };
+        (high, bundle)
+    }
+
+    fn row_from(bundle: &crate::blender_live::import::Bundle) -> Entry {
+        entry_lods(
+            bundle.high.clone(),
+            bundle.images.clone(),
+            &Preferences::default(),
+            Some(bundle.lods.clone()),
+        )
+    }
+
+    #[test]
+    fn a_live_row_asks_again_once_its_object_is_still_and_never_while_held() {
+        let (source, bundle) = static_bundle();
+        let mut imports = Imports::default();
+        let row = row_from(&bundle);
+        let id = row.id;
+        assert_eq!((row.live_source, row.live_digest), (Some(source.id), source.digest));
+        imports.entries.push(row);
+        let start = Instant::now();
+        let stream = |imports: &mut Imports, digest: u64, at: Instant| {
+            imports.report_streamed([(source.id, source.name.clone(), digest, false, 12)], at);
+        };
+        stream(&mut imports, source.digest, start);
+        assert_eq!(imports.live_status(id), Some(LiveStatus::UpToDate));
+        assert_eq!(imports.live_not_added().count(), 0, "its row holds it");
+        assert_eq!(imports.next_live_ask(start + QUIET * 3), None, "nothing changed");
+        // changed in Blender: asked once the object has been still for QUIET
+        let changed = start + Duration::from_secs(1);
+        stream(&mut imports, source.digest + 1, changed);
+        stream(&mut imports, source.digest + 1, changed + Duration::from_millis(500));
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Waiting));
+        assert_eq!(imports.next_live_ask(changed + QUIET / 2), None, "still moving");
+        // the confirmation is open: the snapshot, nothing asked
+        imports.confirm = true;
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Held));
+        assert_eq!(imports.next_live_ask(changed + QUIET * 3), None);
+        imports.confirm = false;
+        // its price being asked holds it too
+        if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+            draft.pending = Some((Uuid::new_v4(), 0));
+        }
+        assert_eq!(imports.next_live_ask(changed + QUIET * 3), None);
+        if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+            draft.pending = None;
+        }
+        // Follow Blender off
+        imports.entries[0].live_follow = false;
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Paused));
+        assert_eq!(imports.next_live_ask(changed + QUIET * 3), None);
+        imports.entries[0].live_follow = true;
+        assert_eq!(imports.next_live_ask(changed + QUIET), Some(source.id));
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Updating));
+        assert_eq!(
+            imports.live.asking,
+            Some(Ask {
+                source: source.id,
+                digest: source.digest + 1,
+                explicit: false
+            })
+        );
+        assert_eq!(imports.next_live_ask(changed + QUIET * 3), None, "one request at a time");
+        // refused: not asked again until the object changes again
+        imports.live_ask_failed("busy".into());
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Failed("busy".into())));
+        assert_eq!(imports.next_live_ask(changed + QUIET * 3), None);
+        let again = changed + QUIET * 4;
+        stream(&mut imports, source.digest + 2, again);
+        assert_eq!(imports.next_live_ask(again + QUIET), Some(source.id));
+        // gone from Blender: the row keeps its levels
+        imports.live.asking = None;
+        imports.report_streamed([], again + QUIET);
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Gone));
+    }
+
+    #[test]
+    fn a_person_asking_comes_first_and_a_streamed_object_without_a_row_is_offered() {
+        let (source, _) = static_bundle();
+        let mut imports = Imports::default();
+        let now = Instant::now();
+        imports.report_streamed([(source.id, source.name.clone(), source.digest, false, 12)], now);
+        assert_eq!(imports.live_not_added().map(|s| s.id).collect::<Vec<_>>(), vec![source.id]);
+        imports.want_live(source.id);
+        imports.want_live(source.id);
+        assert_eq!(imports.live.wanted, vec![source.id], "asked once");
+        assert_eq!(imports.next_live_ask(now), Some(source.id), "no wait for a press");
+        assert!(imports.live.asking.is_some_and(|ask| ask.explicit && ask.digest == source.digest));
+    }
+
+    #[test]
+    fn new_levels_keep_the_window_settings_and_a_held_row_drops_them() {
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let (source, bundle) = static_bundle();
+        let mut row = row_from(&bundle);
+        row.name = "My chair".into();
+        if let Some(Source::Mesh(draft)) = &mut row.source {
+            draft.options.scale = 0.5;
+            draft.options.physics_source = 2;
+            // Medium generated by the person, not left to Blender
+            draft.lods[1].source = mesh::LodSource::Legacy;
+            draft.lods[1].file = None;
+            draft.lods[1].triangles = 7;
+        }
+        let mut updated = row_from(&bundle);
+        if let Some(Source::Mesh(draft)) = &mut updated.source {
+            draft.lods[0].triangles = 4242;
+            draft.lods[1].triangles = 4343;
+        }
+        let generation = row.preview_generation;
+        follow(&mut row, updated, 77, &mut Vec::new(), &jobs);
+        let Some(Source::Mesh(draft)) = &row.source else { panic!("mesh") };
+        assert_eq!(row.name, "My chair");
+        assert_eq!((draft.options.scale, draft.options.physics_source), (0.5, 2));
+        assert_eq!(draft.lods[0].triangles, 4242, "Blender's level taken again");
+        assert!(
+            draft.lods[1].source == mesh::LodSource::Legacy && draft.lods[1].triangles == 7,
+            "the person's level kept"
+        );
+        assert_eq!(row.live_digest, 77);
+        assert_eq!(row.preview_generation, generation + 1, "a new preview");
+        assert!(draft.quote.is_none() && draft.prepared.is_none(), "priced again");
+        // levels arriving while the confirmation is open are dropped
+        let ctx = egui::Context::default();
+        let mut imports = Imports::default();
+        let id = row.id;
+        imports.entries.push(row);
+        imports.confirm = true;
+        imports.live.asking = Some(Ask {
+            source: source.id,
+            digest: 99,
+            explicit: false,
+        });
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        assert!(imports.live.asking.is_none());
+        imports.confirm = false;
+        assert!(
+            imports.rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "nothing prepared for a held row"
+        );
+        // free again: the row takes them
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        assert!(matches!(
+            imports.rx.recv_timeout(Duration::from_secs(10)),
+            Ok(Worker::LiveUpdated(row, _, _)) if row == id
+        ));
+        // an object no row holds: a new row is on its way
+        imports.entries.clear();
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        assert!(imports.pending_files.is_some());
+    }
     use base64::{Engine, engine::general_purpose::STANDARD};
     use glam::Mat4;
 

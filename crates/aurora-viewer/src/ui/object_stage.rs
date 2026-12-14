@@ -894,7 +894,7 @@ fn dark(p: &Palette) -> Color32 {
     if a.intensity() < b.intensity() { a } else { b }
 }
 
-fn light_ground(p: &Palette) -> Color32 {
+pub(crate) fn light_ground(p: &Palette) -> Color32 {
     let (a, b) = (p.ink.to_opaque(), p.bar.to_opaque());
     let light = if a.intensity() < b.intensity() { b } else { a };
     // (the studio's glow takes its middle to white)
@@ -921,12 +921,13 @@ fn tag(ui: &egui::Ui, p: &Palette, rect: Rect, at: egui::Pos2, text: &str) {
 }
 
 /// One button of the bar.
-/// A button of the bar; `dark`: drawn dark, on a light ground.
-fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
+/// A button of the bar; `dark`: drawn dark, on a light ground. Shared with
+/// the import window's preview, which wears the same stage.
+pub(crate) fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
     tool_lit(ui, p, dark, icon, tip, false)
 }
 
-fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
+pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     if resp.hovered() {
         let face = if dark { p.navy.gamma_multiply(0.12) } else { p.raised };

@@ -22,10 +22,12 @@ pub mod animation;
 pub mod animation_model;
 mod attachments;
 mod automatic;
+pub mod checks;
 pub mod demo;
 mod file_picker;
 pub mod files;
 pub mod folders;
+pub mod land_impact;
 mod live;
 pub mod local;
 pub mod maps;
@@ -38,6 +40,7 @@ pub mod sound;
 mod stage;
 #[cfg(test)]
 mod tests;
+pub mod try_on;
 pub mod ui;
 pub mod windows;
 
@@ -118,6 +121,9 @@ pub enum ImageSizeLimit {
     Default,
     Size1024,
     Size2048,
+    /// An Aurora addition (the import window's size tiles): smaller than
+    /// any of the Legacy Viewer's choices, never larger.
+    Size512,
 }
 impl ImageSizeLimit {
     pub fn maximum(self, limit_texture_size: bool) -> u32 {
@@ -125,6 +131,7 @@ impl ImageSizeLimit {
             Self::Default if limit_texture_size => 1024,
             Self::Default | Self::Size2048 => 2048,
             Self::Size1024 => 1024,
+            Self::Size512 => 512,
         }
     }
 }
@@ -150,11 +157,25 @@ pub struct Preferences {
     /// before every upload, free ones too (human request, 2026-12-03; off by
     /// default, the maintainers' choice: off, free images go up at once).
     pub quick_preview: bool,
+    /// The import window's preview column; hidden, the window is narrower
+    /// (human request, 2026-12-05; shown by default).
+    pub show_preview: bool,
+    /// Files come from the floating import bar: the import window has no
+    /// Add files and Folder buttons (Preferences › Build, human request,
+    /// 2026-12-05; off by default).
+    pub use_import_bar: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
     pub folder_layout: Option<folders::Layout>,
+    /// Preview in-world: our avatar in the world plays the animation being
+    /// imported too, in this viewer only (forced on while the preview column
+    /// is hidden).
     pub preview_on_avatar: bool,
+    /// The animation preview shows our own avatar, in what it wears (human
+    /// request, 2026-12-05; on by default). Off, the chosen model (Standard
+    /// or a saved one).
+    pub animation_own_avatar: bool,
     #[serde(deserialize_with = "animation_model::deserialize_local_models")]
     pub animation_models: Vec<animation_model::Saved>,
     pub animation_model_last: Option<Uuid>,
@@ -189,11 +210,14 @@ impl Default for Preferences {
             show_payment: true,
             quick_free_full_size: false,
             quick_preview: false,
+            show_preview: true,
+            use_import_bar: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
             folder_layout: None,
             preview_on_avatar: false,
+            animation_own_avatar: true,
             animation_models: Vec::new(),
             animation_model_last: None,
             mesh_auto_weights: true,
@@ -216,6 +240,19 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    /// Whether the import window shows its preview column
+    /// (`AURORA_DEMO_IMPORT_PREVIEW=0` hides it in a demo).
+    pub fn preview_column(&self, demo: bool) -> bool {
+        self.show_preview && !(demo && std::env::var("AURORA_DEMO_IMPORT_PREVIEW").is_ok_and(|w| w.trim() == "0"))
+    }
+
+    /// Whether our avatar in the world plays the previewed animation: the
+    /// user's choice, and always while the preview column is hidden (nothing
+    /// else then shows it; human decision, 2026-12-05).
+    pub fn preview_in_world(&self, demo: bool) -> bool {
+        self.preview_on_avatar || !self.preview_column(demo)
+    }
+
     pub fn texture(&self) -> import_texture::Options {
         let maximum = ImageSizeLimit::Default.maximum(self.limit_texture_size);
         import_texture::Options {
@@ -351,6 +388,13 @@ pub struct Entry {
     pub id: Uuid,
     pub path: PathBuf,
     pub from_live: bool,
+    /// The LiveMesh object a row came from, and the digest of what Blender
+    /// sent for it when its levels were prepared: the row follows the object
+    /// until the price confirmation appears (`live::Follow`).
+    pub live_source: Option<Uuid>,
+    pub live_digest: u64,
+    /// Follow Blender: on by default; off, later changes stay out.
+    pub live_follow: bool,
     pub name: String,
     pub description: String,
     pub folder: Uuid,
@@ -364,6 +408,13 @@ pub struct Entry {
     pub options: import_texture::Options,
     pub image_size_limit: ImageSizeLimit,
     pub preview: Option<egui::TextureHandle>,
+    /// A texture's alpha channel as a grey picture, for the preview's Alpha
+    /// view; None when the image has no alpha channel.
+    pub preview_alpha: Option<egui::TextureHandle>,
+    /// The texture preview's view: as uploaded, tiled, or its alpha.
+    pub texture_view: usize,
+    /// Its answers to "Checked for you": left as they are, or fixed.
+    pub checks: checks::Tracker,
     pub preview_generation: u64,
     pub model_generation: Option<u64>,
     pub preview_not_before: Option<std::time::Instant>,
@@ -390,6 +441,14 @@ pub struct Entry {
     pub local_failed_generation: Option<u64>,
     pub local_slots: HashMap<Uuid, u32>,
     pub local_mesh_ids: Vec<Uuid>,
+    /// A local mesh's faces' two looks (`local::UPLOAD_LOOK`, `FULL_LOOK`):
+    /// a local material each per material of the scene, by its index, then
+    /// a plain one for a face without a material.
+    pub local_mesh_materials: Vec<Option<[Uuid; 2]>>,
+    /// Which look a tried mesh shows: the file's whole materials (true) or
+    /// what the mesh upload keeps (human request, 2026-12-04). A twin takes
+    /// its row's.
+    pub full_look: bool,
     pub local_model: usize,
     pub local_use_scale: bool,
     pub local_scene: bool,
@@ -401,6 +460,11 @@ pub struct Entry {
     pub local_assume_meters: bool,
     pub local_restore_active: bool,
     pub local_saved: Option<persistence::Asset>,
+    /// A queue row's own local preview for Try it on (`try_on`): the row it
+    /// shows, hidden from the queue. None for every row of the queue.
+    pub twin_of: Option<Uuid>,
+    /// The row's `preview_generation` this twin last took its source from.
+    pub twin_synced: u64,
     pub status: Status,
 }
 #[derive(Clone)]
@@ -439,6 +503,7 @@ impl Entry {
         // Unlike the 3D model cache, 2D previews have no generation alongside
         // their handle: clearing it schedules the replacement automatically.
         self.preview = None;
+        self.preview_alpha = None;
         if let Some(Source::Mesh(draft)) = &mut self.source
             && (draft.options.textures || draft.pending.is_some())
         {
@@ -449,6 +514,7 @@ impl Entry {
         self.invalidate_preview();
         true
     }
+
 
     pub fn invalidate_preview(&mut self) -> Option<String> {
         self.preview_generation += 1;
@@ -478,6 +544,9 @@ impl Entry {
             name: crate::text_validation::generated_name(&path.file_stem().unwrap_or_default().to_string_lossy(), 63),
             path,
             from_live: false,
+            live_source: None,
+            live_digest: 0,
+            live_follow: true,
             description: String::new(),
             folder: Uuid::nil(),
             source_folders: Vec::new(),
@@ -491,6 +560,9 @@ impl Entry {
             options,
             image_size_limit: ImageSizeLimit::Default,
             preview: None,
+            preview_alpha: None,
+            texture_view: 0,
+            checks: Default::default(),
             preview_generation: 0,
             model_generation: None,
             preview_not_before: None,
@@ -516,6 +588,8 @@ impl Entry {
             local_failed_generation: None,
             local_slots: HashMap::new(),
             local_mesh_ids: Vec::new(),
+            local_mesh_materials: Vec::new(),
+            full_look: true,
             local_model: 0,
             local_use_scale: false,
             local_scene,
@@ -526,6 +600,8 @@ impl Entry {
             local_assume_meters: false,
             local_restore_active: false,
             local_saved: None,
+            twin_of: None,
+            twin_synced: 0,
             status,
         }
     }
@@ -535,8 +611,10 @@ pub(super) enum Worker {
     AnimationModel(u64, Option<Result<Arc<animation_model::Model>, String>>),
     Loaded(Uuid, Vec<Entry>),
     Reloaded(Uuid, Result<Vec<Entry>, String>),
+    /// A LiveMesh row's new levels, with the digest they were asked at.
+    LiveUpdated(Uuid, Box<Entry>, u64),
     Encoded(Uuid, Result<Vec<u8>, String>),
-    Preview(Uuid, u64, egui::ColorImage),
+    Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
     Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>),
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
@@ -629,6 +707,9 @@ pub struct Imports {
     pub folders: folders::Folders,
     pub active: Option<Uuid>,
     pub message: String,
+    /// The entry whose failed preview wrote `message`, and that message: the
+    /// next preview of that entry takes it away, since its settings changed.
+    pub message_preview: Option<(Uuid, String)>,
     pub confirm: bool,
     pub confirm_choice: Option<Choice>,
     pub pending_files: Option<Uuid>,
@@ -660,11 +741,24 @@ pub struct Imports {
     pub demo_started: bool,
     pub demo_mode: String,
     pub demo_local_applied: bool,
+    /// `AURORA_DEMO_IMPORTS=live`: a streamed object was added.
+    pub demo_live_added: bool,
     pub demo_upload_started: bool,
     /// `bulk-failed` has answered its one failure.
     pub demo_upload_failed: bool,
     pub demo_animation_positioned: bool,
     pub own_avatar_preview: Option<Uuid>,
+    /// The animation preview's stage of our own outfit (Inspect's 3D view,
+    /// posed by the import copy, world/ao_preview.rs).
+    pub own_stage: crate::ui::object_stage::StageUi,
+    /// The animation whose preview drew `own_stage` this frame: the app
+    /// keeps the copy and the stage only then (taken each frame).
+    pub own_stage_wanted: Option<Uuid>,
+    /// Our avatar is in the world: the own stage can be made (else the
+    /// chosen model stands in). Set by the app each frame.
+    pub own_stage_possible: bool,
+    /// The animation the own stage's copy put in the scene's store.
+    pub own_stage_bound: Option<Uuid>,
     pub animation_model_cache: HashMap<Uuid, std::sync::Weak<animation_model::Model>>,
     animation_model_selection: animation_model::Selection,
     pub animation_models_dirty: bool,
@@ -678,6 +772,13 @@ pub struct Imports {
     pub local_rez: Option<local::Rez>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// What the build selection offers Try it on, set by the app each frame.
+    pub try_context: try_on::Context,
+    /// The toolbar's local preview asked for files: the window asks for
+    /// them as local previews when it is next drawn.
+    pub pick_local: bool,
+    /// The objects LiveMesh streams and the levels asked of Blender.
+    pub live: live::Follow,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -697,6 +798,7 @@ impl Default for Imports {
             folders: Default::default(),
             active: None,
             message: String::new(),
+            message_preview: None,
             confirm: false,
             confirm_choice: None,
             pending_files: None,
@@ -724,10 +826,15 @@ impl Default for Imports {
             demo_started: false,
             demo_mode: String::new(),
             demo_local_applied: false,
+            demo_live_added: false,
             demo_upload_started: false,
             demo_upload_failed: false,
             demo_animation_positioned: false,
             own_avatar_preview: None,
+            own_stage: Default::default(),
+            own_stage_wanted: None,
+            own_stage_possible: false,
+            own_stage_bound: None,
             animation_model_cache: HashMap::new(),
             animation_model_selection: Default::default(),
             animation_models_dirty: false,
@@ -741,6 +848,9 @@ impl Default for Imports {
             local_rez: None,
             persistence: Default::default(),
             local_status: Default::default(),
+            try_context: Default::default(),
+            pick_local: false,
+            live: Default::default(),
         }
     }
 }
@@ -873,14 +983,23 @@ impl Imports {
         }
     }
 
+    /// The rows shown. The import window's one queue lists the local
+    /// previews of their own beside the uploads (human design, 2026-12-04;
+    /// they used to have a category of their own); a row's Try it on twin
+    /// is never listed (`try_on`).
     pub fn visible_indices(&self) -> Vec<usize> {
         let local = self.choice == Choice::Local;
         self.entries
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
-                (e.local == local && self.choice.accepts(e) && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i]))
-                    .then_some(i)
+                let listed = Imports::listed(e)
+                    && if local {
+                        e.local
+                    } else {
+                        self.choice.accepts(e) || (self.choice == Choice::Bulk && e.local)
+                    };
+                (listed && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i])).then_some(i)
             })
             .collect()
     }
@@ -1209,6 +1328,31 @@ impl Imports {
             .filter(|(id, _)| *id == request)
             .and_then(|(_, step)| step.entry)
     }
+    /// One entry's own fee, for its queue row: a mesh's quoted cost (None
+    /// until calculated), the pieces of a cut sound, a material's maps not
+    /// uploaded yet. Shared maps are counted once only in `total`.
+    pub fn entry_cost(&self, entry: &Entry, prices: &Prices) -> Option<i32> {
+        let source = entry.source.as_ref()?;
+        let options = self.options(entry);
+        let count = if let Source::Sound(sound) = source {
+            i32::try_from(entry.sound.pending(sound).ok()?).ok()?
+        } else {
+            1
+        };
+        let mut cost = count.checked_mul(match source {
+            Source::Mesh(draft) => draft.quote.as_ref()?.cost,
+            _ => self.price(prices, source.kind(), source.dimensions(options))?,
+        })?;
+        if let Source::Material { images, .. } = source {
+            for image in images.iter().flatten().filter(|i| i.asset.is_none()) {
+                if !self.uploaded.contains_key(&image.upload_key(options)) {
+                    let size = import_texture::dimensions(image.pixels.width, image.pixels.height, options);
+                    cost = cost.checked_add(self.price(prices, Kind::Texture, size)?)?;
+                }
+            }
+        }
+        Some(cost)
+    }
     fn price(&self, prices: &Prices, kind: Kind, dimensions: (u32, u32)) -> Option<i32> {
         self.cost_overrides
             .get(&(kind, u64::from(dimensions.0) * u64::from(dimensions.1) > 1024 * 1024))
@@ -1359,9 +1503,19 @@ impl Imports {
                         self.reconcile_window(choice);
                     }
                     self.sync_folder_plan(world);
+                    demo::apply_quotes(ctx, &mut self.entries);
                     if let Some(id) = failed {
                         self.open(Choice::Local);
                         self.active = Some(id);
+                    }
+                }
+                Worker::LiveUpdated(id, updated, digest) => {
+                    let held = self.entries.iter().find(|e| e.id == id).is_some_and(|e| self.live_held(e));
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && !held
+                        && entry.live_follow
+                    {
+                        live::follow(entry, *updated, digest, &mut self.discarded_quotes, jobs);
                     }
                 }
                 Worker::Reloaded(id, result) => {
@@ -1426,10 +1580,12 @@ impl Imports {
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
                     commands.extend(self.encoded(result));
                 }
-                Worker::Preview(id, generation, pixels) => {
+                Worker::Preview(id, generation, pixels, alpha) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
                         entry.preview_pending = false;
                         entry.preview = Some(ctx.load_texture(format!("import_{id}"), pixels, egui::TextureOptions::LINEAR));
+                        entry.preview_alpha =
+                            alpha.map(|alpha| ctx.load_texture(format!("import_alpha_{id}"), alpha, egui::TextureOptions::LINEAR));
                     }
                 }
                 Worker::MaterialPreviews(id, generation, previews) => {
@@ -1499,6 +1655,7 @@ impl Imports {
                             draft.inspector.push(&error, true);
                         }
                         entry.preview_error = Some(error.clone());
+                        self.message_preview = Some((id, error.clone()));
                         self.message = error;
                     }
                 }
@@ -1753,8 +1910,10 @@ impl Imports {
         jobs.execute(move || match import_texture::prepare(&source, options) {
             Ok(image) => {
                 let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, image.width as usize * image.height as usize);
-                let pixels = egui::ColorImage::from_rgba_unmultiplied([image.width as usize, image.height as usize], &rgba);
-                let _ = tx.send(Worker::Preview(id, generation, pixels));
+                let size = [image.width as usize, image.height as usize];
+                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
+                let _ = tx.send(Worker::Preview(id, generation, pixels, alpha));
                 wake.request_repaint();
             }
             Err(error) => {
@@ -1768,11 +1927,15 @@ impl Imports {
             return;
         };
         let request = Uuid::new_v4();
+        // the piece shown, or the whole part kept
         let sound_options = self
             .entries
             .iter()
             .find(|entry| entry.id == id)
-            .map(|entry| entry.sound.options)
+            .map(|entry| match &source {
+                Source::Sound(sound) => entry.sound.preview_options(sound),
+                _ => entry.sound.options,
+            })
             .unwrap_or_default();
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
             entry.player.started = true;
@@ -1815,4 +1978,11 @@ impl Imports {
             wake.request_repaint();
         });
     }
+}
+
+/// The alpha channel of straight RGBA pixels as an opaque grey picture:
+/// white where the image is solid, black where it is clear.
+fn alpha_picture(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
+    let grey: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[3]).collect();
+    egui::ColorImage::from_gray(size, &grey)
 }

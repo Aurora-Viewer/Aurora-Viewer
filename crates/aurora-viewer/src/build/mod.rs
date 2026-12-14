@@ -3322,6 +3322,47 @@ impl BuildTool {
         }
     }
 
+    /// The settings of an import preview's anchor: the new prims' material
+    /// and look, but always the plain cube, the tool kept, never a copy of
+    /// the selection, and the mesh's own size when it is known (a local mesh
+    /// fills its prim: a cube of another shape would stretch it).
+    pub fn anchor_settings(s: &BuildSettings, size: Option<Vec3>) -> BuildSettings {
+        let mut out = BuildSettings {
+            create_shape: 0,
+            keep_tool: true,
+            copy_selection: false,
+            ..s.clone()
+        };
+        if let Some(size) = size.filter(|v| v.is_finite() && v.min_element() > 0.0) {
+            out.new_prim_size = size.to_array();
+        }
+        out
+    }
+
+    /// The import window's "Preview" click (human design,
+    /// 2026-12-04): a Create tool click with a plain cube
+    /// (LLToolPlacer::placeObject), on the surface under the pointer, but
+    /// with the build tools closed. The same limits as a Create click
+    /// apply (RLVa's @rez, the selection distance, the region's refusal).
+    /// Whether an ObjectAdd was sent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_anchor(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        size: Option<Vec3>,
+        hit: Option<Vec3>,
+        target: Option<usize>,
+        cursor: (f32, f32),
+    ) -> bool {
+        if !world.rlva_can_rez(None) {
+            return false;
+        }
+        let before = self.out.len();
+        self.place(world, &Self::anchor_settings(s, size), hit, target, cursor);
+        self.out.len() > before
+    }
+
     /// Create tool click: ObjectAdd (LLToolPlacer::addObject).
     fn place(&mut self, world: &mut World, s: &BuildSettings, hit: Option<Vec3>, target: Option<usize>, cursor: (f32, f32)) {
         let Some(point) = hit else {

@@ -1158,7 +1158,6 @@ import-textures = Текстуры
 import-edges = Рёбра
 import-uv-guide = Сетка UV
 import-pause = Приостановить или продолжить
-import-preview-own-avatar = Воспроизвести и на моём аватаре
 import-local = Локальный предпросмотр
 import-load-settings = Загрузить настройки
 import-auto-weights = Автоматически включать веса
@@ -1273,13 +1272,9 @@ import-sound-too-long = За один импорт можно загрузить
 import-sound-clipping = Оранжевые пики превышают предельный уровень и будут срезаны.
 import-sound-start = Начало
 import-sound-end = Конец
-import-sound-selection = Выбрано: { $duration } с
-import-sound-crop-help = Перетащите метки начала и конца, чтобы обрезать звук.
 import-sound-edit-invalid = Выберите непустой фрагмент звука.
 import-animation-hands = Поза кистей
 import-animation-expression = Выражение лица
-import-animation-seconds = Секунды
-import-animation-frame = Кадр
 import-animation = Анимация
 import-material = PBR-материал
 import-mesh = Меш
@@ -1364,7 +1359,6 @@ import-animation-info =
         [many] суставов
        *[other] сустава
     }
-import-animation-frames = Кадров: { $frames } · { $rate } кадр/с
 import-priority = Приоритет
 import-loop = Повторять
 import-loop-in = Начало цикла

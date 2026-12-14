@@ -84,6 +84,15 @@ pub fn page(cx: &mut Cx) {
         cx.keywords("FSBuildPrefs_Shiny")
             .combo(tr!("build-ui-texture-shininess"), "", &field!(build.new_prim_shiny), &shines);
     });
+    // the import window's way in for files (human request, 2026-12-05):
+    // its own buttons, or the floating import bar alone
+    cx.group(tr!("ui-options-build-uploads"), |cx| {
+        cx.keywords("upload import floating bar add files folder").toggle(
+            tr!("ui-options-build-import-bar"),
+            tr!("ui-options-build-import-bar-hint"),
+            &field!(imports.use_import_bar),
+        );
+    });
     cx.group(tr!("ui-options-build-editing"), |cx| {
         // LLPanelFace::updateUI's tab choice (build/material_preview.rs)
         cx.keywords("PBR Blinn-Phong texture material").toggle(

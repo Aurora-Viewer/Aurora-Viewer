@@ -134,6 +134,11 @@ pub struct Prepared {
     pub installed: Vec<Uuid>,
     /// One of them was refused by the renderer.
     pub refused: bool,
+    /// A mesh's faces' two looks (by material index, then a plain white one
+    /// for a face without a material): `UPLOAD_LOOK`, what its upload gives
+    /// them (the diffuse colour, and the diffuse texture with "Include
+    /// textures"), and `FULL_LOOK`, the file's whole PBR material.
+    pub mesh_materials: Vec<Option<[(Uuid, PbrMaterial); 2]>>,
 }
 pub struct Mesh {
     pub id: Uuid,
@@ -167,6 +172,19 @@ impl Target {
 pub struct Rez {
     pub entry: Uuid,
     pub known: HashSet<Uuid>,
+    /// A preview anchor (the dock's Preview): the next world
+    /// click places a plain cube, as a Create tool click, without the build
+    /// tools; the prim is then found by its create-selected flag.
+    pub anchor: Option<Anchor>,
+}
+
+/// Where a preview anchor stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The pointer is ready: the next click in the world places it.
+    Armed,
+    /// Placed: the region's prim is awaited since then.
+    Sent(std::time::Instant),
 }
 
 #[derive(Default)]
@@ -319,6 +337,7 @@ fn prepare(
         scene_size: None,
         installed: Vec::new(),
         refused: false,
+        mesh_materials: Vec::new(),
     };
     let mut textures = Vec::new();
     match source {
@@ -389,6 +408,75 @@ fn prepare(
                     skin,
                 });
             }
+            // the faces' looks (human request, 2026-12-04: the preview showed
+            // the prim's plywood, and asked for a switch between the two):
+            // what `mesh::upload_body` sends, LLModel's diffuse colour and its
+            // diffuse texture with "Include textures"
+            // (LLModelPreview::mFMP->childGetValue("upload_textures")); and
+            // the file's whole material, as once its materials are uploaded
+            // and applied too. A plain white face last, for a face whose
+            // material is missing ("diffuse_color" [1, 1, 1, 1] without
+            // "image")
+            let used = draft.scene.used_materials();
+            let plain = aurora_assets::import_mesh::Material {
+                name: String::new(),
+                value: PbrMaterial::default(),
+                images: [None; 4],
+            };
+            for (index, material) in draft.scene.materials.iter().chain(std::iter::once(&plain)).enumerate() {
+                if index < draft.scene.materials.len() && !used.contains(&index) {
+                    prepared.mesh_materials.push(None);
+                    continue;
+                }
+                // a file's own image needs the GPU staging pool: without it
+                // (no graphics yet) the face keeps its colour alone
+                let mut image = |slot: usize| {
+                    let image = material.images[slot]
+                        .and_then(|i| draft.images.get(&i))
+                        .filter(|image| image.asset.is_some() || pool.is_some())?;
+                    if image.asset.is_none() {
+                        textures.push((image.key, image.pixels.clone()));
+                    }
+                    Some(image.asset.unwrap_or(image.key))
+                };
+                let upload = PbrMaterial {
+                    base_color_factor: material.value.base_color_factor,
+                    base_color_texture: if draft.options.textures { image(0) } else { None },
+                    // an uploaded face is a plain diffuse one: not the glTF
+                    // default's full metal
+                    metallic_factor: 0.0,
+                    ..PbrMaterial::default()
+                };
+                // the parsers' "Default" for a face without a material (and
+                // our plain face) is glTF's full metal: a plain face instead
+                let metallic_factor = if material.value == PbrMaterial::default() {
+                    0.0
+                } else {
+                    material.value.metallic_factor
+                };
+                let full = PbrMaterial {
+                    metallic_factor,
+                    base_color_texture: image(0).or(material.value.base_color_texture),
+                    normal_texture: image(1).or(material.value.normal_texture),
+                    metallic_roughness_texture: image(2).or(material.value.metallic_roughness_texture),
+                    emissive_texture: image(3).or(material.value.emissive_texture),
+                    ..material.value.clone()
+                };
+                let look = |kind: &[u8], value: PbrMaterial| {
+                    let mut hash = Sha256::new();
+                    hash.update(id.as_bytes());
+                    hash.update(generation.to_le_bytes());
+                    hash.update(kind);
+                    hash.update(index.to_le_bytes());
+                    let digest = hash.finalize();
+                    let mut bytes = [0u8; 16];
+                    bytes.copy_from_slice(&digest[..16]);
+                    (Uuid::from_bytes(bytes), value)
+                };
+                prepared
+                    .mesh_materials
+                    .push(Some([look(b"local-material", upload), look(b"local-material-full", full)]));
+            }
             if scene::supported(draft) {
                 let (lods, size) = scene::assemble(draft, &models).map_err(|e| e.to_string())?;
                 let data = encode::local_asset(&lods).map_err(|e| e.to_string())?;
@@ -437,6 +525,66 @@ fn prepare(
         });
     }
     Ok(prepared)
+}
+/// The faces' looks of a local mesh (`Prepared::mesh_materials`): what its
+/// upload gives them, and the file's whole material.
+pub const UPLOAD_LOOK: usize = 0;
+pub const FULL_LOOK: usize = 1;
+
+impl Entry {
+    /// A new revision's face looks (`Prepared::mesh_materials`) in place of
+    /// the last one's.
+    pub fn install_mesh_materials(
+        &mut self,
+        looks: Vec<Option<[(Uuid, PbrMaterial); 2]>>,
+        materials: &mut crate::scene::meshes::MaterialStreamer,
+    ) {
+        for id in self.local_mesh_materials.drain(..).flatten().flatten() {
+            materials.remove_local(&id);
+        }
+        for look in looks {
+            self.local_mesh_materials.push(look.map(|pair| {
+                pair.map(|(id, value)| {
+                    materials.insert(id, value);
+                    id
+                })
+            }));
+        }
+    }
+}
+
+/// Each face's look on a prim that shows a local mesh, the one the row
+/// chose (`Entry::full_look`) of `Entry::local_mesh_materials`: the faces of
+/// one model, or of every instance in turn for a scene assembly
+/// (`scene::assemble`'s order).
+pub fn face_looks(entry: &Entry, model: Option<usize>) -> Option<Arc<[Option<Uuid>]>> {
+    let Some(Source::Mesh(draft)) = &entry.source else { return None };
+    if entry.local_mesh_materials.is_empty() {
+        return None;
+    }
+    let instances: Vec<_> = match model {
+        Some(model) => draft.scene.instances.iter().find(|i| i.model == model).into_iter().collect(),
+        None => draft.scene.instances.iter().collect(),
+    };
+    let looks: Arc<[Option<Uuid>]> = instances
+        .into_iter()
+        .filter_map(|instance| Some((instance, draft.scene.models.get(instance.model)?)))
+        .flat_map(|(instance, model)| {
+            model.faces.iter().enumerate().map(|(slot, face)| {
+                let index = *instance.materials.get(slot).unwrap_or(&face.material);
+                // past the scene's materials: the plain face, last
+                let look = if entry.full_look { FULL_LOOK } else { UPLOAD_LOOK };
+                entry
+                    .local_mesh_materials
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| entry.local_mesh_materials.last().copied().flatten())
+                    .map(|pair| pair[look])
+            })
+        })
+        .collect();
+    (!looks.is_empty()).then_some(looks)
 }
 impl Imports {
     pub fn target_local(&mut self, entry_id: Uuid, object: Uuid, faces: &[u8], use_scale: bool) {
@@ -596,7 +744,12 @@ impl Imports {
     }
     /// Mesh assets are CPU data, so installing them must not depend on the
     /// graphics handle temporarily owned by App::frame during UI callbacks.
-    pub fn install_local_meshes(&mut self, meshes: &mut crate::scene::meshes::MeshStreamer, jobs: &crate::scene::jobs::Jobs) -> bool {
+    pub fn install_local_meshes(
+        &mut self,
+        meshes: &mut crate::scene::meshes::MeshStreamer,
+        materials: &mut crate::scene::meshes::MaterialStreamer,
+        jobs: &crate::scene::jobs::Jobs,
+    ) -> bool {
         if self.local_uploads.is_empty() {
             return false;
         }
@@ -620,6 +773,7 @@ impl Imports {
                 meshes.remove_local(&id);
             }
             entry.local_scene_size = prepared.scene_size;
+            entry.install_mesh_materials(prepared.mesh_materials, materials);
             for mesh in prepared.meshes {
                 entry.local_mesh_ids.push(mesh.id);
                 meshes.insert_local(mesh.id, mesh.data, mesh.header, mesh.skin);
@@ -721,6 +875,195 @@ mod tests {
         assert_eq!(data.len(), *width as usize * *height as usize * 4);
         assert!(texture.texels.ready());
         assert!(prepared.images.contains_key(&id));
+    }
+
+    #[test]
+    fn a_local_mesh_carries_the_colours_and_textures_its_upload_gives_its_faces() {
+        let mut draft = super::super::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        let used = scene.used_materials();
+        let first = *used.first().expect("a used material");
+        scene.materials[first].value.base_color_factor = [0.8, 0.2, 0.1, 1.0];
+        let asset = Uuid::new_v4();
+        scene.materials[first].images[0] = Some(7);
+        draft.images.insert(
+            7,
+            LocalImage {
+                path: None,
+                key: Uuid::new_v4(),
+                name: "diffuse".into(),
+                pixels: super::super::tests::image(4, 4),
+                // an inventory texture: nothing to stage, so no pool needed
+                asset: Some(asset),
+                empty_alpha: false,
+            },
+        );
+        let id = Uuid::new_v4();
+        let look = |draft: &super::super::mesh::Draft| {
+            let prepared = prepare(id, 1, &Source::Mesh(Box::new(draft.clone())), Default::default(), None).expect("prepared");
+            prepared.mesh_materials[first].clone().expect("a used material has a look")[UPLOAD_LOOK]
+                .1
+                .clone()
+        };
+        draft.options.textures = true;
+        let material = look(&draft);
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0], "the diffuse colour");
+        assert_eq!(
+            material.base_color_texture,
+            Some(asset),
+            "the diffuse texture with Include textures"
+        );
+        draft.options.textures = false;
+        let material = look(&draft);
+        assert_eq!(
+            material.base_color_texture, None,
+            "no texture without Include textures, as the upload"
+        );
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0]);
+        // the file's own image, with no staging pool (no graphics): the
+        // colour alone, and the mesh is still shown
+        draft.options.textures = true;
+        if let Some(image) = draft.images.get_mut(&7) {
+            image.asset = None;
+        }
+        let material = look(&draft);
+        assert_eq!(material.base_color_texture, None);
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0]);
+    }
+
+    #[test]
+    fn the_full_look_carries_every_map_of_the_file_whatever_include_textures_says() {
+        let mut draft = super::super::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        let first = *scene.used_materials().first().expect("a used material");
+        let material = &mut scene.materials[first];
+        material.value.metallic_factor = 0.3;
+        material.value.roughness_factor = 0.6;
+        material.value.emissive_factor = [0.1, 0.2, 0.3];
+        material.value.double_sided = true;
+        let assets: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        for (slot, asset) in assets.iter().enumerate() {
+            material.images[slot] = Some(10 + slot);
+            draft.images.insert(
+                10 + slot,
+                LocalImage {
+                    path: None,
+                    key: Uuid::new_v4(),
+                    name: format!("map {slot}"),
+                    pixels: super::super::tests::image(4, 4),
+                    asset: Some(*asset),
+                    empty_alpha: false,
+                },
+            );
+        }
+        draft.options.textures = false;
+        let prepared = prepare(Uuid::new_v4(), 1, &Source::Mesh(Box::new(draft)), Default::default(), None).expect("prepared");
+        let [(upload_id, upload), (full_id, full)] = prepared.mesh_materials[first].clone().expect("both looks");
+        assert_ne!(upload_id, full_id);
+        assert_eq!(upload.base_color_texture, None, "the upload's look follows Include textures");
+        assert_eq!(upload.normal_texture, None, "and keeps the diffuse alone");
+        assert_eq!(
+            [
+                full.base_color_texture,
+                full.normal_texture,
+                full.metallic_roughness_texture,
+                full.emissive_texture
+            ],
+            [Some(assets[0]), Some(assets[1]), Some(assets[2]), Some(assets[3])]
+        );
+        assert_eq!((full.metallic_factor, full.roughness_factor), (0.3, 0.6));
+        assert_eq!(full.emissive_factor, [0.1, 0.2, 0.3]);
+        assert!(full.double_sided);
+    }
+
+    #[test]
+    fn a_face_takes_its_instance_material_on_one_model_and_on_a_scene() {
+        let draft = super::super::tests::mesh_fixture();
+        let faces: usize = draft.scene.instances.iter().map(|i| draft.scene.models[i.model].faces.len()).sum();
+        let looks: Vec<_> = (0..draft.scene.materials.len())
+            .map(|_| Some([Uuid::new_v4(), Uuid::new_v4()]))
+            .collect();
+        let instance = &draft.scene.instances[0];
+        let first = draft.scene.models[instance.model].faces[0].material;
+        let pair = looks[*instance.materials.first().unwrap_or(&first)].expect("a look");
+        let expected = Some(pair[FULL_LOOK]);
+        let mut entry = Entry::new(
+            PathBuf::from("box.dae"),
+            Ok(Source::Mesh(Box::new(draft.clone()))),
+            Default::default(),
+        );
+        assert_eq!(
+            face_looks(&entry, Some(instance.model)),
+            None,
+            "not published yet: the prim's own look"
+        );
+        entry.local_mesh_materials = looks;
+        let one = face_looks(&entry, Some(instance.model)).expect("one model");
+        assert_eq!(one.len(), draft.scene.models[instance.model].faces.len());
+        assert_eq!(one[0], expected);
+        let scene = face_looks(&entry, None).expect("a scene");
+        assert_eq!(scene.len(), faces, "every instance's faces, in turn");
+        assert_eq!(scene[0], expected);
+        entry.full_look = false;
+        let upload = face_looks(&entry, None).expect("a scene");
+        assert_eq!(upload[0], Some(pair[UPLOAD_LOOK]), "the switch picks the upload's look");
+        // a file without materials: every face is the plain one
+        let mut bare = draft.clone();
+        let scene = Arc::make_mut(&mut bare.scene);
+        scene.materials.clear();
+        for instance in &mut scene.instances {
+            instance.materials.clear();
+        }
+        let id = Uuid::new_v4();
+        let prepared = prepare(id, 1, &Source::Mesh(Box::new(bare.clone())), Default::default(), None).expect("prepared");
+        let plain = prepared.mesh_materials.last().cloned().flatten().expect("the plain face");
+        assert_eq!(prepared.mesh_materials.len(), 1);
+        for (_, value) in &plain {
+            assert_eq!(
+                (value.base_color_factor, value.base_color_texture, value.metallic_factor),
+                ([1.0; 4], None, 0.0),
+                "white, untextured, not metal, in both looks"
+            );
+        }
+        let mut entry = Entry::new(PathBuf::from("bare.dae"), Ok(Source::Mesh(Box::new(bare))), Default::default());
+        let full = plain[FULL_LOOK].0;
+        entry.local_mesh_materials = vec![Some(plain.map(|(id, _)| id))];
+        let looks = face_looks(&entry, None).expect("a scene");
+        assert!(looks.iter().all(|look| *look == Some(full)), "not the prim's plywood");
+    }
+
+    #[test]
+    fn a_local_mesh_face_shows_its_own_look_under_what_is_dropped_on_the_prim() {
+        let cube = &crate::build::shapes::shapes()[0];
+        let update = crate::demo::build_rez(&aurora_net::build::NewPrim {
+            handle: 1,
+            group_id: Uuid::nil(),
+            pcode: aurora_prim::params::LL_PCODE_VOLUME,
+            material: 3,
+            add_flags: 0,
+            shape: cube.raw(),
+            ray_start: glam::Vec3::ZERO,
+            ray_end: glam::Vec3::X,
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            bypass_raycast: true,
+            scale: glam::Vec3::splat(0.5),
+            rotation: cube.rotation(),
+            state: 0,
+        });
+        let mut object = crate::world::objects::Object::from_update(1, update);
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(vec![Some(look), None].into());
+        assert_eq!(object.visual_material(0), None, "no local mesh shown: the prim's own");
+        object.render.local_volume = Some(Box::new(object.volume));
+        assert_eq!(object.visual_material(0), Some(look));
+        assert_eq!(object.visual_material(1), None, "a face without a look keeps the prim's");
+        let dropped = Uuid::new_v4();
+        object
+            .render
+            .local_appearance
+            .insert(Some(0), crate::world::objects::LocalAppearance::Material(dropped));
+        assert_eq!(object.visual_material(0), Some(dropped), "a material dropped on the face wins");
     }
 
     #[test]
@@ -1007,6 +1350,8 @@ mod tests {
         };
         let mut streamer =
             crate::scene::meshes::MeshStreamer::new(std::env::temp_dir().join(format!("aurora-local-mesh-{}", Uuid::new_v4())));
+        let mut looks =
+            crate::scene::meshes::MaterialStreamer::new(std::env::temp_dir().join(format!("aurora-local-look-{}", Uuid::new_v4())));
         let receive = |imports: &mut Imports| {
             let Worker::Local(received, generation, result) =
                 imports.rx.recv_timeout(Duration::from_secs(10)).expect("local worker finishes")
@@ -1026,9 +1371,18 @@ mod tests {
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
         receive(&mut imports);
-        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
         let original_ids = imports.entries[0].local_mesh_ids.clone();
+        // the faces' looks come with the mesh (a plain white face at least)
+        let original_looks: Vec<_> = imports.entries[0]
+            .local_mesh_materials
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
         assert!(!imports.entries[0].local_pending);
@@ -1037,7 +1391,7 @@ mod tests {
         receive(&mut imports);
         imports.entries[0].invalidate_preview();
         assert!(
-            !imports.install_local_meshes(&mut streamer, &jobs),
+            !imports.install_local_meshes(&mut streamer, &mut looks, &jobs),
             "an obsolete result cannot replace the active mesh"
         );
         assert_eq!(imports.entries[0].local_mesh_ids, original_ids);
@@ -1048,7 +1402,7 @@ mod tests {
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);
-        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let replacement = imports.entries[0].local_mesh_ids[0];
         assert_ne!(replacement, original);
         assert!(streamer.meta(&replacement).is_some());
@@ -1056,6 +1410,15 @@ mod tests {
         assert!(
             original_ids.iter().all(|id| streamer.meta(id).is_none()),
             "retire the complete old assembly too"
+        );
+        assert!(original_looks.iter().all(|id| looks.peek(id).is_none()), "and its looks");
+        assert!(
+            imports.entries[0]
+                .local_mesh_materials
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|id| looks.peek(id).is_some())
         );
         assert_eq!(imports.entries[0].local_generation, imports.entries[0].preview_generation);
         assert!(imports.local_uploads.is_empty());

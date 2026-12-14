@@ -1,0 +1,155 @@
+use super::*;
+
+#[test]
+fn map_names_give_their_base_and_role() {
+    let cases = [
+        ("Dress_BaseColor", "Dress", Role::Base),
+        ("Dress_Base_Color", "Dress", Role::Base),
+        ("Spring dress-albedo", "Spring dress", Role::Base),
+        ("Dress_Normal", "Dress", Role::Normal(false)),
+        ("Dress_normal_directx", "Dress", Role::Normal(true)),
+        ("Dress_NormalGL", "Dress", Role::Normal(false)),
+        ("Dress.ORM", "Dress", Role::Orm),
+        ("Wood_ARM", "Wood", Role::Orm),
+        ("Wood_Roughness", "Wood", Role::Roughness),
+        ("Wood metalness", "Wood", Role::Metallic),
+        ("Wood_AO", "Wood", Role::Occlusion),
+        ("Wood_ambient_occlusion", "Wood", Role::Occlusion),
+        ("Lamp_Emissive", "Lamp", Role::Emissive),
+    ];
+    for (stem, base, role) in cases {
+        assert_eq!(classify(stem), Some((base.to_owned(), role)), "{stem}");
+    }
+}
+
+#[test]
+fn only_a_whole_word_at_the_end_counts() {
+    for stem in ["Carpet", "Pharm", "Normal", "_Normal", "Dress", "Dress_BaseColor_v2", "Lambo"] {
+        assert_eq!(classify(stem), None, "{stem}");
+    }
+}
+
+#[test]
+fn a_material_needs_a_base_colour_and_another_map_of_the_same_folder() {
+    let paths: Vec<PathBuf> = [
+        "kit/Dress_BaseColor.png",
+        "kit/Dress_Normal.png",
+        "kit/Dress_ORM.png",
+        "kit/Dress.dae",
+        "kit/Wall_Diffuse.png",
+        "other/Dress_Roughness.png",
+        "kit/Readme_Normal.txt",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    let groups = group(&paths);
+    assert_eq!(
+        groups.len(),
+        1,
+        "Wall has a base colour alone, other/ is another folder: {groups:?}"
+    );
+    assert_eq!(groups[0].name, "Dress");
+    assert_eq!(groups[0].maps.len(), 3);
+    assert!(groups[0].paths().all(|path| path.starts_with("kit")));
+}
+
+#[test]
+fn the_first_map_of_each_role_wins() {
+    let paths: Vec<PathBuf> = ["Rock_Albedo.png", "Rock_BaseColor.png", "Rock_Normal_DX.png", "Rock_Normal.png"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let groups = group(&paths);
+    assert_eq!(
+        groups[0].maps,
+        vec![
+            (Role::Base, PathBuf::from("Rock_Albedo.png")),
+            (Role::Normal(true), PathBuf::from("Rock_Normal_DX.png")),
+        ]
+    );
+}
+
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("aurora-loose-material-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("folder");
+        Self(root)
+    }
+    fn grey(&self, name: &str, value: u8) -> PathBuf {
+        let path = self.0.join(name);
+        image::GrayImage::from_pixel(4, 4, image::Luma([value])).save(&path).expect("map");
+        path
+    }
+    fn rgb(&self, name: &str, value: [u8; 3]) -> PathBuf {
+        let path = self.0.join(name);
+        image::RgbImage::from_pixel(4, 4, image::Rgb(value)).save(&path).expect("map");
+        path
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        // only this test's own UUID folder
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn separate_maps_become_one_material_with_a_packed_orm_and_an_opengl_normal() {
+    let folder = Folder::new();
+    let paths = vec![
+        folder.rgb("Crate_BaseColor.png", [200, 120, 60]),
+        folder.rgb("Crate_Normal_DirectX.png", [128, 40, 255]),
+        folder.grey("Crate_Roughness.png", 90),
+        folder.grey("Crate_Metallic.png", 30),
+        folder.grey("Crate_AO.png", 70),
+        folder.rgb("Sign.png", [1, 2, 3]),
+    ];
+    let options = Preferences::default().texture();
+    let (materials, consumed) = extract(&paths, options);
+    assert_eq!(materials.len(), 1);
+    assert_eq!(consumed.len(), 5, "the sign stays a texture");
+    assert!(!consumed.contains(&paths[5]));
+    let entry = &materials[0].1;
+    assert_eq!(entry.name, "Crate");
+    let Some(Source::Material { value, images }) = &entry.source else {
+        panic!("material")
+    };
+    assert_eq!(value.metallic_factor, 1.0);
+    assert_eq!(value.emissive_factor, [0.0; 3], "no emissive map");
+    let normal = images[1].as_ref().expect("normal");
+    assert_eq!(&normal.pixels.data[..3], &[128, 215, 255], "green flipped");
+    let orm = images[2].as_ref().expect("orm");
+    assert_eq!(&orm.pixels.data[..3], &[70, 90, 30]);
+    assert_eq!(orm.name, "Crate (Metallic Roughness)");
+    // already named after its type: kept as it is (getImageNameFromUri)
+    assert_eq!(images[0].as_ref().expect("base").name, "Crate_BaseColor");
+    assert!(images[3].is_none());
+}
+
+#[test]
+fn a_material_without_a_metallic_roughness_map_is_not_metal() {
+    let folder = Folder::new();
+    let paths = vec![
+        folder.rgb("Silk_BaseColor.png", [10, 20, 30]),
+        folder.rgb("Silk_Normal.png", [128, 128, 255]),
+    ];
+    let (materials, _) = extract(&paths, Preferences::default().texture());
+    let Some(Source::Material { value, images }) = &materials[0].1.source else {
+        panic!("material")
+    };
+    assert_eq!(value.metallic_factor, 0.0);
+    assert!(images[2].is_none());
+}
+
+#[test]
+fn a_material_that_cannot_be_read_gives_its_files_back() {
+    let folder = Folder::new();
+    let base = folder.rgb("Broken_BaseColor.png", [1, 1, 1]);
+    let normal = folder.0.join("Broken_Normal.png");
+    std::fs::write(&normal, b"not an image").expect("file");
+    let (materials, consumed) = extract(&[base, normal], Preferences::default().texture());
+    assert!(materials.is_empty());
+    assert!(consumed.is_empty(), "both load as textures, and the broken one shows its error");
+}

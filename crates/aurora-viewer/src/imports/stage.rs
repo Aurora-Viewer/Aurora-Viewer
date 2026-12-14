@@ -1,7 +1,6 @@
 //! Snapshot checked local previews into independent, ordinary upload drafts.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU32};
 
 impl Imports {
     pub fn selected_local_uploads(&self) -> impl Iterator<Item = &Entry> {
@@ -16,28 +15,87 @@ impl Imports {
         inventory: &crate::ui::inventory::InventoryPreferences,
         prefs: &Preferences,
     ) -> usize {
-        if self.choice != Choice::Local || self.busy() || self.confirm || self.pending_files.is_some() {
+        if self.choice != Choice::Local {
             return 0;
         }
-        let selected: Vec<_> = self.selected_local_uploads().collect();
+        let ids: Vec<Uuid> = self.selected_local_uploads().map(|entry| entry.id).collect();
+        self.stage_local(&ids, world, inventory, prefs)
+    }
+
+    /// "Add to the upload" on a local preview's row (human design,
+    /// 2026-12-04: the local previews are rows of the one queue): the row
+    /// moves to the upload queue. An ordinary upload draft of it joins the
+    /// queue, and the local preview becomes that row's hidden twin
+    /// (`try_on`): it leaves "Only in your viewer", so the file is not listed
+    /// twice, and what it shows in the world stays and follows the row.
+    pub fn stage_local_entry(
+        &mut self,
+        id: Uuid,
+        world: &crate::world::World,
+        inventory: &crate::ui::inventory::InventoryPreferences,
+        prefs: &Preferences,
+    ) -> usize {
+        let ready = self.entries.iter().any(|entry| {
+            entry.id == id
+                && entry.local
+                && entry.twin_of.is_none()
+                && !entry.reloading
+                && entry.source.is_some()
+                && matches!(entry.status, Status::Ready)
+        });
+        if !ready {
+            return 0;
+        }
+        let count = self.stage_local(&[id], world, inventory, prefs);
+        if count == 0 {
+            return 0;
+        }
+        // `stage_local` selects the row it added
+        let Some(row) = self.active else { return count };
+        let Some(local) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            return count;
+        };
+        local.twin_of = Some(row);
+        local.selected = false;
+        let generation = local.preview_generation;
+        local.twin_synced = generation;
+        let placement = (local.local_model, local.local_use_scale, local.local_scene);
+        // the file's watch moves to the row (its refresh switch in the band):
+        // the twin then follows the row, never the disk on its own
+        let watch = (local.local_live, local.watch.take());
+        local.local_live = false;
+        if let Some(copy) = self.entries.iter_mut().find(|entry| entry.id == row) {
+            (copy.local_model, copy.local_use_scale, copy.local_scene) = placement;
+            copy.preview_generation = generation;
+            (copy.local_live, copy.watch) = watch;
+        }
+        count
+    }
+
+    fn stage_local(
+        &mut self,
+        ids: &[Uuid],
+        world: &crate::world::World,
+        inventory: &crate::ui::inventory::InventoryPreferences,
+        prefs: &Preferences,
+    ) -> usize {
+        if self.busy() || self.confirm || self.pending_files.is_some() {
+            return 0;
+        }
+        let selected: Vec<_> = self.entries.iter().filter(|entry| ids.contains(&entry.id)).collect();
         if selected.is_empty() {
             return 0;
         }
         let maps = local_maps(&self.entries);
         let mut copies = Vec::with_capacity(selected.len());
         for original in selected {
-            let Some(mut source) = original.source.clone() else { continue };
+            let Some(source) = &original.source else { continue };
+            // Do not cancel the original preview's work or reuse its fee
+            // request, prepared geometry or per-job synchronization.
+            let mut source = super::try_on::detached(source);
             resolve_local_maps(&mut source, &maps);
             if let Source::Mesh(draft) = &mut source {
-                // Do not cancel the original preview's work or reuse its fee
-                // request, prepared geometry or per-job synchronization.
-                draft.cancel = Arc::new(AtomicBool::new(false));
-                draft.progress = Arc::new(AtomicU32::new(0));
                 draft.prepared = None;
-                draft.quote = None;
-                draft.quoted_at = None;
-                draft.pending = None;
-                draft.discarded_quotes.clear();
             }
             let kind = source.kind();
             let mut copy = Entry::with_cached_alpha(original.path.clone(), Ok(source), original.options, Some(original.empty_alpha));

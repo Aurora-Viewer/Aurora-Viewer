@@ -13,7 +13,9 @@
 //! Reference: rigging_panel / logs_panel in indra/newview/skins/default/xui/en/floater_model_preview.xml.
 use super::*;
 
-pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
+/// `toggles`: the weights, joints, lock and pelvis controls too (the type
+/// windows); the import window has them as Model tiles.
+pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, toggles: bool) {
     let top = ui.cursor().top();
     let mut source_lod = draft.preview_lod.min(3);
     while source_lod < 3 && draft.lods[source_lod].source == mesh::LodSource::Above {
@@ -34,36 +36,38 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
     }
     let previous_skin = draft.options.skin;
     let previous_joints = draft.options.joints;
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(Vec2::new(215.0, 88.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(215.0);
-            ui.add_enabled_ui(avatar.valid(), |ui| {
-                checkbox(ui, p, &mut draft.options.skin, aurora_i18n::tr!("import-include-weights"));
+    if toggles {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(215.0, 88.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(215.0);
+                ui.add_enabled_ui(avatar.valid(), |ui| {
+                    checkbox(ui, p, &mut draft.options.skin, aurora_i18n::tr!("import-include-weights"));
+                });
+                ui.add_enabled_ui(draft.options.skin, |ui| {
+                    checkbox(ui, p, &mut draft.options.joints, aurora_i18n::tr!("import-include-joints"));
+                });
+                ui.add_enabled_ui(draft.options.skin && draft.options.joints, |ui| {
+                    checkbox(ui, p, &mut draft.options.lock_scale, aurora_i18n::tr!("import-lock-scale"));
+                });
             });
-            ui.add_enabled_ui(draft.options.skin, |ui| {
-                checkbox(ui, p, &mut draft.options.joints, aurora_i18n::tr!("import-include-joints"));
-            });
-            ui.add_enabled_ui(draft.options.skin && draft.options.joints, |ui| {
-                checkbox(ui, p, &mut draft.options.lock_scale, aurora_i18n::tr!("import-lock-scale"));
+            ui.vertical(|ui| {
+                ui.label(aurora_i18n::tr!("import-pelvis-offset"));
+                ui.add_sized(
+                    Vec2::new(80.0, 26.0),
+                    egui::DragValue::new(&mut draft.options.pelvis)
+                        .range(-3.0..=3.0)
+                        .speed(0.001)
+                        .fixed_decimals(3),
+                );
+                if avatar.too_many {
+                    ui.label(RichText::new(aurora_i18n::tr!("import-avatar-too-many")).color(p.warn));
+                }
+                if avatar.unknown {
+                    ui.label(RichText::new(aurora_i18n::tr!("import-avatar-unknown")).color(p.warn));
+                }
             });
         });
-        ui.vertical(|ui| {
-            ui.label(aurora_i18n::tr!("import-pelvis-offset"));
-            ui.add_sized(
-                Vec2::new(80.0, 26.0),
-                egui::DragValue::new(&mut draft.options.pelvis)
-                    .range(-3.0..=3.0)
-                    .speed(0.001)
-                    .fixed_decimals(3),
-            );
-            if avatar.too_many {
-                ui.label(RichText::new(aurora_i18n::tr!("import-avatar-too-many")).color(p.warn));
-            }
-            if avatar.unknown {
-                ui.label(RichText::new(aurora_i18n::tr!("import-avatar-unknown")).color(p.warn));
-            }
-        });
-    });
+    }
     if previous_skin != draft.options.skin {
         draft.preview_weights = draft.options.skin;
     }
