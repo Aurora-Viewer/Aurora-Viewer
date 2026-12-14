@@ -1,7 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
 //   newview/lltexturectrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llpreviewtexture.cpp, newview/llpreviewtexture.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -102,7 +104,7 @@ pub(crate) struct ImageView {
     pub dimensions: Option<(u32, u32)>,
     pub export: Option<bool>,
     pub export_path: Option<std::path::PathBuf>,
-    pub(super) metadata: Metadata,
+    pub(crate) metadata: Metadata,
     pub message: String,
     pixels: Option<Arc<aurora_render::preview::Image>>,
     /// The latest decoded level, complete or not: what the panorama viewer
@@ -394,6 +396,31 @@ pub(crate) fn display_mode(ui: &mut egui::Ui, p: &Palette, display: &mut Display
         ],
     );
     display.actual_size = mode == 1;
+}
+
+/// The uploader and upload date read from the picture's JPEG2000 comment
+/// (`metadata`): the uploader as a button that opens their profile, the date
+/// muted beside it (LLPreviewTexture::updateDimensions and
+/// onButtonClickProfile, Firestorm's texture comment metadata reader,
+/// indra/newview/llpreviewtexture.cpp). `name` is the resolved display name,
+/// or `None` while it is still asked for; the button then shows the
+/// uploader's key. Returns the uploader when the button was clicked.
+pub(crate) fn uploader_line(ui: &mut egui::Ui, p: &Palette, metadata: &Metadata, name: Option<String>) -> Option<Uuid> {
+    let mut clicked = None;
+    if let Some(uploader) = metadata.uploader {
+        let label = aurora_i18n::tr!("resource-preview-uploader", name = name.unwrap_or_else(|| uploader.to_string()));
+        if ui.small_button(label).clicked() {
+            clicked = Some(uploader);
+        }
+    }
+    if let Some(date) = &metadata.date {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("resource-preview-upload-date", date = date.clone()))
+                .small()
+                .color(p.muted),
+        );
+    }
+    clicked
 }
 
 /// The picture's dimensions, small and muted.
