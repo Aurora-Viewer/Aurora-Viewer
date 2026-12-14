@@ -496,6 +496,43 @@ mod tests {
     }
 
     #[test]
+    fn nearest_hit_keeps_the_first_of_two_equal_triangles_in_a_large_face() {
+        // The same pair at the head of a 512-triangle face: the filler
+        // triangles put the pair deep in the hierarchy, where the walk
+        // reaches the second triangle first (its leaf is stored first,
+        // or visited first). The earlier triangle still wins, with its
+        // upward normal; the reversed copy would give a downward one.
+        let mut positions = vec![
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ];
+        let mut indices: Vec<u16> = vec![0, 1, 2, 3, 4, 5];
+        for i in 0..510u16 {
+            let base = positions.len() as u16;
+            let x = -11.0 - i as f32;
+            positions.push([x, 0.0, 5.0]);
+            positions.push([x + 1.0, 0.0, 5.0]);
+            positions.push([x, 1.0, 5.0]);
+            indices.extend([base, base + 1, base + 2]);
+        }
+        let accel = Accel::build(&positions, &indices);
+        let (o, d) = (Vec3::new(0.25, 0.25, -2.0), Vec3::Z);
+        let kept = accel.nearest_hit(&positions, &indices, o, d, true, f32::INFINITY);
+        let Some((hit, tri)) = kept else {
+            panic!("the overlapping pair must be hit");
+        };
+        assert_eq!(tri, [0, 1, 2]);
+        let p = |i: u16| Vec3::from_array(positions[i as usize]);
+        assert_eq!((p(tri[1]) - p(tri[0])).cross(p(tri[2]) - p(tri[0])).normalize_or_zero(), Vec3::Z);
+        // an equal-distance hit cannot replace one a previous face kept
+        assert!(accel.nearest_hit(&positions, &indices, o, d, true, hit.t).is_none());
+    }
+
+    #[test]
     fn rejected_front_triangles_do_not_prune_a_folded_faces_rear_surface() {
         let positions = [
             [-1.0, -1.0, 1.0],
