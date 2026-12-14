@@ -404,7 +404,13 @@ fn summary(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &AutoW
                 chips(ui, p, &drawn);
             });
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                widgets::switch(ui, p, &mut w.enabled).on_hover_text(aurora_i18n::tr!("ui-weather-enabled-tip"));
+                if widgets::switch(ui, p, &mut w.enabled)
+                    .on_hover_text(aurora_i18n::tr!("ui-weather-enabled-tip"))
+                    .changed()
+                {
+                    // the user's own choice now: the auto mode leaves it
+                    w.auto.main_was_off = false;
+                }
             });
         });
     });
@@ -882,28 +888,24 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
         painter.add(egui::Shape::mesh(mesh));
         painter.add(egui::Shape::line(line, Stroke::new(2.0, color)));
     }
-    // values every hour and times every two where there is room, fewer in
-    // a narrow window (a label is about "29 km/h" wide); one by an end is
-    // drawn inward, not cut
+    // values every hour and times every two (from midnight SLT) where
+    // there is room, fewer in a narrow window (a label is about "29 km/h"
+    // wide); none so close to an end that it would be cut (the pointer
+    // shows those moments)
     let font = egui::FontId::proportional(ENDS_SIZE);
     let span_h = ((points[points.len() - 1].unix - points[0].unix) / 3600.0).max(1.0) as f32;
-    let (value_every, time_every) = label_strides(plot.width() / span_h, LABEL_W * crate::ui::fonts::scale(ui.ctx()));
-    let align = |x: f32| {
-        let half = 0.5 * LABEL_W * crate::ui::fonts::scale(ui.ctx());
-        if x - rect.left() < half {
-            egui::Align2::LEFT_BOTTOM
-        } else if rect.right() - x < half {
-            egui::Align2::RIGHT_BOTTOM
-        } else {
-            egui::Align2::CENTER_BOTTOM
-        }
-    };
+    let label_w = LABEL_W * crate::ui::fonts::scale(ui.ctx());
+    let (value_every, time_every) = label_strides(plot.width() / span_h, label_w);
     for (i, pt) in points.iter().enumerate() {
         if pt.unix.rem_euclid(3600.0) >= 1.0 {
             continue;
         }
-        let hour = (pt.unix / 3600.0).round() as i64;
         let x = x_of(i);
+        if x - rect.left() < 0.5 * label_w || rect.right() - x < 0.5 * label_w {
+            continue;
+        }
+        let u = pt.unix as i64;
+        let hour = (u + crate::ui::bars::clock::offset(crate::settings::ClockZone::Slt, u)).div_euclid(3600);
         if hour.rem_euclid(value_every) == 0 {
             let text = match tab {
                 0 => degrees(pt.temperature, fahrenheit),
@@ -911,10 +913,22 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
                 _ => wind_speed(pt.wind, fahrenheit),
             };
             let y = y_of(values[i]) - 3.0;
-            painter.text(egui::pos2(x, y.min(plot.bottom() - 3.0)), align(x), text, font.clone(), p.muted);
+            painter.text(
+                egui::pos2(x, y.min(plot.bottom() - 3.0)),
+                egui::Align2::CENTER_BOTTOM,
+                text,
+                font.clone(),
+                p.muted,
+            );
         }
         if hour.rem_euclid(time_every) == 0 {
-            painter.text(egui::pos2(x, rect.bottom()), align(x), slt_time(pt.unix), font.clone(), p.muted);
+            painter.text(
+                egui::pos2(x, rect.bottom()),
+                egui::Align2::CENTER_BOTTOM,
+                slt_time(pt.unix),
+                font.clone(),
+                p.muted,
+            );
         }
     }
     // the moment under the pointer

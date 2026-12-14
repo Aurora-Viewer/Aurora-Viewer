@@ -266,6 +266,12 @@ impl EnvironmentUi {
         self.weather_tab = 1;
     }
 
+    /// The Aurora Weather window shows its Weather page (its Forecast card;
+    /// not the Sea page).
+    pub fn weather_page_open(&self) -> bool {
+        self.weather_open && self.weather_tab == 0
+    }
+
     /// "Aurora Weather": the weather drawn for this viewer, beside the
     /// Environment window (Aurora's own: the Legacy Viewer has none).
     fn show_weather(

@@ -167,6 +167,8 @@ pub struct AutoWeather {
     forecast: Option<forecast::Forecast>,
     since_forecast: f32,
     forecast_job: Option<std::sync::mpsc::Receiver<forecast::Forecast>>,
+    /// Seconds before another try after a worker failed.
+    forecast_backoff: f32,
     /// The next update takes the model's weather at once.
     snap: bool,
     /// Until when (grid time) the place's climate is taken as measured,
@@ -248,10 +250,11 @@ impl AutoWeather {
             return;
         }
         if self.snap {
-            // another place: the one being made is for the last
-            self.forecast = None;
+            // another place: the one being made is for the last (the shown
+            // one stays until the next lands, so the card does not jump)
             self.forecast_job = None;
         }
+        self.forecast_backoff = (self.forecast_backoff - dt).max(0.0);
         if let Some(job) = &self.forecast_job {
             match job.try_recv() {
                 Ok(f) => {
@@ -259,8 +262,16 @@ impl AutoWeather {
                     self.forecast_job = None;
                 }
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.forecast_job = None,
+                Err(TryRecvError::Disconnected) => {
+                    // the worker failed (a panic): not again every frame
+                    log::warn!("auto weather: the forecast could not be made");
+                    self.forecast_job = None;
+                    self.forecast_backoff = FORECAST_EVERY;
+                }
             }
+        }
+        if self.forecast_backoff > 0.0 {
+            return;
         }
         self.since_forecast += dt;
         let stale = self
