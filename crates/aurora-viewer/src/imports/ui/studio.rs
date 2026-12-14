@@ -1733,10 +1733,14 @@ fn rail_heading(ui: &mut egui::Ui, p: &Palette, group: &Group) {
 /// The way in (human design, 2026-11-29): one large violet Add files, and
 /// Folder beside it for a whole kit. Files can also be
 /// dropped anywhere on the window.
+/// The height of the Add files row, at the queue's top: the preview's tool
+/// bar is centred on the same line.
+pub(super) const ADD_ROW: f32 = 44.0;
+
 fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bool, actions: &mut Vec<Action>) {
     // as tall as the window's other rows of controls (human request,
     // 2026-12-06: the 64 px pair stood too tall over the queue)
-    let height = 44.0;
+    let height = ADD_ROW;
     let gap = 4.0;
     // Folder: its icon and its name side by side, as wide as they need
     let folder_font = egui::FontId::proportional(12.5);

@@ -12,11 +12,15 @@ use super::*;
 
 /// The checkerboard behind a picture with transparency.
 const CHECKER: f32 = 16.0;
-/// The floating tools' distance from the column's edges, and their height.
+/// The floating tools' distance from the column's sides, and their height.
 const INSET: f32 = 12.0;
 const BAR: f32 = 28.0;
+/// The tools' top: centred on the Add files row and the first card's title,
+/// which start at the columns' 12-point top margin (human request, round 14
+/// grid test)
+const BAR_TOP: f32 = 12.0 + (super::studio::ADD_ROW - BAR) / 2.0;
 /// The room kept over the model for those tools.
-const TOOLS_ROOM: f32 = 52.0;
+const TOOLS_ROOM: f32 = BAR_TOP + BAR + 12.0;
 /// The stage's bar of buttons at its foot, and its distance from the edges
 /// (`ui::object_stage`).
 const STAGE_BAR: f32 = 34.0;
@@ -124,7 +128,7 @@ fn paint_caption(ui: &egui::Ui, p: &Palette, rect: egui::Rect, top: f32, caption
 /// at the left, `right` (the icons) at the right; when they do not fit side
 /// by side (the preview at its narrowest), the icons go to a second row.
 fn top_tools(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, left: impl FnOnce(&mut egui::Ui), right: impl FnOnce(&mut egui::Ui)) {
-    let bar = egui::Rect::from_min_size(rect.min + Vec2::splat(INSET), Vec2::new(rect.width() - INSET * 2.0, BAR));
+    let bar = egui::Rect::from_min_size(rect.min + Vec2::new(INSET, BAR_TOP), Vec2::new(rect.width() - INSET * 2.0, BAR));
     let wrap_key = egui::Id::unique(("import_tools_wrap", salt));
     let wrap = ui.data(|data| data.get_temp::<bool>(wrap_key)).unwrap_or(false);
     let mut left_ui = ui.new_child(
