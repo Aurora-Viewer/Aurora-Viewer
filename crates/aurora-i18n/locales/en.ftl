@@ -12555,6 +12555,7 @@ ui-land-m-holds-environment = Sky and water.
 ui-land-m-holds-ownership = Sell, deed or abandon.
 ui-land-m-save-first = Save or discard your changes first.
 ui-land-m-day-elsewhere = Not saved: the day cycle changes only for land in the region you are in.
+ui-land-m-undo-elsewhere = Undo not sent: the day cycle changes only for land in the region you are in.
 ui-land-env-other-region = The environment of land outside the region you are in cannot be changed. Go to its region first.
 ui-land-m-review-save = { $n ->
     [one] Save { $n } change?
@@ -12605,6 +12606,7 @@ ui-land-p-nearby-tip = Ban them now, for the time chosen above.
 ui-land-p-permanent = Permanent
 ui-land-p-sent = Bans and list changes are sent right away. Each one can be undone.
 ui-land-people-tab = People
+ui-land-p-undo-full = Undo would make a list longer than { $max } residents. Remove someone first, then undo.
 ui-land-p-did-ban = { $name } is banned.
 ui-land-p-did-allow = { $name } is always allowed.
 ui-land-p-did-remove = { $count ->

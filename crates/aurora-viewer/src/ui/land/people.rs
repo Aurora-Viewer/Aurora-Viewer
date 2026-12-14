@@ -89,6 +89,9 @@ pub(super) struct ListUndo {
     /// the bans): Undo puts back only those, in the lists as they are then
     /// (a reply that came meanwhile is kept).
     pub touched: Vec<Uuid>,
+    /// The lists the change sent (AL_* bits): Undo sends each of them back,
+    /// even when a late reply already shows them as they were.
+    pub lists: u32,
     pub access: Vec<AccessEntry>,
     pub bans: Vec<AccessEntry>,
     /// What was done, for the bottom bar.
@@ -213,22 +216,25 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
                 .clicked()
                     && let Some(sel) = world.land.sel.as_mut()
                 {
-                    // each list the change touched, back as it was for
-                    // those residents, and sent only if it differs
+                    // each list the change sent, back as it was for those
+                    // residents; nothing changes when one would go past
+                    // its limit (an addition made since keeps its place)
                     let access = undone(&sel.access, &undo.touched, &undo.access);
                     let bans = undone(&sel.bans, &undo.touched, &undo.bans);
-                    let mut which = 0;
-                    if !same(&access, &sel.access) {
-                        sel.access = access;
-                        which |= AL_ACCESS;
-                    }
-                    if !same(&bans, &sel.bans) {
-                        sel.bans = bans;
-                        which |= AL_BAN;
-                    }
-                    sel.revision += 1;
-                    if which != 0 {
-                        world.land.send_lists(which);
+                    if fits(&access, &bans) {
+                        if undo.lists & AL_ACCESS != 0 {
+                            sel.access = access;
+                        }
+                        if undo.lists & AL_BAN != 0 {
+                            sel.bans = bans;
+                        }
+                        sel.revision += 1;
+                        world.land.send_lists(undo.lists);
+                    } else {
+                        s.dialog = Some(super::Dialog::Message(aurora_i18n::tr!(
+                            "ui-land-p-undo-full",
+                            max = PARCEL_MAX_ACCESS_LIST as i64
+                        )));
                     }
                     s.list_undo = None;
                 }
@@ -241,19 +247,24 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
 }
 
 /// Keep the two lists as they are now, before a change `words` says.
-fn remember(s: &mut LandUi, world: &World, touched: &[Uuid], words: String, now_t: f64) {
+fn remember(s: &mut LandUi, world: &World, list: u32, touched: &[Uuid], words: String, now_t: f64) {
     let Some(sel) = world.land.sel.as_ref() else {
         return;
     };
     let Some(local) = sel.local_id() else {
         return;
     };
-    let of = |list: &[AccessEntry]| list.iter().filter(|e| touched.contains(&e.id)).cloned().collect();
+    let of = |list: &[AccessEntry]| -> Vec<AccessEntry> { list.iter().filter(|e| touched.contains(&e.id)).cloned().collect() };
+    let (access, bans) = (of(&sel.access), of(&sel.bans));
+    // a ban takes the resident off Always allowed, an allow off the bans
+    let other = if list == AL_BAN { AL_ACCESS } else { AL_BAN };
+    let moved = if other == AL_ACCESS { !access.is_empty() } else { !bans.is_empty() };
     s.list_undo = Some(ListUndo {
         parcel: (sel.handle, local),
         touched: touched.to_vec(),
-        access: of(&sel.access),
-        bans: of(&sel.bans),
+        lists: list | if moved { other } else { 0 },
+        access,
+        bans,
         words,
         until: now_t + UNDO_SECS,
     });
@@ -267,9 +278,9 @@ fn undone(list: &[AccessEntry], touched: &[Uuid], before: &[AccessEntry]) -> Vec
     out
 }
 
-/// Whether two lists hold the same entries, in any order.
-fn same(a: &[AccessEntry], b: &[AccessEntry]) -> bool {
-    a.len() == b.len() && a.iter().all(|e| b.iter().any(|f| f.id == e.id && f.time == e.time))
+/// Whether both lists stay within the simulator's limit.
+fn fits(access: &[AccessEntry], bans: &[AccessEntry]) -> bool {
+    access.len() <= PARCEL_MAX_ACCESS_LIST && bans.len() <= PARCEL_MAX_ACCESS_LIST
 }
 
 /// A list's card: its head (what the list does, how many it holds of the
@@ -468,11 +479,18 @@ fn list_card(
     if let Some(id) = taken {
         let (name, _) = names(world, &id);
         if ban {
-            remember(s, world, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
+            remember(s, world, AL_BAN, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
             let time = ban_time(s.ban_pick, v.now);
             super::access::add_banned(world, &[id], time);
         } else {
-            remember(s, world, &[id], aurora_i18n::tr!("ui-land-p-did-allow", name = name), now_t);
+            remember(
+                s,
+                world,
+                AL_ACCESS,
+                &[id],
+                aurora_i18n::tr!("ui-land-p-did-allow", name = name),
+                now_t,
+            );
             super::access::add_allowed(world, &[id]);
         }
     }
@@ -581,6 +599,7 @@ fn list_card(
         remember(
             s,
             world,
+            if ban { AL_BAN } else { AL_ACCESS },
             &remove,
             aurora_i18n::tr!("ui-land-p-did-remove", count = remove.len() as i64),
             now_t,
@@ -1386,8 +1405,10 @@ mod tests {
         let five = [Uuid::from_u128(5)];
         assert_eq!(ids(&undone(&[e(1, 0), e(5, 0), e(6, 0)], &five, &[])), vec![(1, 0), (6, 0)]);
         assert_eq!(ids(&undone(&[e(7, 0)], &five, &[e(5, 0)])), vec![(7, 0), (5, 0)]);
-        assert!(same(&[e(1, 0), e(2, 3)], &[e(2, 3), e(1, 0)]));
-        assert!(!same(&[e(1, 0)], &[e(1, 9)]));
+        // a list already full: no undo past the limit
+        let full: Vec<AccessEntry> = (100..100 + PARCEL_MAX_ACCESS_LIST as u128).map(|n| e(n, 0)).collect();
+        assert!(fits(&full, &[]));
+        assert!(!fits(&undone(&full, &five, &[e(5, 0)]), &[]));
     }
 
     #[test]

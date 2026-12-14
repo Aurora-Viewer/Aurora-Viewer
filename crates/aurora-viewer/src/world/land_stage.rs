@@ -188,13 +188,29 @@ impl Stage {
         copy(&mut self.base, &real_u, d & !self.fields);
         self.fields |= d;
         copy(&mut self.staged, &u, d);
-        self.fields &= diff(&self.staged, &self.base);
+        // a group stays whole, each member with the value it had when the
+        // group came in, as long as one member differs; it leaves as one
+        let differ = diff(&self.staged, &self.base);
+        let mut keep = differ;
+        for g in FIELD_GROUPS {
+            if differ & g != 0 {
+                keep |= g & self.fields;
+            }
+        }
+        self.fields &= keep;
         let db = u.flags ^ shown.flags;
         let new = db & !self.bits;
         self.base.flags = (self.base.flags & !new) | (real_u.flags & new);
         self.bits |= db;
         self.staged.flags = (self.staged.flags & !db) | (u.flags & db);
-        self.bits &= self.staged.flags ^ self.base.flags;
+        let differ = self.staged.flags ^ self.base.flags;
+        let mut keep = differ;
+        for g in BIT_GROUPS {
+            if differ & g != 0 {
+                keep |= g & self.bits;
+            }
+        }
+        self.bits &= keep;
         // a group with a change in it is staged whole (its other members
         // as they are now); one set back whole leaves
         for g in FIELD_GROUPS {
@@ -362,6 +378,25 @@ mod tests {
         assert_eq!(back.desc, "");
         assert_ne!(back.flags & pf::ALLOW_FLY, 0);
         assert_eq!(undo.clean_time, Some((60, 0)));
+    }
+
+    /// A group keeps the values its members had when it came in: an
+    /// unrelated change after a refresh of the parcel does not move them,
+    /// and the group leaves whole once set back.
+    #[test]
+    fn a_group_keeps_its_first_values() {
+        let mut real = parcel();
+        real.media.width = 512;
+        real.media.height = 512;
+        let mut st = Stage::default();
+        st.update(&real, |u| u.media_width = 1024);
+        assert_ne!(st.fields & field::MEDIA_HEIGHT, 0, "the size is staged whole");
+        // the server's height changes meanwhile
+        real.media.height = 768;
+        st.update(&real, |u| u.desc = "Quiet".into());
+        st.update(&real, |u| u.media_width = 512);
+        assert_eq!(st.fields & (field::MEDIA_WIDTH | field::MEDIA_HEIGHT), 0);
+        assert_eq!(st.apply(&ParcelUpdate::from_parcel(&real)).media_height, 768);
     }
 
     /// The undo puts back what the save replaced: another manager's value

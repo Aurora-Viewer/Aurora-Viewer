@@ -12557,6 +12557,7 @@ ui-land-m-holds-environment = Ciel et eau.
 ui-land-m-holds-ownership = Vendre, céder ou abandonner.
 ui-land-m-save-first = Enregistrez ou annulez d’abord vos modifications.
 ui-land-m-day-elsewhere = Non enregistré : le cycle du jour ne se change que pour un terrain de la région où vous êtes.
+ui-land-m-undo-elsewhere = Annulation non envoyée : le cycle du jour ne se change que pour un terrain de la région où vous êtes.
 ui-land-env-other-region = L'environnement d'un terrain hors de la région où vous êtes ne peut pas être changé. Allez d'abord dans sa région.
 ui-land-m-review-save = { $n ->
     [one] Enregistrer { $n } changement ?
@@ -12607,6 +12608,7 @@ ui-land-p-nearby-tip = Bannir maintenant, pour la durée choisie au-dessus.
 ui-land-p-permanent = Définitif
 ui-land-p-sent = Les bannissements et les changements de liste partent tout de suite. Chacun peut être annulé.
 ui-land-people-tab = Personnes
+ui-land-p-undo-full = L'annulation rendrait une liste plus longue que { $max } résidents. Retirez d'abord quelqu'un, puis annulez.
 ui-land-p-did-ban = { $name } est banni.
 ui-land-p-did-allow = { $name } est toujours autorisé.
 ui-land-p-did-remove = { $count ->

@@ -67,6 +67,7 @@ use super::widgets::{self, Floater};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::land::{AgentRights, PrimRoom, PrimUsage, modifiable_by_agent, owned_by_agent};
+use crate::world::land_stage::field;
 use aurora_net::{GroupMembership, ParcelInfo, RegionHandle};
 use egui::{RichText, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -484,6 +485,15 @@ impl LandUi {
             return;
         }
         world.land.update(|u| u.name = name);
+        self.sent_at_once(world, field::NAME);
+    }
+
+    /// A change sent at once (the header, Overview's picture drop) leaves
+    /// the stage, so that "Save" does not put the staged value back over it.
+    fn sent_at_once(&mut self, world: &World, fields: u64) {
+        if world.land.capture.is_none() {
+            self.stage.put_back(fields, 0);
+        }
     }
 
     fn commit_name_for_transition(&mut self, page: Page, view_as: Option<aurora::Preview>, world: &mut World) {
@@ -959,8 +969,10 @@ impl LandUi {
             }
             if self.texture_snapshot {
                 world.land.update(|u| u.snapshot_id = asset);
+                self.sent_at_once(world, field::SNAPSHOT_ID);
             } else {
                 world.land.update(|u| u.media_id = asset);
+                self.sent_at_once(world, field::MEDIA_ID);
             }
         }
         self.wanted_images.extend(self.texture.wanted_images.drain());
@@ -979,8 +991,17 @@ impl LandUi {
     }
 
     /// The viewer closes the window (RLVa @showloc refused it): no review.
-    pub fn force_close(&mut self) {
+    /// A name being typed is kept: staged when Manage shows it (it waits
+    /// with the other changes), sent like any close otherwise.
+    pub fn force_close(&mut self, world: &mut World, classic: bool) {
         self.forced_close = true;
+        if !classic && self.page == Page::Manage && self.view_as.is_none() {
+            world.land.lend_stage(std::mem::take(&mut self.stage));
+            self.commit_name(world);
+            self.stage = world.land.capture.take().unwrap_or_default();
+        } else {
+            self.commit_name(world);
+        }
     }
 
     /// Changes staged in Manage, lent or not.
@@ -1033,7 +1054,7 @@ impl LandUi {
             self.clean_time = Draft::default();
             self.env_drag = None;
         }
-        if self.stage.is_empty() {
+        if self.stage.is_empty() && self.undo.is_none() {
             self.save_refused = false;
         }
         if std::mem::take(&mut self.save_now) {
@@ -1059,9 +1080,14 @@ impl LandUi {
             }
         }
         if std::mem::take(&mut self.undo_now)
-            && let Some((undo, _)) = self.undo.take()
+            && let Some((undo, at)) = self.undo.take()
         {
-            world.land.save_stage(&undo, world.main_region, None);
+            // refused (a day change for a parcel outside the agent's
+            // region): kept, with the reason, until it expires
+            if world.land.save_stage(&undo, world.main_region, None).is_none() {
+                self.undo = Some((undo, at));
+                self.save_refused = true;
+            }
         }
     }
 

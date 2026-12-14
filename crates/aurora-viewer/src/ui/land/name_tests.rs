@@ -393,7 +393,7 @@ fn closing_with_changes_asks_first_whatever_closes_it() {
     assert_eq!(harness.updates(), 0);
     harness.land.review = false;
     harness.land.closing = false;
-    harness.land.force_close();
+    harness.land.force_close(&mut harness.world, false);
     harness.close();
     assert!(!harness.open);
     assert!(!harness.land.review);
@@ -462,4 +462,53 @@ fn a_staged_stream_is_watched_only_once_saved() {
     harness.land.save_now = true;
     harness.frame(vec![]);
     assert_eq!(harness.land.last_music_url, Some((7, "http://radio.example/a".into())));
+}
+
+/// The viewer's own close (RLVa) keeps a name being typed on Manage: it is
+/// staged with the other changes, not sent nor lost.
+#[test]
+fn a_forced_close_stages_the_name_typed() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.name.text = RENAMED.into();
+    harness.land.force_close(&mut harness.world, false);
+    harness.close();
+    assert_eq!(harness.updates(), 0);
+    assert!(harness.land.stage.has(crate::world::land_stage::field::NAME, 0));
+}
+
+/// An undo the region check refuses stays, with the reason.
+#[test]
+fn a_refused_undo_stays() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.set_day((24.0, 0.0), (6.0, 0.0));
+    harness.land.save_now = true;
+    harness.frame(vec![]);
+    harness.world.main_region = Some(11);
+    harness.land.undo_now = true;
+    harness.frame(vec![]);
+    assert!(harness.land.undo.is_some());
+    assert!(harness.land.save_refused);
+}
+
+/// A change sent at once from the header leaves the stage: "Save" does
+/// not put the staged name back over it.
+#[test]
+fn a_name_sent_from_the_header_leaves_the_stage() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    let real = harness.world.land.sel.as_ref().and_then(|s| s.parcel.clone()).expect("parcel");
+    harness.land.stage.follow(Some((10, 7)));
+    harness.land.stage.update(&real, |u| u.name = "Staged".into());
+    harness.land.page = Page::Overview;
+    harness.frame(vec![]);
+    harness.land.name.text = RENAMED.into();
+    harness.land.commit_name(&mut harness.world);
+    assert_eq!(harness.updates(), 1);
+    assert!(!harness.land.stage.has(crate::world::land_stage::field::NAME, 0));
 }
