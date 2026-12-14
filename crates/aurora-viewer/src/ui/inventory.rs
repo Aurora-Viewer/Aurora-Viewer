@@ -573,13 +573,16 @@ pub struct InventoryWindow {
 /// show_copied_folder`): LLFolderView::setSelectionByID keeps it
 /// (mSelectThisID) until the item passes the filter, so a hidden row never
 /// becomes what Delete acts on. Any change since then of the selection (a
-/// click, Ctrl+A, the keys) or of the view (tab, search, filters: the
-/// sidebar going elsewhere) cancels it, with its reveal.
+/// click, even on the row already selected, Ctrl+A, the keys) or of the
+/// view (tab, search, filters, the explorer's folder filter: the sidebar
+/// going elsewhere) cancels it, with its reveal.
 struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
     selection: HashSet<Uuid>,
     view: (usize, String, view::Filters),
+    /// The text the explorer's folder filter applies (`aurora::filter`).
+    folder_filter: String,
 }
 
 impl PendingSelect {
@@ -590,6 +593,7 @@ impl PendingSelect {
             selected: st.selected,
             selection: st.selection.clone(),
             view: (st.tab, st.search.clone(), st.filters.clone()),
+            folder_filter: st.folder_filter.clone().unwrap_or_default(),
         }
     }
 
@@ -600,6 +604,7 @@ impl PendingSelect {
             || self.view.0 != st.tab
             || self.view.1 != st.search
             || self.view.2 != st.filters
+            || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
     }
 }
 
@@ -614,6 +619,12 @@ impl PendingSelect {
 /// a folder already out of sight is not brought back.
 struct CopiedPin {
     since: PendingSelect,
+    /// The selection the folder replaced (`selected`, `selection`,
+    /// `keyboard_selection`), during the frame it is made in only: that
+    /// frame's inputs come after it (`take_visible` runs first), and a change
+    /// of the view among them gives that selection back, as it would have
+    /// dropped the waiting one.
+    before: Option<(Option<Uuid>, HashSet<Uuid>, bool)>,
 }
 
 /// The copied folder's row in the list drawn last, followed from the moment
@@ -625,6 +636,8 @@ struct CopiedRow {
     key: ListKey,
     stamp: u64,
     index: Option<usize>,
+    /// The list's height inside its scroll bars then (`list_viewport`).
+    height: Option<f32>,
 }
 
 /// The folder a window opened by "Show in a new window" (false) or "Open in
@@ -1451,7 +1464,11 @@ impl InventoryUi {
     /// empty, and the filter may leave it out: the selection waits until its
     /// row is drawn (`take_visible`), so Recent Items shows it selected once
     /// its items arrive, and what the filter hides is never selected.
-    pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
+    /// The tab's saved filters are loaded first (`controls::init_filters`),
+    /// as the window's first draw would: they are the view the folder waits
+    /// in, not a change of it.
+    pub fn show_copied_folder(&mut self, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) {
+        controls::init_filters(self, prefs);
         self.pending_select = Some(PendingSelect::of(self, id));
         self.copied_pin = None;
         self.copied_row = None;
@@ -1467,11 +1484,11 @@ impl InventoryUi {
     /// out, the new folder being outside their tree. True when the main
     /// window is the one: shown in front, or none is shown (auto_open opens
     /// it).
-    pub fn show_copied_folder_in_front(&mut self, ctx: &egui::Context, inv: &Inventory, id: Uuid) -> bool {
+    pub fn show_copied_folder_in_front(&mut self, ctx: &egui::Context, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) -> bool {
         match self.front_inventory(ctx) {
             Some(index) => {
                 let w = &mut self.windows[index];
-                w.state.show_copied_folder(inv, id);
+                w.state.show_copied_folder(inv, prefs, id);
                 let window = floater_id(w.id);
                 if super::widgets::floater_minimized(ctx, &window) {
                     super::widgets::expand_floater(ctx, &window);
@@ -1479,7 +1496,7 @@ impl InventoryUi {
                 false
             }
             None => {
-                self.show_copied_folder(inv, id);
+                self.show_copied_folder(inv, prefs, id);
                 true
             }
         }
@@ -1517,17 +1534,23 @@ impl InventoryUi {
     /// them is made (`show_copied_folder`), and kept in place from then on
     /// (`CopiedPin`).
     fn take_visible(&mut self) {
-        if !self.drop_stale_pending()
+        let dropped = self.drop_stale_pending();
+        // the frame the folder was selected in is over
+        if let Some(pin) = &mut self.copied_pin {
+            pin.before = None;
+        }
+        if !dropped
             && let Some(id) = self.pending_select.as_ref().map(|pending| pending.id)
             && self.visible.contains(&id)
         {
             self.pending_select = None;
+            let before = (self.selected, std::mem::take(&mut self.selection), self.keyboard_selection);
             self.keyboard_selection = false;
             self.selected = Some(id);
-            self.selection.clear();
             self.selection.insert(id);
             self.copied_pin = Some(CopiedPin {
                 since: PendingSelect::of(self, id),
+                before: Some(before),
             });
         }
         self.visible.clear();
@@ -1538,24 +1561,48 @@ impl InventoryUi {
     /// and the explorer is not taken back to its folder. Checked once a frame
     /// and again before a list uses the reveal, since a sidebar click and the
     /// list that follows it are drawn in the same frame. True when dropped.
-    /// The copied folder's pin (`CopiedPin`) ends the same way.
+    /// The copied folder's pin (`CopiedPin`) ends the same way; in the frame
+    /// the folder was selected in, a change of the view alone gives back the
+    /// selection it replaced.
     fn drop_stale_pending(&mut self) -> bool {
-        if self.copied_pin.as_ref().is_some_and(|pin| pin.since.changed(self)) {
-            self.copied_pin = None;
-        }
-        let Some(pending) = &self.pending_select else {
-            return false;
-        };
-        let id = pending.id;
-        let stale = pending.changed(self);
-        if stale {
-            self.pending_select = None;
-            if self.reveal == Some(id) {
-                self.reveal = None;
-                self.reveal_path.clear();
+        if let Some(pin) = self.copied_pin.take() {
+            if !pin.since.changed(self) {
+                self.copied_pin = Some(pin);
+            } else if let Some((selected, selection, keyboard)) = pin.before
+                && self.selected == pin.since.selected
+                && self.selection == pin.since.selection
+            {
+                self.selected = selected;
+                self.selection = selection;
+                self.keyboard_selection = keyboard;
             }
         }
+        let stale = self.pending_select.as_ref().is_some_and(|pending| pending.changed(self));
+        if stale {
+            self.drop_copied();
+        }
         stale
+    }
+
+    /// The copied folder's waiting selection, its reveal and its pin, ended
+    /// (`drop_stale_pending`, a click on a row).
+    fn drop_copied(&mut self) {
+        self.copied_pin = None;
+        if let Some(pending) = self.pending_select.take()
+            && self.reveal == Some(pending.id)
+        {
+            self.reveal = None;
+            self.reveal_path.clear();
+        }
+    }
+
+    /// The explorer emptied its folder filter itself, on going into the
+    /// copied folder's parent for its reveal: not the user's change of the
+    /// view, the folder keeps waiting.
+    fn folder_filter_emptied(&mut self) {
+        if let Some(pending) = &mut self.pending_select {
+            pending.folder_filter.clear();
+        }
     }
 
     /// `id` selected and revealed on the tab and filters in use, where
@@ -1923,6 +1970,9 @@ impl InventoryUi {
     }
 
     fn select(&mut self, ui: &egui::Ui, id: Uuid, secondary: bool) {
+        // the user's own choice, even of the row already selected: a copied
+        // folder still waiting is not selected over it (`PendingSelect`)
+        self.drop_copied();
         clipboard::request_focus(ui, self);
         self.keyboard_selection = false;
         self.focus = None;
@@ -3296,10 +3346,10 @@ fn list_end(rows: std::ops::Range<usize>, pitch: f32, spacing: f32, height: f32)
 /// The offset that keeps the copied folder where it was on screen
 /// (`CopiedPin`), `index` finding its row in the list drawn this frame
 /// (rebuilt as `stamp`) and `(pitch, row)` the rows' spacing and height:
-/// only when it moved in the same list since last frame, its row then in
-/// sight, even in part, and nothing revealed meanwhile. A row in sight in
-/// part comes fully in sight at its new place, as LLFolderView::update keeps
-/// a pinned item on screen. While it still waits, and in every case, its row is
+/// only when it moved in the same list since last frame, or the list grew
+/// shorter and cuts it, its row then in sight, even in part, and nothing
+/// revealed meanwhile. A row in sight in part comes fully in sight at its
+/// new place, as LLFolderView::update keeps a pinned item on screen. While it still waits, and in every case, its row is
 /// recorded for the next frame (`CopiedRow`), searched for only when the
 /// list was rebuilt.
 fn pin_copied_folder(
@@ -3319,21 +3369,31 @@ fn pin_copied_folder(
         Some(row) if row.key == key && row.stamp == stamp => row.index,
         _ => index(st, id),
     };
-    st.copied_row = Some(CopiedRow { key, stamp, index });
+    let height = st.list_viewport.map(|(_, height)| height);
+    st.copied_row = Some(CopiedRow { key, stamp, index, height });
     let previous = previous.filter(|_| st.copied_pin.is_some())?;
     let (old, new) = (previous.index?, index?);
-    if previous.key != key || old == new || st.reveal.is_some() {
+    // a list grown shorter in place (a horizontal scroll bar showing up)
+    // could leave the folder cut at its foot: placed again too
+    let shorter = height.zip(previous.height).is_some_and(|(now, then)| now < then - 0.5);
+    if previous.key != key || (old == new && !shorter) || st.reveal.is_some() {
         return None;
     }
     // where the list really was: its offset runs past the end while egui
     // eases a scroll there
     let shown = st.list_shown?;
-    let (offset, height) = (shown.offset.clamp(0.0, shown.max), st.list_viewport?.1);
+    let height = height?;
+    let offset = shown.offset.clamp(0.0, shown.max);
+    // in sight before the list grew shorter, even if in part
+    let seen = previous.height.map_or(height, |then| then.max(height));
     let (top, bottom) = (old as f32 * pitch, old as f32 * pitch + row);
-    if bottom <= offset || top >= offset + height {
+    if bottom <= offset || top >= offset + seen {
         return None;
     }
     let (top, bottom) = (new as f32 * pitch, new as f32 * pitch + row);
+    if old == new && top >= offset && bottom <= offset + height {
+        return None;
+    }
     // (not `clamp`: a viewport lower than a row would make it panic)
     Some((offset + top - old as f32 * pitch).max(bottom - height).min(top).max(0.0))
 }
@@ -4347,15 +4407,17 @@ mod tests {
             ..Default::default()
         }]);
         let other = Uuid::from_u128(9);
+        let prefs = InventoryPreferences::default();
         for tab in [RECENT_TAB, 0] {
             let mut st = InventoryUi::default();
             st.switch_filter_tab(tab);
+            controls::init_filters(&mut st, &prefs);
             st.search = "hat".into();
             st.filters.types = 1 << 6;
             let filters = st.filters.clone();
             st.selected = Some(other);
             st.selection.insert(other);
-            st.show_copied_folder(&inv, folder);
+            st.show_copied_folder(&inv, &prefs, folder);
             // LLFloaterOpenObject::callbackMoveInventory: no tab change, no
             // search or filter cleared
             assert_eq!(st.tab, tab);
@@ -4374,7 +4436,7 @@ mod tests {
         }
         // the user's own choice meanwhile wins
         let mut st = InventoryUi::default();
-        st.show_copied_folder(&inv, folder);
+        st.show_copied_folder(&inv, &prefs, folder);
         st.selected = Some(other);
         st.selection = HashSet::from([other]);
         st.visible.push(folder);
@@ -4386,11 +4448,10 @@ mod tests {
         assert_eq!(st.selected, Some(other), "the waiting selection was dropped");
         // going elsewhere in the sidebar (aurora::sidebar::browse) before the
         // folder shows: the explorer is not taken back to it
-        let prefs = InventoryPreferences::default();
         let elsewhere = Uuid::from_u128(5);
         let mut st = InventoryUi::default();
         set_tab(&mut st, &prefs, RECENT_TAB);
-        st.show_copied_folder(&inv, folder);
+        st.show_copied_folder(&inv, &prefs, folder);
         st.take_visible();
         assert_eq!(st.reveal, Some(folder), "still waiting on Recent Items");
         set_tab(&mut st, &prefs, 0);
@@ -4401,6 +4462,197 @@ mod tests {
         assert_eq!(st.reveal, None);
         assert!(st.reveal_path.is_empty());
         assert_eq!(st.browse, elsewhere);
+    }
+
+    /// A copied folder waiting: changes of the view the user makes cancel it,
+    /// and the filters the tab loads on its first draw do not.
+    #[test]
+    fn a_copied_folder_waits_through_the_view_it_started_in_only() {
+        let mut inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folder = Uuid::from_u128(3);
+        inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: inv.root,
+            ..Default::default()
+        }]);
+        let other = Uuid::from_u128(9);
+        // the explorer's folder filter changed, emptied or closed while it
+        // waits hidden by it
+        for change in [Some("copy"), Some(""), None] {
+            let prefs = InventoryPreferences::default();
+            let mut st = InventoryUi {
+                folder_filter: Some("needle".into()),
+                selected: Some(other),
+                selection: HashSet::from([other]),
+                ..Default::default()
+            };
+            st.show_copied_folder(&inv, &prefs, folder);
+            st.take_visible();
+            st.folder_filter = change.map(str::to_owned);
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(other), "{change:?}: the user's change of the filter cancels it");
+            assert!(st.pending_select.is_none(), "{change:?}");
+            assert_eq!(st.reveal, None, "{change:?}");
+        }
+        // its bar opened empty does not change what is listed
+        let prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.folder_filter = Some(String::new());
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder));
+        // the saved filters of a tab not drawn since login, loaded by its
+        // first draw (`controls::init_filters`) after the folder started
+        // waiting: the view it waits in, not a change of it
+        let mut prefs = InventoryPreferences::default();
+        prefs.filters_for_mut(RECENT_TAB).hours = 48;
+        let mut st = InventoryUi::default();
+        st.switch_filter_tab(RECENT_TAB);
+        assert!(!st.filters_initialized);
+        st.show_copied_folder(&inv, &prefs, folder);
+        controls::init_filters(&mut st, &prefs);
+        assert_eq!(st.filters.hours, 48);
+        st.take_visible();
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder), "selected under the saved filters");
+    }
+
+    /// A click on a row while the copied folder waits, even on the row
+    /// already selected, keeps the user's selection: the folder does not
+    /// take its place once drawn.
+    #[test]
+    fn a_click_on_the_selected_row_cancels_the_waiting_copied_folder() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let prefs = InventoryPreferences::default();
+        let ctx = egui::Context::default();
+        for secondary in [false, true] {
+            let mut st = InventoryUi {
+                selected: Some(row),
+                selection: HashSet::from([row]),
+                ..Default::default()
+            };
+            st.show_copied_folder(&inv, &prefs, folder);
+            headless_output(ctx.run_ui(egui::RawInput::default(), |ui| st.select(ui, row, secondary)));
+            assert_eq!(st.selection, HashSet::from([row]), "nothing changed but the click");
+            assert!(st.pending_select.is_none(), "secondary {secondary}");
+            assert_eq!(st.reveal, None, "secondary {secondary}");
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(row), "secondary {secondary}");
+            assert_eq!(st.selection, HashSet::from([row]), "secondary {secondary}");
+        }
+    }
+
+    /// The waiting selection is made at the start of a frame, from the rows
+    /// drawn the frame before: a search typed in that same frame, which
+    /// hides the folder, gives the user's selection back, as it would have
+    /// cancelled the waiting one. A frame later, the folder's selection is
+    /// the user's like any other.
+    #[test]
+    fn a_search_typed_as_the_copied_folder_is_selected_gives_the_selection_back() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, other) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let prefs = InventoryPreferences::default();
+        for later in [false, true] {
+            let mut st = InventoryUi {
+                selected: Some(other),
+                selection: HashSet::from([other]),
+                ..Default::default()
+            };
+            st.show_copied_folder(&inv, &prefs, folder);
+            st.visible.push(folder);
+            // frame N+1: selected from frame N's rows
+            st.take_visible();
+            assert_eq!(st.selected, Some(folder));
+            if later {
+                // frame N+2: the list drew it selected
+                st.take_visible();
+            }
+            // then a search, before the list
+            st.search = "needle".into();
+            st.drop_stale_pending();
+            assert!(st.copied_pin.is_none(), "later {later}: the pin ends");
+            if later {
+                assert_eq!(st.selected, Some(folder), "the folder stays selected");
+            } else {
+                assert_eq!(st.selected, Some(other), "the user's selection is back");
+                assert_eq!(st.selection, HashSet::from([other]));
+            }
+        }
+        // a click in that frame is the user's choice, and stays
+        let mut st = InventoryUi {
+            selected: Some(other),
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.visible.push(folder);
+        st.take_visible();
+        let ctx = egui::Context::default();
+        let third = Uuid::from_u128(11);
+        headless_output(ctx.run_ui(egui::RawInput::default(), |ui| st.select(ui, third, false)));
+        st.search = "needle".into();
+        st.drop_stale_pending();
+        st.take_visible();
+        assert_eq!(st.selection, HashSet::from([third]));
+    }
+
+    /// A pinned copied folder that keeps its row while the list grows
+    /// shorter in place (a horizontal scroll bar showing up under it) is
+    /// placed again, fully in sight; one already fully in sight is left
+    /// where it is.
+    #[test]
+    fn a_pinned_copied_folder_is_placed_again_when_the_list_grows_shorter() {
+        let folder = Uuid::from_u128(3);
+        let key = ListKey {
+            tab: 0,
+            filtered: false,
+            root: Uuid::from_u128(1),
+        };
+        let (pitch, row) = (22.0, 20.0);
+        // row 20, at 440..460: at the very foot of a list 360 high from 100
+        let pinned = |height: f32| {
+            let mut st = InventoryUi {
+                selected: Some(folder),
+                selection: HashSet::from([folder]),
+                ..Default::default()
+            };
+            st.copied_pin = Some(CopiedPin {
+                since: PendingSelect::of(&st, folder),
+                before: None,
+            });
+            st.last_list = Some((1, key));
+            st.copied_row = Some(CopiedRow {
+                key,
+                stamp: 7,
+                index: Some(20),
+                height: Some(360.0),
+            });
+            st.list_shown = Some(ListShown {
+                offset: 100.0,
+                max: 2_000.0,
+                rect: egui::Rect::NOTHING,
+            });
+            st.list_viewport = Some((100.0, height));
+            pin_copied_folder(&mut st, 7, |_, _| Some(20), (pitch, row))
+        };
+        let offset = pinned(346.0).expect("placed again");
+        assert!((offset - (460.0 - 346.0)).abs() < 0.01, "its foot at the list's: {offset}");
+        assert_eq!(pinned(360.0), None, "same height: left alone");
+        assert_eq!(pinned(380.0), None, "taller: left alone");
     }
 
     /// getActiveInventoryPanel: the inventory window in front gets the
@@ -4434,7 +4686,8 @@ mod tests {
         };
         // none shown: the main window, to be opened
         draw(false, false);
-        assert!(st.show_copied_folder_in_front(&ctx, &inv, folder));
+        let prefs = InventoryPreferences::default();
+        assert!(st.show_copied_folder_in_front(&ctx, &inv, &prefs, folder));
         assert!(st.pending_select.as_ref().is_some_and(|pending| pending.id == folder));
         // the additional window alone, on Recent Items, with the main one closed
         let mut st2 = InventoryUi {
@@ -4444,7 +4697,7 @@ mod tests {
         st2.windows[0].state.switch_filter_tab(RECENT_TAB);
         draw(false, true);
         draw(false, true);
-        assert!(!st2.show_copied_folder_in_front(&ctx, &inv, folder));
+        assert!(!st2.show_copied_folder_in_front(&ctx, &inv, &prefs, folder));
         assert!(st2.pending_select.is_none(), "the main window is left alone");
         let shown = &st2.windows[0].state;
         assert_eq!(shown.tab, RECENT_TAB);
@@ -4459,7 +4712,7 @@ mod tests {
             ..Default::default()
         };
         *st3.windows[0].state = InventoryUi::default();
-        assert!(st3.show_copied_folder_in_front(&ctx, &inv, folder));
+        assert!(st3.show_copied_folder_in_front(&ctx, &inv, &prefs, folder));
         assert!(st3.windows[0].state.pending_select.is_none());
         // a closed window does not count
         st3.windows[0].open = false;
@@ -4528,7 +4781,7 @@ mod tests {
                     },
                 ));
             };
-            st.show_copied_folder(&inv, folder);
+            st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
             frame(&mut inv, &mut st);
             frame(&mut inv, &mut st);
             assert_eq!(st.tab, RECENT_TAB);
@@ -4705,7 +4958,7 @@ mod tests {
         for _ in 0..20 {
             frame(&mut inv, &mut st);
         }
-        st.show_copied_folder(&inv, folder);
+        st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
         let mut rows = (0.0, 0.0);
         for n in 0.. {
             assert!(n < 40, "the folder's row is drawn");

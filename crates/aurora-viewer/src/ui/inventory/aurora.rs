@@ -659,9 +659,11 @@ fn explorer_list(
     let out = if explore {
         // A revealed entry (Find original, a new item) shows in its folder;
         // a folder to show opened is gone into.
+        let mut revealed = false;
         if let Some(id) = st.reveal {
             let into = st.reveal_path.contains(&id) && inv.folders.contains_key(&id);
             if let Some(folder) = if into { Some(id) } else { rules::parent(inv, id) } {
+                revealed = st.browse != folder;
                 st.browse = folder;
             }
             st.reveal_path.clear();
@@ -679,6 +681,10 @@ fn explorer_list(
             && let Some(text) = &mut st.folder_filter
         {
             text.clear();
+            // the reveal's own doing: a copied folder waiting keeps waiting
+            if revealed {
+                st.folder_filter_emptied();
+            }
         }
         st.folder_filter_at = Some(browse);
         st.plain.set_filter(st.folder_filter.as_deref().unwrap_or_default());
@@ -2139,7 +2145,7 @@ mod tests {
             name: "Copied object".into(),
             ..Default::default()
         }]);
-        h.st.show_copied_folder(&h.inv, folder);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
         h.frames(3);
         assert_eq!(h.st.reveal, Some(folder), "an empty folder is not on Recent Items yet");
         let (&target, &rect) =
@@ -2156,6 +2162,39 @@ mod tests {
         assert_eq!(h.st.browse, target);
         assert_ne!(h.st.reveal, Some(folder));
         assert!(h.st.pending_select.is_none());
+    }
+
+    /// #5646 on All, the explorer in another folder with its folder filter
+    /// open: the reveal goes into the copied folder's parent, which empties
+    /// the filter (another folder), and the folder is still selected. A
+    /// change of that filter is the user's alone.
+    #[test]
+    fn a_copied_folder_waits_through_the_folder_filter_its_reveal_empties() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let (elsewhere, folder) = (Uuid::from_u128(7_000_005), Uuid::from_u128(7_000_001));
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: elsewhere,
+            parent: root,
+            name: "Somewhere".into(),
+            ..Default::default()
+        }]);
+        h.st.browse = elsewhere;
+        h.frames(2);
+        h.st.folder_filter = Some("needle".into());
+        h.frames(2);
+        assert_eq!(h.st.browse, elsewhere);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.frames(4);
+        assert_eq!(h.st.browse, root, "gone into its parent");
+        assert_eq!(h.st.folder_filter.as_deref(), Some(""), "the filter emptied there");
+        assert_eq!(h.st.selected, Some(folder));
     }
 
     /// #5646, once "Copy to inventory"'s folder is selected: each batch of
@@ -2311,7 +2350,7 @@ mod tests {
             type_default: -1,
             ..Default::default()
         }]);
-        h.st.show_copied_folder(&h.inv, COPIED);
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
         h
     }
 
