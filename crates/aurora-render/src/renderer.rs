@@ -10198,6 +10198,7 @@ impl Backend {
             PipeDesc {
                 vs: "vs_shadow_terrain",
                 format: Some(crate::ground_cover::MAP_FORMAT),
+                gbuf: Some(crate::ground_cover::HEIGHT_FORMAT),
                 depth_format: Some(wgpu::TextureFormat::Depth32Float),
                 depth_compare: wgpu::CompareFunction::Less,
                 depth_bias: level,
@@ -19989,18 +19990,25 @@ impl Backend {
             let gc = self
                 .ground_cover
                 .get_or_insert_with(|| crate::ground_cover::GroundCover::new(&self.device));
-            let [map, depth] = gc.map_targets(vp);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ground cover map"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: map,
+            let [map, height, depth] = gc.map_targets(vp);
+            let target = |view, clear| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
-                })],
+                })
+            };
+            let no_height = wgpu::Color {
+                r: crate::ground_cover::NO_HEIGHT,
+                ..wgpu::Color::TRANSPARENT
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ground cover map"),
+                color_attachments: &[target(map, wgpu::Color::TRANSPARENT), target(height, no_height)],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {

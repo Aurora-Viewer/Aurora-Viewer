@@ -26,6 +26,13 @@ use glam::{Mat4, Vec3};
 pub const MAP_PX: u32 = 1024;
 /// The ground map's format: linear colour, encoded (alpha 1 on terrain).
 pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Its second target: the terrain's own height (m) where it is drawn, as
+/// rasterized from the shelter map's view (what is over the terrain, a
+/// floor, a path, is judged against it, not against the coarser heights
+/// the tufts stand on).
+pub const HEIGHT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The height target's clear: no terrain.
+pub const NO_HEIGHT: f64 = -1.0e9;
 /// A cell's side (m): 256 / 0.32 = 800 cells a region, so that the grid
 /// keeps its cells when the region coordinates move by a region.
 pub const SPACING: f32 = 0.32;
@@ -93,6 +100,16 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
+                binding: 22,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
                 binding: 21,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
@@ -109,6 +126,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 /// The ground map, its depth and the draw's uniform.
 pub struct GroundCover {
     map_view: wgpu::TextureView,
+    height_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -141,6 +159,11 @@ impl GroundCover {
             MAP_FORMAT,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
+        let height_view = target(
+            "ground cover map height",
+            HEIGHT_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
         let depth_view = target(
             "ground cover map depth",
             wgpu::TextureFormat::Depth32Float,
@@ -164,10 +187,15 @@ impl GroundCover {
                     binding: 21,
                     resource: uniform.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::TextureView(&height_view),
+                },
             ],
         });
         GroundCover {
             map_view,
+            height_view,
             depth_view,
             uniform,
             bind_group,
@@ -175,11 +203,11 @@ impl GroundCover {
         }
     }
 
-    /// The map's target and its depth, to draw it with `vp` (the shelter
-    /// map's view-projection this frame).
-    pub fn map_targets(&mut self, vp: Mat4) -> [&wgpu::TextureView; 2] {
+    /// The map's targets (colour, height) and its depth, to draw it with
+    /// `vp` (the shelter map's view-projection this frame).
+    pub fn map_targets(&mut self, vp: Mat4) -> [&wgpu::TextureView; 3] {
         self.drawn = Some(vp);
-        [&self.map_view, &self.depth_view]
+        [&self.map_view, &self.height_view, &self.depth_view]
     }
 
     /// This frame's uniform: the grid around `camera`, the map as last

@@ -25,6 +25,7 @@ struct GroundCoverU {
 
 @group(3) @binding(20) var ground_cover_map: texture_2d<f32>;
 @group(3) @binding(21) var<uniform> ground_cover: GroundCoverU;
+@group(3) @binding(22) var ground_cover_height: texture_2d<f32>;
 
 // One tuft's draw: five parts of three quads (eighteen vertices) each.
 const GC_PART_VERTICES: u32 = 18u;
@@ -97,15 +98,40 @@ fn gc_noise(p: vec2<f32>) -> f32 {
 }
 
 // The terrain's colour under `xy` (linear), w 1 where the map has terrain.
-fn gc_ground_colour(xy: vec2<f32>, z: f32) -> vec4<f32> {
-    if (ground_cover.grid.w < 0.5) { return vec4<f32>(0.0); }
+// Where `xy` falls in the ground map (texels, its continuous position), z
+// 1 when it does.
+fn gc_map_at(xy: vec2<f32>, z: f32) -> vec3<f32> {
+    if (ground_cover.grid.w < 0.5) { return vec3<f32>(0.0); }
     let lp = ground_cover.vp * vec4<f32>(xy, z, 1.0);
-    if (lp.w < 0.5) { return vec4<f32>(0.0); }
+    if (lp.w < 0.5) { return vec3<f32>(0.0); }
     let ndc = lp.xy / lp.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec4<f32>(0.0); }
-    let size = vec2<f32>(textureDimensions(ground_cover_map));
-    return textureLoad(ground_cover_map, vec2<i32>(uv * size), 0);
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec3<f32>(0.0); }
+    return vec3<f32>(uv * vec2<f32>(textureDimensions(ground_cover_map)), 1.0);
+}
+
+fn gc_ground_colour(at: vec3<f32>) -> vec4<f32> {
+    if (at.z < 0.5) { return vec4<f32>(0.0); }
+    return textureLoad(ground_cover_map, vec2<i32>(at.xy), 0);
+}
+
+// The terrain's own height at `at` (the ground map's, as rasterized from
+// the shelter map's view), blended between its four nearest texels;
+// -1e9 where it has none.
+fn gc_ground_height(at: vec3<f32>) -> f32 {
+    if (at.z < 0.5) { return -1e9; }
+    let size = vec2<i32>(textureDimensions(ground_cover_height));
+    let p = at.xy - vec2<f32>(0.5);
+    let i = clamp(vec2<i32>(floor(p)), vec2<i32>(0), size - vec2<i32>(2));
+    let f = clamp(p - vec2<f32>(i), vec2<f32>(0.0), vec2<f32>(1.0));
+    let a = textureLoad(ground_cover_height, i, 0).r;
+    let b = textureLoad(ground_cover_height, i + vec2<i32>(1, 0), 0).r;
+    let c = textureLoad(ground_cover_height, i + vec2<i32>(0, 1), 0).r;
+    let d = textureLoad(ground_cover_height, i + vec2<i32>(1, 1), 0).r;
+    if (min(min(a, b), min(c, d)) < -1e8) {
+        return textureLoad(ground_cover_height, clamp(vec2<i32>(at.xy), vec2<i32>(0), size - vec2<i32>(1)), 0).r;
+    }
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 // What the ground's colour says grows there: x grass, y rock, z snow, w
@@ -220,15 +246,22 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     // the ground (the shelter map's top just over the terrain; a tree or a
     // roof higher up keeps it)
     if (ground_z < frame.cam_up.w + 0.05) { return gc_none(); }
-    let top = rain_surface_height(xy, ground_z);
-    if (top > ground_z + 0.05 && top < ground_z + 3.5) { return gc_none(); }
-    let ground = gc_ground_colour(xy, ground_z);
+    let at = gc_map_at(xy, ground_z);
+    let ground = gc_ground_colour(at);
     if (ground.w < 0.5) { return gc_none(); }
-    let k = gc_classify(ground.rgb);
     // the slope: grass thins on steep ground, stones gather there
     let gx = rain_terrain(xy + vec2<f32>(0.5, 0.0)) - rain_terrain(xy - vec2<f32>(0.5, 0.0));
     let gy = rain_terrain(xy + vec2<f32>(0.0, 0.5)) - rain_terrain(xy - vec2<f32>(0.0, 0.5));
     let slope = length(vec2<f32>(gx, gy));
+    // the terrain's exact height (the coarse heights a few cm off), what
+    // the tufts stand on and what a floor is judged against: a paving laid
+    // a centimetre or two over the ground keeps them off (the two maps'
+    // texels apart on a slope: a margin as steep)
+    let exact = gc_ground_height(at);
+    let base_z = select(ground_z, exact, exact > -1e8);
+    let top = rain_surface_height(xy, base_z);
+    if (top > base_z + 0.012 + 0.06 * slope && top < base_z + 3.5) { return gc_none(); }
+    let k = gc_classify(ground.rgb);
     let steep = smoothstep(0.7, 1.4, slope);
     let sandy = smoothstep(0.14, 0.28, dot(ground.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
     // a beach: bare ground just over the water is sand far more often than
@@ -267,7 +300,7 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     let q = local / 6u;
     let corner = local % 6u;
     var ph = gc_hash(h + part * 7919u);
-    let root_z = ground_z - 0.02;
+    let root_z = base_z - 0.02;
     // the wind: the weather's, or a light breeze
     var wind = frame.rain_wind.zw;
     if (length(wind) < 0.5) { wind = vec2<f32>(1.2, 0.7); }
@@ -276,12 +309,15 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     let wave = sin(t * 1.9 + dot(xy, normalize(wind)) * 0.45 + f32(h & 255u) * 0.02) * 0.5 + 0.5;
     // trodden: the footprints' map (env.wgsl `snow_print_at`, kept on for
     // the grass and filling in with time without snow: renderer.rs
-    // `trail_on`, the viewer's `GRASS_SPRING`): flattened away from the
-    // print's middle, downhill of how hard it was pressed
-    let pressed = snow_print_at(xy);
-    let flat = smoothstep(0.02, 0.45, pressed);
+    // `trail_on`, the viewer's `GRASS_SPRING`): laid flat away from the
+    // print's middle, downhill of how hard it was pressed, where a foot
+    // came down on it; brushed at its edges and springing back up as it
+    // fills in, it jiggles (a foot presses 0.8 at most)
+    let pressed = clamp(snow_print_at(xy) / 0.8, 0.0, 1.0);
+    let flat = smoothstep(0.3, 0.7, pressed);
+    let jig = smoothstep(0.03, 0.25, pressed) * (1.0 - flat);
     var away = vec2<f32>(0.0);
-    if (flat > 0.0) {
+    if (pressed > 0.03) {
         let o = 0.12;
         let g = vec2<f32>(
             snow_print_at(xy + vec2<f32>(o, 0.0)) - snow_print_at(xy - vec2<f32>(o, 0.0)),
@@ -309,7 +345,8 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         // dry, rocky and snowed ground: short
         height *= mix(1.0, 0.55, k.y + k.w * 0.6 + k.z * 0.4);
         if (kind == GC_FLOWER) { height *= 0.55; }
-        var lean = (facing * height * (0.15 + 0.4 * gc_rand(&ph)) + sway * height) * grow;
+        let shake = vec2<f32>(sin(t * 11.0 + f32(ph & 255u) * 0.1), cos(t * 8.5 + f32((ph >> 8u) & 255u) * 0.1));
+        var lean = (facing * height * (0.15 + 0.4 * gc_rand(&ph)) + sway * height + shake * height * 0.3 * jig) * grow;
         let width = (0.03 + 0.02 * gc_rand(&ph)) * wide;
         // trodden: laid down away from the foot (each blade a little its
         // own way), low, darker where crushed
@@ -322,7 +359,8 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         let a = f32(h & 1023u) * 0.0061359;
         let facing = vec2<f32>(cos(a), sin(a));
         let stem = (0.28 + 0.18 * gc_rand(&h)) * tall * (1.0 - 0.6 * flat);
-        let lean = facing * 0.03 + sway * stem * 0.6 + select(facing, away, length(away) > 0.5) * stem * 0.9 * flat;
+        let shake = vec2<f32>(sin(t * 9.0 + f32(h & 255u) * 0.1), cos(t * 7.0 + f32((h >> 8u) & 255u) * 0.1));
+        let lean = facing * 0.03 + sway * stem * 0.6 + select(facing, away, length(away) > 0.5) * stem * 0.9 * flat + shake * stem * 0.25 * jig;
         let head = vec3<f32>(xy + lean, root_z + stem * grow);
         if (part == 3u) {
             // the stem
@@ -356,12 +394,23 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     } else if (kind == GC_BUSH) {
         // a dome of leafy cards, each turned out from the middle
         let radius = (0.25 + 0.25 * gc_rand(&h)) * mix(0.8, 1.2, tall) * grow;
-        // trodden through: pushed aside and down a little
-        let centre = vec3<f32>(xy + away * radius * 0.3 * flat, root_z + radius * 0.55 * (1.0 - 0.35 * flat));
+        // brushed: anything pressed over its spread shakes it (the whole
+        // bush, each card fluttering its own way); stepped well into, it
+        // is pushed aside and down a little instead
+        var touched = pressed;
+        for (var i = 0u; i < 4u; i++) {
+            let a = f32(i) * 1.5707963;
+            touched = max(touched, clamp(snow_print_at(xy + vec2<f32>(cos(a), sin(a)) * radius * 0.7) / 0.8, 0.0, 1.0));
+        }
+        let pushed = smoothstep(0.5, 0.9, pressed);
+        let shaken = smoothstep(0.03, 0.2, touched) * (1.0 - pushed);
+        let bush_shake = vec3<f32>(sin(t * 7.0 + f32(h & 255u) * 0.1), cos(t * 6.0 + f32((h >> 8u) & 255u) * 0.1), 0.0) * radius * 0.08 * shaken;
+        let centre = vec3<f32>(xy + away * radius * 0.3 * pushed, root_z + radius * 0.55 * (1.0 - 0.35 * pushed)) + bush_shake;
         let a = gc_rand(&ph) * 6.2831853 + f32(q) * 2.0944;
         let el = 0.1 + 1.1 * gc_rand(&ph) * (f32(q) + 1.0) / 3.0;
         let dir = vec3<f32>(cos(a) * cos(el), sin(a) * cos(el), sin(el));
-        let swayed = vec3<f32>(sway * 0.08 * dir.z, 0.0);
+        let flutter = vec2<f32>(sin(t * 13.0 + f32(ph & 255u) * 0.1), cos(t * 11.0 + f32((ph >> 8u) & 255u) * 0.1)) * radius * 0.1 * shaken;
+        let swayed = vec3<f32>(sway * 0.08 * dir.z + flutter * dir.z, 0.0);
         let at = centre + dir * radius * 0.45 + swayed;
         let ax = normalize(cross(vec3<f32>(0.0, 0.0, 1.0), dir) + vec3<f32>(1e-5, 0.0, 0.0));
         let ay = cross(dir, ax);
@@ -385,8 +434,8 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         // on the ground under itself, not the tuft's middle, laid along the
         // slope (rise over run: gx, gy are over a metre) and a little deeper
         // in it the steeper it is
-        var pz = rain_terrain(xy + off);
-        if (pz < -1e8) { pz = ground_z; }
+        var pz = rain_terrain(xy + off) + (base_z - ground_z);
+        if (pz < -1e8) { pz = base_z; }
         let tilt = vec2<f32>(gx, gy);
         let centre = vec3<f32>(xy + off, pz - r * (0.25 + 0.3 * min(slope, 1.0)));
         let peak = vec3<f32>((gc_rand(&ph) - 0.5) * r * 0.5, (gc_rand(&ph) - 0.5) * r * 0.5, r * (0.45 + 0.4 * gc_rand(&ph)));
@@ -524,8 +573,14 @@ fn fs_ground_cover(in: GroundCoverOut, @builtin(front_facing) front: bool) -> @l
 // map's view): its colour as it is drawn (classic: the four detail
 // textures by the composition; PBR: the materials' base colour), linear.
 // The shadow pass binds no frame uniform: explicit gradients throughout.
+struct GroundMapOut {
+    @location(0) colour: vec4<f32>,
+    // the terrain's height (m)
+    @location(1) height: f32,
+};
+
 @fragment
-fn fs_ground_map(in: TerrainShadowOut) -> @location(0) vec4<f32> {
+fn fs_ground_map(in: TerrainShadowOut) -> GroundMapOut {
     let dx = dpdx(in.region_pos);
     let dy = dpdy(in.region_pos);
     let blend_dx = dpdx(vec2<f32>(in.comp, in.blend_noise));
@@ -557,5 +612,5 @@ fn fs_ground_map(in: TerrainShadowOut) -> @location(0) vec4<f32> {
             c = srgb_to_linear(p) * 1.6;
         }
     }
-    return vec4<f32>(c, 1.0);
+    return GroundMapOut(vec4<f32>(c, 1.0), in.world_pos.z);
 }

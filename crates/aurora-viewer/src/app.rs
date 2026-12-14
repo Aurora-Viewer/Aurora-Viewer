@@ -15113,15 +15113,7 @@ impl App {
             } else {
                 crate::scene::snow_trail::GRASS_SPRING
             };
-            crate::scene::snow_trail::SnowTrails::press(
-                &mut self.scene,
-                &self.world,
-                centre,
-                reach,
-                world_clock(),
-                snowing,
-                springing,
-            );
+            crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing, springing);
         }
         // demo: every frame drawn from the camera has the position its view
         // looks from (#3645). The Avatar Studio and VR place their own eyes,
