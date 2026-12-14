@@ -933,6 +933,14 @@ pub fn demo() -> bool {
         // the system fails its network poll: the report gives the number.
         Ok("panic-os") => panic!("Offline crash recovery demonstration: {:?}", std::io::Error::from_raw_os_error(2)),
         Ok("native") => native::demo_exception(),
+        // A call to an address where no code is, as a call through a stale
+        // pointer makes (the first pages are never mapped), then through a
+        // null one: the report names the address as in no module, and the
+        // code that called it.
+        // SAFETY: the first 64 KB of the address space are never mapped.
+        Ok("native-jump") => unsafe { call_nowhere(0x1000) },
+        // SAFETY: as above.
+        Ok("native-null") => unsafe { call_nowhere(0) },
         // An allocation no machine can give: the allocator's failure path,
         // then the standard library's abort (fast fail).
         Ok("oom") => {
@@ -947,6 +955,36 @@ pub fn demo() -> bool {
         Ok("missing" | "recovery") => std::process::exit(9),
         Ok("normal") => true,
         _ => false,
+    }
+}
+
+/// Calls `address`, where no code may be: the processor faults on its
+/// first instruction, with the return address where the call leaves it.
+/// In assembly: a call through a Rust function pointer that points at no
+/// function is undefined behaviour, which the compiler may compile to
+/// anything. For the offline demo and the crash handlers' tests only.
+///
+/// # Safety
+/// No code may run at `address`: nothing is mapped there, or nothing
+/// executable. The call then faults and the crash handler ends the
+/// process; a call that returned would break the `noreturn` promise.
+pub(crate) unsafe fn call_nowhere(address: usize) -> ! {
+    // SAFETY: the contract of this function: the instruction at `address`
+    // faults and the crash handler ends the process, so control never
+    // comes back and no Rust state is seen in between.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::asm!("call {0}", in(reg) address, options(noreturn));
+    }
+    // SAFETY: as above; `blr` leaves the return address in the link register.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!("blr {0}", in(reg) address, options(noreturn));
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = address;
+        std::process::abort()
     }
 }
 
