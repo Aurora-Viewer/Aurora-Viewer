@@ -218,6 +218,18 @@ pub(super) fn page(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs:
                     true,
                 );
                 let _ = free;
+                // the picture check before "Import textures" uploads (#5649),
+                // whose typed window this one replaced
+                ui.add_space(4.0);
+                let _ = super::type_cards::option_row(
+                    ui,
+                    p,
+                    "eye-filled",
+                    aurora_i18n::tr!("import-quick-preview"),
+                    aurora_i18n::tr!("import-settings-quick-preview-help"),
+                    &mut prefs.quick_preview,
+                    true,
+                );
             },
         );
         card(

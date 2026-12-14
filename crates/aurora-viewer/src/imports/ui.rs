@@ -797,6 +797,150 @@ fn linear_color(color: [f32; 4]) -> [f32; 4] {
     // The egui preview target stores gamma RGB. PBR factors use linear RGB.
     egui::Rgba::from(color32(color)).to_rgba_unmultiplied()
 }
+// the image preview before "Import textures" uploads (quick.rs, #5649)
+fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
+    let old = entry.image_size_limit;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(if matches!(entry.source, Some(Source::Texture(_))) {
+            aurora_i18n::tr!("import-image-size-single")
+        } else {
+            aurora_i18n::tr!("import-image-size-limit")
+        });
+        let label = |limit| match limit {
+            ImageSizeLimit::Default => aurora_i18n::tr!("import-image-size-inherit", size = limit.maximum(prefs.limit_texture_size)),
+            limit => aurora_i18n::tr!("import-image-size-pixels", size = limit.maximum(prefs.limit_texture_size)),
+        };
+        let response = egui::ComboBox::from_id_salt(("import_image_size_limit", entry.id))
+            .width(210.0)
+            .selected_text(label(entry.image_size_limit))
+            .show_ui(ui, |ui| {
+                for limit in [ImageSizeLimit::Default, ImageSizeLimit::Size1024, ImageSizeLimit::Size2048] {
+                    let response = selection(ui, &mut entry.image_size_limit, limit, label(limit));
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(egui::Id::unique(("import_image_size_choice", entry.id, limit)), response.rect);
+                    });
+                    let _ = response;
+                }
+            })
+            .response
+            .on_hover_text(aurora_i18n::tr!("import-image-size-inherit-help"));
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique(("import_image_size_limit", entry.id)), response.rect);
+        });
+        let _ = response;
+    });
+    if old != entry.image_size_limit {
+        entry.sync_image_size(prefs.limit_texture_size);
+    }
+}
+
+fn texture(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: Uuid,
+    image: &DecodedImage,
+    empty_alpha: bool,
+    options: &mut import_texture::Options,
+    preview: &Option<egui::TextureHandle>,
+    actions: &mut Vec<Action>,
+    generation: &mut u64,
+    target: &mut usize,
+    model: &Option<Arc<aurora_render::preview::Model>>,
+    view: &mut aurora_render::preview::View,
+) {
+    widgets::section_header(ui, p, "photo-filled", aurora_i18n::tr!("import-preview"));
+    let old = *options;
+    let old_target = *target;
+    let labels = [
+        aurora_i18n::tr!("import-preview-image"),
+        aurora_i18n::tr!("import-preview-hair"),
+        aurora_i18n::tr!("import-preview-female-head"),
+        aurora_i18n::tr!("import-preview-female-upper"),
+        aurora_i18n::tr!("import-preview-female-lower"),
+        aurora_i18n::tr!("import-preview-male-head"),
+        aurora_i18n::tr!("import-preview-male-upper"),
+        aurora_i18n::tr!("import-preview-male-lower"),
+        aurora_i18n::tr!("import-preview-skirt"),
+        aurora_i18n::tr!("import-preview-sculpt"),
+    ];
+    egui::ComboBox::from_id_salt("import_texture_target")
+        .selected_text(labels[(*target).min(9)])
+        .show_ui(ui, |ui| {
+            for (index, label) in labels.into_iter().enumerate() {
+                selection(ui, target, index, label);
+            }
+        });
+    let (width, height) = import_texture::dimensions(image.width, image.height, *options);
+    ui.label(aurora_i18n::tr!("import-texture-size", width = width, height = height));
+    if width * height <= 128 * 128 {
+        checkbox(ui, p, &mut options.lossless_small, aurora_i18n::tr!("import-lossless"));
+    }
+    if empty_alpha {
+        checkbox(ui, p, &mut options.strip_alpha, aurora_i18n::tr!("import-strip-alpha"));
+    }
+    if old != *options || old_target != *target {
+        *generation += 1;
+        actions.push(Action::Preview(id));
+    }
+    if *target != 0 {
+        if let Some(model) = model {
+            let response = aurora_render::preview::paint(
+                ui,
+                ui.scope_id().with(("texture_preview", id)),
+                model.clone(),
+                view,
+                Vec2::new(ui.available_width(), 260.0),
+            );
+            widgets::local_texture::paint(ui, p, response.rect);
+            preview_camera_controls(ui, p, view);
+        } else {
+            ui.spinner();
+        }
+    } else if let Some(texture) = preview {
+        let size = texture.size_vec2();
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 170.0), egui::Sense::drag());
+        let painter = ui.painter().with_clip_rect(rect);
+        for y in 0..(rect.height() / 16.0).ceil() as i32 {
+            for x in 0..(rect.width() / 16.0).ceil() as i32 {
+                painter.rect_filled(
+                    egui::Rect::from_min_size(rect.min + Vec2::new(x as f32 * 16.0, y as f32 * 16.0), Vec2::splat(16.0)),
+                    0.0,
+                    if (x + y) % 2 == 0 { p.field } else { p.raised },
+                );
+            }
+        }
+        if response.dragged() {
+            let delta = ui.input(|i| i.pointer.delta());
+            view.pan[0] += delta.x;
+            view.pan[1] += delta.y;
+        }
+        if response.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel != 0.0 {
+                view.distance = (view.distance * (-wheel * 0.002).exp()).clamp(0.2, 20.0);
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+        }
+        if response.double_clicked() {
+            view.distance = 3.0;
+            view.pan = [0.0; 2];
+        }
+        let scale = (rect.width() / size.x).min(rect.height() / size.y) * 3.0 / view.distance;
+        let image_rect = egui::Rect::from_center_size(rect.center() + Vec2::from(view.pan), size * scale);
+        painter.image(
+            texture.id(),
+            image_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            widgets::PICTURE_TINT,
+        );
+        widgets::local_texture::paint(ui, p, rect);
+    } else {
+        ui.spinner();
+    }
+}
+
 fn map_label(slot: usize) -> &'static str {
     match slot {
         0 => aurora_i18n::tr!("import-base-color"),

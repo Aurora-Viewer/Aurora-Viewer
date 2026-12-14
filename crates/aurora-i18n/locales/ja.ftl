@@ -17593,6 +17593,7 @@ import-settings-images-title = 画像
 import-settings-images-help = テクスチャと、マテリアルやメッシュの画像
 import-settings-image-size-help = 大きい画像はアップロード前に縮小されます
 import-settings-free-images-help = アップロードにL$がかかるときだけ1024か2048かを尋ねます
+import-settings-quick-preview-help = 無料のものも含め、アップロード前に各画像を確認します
 import-settings-payments-title = 支払い
 import-settings-payments-help = アップロードにかかる費用
 import-settings-show-payment-help = アップロードごとにかかったL$を通知します

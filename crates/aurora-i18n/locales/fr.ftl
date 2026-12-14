@@ -17840,6 +17840,7 @@ import-settings-images-title = Images
 import-settings-images-help = Les textures, et les images des matériaux et des meshes
 import-settings-image-size-help = Les images plus grandes sont réduites avant l’import
 import-settings-free-images-help = 1024 ou 2048 n’est demandé que si l’import coûte des L$
+import-settings-quick-preview-help = Vérifier chaque image avant son envoi, même gratuite
 import-settings-payments-title = Paiements
 import-settings-payments-help = Ce que vous coûtent les imports
 import-settings-show-payment-help = Une notification des L$ que coûte chaque import

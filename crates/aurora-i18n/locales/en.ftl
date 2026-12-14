@@ -17835,6 +17835,7 @@ import-settings-images-title = Images
 import-settings-images-help = Textures, and the images of materials and meshes
 import-settings-image-size-help = Larger images are scaled down before upload
 import-settings-free-images-help = 1024 or 2048 is asked only when the upload costs L$
+import-settings-quick-preview-help = Check each picture before it uploads, free ones too
 import-settings-payments-title = Payments
 import-settings-payments-help = What uploads cost you
 import-settings-show-payment-help = A notice of the L$ each upload cost
