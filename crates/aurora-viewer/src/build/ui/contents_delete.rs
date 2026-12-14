@@ -71,14 +71,30 @@ pub fn ask(tool: &mut BuildTool, delete: ContentsDelete) -> Option<ContentsDelet
     }
 }
 
+/// A confirmed delete refused because the object can no longer be modified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CantModify;
+
+impl CantModify {
+    /// Firestorm's alert (notifications.xml CantModifyContentInNoModTask).
+    pub fn text(self) -> &'static str {
+        aurora_i18n::tr!("build-contents-cant-modify-content")
+    }
+}
+
 /// Removes items of Build › Contents once confirmed (or without asking):
-/// the object must still be editable, and only the items still listed go
-/// (remove_task_inventory_callback, llpanelobjectinventory.cpp, finds the
-/// object again before removing).
-pub fn delete_now(tool: &mut BuildTool, world: &World, object: Uuid, items: &[Uuid]) {
-    let Some(idx) = world.objects.index_of_uuid(&object) else { return };
+/// the object must still be editable, and only the items still listed go.
+/// Firestorm's confirmed path (LLInventoryAction::onItemsRemovalConfirmation
+/// → LLFolderView::removeSelectedItems → LLTaskInvFVBridge::removeItem /
+/// removeBatch, llpanelobjectinventory.cpp) finds the object again and
+/// checks permModify() before removing, with the
+/// CantModifyContentInNoModTask alert when it fails.
+pub fn delete_now(tool: &mut BuildTool, world: &World, object: Uuid, items: &[Uuid]) -> Result<(), CantModify> {
+    let Some(idx) = world.objects.index_of_uuid(&object) else {
+        return Ok(());
+    };
     if !tool.contents_editable(world, idx) {
-        return;
+        return Err(CantModify);
     }
     let listed: Vec<Uuid> = tool.contents.objects.get(&object).map_or_else(Vec::new, |inv| {
         items
@@ -93,12 +109,43 @@ pub fn delete_now(tool: &mut BuildTool, world: &World, object: Uuid, items: &[Uu
     if tool.ui.contents_selection.object == Some(object) {
         tool.ui.contents_selection.items.clear();
     }
+    Ok(())
+}
+
+/// Drops a question whose window is gone: Build › Contents (its section,
+/// second section or detached window) no longer showing that object's
+/// contents, or the Open window closed or opened on another object
+/// (`open_window`: the object the Open window lists, if it is open).
+/// Firestorm's DeleteItems answers through its folder view's handle and
+/// does nothing once that view is dead (onItemsRemovalConfirmation's
+/// `root.isDead()`); here the question goes with its window instead of
+/// staying over the world with no list behind it.
+pub fn drop_if_window_gone(tool: &mut BuildTool, world: &World, open_window: Option<Uuid>) {
+    let Some(pending) = &tool.ui.contents_delete else { return };
+    let shown = if pending.open_window {
+        open_window == Some(pending.object)
+    } else {
+        super::contents_selection::contents_shown(tool, world, pending.object)
+    };
+    if !shown {
+        tool.ui.contents_delete = None;
+    }
 }
 
 /// The DeleteItems dialog. Returns the deletion once confirmed; the app
 /// does it (and turns the confirmation off when "Do not show again" was
 /// ticked).
 pub fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) -> Option<ContentsDelete> {
+    // The keyboard goes back to the list that asked, so Delete, Ctrl+A and
+    // F2 still reach it after a Cancel, as Firestorm's panel keeps its
+    // focus. Not on the pass after the answer: egui still holds the closed
+    // dialog as the top modal there, and drops a focus given below it.
+    if tool.ui.contents_delete.is_none()
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
+        && let Some(list) = tool.ui.contents_delete_refocus.take()
+    {
+        ctx.memory_mut(|m| m.request_focus(list));
+    }
     let pending = tool.ui.contents_delete.as_mut()?;
     let mut answer = None;
     let response = crate::ui::widgets::Modal::new(egui::Id::unique("build_contents_delete")).show(ctx, |ui| {
@@ -141,7 +188,13 @@ pub fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) -> Option<Co
     if response.should_close() && answer.is_none() {
         answer = Some(false);
     }
-    match answer? {
+    let answered = answer?;
+    tool.ui.contents_delete_refocus = Some(if pending.open_window {
+        crate::ui::object_actions::contents_focus_id(pending.object)
+    } else {
+        super::contents_selection::focus_id(pending.object)
+    });
+    match answered {
         true => tool.ui.contents_delete.take(),
         false => {
             tool.ui.contents_delete = None;

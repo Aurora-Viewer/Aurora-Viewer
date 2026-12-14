@@ -11389,7 +11389,6 @@ search-aurora-remind = Нагадати мені
 ui-context-do-not-show-again = Більше не показувати
 ui-options-confirm-teleports = Підтверджувати телепорти
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Питати перед телепортом до закладки, запису історії або за телепорт-посиланням
-ui-options-confirm-inventory-delete = Підтверджувати видалення предметів інвентарю
 ui-options-warn-hypergrid-suitcase = Попереджати про вдягнені предмети, що залишаться тут
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid показує вдягнені предмети, яких немає в My Suitcase: інший грід не зможе їх завантажити
 ui-hypergrid-suitcase-title = Частина того, що ви вдягнули, залишиться тут

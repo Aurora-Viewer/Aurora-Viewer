@@ -65,3 +65,20 @@ fn the_dialog_waits_for_an_answer_and_escape_cancels() {
     assert_eq!(frame(&ctx, &mut tool, vec![escape(true), escape(false)]), None);
     assert!(tool.ui.contents_delete.is_none(), "Escape is Cancel: nothing deleted");
 }
+
+#[test]
+fn an_open_window_question_goes_with_its_window() {
+    let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let open = ContentsDelete::new(Uuid::from_u128(1), vec![Uuid::from_u128(2)], String::new(), true);
+    for (listed, kept) in [(Some(Uuid::from_u128(1)), true), (Some(Uuid::from_u128(9)), false), (None, false)] {
+        let mut tool = BuildTool::default();
+        tool.ui.contents_delete = Some(open.clone());
+        drop_if_window_gone(&mut tool, &world, listed);
+        assert_eq!(tool.ui.contents_delete.is_some(), kept, "Open window on {listed:?}");
+    }
+    // Build › Contents closed: its question goes too
+    let mut tool = BuildTool::default();
+    tool.ui.contents_delete = Some(pending());
+    drop_if_window_gone(&mut tool, &world, Some(Uuid::from_u128(1)));
+    assert_eq!(tool.ui.contents_delete, None);
+}

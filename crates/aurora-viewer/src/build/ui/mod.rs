@@ -345,6 +345,8 @@ pub struct FloaterState {
     pub confirm: Option<Confirm>,
     /// Items of an object's contents waiting for the DeleteItems answer.
     pub contents_delete: Option<contents_delete::ContentsDelete>,
+    /// The list that asked it, to get the keyboard back once answered.
+    pub contents_delete_refocus: Option<egui::Id>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -492,7 +494,10 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if typing_before && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         return;
     }
-    if tool.ui.link_error.is_some() {
+    // A question over the build window owns the keyboard: its Escape is
+    // Cancel (drawn later in the frame, `contents_delete::show`), never
+    // the build tools' Close, which would leave it over the world.
+    if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
         return;
     }
     tool.ui.legacy_window = s.legacy_window;

@@ -1301,8 +1301,8 @@ pub struct BuildTool {
     /// fields being typed, secondary floaters).
     pub ui: ui::FloaterState,
     /// Ask before items leave an object's contents: the inventory's
-    /// "Confirm deleting inventory items" (the DeleteItems ignore box),
-    /// given by the app each frame.
+    /// `inventory.confirm_delete` (the DeleteItems ignore box), given by the
+    /// app each frame.
     pub confirm_contents_delete: bool,
     /// Capability requests in flight (tag -> what for).
     pub caps: HashMap<u64, edits::CapPurpose>,

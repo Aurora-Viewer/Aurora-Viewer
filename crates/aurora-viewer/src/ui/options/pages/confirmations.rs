@@ -99,7 +99,7 @@ pub fn page(cx: &mut Cx) {
             &field!(confirm_close_all_ims),
         );
         cx.toggle(
-            tr!("ui-options-confirm-inventory-delete"),
+            tr!("ui-options-confirm-delete-items"),
             tr!("ui-options-confirm-delete-items-help"),
             &field!(inventory.confirm_delete),
         );

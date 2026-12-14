@@ -223,44 +223,60 @@ impl ContentsCopies {
 
 impl App {
     /// Removes items listed in the Open window (asked or confirmed): only
-    /// those still listed, from an object still editable.
-    fn remove_open_contents(&mut self, object: uuid::Uuid, ids: &[uuid::Uuid]) {
+    /// those still listed, from an object still editable
+    /// (`contents_delete::delete_now` for Build › Contents). The selection
+    /// empties only now, so a Cancel keeps it, as in Firestorm.
+    fn remove_open_contents(
+        &mut self,
+        object: uuid::Uuid,
+        ids: &[uuid::Uuid],
+    ) -> Result<(), crate::build::ui::contents_delete::CantModify> {
         let Some(idx) = self.world.objects.index_of_uuid(&object) else {
-            return;
+            return Ok(());
         };
         if !self.build.contents_editable(&self.world, idx) {
-            return;
+            return Err(crate::build::ui::contents_delete::CantModify);
         }
         let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
-            return;
+            return Ok(());
         };
-        let Some(Ok(items)) = &mut c.result else { return };
+        let Some(Ok(items)) = &mut c.result else { return Ok(()) };
         let listed: Vec<uuid::Uuid> = ids.iter().filter(|id| items.iter().any(|item| item.id == **id)).copied().collect();
         for id in &listed {
             self.build.remove_item(&self.world, idx, *id);
         }
         items.retain(|item| !listed.contains(&item.id));
+        ui::object_actions::contents_deselect(&self.egui_ctx, object);
         self.flush_build();
+        Ok(())
     }
 
     /// The DeleteItems dialog of an object's contents, whichever window
     /// asked it, drawn each frame (the Open window lives without the build
     /// floater). "Do not show again" turns the inventory's confirmation off,
-    /// as the shared ignore box does in Firestorm.
+    /// as the shared ignore box does in Firestorm. A question whose window
+    /// closed goes with it.
     pub(super) fn contents_delete_dialog(&mut self, ctx: &egui::Context) {
+        use crate::build::ui::contents_delete;
         self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
-        let Some(delete) = crate::build::ui::contents_delete::show(ctx, &self.palette, &mut self.build) else {
+        let open_window = self.interactions.contents.as_ref().map(|c| c.target.object);
+        contents_delete::drop_if_window_gone(&mut self.build, &self.world, open_window);
+        let Some(delete) = contents_delete::show(ctx, &self.palette, &mut self.build) else {
             return;
         };
         if delete.dont_ask {
             self.settings.inventory.confirm_delete = false;
             self.settings.save();
         }
-        if delete.open_window {
-            self.remove_open_contents(delete.object, &delete.items);
+        let done = if delete.open_window {
+            self.remove_open_contents(delete.object, &delete.items)
         } else {
-            crate::build::ui::contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items);
+            let done = contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items);
             self.flush_build();
+            done
+        };
+        if let Err(refused) = done {
+            self.contents_copy_alert(refused.text().to_owned());
         }
     }
 
@@ -297,7 +313,8 @@ impl App {
                 };
                 let delete = crate::build::ui::contents_delete::ContentsDelete::new(object, ids, name, true);
                 if let Some(now) = crate::build::ui::contents_delete::ask(&mut self.build, delete) {
-                    self.remove_open_contents(now.object, &now.items);
+                    // checked above: the object can be modified
+                    let _ = self.remove_open_contents(now.object, &now.items);
                 }
             }
             ContentsAction::Drop(object, ids, ctrl) => {

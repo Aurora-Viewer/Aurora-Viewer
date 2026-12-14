@@ -11224,7 +11224,6 @@ search-aurora-remind = Avisarme
 ui-context-do-not-show-again = No volver a mostrar
 ui-options-confirm-teleports = Confirmar los teleportes
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Preguntar antes de teleportarse a un hito, una entrada del historial o un enlace de teleporte
-ui-options-confirm-inventory-delete = Confirmar la eliminación de ítems del inventario
 ui-options-warn-hypergrid-suitcase = Avisar de los ítems puestos que se quedan atrás
 ui-options-warn-hypergrid-suitcase-help = Antes de un teleporte por Hypergrid, nombra los ítems puestos que no están en Mi maleta: la otra red no puede cargarlos
 ui-hypergrid-suitcase-title = Parte de lo que lleva puesto se queda aquí

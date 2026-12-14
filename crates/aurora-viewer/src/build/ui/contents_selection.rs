@@ -94,6 +94,20 @@ pub(super) fn finish_rename(tool: &mut BuildTool, world: &World) {
     }
 }
 
+/// Whether Build › Contents shows `object`'s contents this frame: the build
+/// window open on a tool that has the Contents section, that section on
+/// screen (the build window's own, its second section or a detached
+/// Contents window) and listing that object.
+pub(super) fn contents_shown(tool: &BuildTool, world: &World, object: Uuid) -> bool {
+    tool.open
+        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
+        && tool.section_visible(4)
+        && tool
+            .contents_target(world)
+            .and_then(|idx| world.objects.get(idx))
+            .is_some_and(|o| o.full_id == object)
+}
+
 /// Runs after the panel too: clicking a later row/widget can remove focus
 /// after the renamer's own response has already been evaluated this pass.
 pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildTool, world: &World) {
@@ -106,13 +120,7 @@ pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildT
         ctx.memory_mut(|m| m.request_focus(focus_id(object)));
         return;
     }
-    let visible = tool.open
-        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
-        && tool.section_visible(4)
-        && tool
-            .contents_target(world)
-            .and_then(|idx| world.objects.get(idx))
-            .is_some_and(|o| o.full_id == edit.object);
+    let visible = contents_shown(tool, world, edit.object);
     if !visible || (!edit.focus && !ctx.memory(|m| m.has_focus(rename_id(edit)))) {
         finish_rename(tool, world);
     }
@@ -200,7 +208,8 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     };
     let delete = super::contents_delete::ContentsDelete::new(object, ids, name, false);
     if let Some(now) = super::contents_delete::ask(tool, delete) {
-        super::contents_delete::delete_now(tool, world, now.object, &now.items);
+        // checked above: the object can be modified
+        let _ = super::contents_delete::delete_now(tool, world, now.object, &now.items);
     }
 }
 

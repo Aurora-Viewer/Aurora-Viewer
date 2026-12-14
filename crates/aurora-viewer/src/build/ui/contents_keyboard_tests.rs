@@ -339,10 +339,105 @@ fn contents_delete_asks_first_and_removes_the_items_only_once_confirmed() {
         .unwrap()
         .items
         .retain(|it| it.item_id != ids[2]);
-    super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &pending.items);
+    assert_eq!(
+        super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &pending.items),
+        Ok(())
+    );
     assert_eq!(removed(&inspector), [ids[0]]);
     assert!(inspector.tool.ui.contents_selection.items.is_empty());
     assert_no_object_delete(&inspector);
+}
+
+/// Escape under the question is its Cancel: the build window (and a
+/// detached Contents window) stays open with its selection, and Enter then
+/// confirms (DeleteItems' default button), in the tab and the detached
+/// window alike.
+#[test]
+fn contents_delete_escape_cancels_the_question_and_keeps_the_build_window() {
+    for detached in [false, true] {
+        let (mut inspector, object, ids) = fixture();
+        inspector.tool.confirm_contents_delete = true;
+        inspector.contents_delete_dialog = true;
+        if detached {
+            inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+            inspector.tool.tab = 1;
+            for _ in 0..4 {
+                inspector.show(vec![]);
+            }
+            assert!(!inspector.tool.ui.detached_shown.is_empty(), "Contents is in its own window");
+        }
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        click(&mut inspector, 2, egui::Modifiers::CTRL);
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(
+            inspector.tool.ui.contents_delete.is_some(),
+            "the question is asked (detached: {detached})"
+        );
+        inspector.show(vec![]);
+        key(&mut inspector, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(
+            inspector.tool.ui.contents_delete.is_none(),
+            "Escape answers the question (detached: {detached})"
+        );
+        assert!(inspector.tool.open, "Escape does not close the build window (detached: {detached})");
+        assert_eq!(inspector.tool.ui.detached_shown.is_empty(), !detached, "the detached window stays");
+        assert!(removed(&inspector).is_empty(), "Escape is Cancel: nothing removed");
+        assert_eq!(
+            inspector.tool.ui.contents_selection.items,
+            HashSet::from([ids[0], ids[2]]),
+            "Cancel keeps the selection"
+        );
+        // the list gets the keyboard back (once egui no longer holds the
+        // closed dialog as the top modal), so Delete asks again
+        inspector.show(vec![]);
+        inspector.show(vec![]);
+        assert_eq!(
+            inspector.ctx.memory(|m| m.focused()),
+            Some(super::super::super::contents_selection::focus_id(object)),
+            "detached: {detached}"
+        );
+        // asked again, Enter clicks Delete
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(inspector.tool.ui.contents_delete.is_some());
+        inspector.show(vec![]);
+        key(&mut inspector, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(inspector.tool.ui.contents_delete.is_none(), "Enter answers (detached: {detached})");
+        assert_eq!(removed(&inspector), [ids[0], ids[2]], "detached: {detached}");
+        assert!(inspector.tool.open);
+        assert!(inspector.tool.contents.objects[&object].items.iter().all(|it| it.item_id != ids[0]));
+        assert_no_object_delete(&inspector);
+    }
+}
+
+/// The question goes with its window: closing the build window, or the
+/// tab no longer showing Contents, drops it without deleting anything.
+#[test]
+fn contents_delete_question_does_not_outlive_its_window() {
+    for how in ["build closed", "another tab", "detached window hidden"] {
+        let (mut inspector, _, _) = fixture();
+        inspector.tool.confirm_contents_delete = true;
+        inspector.contents_delete_dialog = true;
+        if how == "detached window hidden" {
+            inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+            inspector.tool.tab = 1;
+            for _ in 0..4 {
+                inspector.show(vec![]);
+            }
+        }
+        click(&mut inspector, 1, egui::Modifiers::NONE);
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(inspector.tool.ui.contents_delete.is_some(), "Case: {how}");
+        match how {
+            "build closed" => inspector.tool.open = false,
+            "another tab" => inspector.tool.tab = 1,
+            _ => {
+                inspector.settings.detached.insert(crate::build::layout::Block::Contents, false);
+            }
+        }
+        inspector.show(vec![]);
+        assert!(inspector.tool.ui.contents_delete.is_none(), "Case: {how}");
+        assert!(removed(&inspector).is_empty(), "Case: {how}");
+    }
 }
 
 /// No modify right on the object: a confirmed question removes nothing.
@@ -352,7 +447,11 @@ fn contents_confirmed_delete_still_needs_the_right_to_modify_the_object() {
     inspector.tool.props.get_mut(&object).unwrap().owner_mask &= !perm::MODIFY;
     let idx = inspector.world.objects.index_of_uuid(&object).unwrap();
     inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
-    super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &ids);
+    assert_eq!(
+        super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &ids),
+        Err(super::super::super::contents_delete::CantModify),
+        "refused, with Firestorm's CantModifyContentInNoModTask alert"
+    );
     assert!(removed(&inspector).is_empty());
 }
 

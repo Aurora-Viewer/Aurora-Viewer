@@ -11394,7 +11394,6 @@ search-aurora-remind = Przypomnij mi
 ui-context-do-not-show-again = Nie pokazuj ponownie
 ui-options-confirm-teleports = Potwierdzaj teleporty
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Pytaj przed teleportacją do landmarka, wpisu historii lub linku teleportu
-ui-options-confirm-inventory-delete = Potwierdzaj usuwanie przedmiotów z szafy
 ui-options-warn-hypergrid-suitcase = Ostrzegaj o pozostawionych założonych przedmiotach
 ui-options-warn-hypergrid-suitcase-help = Przed teleportacją przez Hypergrid wymienia założone przedmioty, których nie ma w folderze Moja walizka: drugi świat nie może ich wczytać
 ui-hypergrid-suitcase-title = Część założonych rzeczy zostaje tutaj

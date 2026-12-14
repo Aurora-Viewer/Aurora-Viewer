@@ -288,6 +288,15 @@ fn open_contents_select_all_delete_is_scoped_and_readonly_and_repeats_are_safe()
             assert!(
                 matches!(&w.actions[..], [ContentsAction::Remove(object, ids)] if *object == w.object && ids == &vec![w.ids[0], w.ids[2], w.ids[3]])
             );
+            // the DeleteItems question comes next: the selection stays until
+            // it is confirmed, so a Cancel keeps it (Firestorm's
+            // onItemsRemovalConfirmation does nothing on Cancel)
+            w.show(Vec::new());
+            assert_eq!(w.selection(), std::collections::HashSet::from([w.ids[0], w.ids[2], w.ids[3]]));
+            contents_list::deselect(&w.ctx, Uuid::from_u128(0xdead));
+            assert_eq!(w.selection().len(), 3, "another object's confirmation leaves it");
+            contents_list::deselect(&w.ctx, w.object);
+            assert!(w.selection().is_empty(), "confirmed: the selection empties");
         } else {
             assert!(w.actions.is_empty());
         }

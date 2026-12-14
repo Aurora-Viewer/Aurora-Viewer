@@ -114,7 +114,7 @@ pub fn page(cx: &mut Cx) {
     });
     cx.group(tr!("ui-options-before-acting"), |cx| {
         cx.toggle(
-            tr!("ui-options-confirm-inventory-delete"),
+            tr!("ui-options-confirm-delete-items"),
             tr!("ui-options-confirm-delete-items-help"),
             &field!(inventory.confirm_delete),
         );
