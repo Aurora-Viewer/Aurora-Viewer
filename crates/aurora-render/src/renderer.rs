@@ -20030,7 +20030,12 @@ impl Backend {
             draw(&mut pass, &self.pipelines.ground_map, rg.spot_terrain[k]);
         }
         let ground_cover_cells = match (&mut self.ground_cover, crate::ground_cover::density()) {
-            (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => gc.prepare(&self.queue, f.camera_pos, density),
+            (Some(gc), Some(density)) if !f.cutout && !f.scene_paused => {
+                let touched = f.snow_prints.as_deref().map_or_else(Vec::new, |p| {
+                    crate::ground_cover::touches(p, f.snow_fallen, f.camera_pos, crate::ground_cover::REACH)
+                });
+                gc.prepare(&self.queue, f.camera_pos, density, &touched)
+            }
             _ => 0,
         };
         // ---- Aurora Weather's debris (debris.rs): after the shadows (the

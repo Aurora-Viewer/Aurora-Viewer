@@ -197,9 +197,9 @@ const MAX_PRINTS: usize = 16384;
 const BURIED: f32 = 840.0;
 /// The ground cover prototype's grass, with no snow: the prints fill in
 /// as if this much snow fell a second (`fallen` units), so that trodden
-/// grass springs back, a third of the way up in about 4 s, nearly all in
-/// 30 s, and the print is gone after 35 s (`BURIED`).
-pub const GRASS_SPRING: f32 = 24.0;
+/// grass springs back (aurora-render `ground_cover::SPRING`; the print is
+/// gone at `BURIED`).
+pub const GRASS_SPRING: f32 = aurora_render::ground_cover::SPRING;
 
 /// One foot this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]

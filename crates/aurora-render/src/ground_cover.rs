@@ -46,6 +46,16 @@ pub const VERTICES: u32 = 5 * 18;
 /// checkout's instead).
 pub(crate) const WGSL: &str = include_str!("shaders/ground_cover.wgsl");
 
+/// With no snow, the footprints fill in as if this much snow fell a second
+/// (the viewer's `fallen` units), so that trodden grass springs back: a
+/// third of the way up in about 4 s, nearly all in 30 s, the print gone
+/// after 35 s. It is also what dates a print (`touches`).
+pub const SPRING: f32 = 24.0;
+/// How long a tuft jiggles once brushed (s).
+pub const JIGGLE: f32 = 1.5;
+/// The newest prints the tufts jiggle by (ground_cover.wgsl `touches`).
+pub const TOUCHES: usize = 16;
+
 /// `AURORA_GROUND_COVER`: the density (1 the default look), None when off.
 pub fn density() -> Option<f32> {
     static DENSITY: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
@@ -74,7 +84,38 @@ fn parse_density(v: Option<&str>) -> Option<f32> {
 struct Uniform {
     vp: [[f32; 4]; 4],
     grid: [f32; 4],
+    /// xy the first cell, z cells a side, w how many `touches`
     origin: [i32; 4],
+    /// The prints pressed in the last `JIGGLE` s near the camera: x, y, the
+    /// reach of the brush round them (m), their age (s).
+    touches: [[f32; 4]; TOUCHES],
+}
+
+/// The newest prints within `reach` of `camera`, pressed less than
+/// `JIGGLE` s ago, dated by `fallen` (the counter that runs at `SPRING`
+/// a second without snow; in snow it runs slower, and they shake longer):
+/// x, y, the brush's reach round them, age. `prints` are the viewer's,
+/// oldest first (aurora-render `FrameParams::snow_prints`).
+pub fn touches(prints: &[[f32; 8]], fallen: f32, camera: Vec3, reach: f32) -> Vec<[f32; 4]> {
+    let mut out = Vec::new();
+    for p in prints.iter().rev() {
+        let age = (fallen - p[5]) / SPRING;
+        if age >= JIGGLE {
+            break;
+        }
+        if out.len() == TOUCHES {
+            break;
+        }
+        let at = glam::Vec2::new(p[0], p[1]);
+        if at.distance(camera.truncate()) > reach {
+            continue;
+        }
+        // a sole's half length or a body part's, the grass brushed a
+        // hand's width beyond it
+        let size = p[3].max(0.05) * p[7].abs().max(1.0);
+        out.push([p[0], p[1], size + 0.25, age.max(0.0)]);
+    }
+    out
 }
 
 /// The grid around `camera`: its first cell and how many a side (the cells
@@ -212,15 +253,19 @@ impl GroundCover {
 
     /// This frame's uniform: the grid around `camera`, the map as last
     /// drawn. Returns the cells to draw (0: nothing to draw yet).
-    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: Vec3, density: f32) -> u32 {
+    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: Vec3, density: f32, touched: &[[f32; 4]]) -> u32 {
         let Some(vp) = self.drawn else {
             return 0;
         };
         let (origin, side) = grid(camera);
+        let n = touched.len().min(TOUCHES);
+        let mut touches = [[0.0; 4]; TOUCHES];
+        touches[..n].copy_from_slice(&touched[..n]);
         let u = Uniform {
             vp: vp.to_cols_array_2d(),
             grid: [SPACING, REACH, density, 1.0],
-            origin: [origin[0], origin[1], side as i32, 0],
+            origin: [origin[0], origin[1], side as i32, n as i32],
+            touches,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         side * side
@@ -245,6 +290,19 @@ mod tests {
         assert_eq!(parse_density(Some("0.5")), Some(0.5));
         assert_eq!(parse_density(Some("9")), Some(4.0));
         assert_eq!(parse_density(Some("yes")), Some(1.0));
+    }
+
+    #[test]
+    fn touches_are_the_newest_prints_near_and_dated() {
+        let print = |x: f32, fallen: f32| [x, 0.0, 0.0, 0.12, 0.0, fallen, 0.8, 0.4];
+        // oldest first: 2 s, 1 s, 0.5 s old (at 24 a second), the last far
+        let prints = [print(1.0, 52.0), print(2.0, 76.0), print(3.0, 88.0), print(90.0, 99.0)];
+        let t = touches(&prints, 100.0, Vec3::ZERO, 36.0);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0][0], 3.0);
+        assert!((t[0][3] - 0.5).abs() < 1e-5);
+        assert!((t[1][3] - 1.0).abs() < 1e-5);
+        assert!((t[0][2] - 0.37).abs() < 1e-5);
     }
 
     #[test]

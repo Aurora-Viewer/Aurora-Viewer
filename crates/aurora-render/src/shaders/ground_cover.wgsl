@@ -19,9 +19,31 @@ struct GroundCoverU {
     // x a cell's side (m), y reach (m), z density, w 1 when the map is drawn
     grid: vec4<f32>,
     // xy the grid's first cell (cell index in region coordinates), z cells
-    // a side
+    // a side, w how many `touches`
     origin: vec4<i32>,
+    // the prints pressed in the last 1.5 s near the camera
+    // (ground_cover.rs `touches`): x, y, the brush's reach round them (m),
+    // their age (s)
+    touches: array<vec4<f32>, 16>,
 };
+
+// How long a tuft jiggles once brushed (s): ground_cover.rs `JIGGLE`.
+const GC_JIGGLE: f32 = 1.5;
+
+// How hard a tuft `size` m across at `xy` jiggles now (0..1): the nearest
+// fresh print reaching it, dying out over `GC_JIGGLE` s.
+fn gc_jiggle(xy: vec2<f32>, size: f32) -> f32 {
+    var most = 0.0;
+    let n = u32(clamp(ground_cover.origin.w, 0, 16));
+    for (var i = 0u; i < n; i++) {
+        let tc = ground_cover.touches[i];
+        let d = distance(xy, tc.xy) - size;
+        let near = 1.0 - smoothstep(tc.z * 0.6, tc.z, d);
+        let left = clamp(1.0 - tc.w / GC_JIGGLE, 0.0, 1.0);
+        most = max(most, near * left * left);
+    }
+    return most;
+}
 
 @group(3) @binding(20) var ground_cover_map: texture_2d<f32>;
 @group(3) @binding(21) var<uniform> ground_cover: GroundCoverU;
@@ -311,11 +333,11 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     // the grass and filling in with time without snow: renderer.rs
     // `trail_on`, the viewer's `GRASS_SPRING`): laid flat away from the
     // print's middle, downhill of how hard it was pressed, where a foot
-    // came down on it; brushed at its edges and springing back up as it
-    // fills in, it jiggles (a foot presses 0.8 at most)
+    // came down on it (a foot presses 0.8 at most); round a print just
+    // pressed, not laid flat, it jiggles for a moment (`gc_jiggle`)
     let pressed = clamp(snow_print_at(xy) / 0.8, 0.0, 1.0);
     let flat = smoothstep(0.3, 0.7, pressed);
-    let jig = smoothstep(0.03, 0.25, pressed) * (1.0 - flat);
+    let jig = gc_jiggle(xy, 0.05) * (1.0 - flat);
     var away = vec2<f32>(0.0);
     if (pressed > 0.03) {
         let o = 0.12;
@@ -397,13 +419,8 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         // brushed: anything pressed over its spread shakes it (the whole
         // bush, each card fluttering its own way); stepped well into, it
         // is pushed aside and down a little instead
-        var touched = pressed;
-        for (var i = 0u; i < 4u; i++) {
-            let a = f32(i) * 1.5707963;
-            touched = max(touched, clamp(snow_print_at(xy + vec2<f32>(cos(a), sin(a)) * radius * 0.7) / 0.8, 0.0, 1.0));
-        }
         let pushed = smoothstep(0.5, 0.9, pressed);
-        let shaken = smoothstep(0.03, 0.2, touched) * (1.0 - pushed);
+        let shaken = gc_jiggle(xy, radius * 0.8) * (1.0 - pushed);
         let bush_shake = vec3<f32>(sin(t * 7.0 + f32(h & 255u) * 0.1), cos(t * 6.0 + f32((h >> 8u) & 255u) * 0.1), 0.0) * radius * 0.08 * shaken;
         let centre = vec3<f32>(xy + away * radius * 0.3 * pushed, root_z + radius * 0.55 * (1.0 - 0.35 * pushed)) + bush_shake;
         let a = gc_rand(&ph) * 6.2831853 + f32(q) * 2.0944;
