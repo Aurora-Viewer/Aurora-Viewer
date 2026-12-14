@@ -1846,7 +1846,9 @@ const FOG_SHELTERED_SKY: f32 = 0.25;
 
 fn fog_mode() -> u32 {
     if (!WEATHER_PATH) { return FOG_MODE_OFF; }
-    return u32(frame_fog_mode()) & 3u;
+    let mode = u32(frame_fog_mode()) & 3u;
+    if (in_blend_shade && mode == FOG_MODE_VOLUME) { return FOG_MODE_HEIGHT; }
+    return mode;
 }
 
 fn fog_shelter_on() -> bool {
@@ -2344,6 +2346,10 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     var receiver_bias = 2.0 * texel * radius * 2.0 * depth_per_metre;
     if ((frame_light_mode_z() & SHADOW_BIAS_LEGACY) != 0u) {
         receiver_bias = 0.0005;
+    }
+    if (in_blend_shade) {
+        let t = clamp(uv, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
+        return textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, ndc.z - receiver_bias);
     }
     var sum = 0.0;
     for (var y = 0u; y < taps; y++) {
