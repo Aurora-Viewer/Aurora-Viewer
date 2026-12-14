@@ -1078,6 +1078,8 @@ impl SearchUi {
         }
         ui.add_space(4.0);
         let size = Vec2::new(ui.available_width(), (ui.available_height() - 2.0).max(120.0));
+        // the links its page opens in a new window leave without the session
+        self.web.redact_session(env.session);
         self.web.show(ui, p, env.paths, env.browser, env.cookie, size);
     }
 }

@@ -177,7 +177,6 @@ impl SignupUi {
             }
         );
         self.close();
-        self.web.before_login();
         self.web.navigate(match &page {
             SignupPage::SecondLife => JOIN_PAGE,
             SignupPage::Grid(url) => url,
@@ -192,7 +191,6 @@ impl SignupUi {
     /// sign-up commands are heard, `join` only from a Second Life page.
     pub fn open_demo(&mut self, url: &str) {
         self.close();
-        self.web.before_login();
         self.web.navigate(url);
         self.web.accept_join_commands();
         self.page = Some(SignupPage::SecondLife);
@@ -317,7 +315,6 @@ impl SignupUi {
         }
         let previous = std::mem::take(&mut self.legal_web);
         self.retired.push(previous);
-        self.legal_web.before_login();
         self.legal_web.navigate(url);
         self.legal = Some(url);
     }

@@ -1024,9 +1024,8 @@ pub struct App {
     suitcase_ask: Option<SuitcaseAsk>,
     /// The question was answered: the next teleport goes without it.
     suitcase_passed: bool,
-    /// External web link waiting for the warning's answer, with the state of
-    /// its "Do not warn me again" box and, for a dangerous link, the reason.
-    url_confirm: Option<(String, bool, Option<&'static str>, crate::link_trust::BrowserEntryPoint)>,
+    /// External web link waiting for the warning's answer.
+    url_confirm: Option<context_menu::UrlConfirm>,
     /// The open CouldNotTeleportReason popup: the reason as worded and its
     /// Hypergrid explanation, both settled when the failure arrived.
     tp_failure_popup: Option<(String, Option<&'static str>)>,
@@ -11913,6 +11912,9 @@ impl App {
         }
         self.options_ui.media_pack = self.plugin_pack.state();
         ui::web_view::set_plugins_status(&self.egui_ctx, self.plugin_pack.state());
+        // the new windows of the built-in browsers' pages: in the world only,
+        // where their warnings and windows are drawn (not the sign-up window's)
+        ui::web_view::set_new_windows_open(&self.egui_ctx, matches!(self.screen, Screen::World));
         // the media filter's list in the preferences: the account's while
         // logged in, and the changes made there
         for edit in std::mem::take(&mut self.options_ui.media_filter_edits) {
@@ -22434,13 +22436,20 @@ impl App {
                 if closed {
                     self.tp_failure_popup = None;
                 }
-                if let Some((url, dont_warn, danger, entry)) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, url, dont_warn, *danger)
+                if let Some(ask) = self.url_confirm.as_mut()
+                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, &ask.url, &mut ask.dont_warn, ask.danger, ask.launch)
+                    && let Some(ask) = self.url_confirm.take()
                 {
-                    let (url, dont_warn, entry) = (url.clone(), *dont_warn, *entry);
-                    self.url_confirm = None;
+                    let context_menu::UrlConfirm {
+                        url,
+                        dont_warn,
+                        entry,
+                        launch,
+                        ..
+                    } = ask;
                     if yes {
-                        if dont_warn {
+                        // (the system browser's question has no such box)
+                        if dont_warn && !launch {
                             self.settings.warn_external_links = false;
                             self.settings.save();
                         }

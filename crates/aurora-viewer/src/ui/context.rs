@@ -1,12 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
-//   newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
+//   [Firestorm] newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
 //   newview/llagent.h, newview/llagentwearables.cpp,
 //   newview/llagentwearables.h, newview/llavataractions.cpp,
 //   newview/llavataractions.h, newview/llavatarlistitem.cpp,
@@ -28,40 +28,43 @@
 //   llprimitive/object_flags.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h,
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
 //   newview/fsscrolllistctrl.cpp
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
+//   [Firestorm] newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
 //     Copyright (c) 2015 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
+//   [Firestorm] newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
 //   newview/fsradarmenu.h, llui/fsregistrarutils.cpp, llui/fsregistrarutils.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
-//   newview/piemenu.cpp, newview/piemenu.h
+//   [Firestorm] newview/piemenu.cpp, newview/piemenu.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -681,6 +684,16 @@ pub enum CtxAction {
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser whatever the browser choice, after the same link checks.
     OpenUrlExternal(String),
+    /// A web link a built-in browser's page opened in a new window, right
+    /// after a press on that page (`ui/web_view.rs`, LLMediaCtrl
+    /// MEDIA_EVENT_CLICK_LINK_HREF → LLWeb::loadURL): `external` for the
+    /// "_external" target. The system browser always asks first
+    /// (LLWeb::loadURLExternal's WebLaunchExternalTarget), and a warning
+    /// already on screen is never replaced (`App::open_new_window_link`).
+    OpenNewWindowUrl {
+        url: String,
+        external: bool,
+    },
     /// A `secondlife:///app/...` command clicked in a text (`slapp.rs`).
     AppLink(crate::slapp::AppLink),
     TeleportToPlace(String, glam::Vec3),
@@ -1990,13 +2003,30 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
 /// `dont_warn` is the "Do not warn me again" box. A dangerous link
 /// (`danger`: the reason, from `link_trust`) gets the red version, without
 /// that box: it always warns.
-pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_warn: &mut bool, danger: Option<&str>) -> Option<bool> {
+///
+/// `launch`: the question before the system browser opens a link a page
+/// opened in a new window, Firestorm's WebLaunchExternalTarget
+/// (notifications.xml, LLWeb::loadURLExternal): asked every time, without
+/// the "Do not warn me again" box.
+pub fn external_link_confirm(
+    ctx: &egui::Context,
+    p: &Palette,
+    url: &str,
+    dont_warn: &mut bool,
+    danger: Option<&str>,
+    launch: bool,
+) -> Option<bool> {
     use egui::RichText;
     let mut answer = None;
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("external_link_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
         let (icon, col, title) = match danger {
             Some(_) => ("circle-x-filled", p.danger, aurora_i18n::tr!("ui-context-dangerous-link")),
+            None if launch => (
+                "external-link-filled",
+                p.amber,
+                aurora_i18n::tr!("ui-context-open-in-your-web-browser"),
+            ),
             None => (
                 "alert-triangle-filled",
                 p.amber,
@@ -2020,6 +2050,7 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
             Some(_) => {
                 aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks")
             }
+            None if launch => aurora_i18n::tr!("ui-context-a-web-page-wants-to-open-this-address-in-your"),
             None => {
                 aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not")
             }
@@ -2032,7 +2063,7 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
                 .selectable(true),
         );
         ui.add_space(8.0);
-        if danger.is_none() {
+        if danger.is_none() && !launch {
             super::widgets::checkbox(
                 ui,
                 p,

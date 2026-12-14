@@ -1,14 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, newview/llurldispatcher.cpp,
 //   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h
+//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h,
+//   media_plugins/cef/media_plugin_cef.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -184,9 +185,13 @@ pub struct WebView {
     accepts_join: bool,
     /// The sign-up commands the page sent, for its window to take.
     pub join_requests: Vec<JoinRequest>,
-    /// A browser of the login screen (`before_login`): its new-window links
-    /// stay where they are.
-    before_login: bool,
+    /// The last press or key the resident gave this page, while it may still
+    /// open one new window (`take_gesture`).
+    gesture: Option<Instant>,
+    /// Search's private browser: the session id is taken out of the
+    /// addresses its new windows hand over (`redact_session`), as out of
+    /// what its address field shows.
+    redact_session: Option<Option<uuid::Uuid>>,
 }
 
 /// A sign-up command (`secondlife:///app/floaterjoin/…`) a page sent: the
@@ -239,11 +244,13 @@ impl WebView {
         self.accepts_join = true;
     }
 
-    /// A browser shown before login (the sign-up window's): the link warning
-    /// and the built-in browser a new-window link would open (`href_link_action`)
-    /// are only drawn in the world, so such a link is left unopened.
-    pub fn before_login(&mut self) {
-        self.before_login = true;
+    /// Search's private browser (`ui/search.rs`): a link its page opens in a
+    /// new window leaves it without the session id (`sid=` or the id itself,
+    /// `world::search::without_session`), like its "Open in browser" button
+    /// and its address field. Given every frame, with the session of the
+    /// moment.
+    pub fn redact_session(&mut self, session: Option<uuid::Uuid>) {
+        self.redact_session = Some(session);
     }
 
     pub fn navigate(&mut self, url: &str) {
@@ -266,6 +273,7 @@ impl WebView {
         self.document = None;
         self.folder_commands.clear();
         self.join_requests.clear();
+        self.gesture = None;
     }
 
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
@@ -463,10 +471,17 @@ impl WebView {
                 super::context::request(ui.ctx(), clicked_link_action(url));
                 continue;
             }
-            if !self.before_login
-                && let Some(action) = href_link_action(&ev)
-            {
-                super::context::request(ui.ctx(), action);
+            if let MediaEvent::ClickLinkHref { url, target } = &ev {
+                // only in the world, where the warnings and the windows it
+                // opens are drawn (`set_new_windows_open`), and only once
+                // per press on this page: the plugin drops CEF's user
+                // gesture, so a page's script could open them unasked
+                let open = new_windows_open(ui.ctx()) && take_gesture(&mut self.gesture, Instant::now());
+                match new_window_action(url, target, self.redact_session) {
+                    Some(action) if open => super::context::request(ui.ctx(), action),
+                    Some(_) => log::info!("web view: a new window the resident did not ask for is not opened"),
+                    None => {}
+                }
                 continue;
             }
             match ev {
@@ -618,15 +633,36 @@ impl WebView {
             if pointer.press {
                 self.last_pos = Some(pos);
                 p.mouse_event(MouseEvent::Down, 0, x, y, mods);
+                self.gesture = Some(Instant::now());
             }
             if pointer.release {
                 p.mouse_event(MouseEvent::Up, 0, x, y, mods);
+                // a link follows the release: the press's window starts again,
+                // without giving a second one
+                self.gesture = self.gesture.map(|_| Instant::now());
             }
             if pointer.double_click {
                 p.mouse_event(MouseEvent::DoubleClick, 0, x, y, mods);
             }
         }
         if self.focused {
+            // a key typed in the page (Enter on a link) counts as a press:
+            // the keys reach the page while it has the keyboard
+            let key = ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                })
+            });
+            if key {
+                self.gesture = Some(Instant::now());
+            }
             ui.painter()
                 .rect_stroke(rect, 0.0, egui::Stroke::new(1.0, pal.violet), egui::StrokeKind::Inside);
         }
@@ -881,35 +917,76 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
-/// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF: a link the
-/// page opens in another window (`target="_blank"`, `window.open`), like the
+const NEW_WINDOWS_OPEN: &str = "web_view_new_windows_open";
+
+/// Whether the built-in browsers may open the new windows their pages ask
+/// for this frame: published by the app, true only in the world, where the
+/// link warning and the windows those links open are drawn. A browser shown
+/// before login (the sign-up window's, or any later one) leaves them
+/// unopened without having to say so.
+pub fn set_new_windows_open(ctx: &egui::Context, open: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(NEW_WINDOWS_OPEN), open));
+}
+
+fn new_windows_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(NEW_WINDOWS_OPEN)))
+        .unwrap_or(false)
+}
+
+/// How long after a press (or a key) on a page a new window it opens counts
+/// as asked for: the transient activation of the HTML standard, which
+/// Chromium keeps for 5 seconds.
+const GESTURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a new window the page asks for now follows a press on it, the
+/// press then spent: one window per press, none from a script alone
+/// (`setInterval(() => window.open(…))`) nor from a press too long ago.
+fn take_gesture(gesture: &mut Option<Instant>, now: Instant) -> bool {
+    match gesture.take() {
+        Some(at) => now.saturating_duration_since(at) <= GESTURE_WINDOW,
+        None => false,
+    }
+}
+
+/// LLMediaCtrl::handleMediaEvent, MEDIA_EVENT_CLICK_LINK_HREF (Firestorm,
+/// indra/newview/llmediactrl.cpp; Alchemy's is the same): a link the page
+/// opens in another window (`target="_blank"`, `window.open`), like the
 /// Marketplace's "See in Second Life". A SLURL first (LLURLDispatcher::
 /// dispatch), else LLWeb::loadURL with the target: "_external" in the system
 /// browser, any other in the browser of the user's choice, after the usual
-/// link checks.
+/// link checks (`CtxAction::OpenNewWindowUrl`).
 ///
-/// Stricter than Firestorm, which dispatches it as "clicked": the plugin
-/// drops CEF's user gesture of a new window, so a page's script can open one
-/// without a click. A teleport link therefore only shows the place (its
-/// window teleports), and an app link (`secondlife:///app/…`: chat, profiles…)
-/// is not run, as a link of the page that was not clicked
+/// Stricter than Firestorm, which dispatches every one as "clicked": the
+/// plugin drops CEF's user gesture of a new window (onOpenPopupCallback,
+/// indra/media_plugins/cef/media_plugin_cef.cpp), so a page's script can
+/// open one without a click. `WebView::show` therefore takes only one per
+/// press on the page (`take_gesture`); a teleport link only shows the place
+/// (its window teleports), and an app link (`secondlife:///app/…`: chat,
+/// profiles…) is not run, as a link of the page that was not clicked
 /// (`MediaEvent::clicked_url`). Firestorm's "_internal" (its built-in
 /// browser whatever the choice) follows the browser choice here.
-fn href_link_action(event: &MediaEvent) -> Option<super::context::CtxAction> {
+///
+/// `redact`: Search's session (`WebView::redact_session`), taken out of the
+/// address before anything is decided or handed over.
+fn new_window_action(url: &str, target: &str, redact: Option<Option<uuid::Uuid>>) -> Option<super::context::CtxAction> {
     use super::context::CtxAction;
-    let MediaEvent::ClickLinkHref { url, target } = event else {
-        return None;
-    };
     if url.is_empty() {
         return None;
     }
-    match clicked_link_action(url) {
+    let url = match redact {
+        Some(session) => std::borrow::Cow::Owned(crate::world::search::without_session(url, session)),
+        None => std::borrow::Cow::Borrowed(url),
+    };
+    match clicked_link_action(&url) {
         CtxAction::TeleportToPlace(region, pos) => Some(CtxAction::ShowPlaceInfo(region, pos)),
         CtxAction::AppLink(_) => {
             log::info!("web view: an app link opened as a new window is not run");
             None
         }
-        CtxAction::OpenUrl(url) if target == "_external" => Some(CtxAction::OpenUrlExternal(url)),
+        CtxAction::OpenUrl(url) => Some(CtxAction::OpenNewWindowUrl {
+            url,
+            external: target == "_external",
+        }),
         action => Some(action),
     }
 }
@@ -919,10 +996,7 @@ mod tests {
     use super::*;
 
     fn href(url: &str, target: &str) -> Option<super::super::context::CtxAction> {
-        href_link_action(&MediaEvent::ClickLinkHref {
-            url: url.into(),
-            target: target.into(),
-        })
+        new_window_action(url, target, None)
     }
 
     #[test]
@@ -940,19 +1014,77 @@ mod tests {
         // and an app command is not run
         assert!(href("secondlife:///app/chat/42/hello", "_blank").is_none());
         assert!(href("secondlife:///app/agent/00000000-0000-0000-0000-000000000001/about", "_blank").is_none());
-        // a web page: the browser of the user's choice, or the system one
-        assert!(matches!(href("https://example.org/", "_blank"), Some(CtxAction::OpenUrl(url)) if url == "https://example.org/"));
-        assert!(matches!(href("https://example.org/", ""), Some(CtxAction::OpenUrl(_))));
-        assert!(
-            matches!(href("https://example.org/", "_external"), Some(CtxAction::OpenUrlExternal(url)) if url == "https://example.org/")
-        );
+        // a web page: the browser of the user's choice, or the system one,
+        // through the new windows' own checks (`App::open_new_window_link`)
+        assert!(matches!(href("https://example.org/", "_blank"),
+            Some(CtxAction::OpenNewWindowUrl { url, external: false }) if url == "https://example.org/"));
+        assert!(matches!(
+            href("https://example.org/", ""),
+            Some(CtxAction::OpenNewWindowUrl { external: false, .. })
+        ));
+        assert!(matches!(href("https://example.org/", "_external"),
+            Some(CtxAction::OpenNewWindowUrl { url, external: true }) if url == "https://example.org/"));
         // nothing to open
         assert!(href("", "_blank").is_none());
-        let other = MediaEvent::ClickLinkNoFollow {
-            url: "https://example.org/".into(),
-            nav_type: "clicked".into(),
-        };
-        assert!(href_link_action(&other).is_none());
+    }
+
+    /// Review of PR #5705: Search's popups leave without the session, as its
+    /// "Open in browser" button does (`world::search::without_session`).
+    #[test]
+    fn search_new_windows_leave_without_the_session() {
+        use super::super::context::CtxAction;
+        let session = uuid::Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let url = format!("https://search.example/results?q=hats&sid={session}&other={}", session.simple());
+        let action = new_window_action(&url, "_blank", Some(Some(session)));
+        assert!(
+            matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, .. })
+            if !url.contains("sid") && !url.contains(&session.simple().to_string()) && url.contains("q=hats")),
+            "{action:?}"
+        );
+        // a `sid=` is taken out even when the session is not known yet
+        let action = new_window_action("https://search.example/?sid=abc&q=1", "_external", Some(None));
+        assert!(
+            matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, external: true }) if url == "https://search.example/?q=1"),
+            "{action:?}"
+        );
+        // the other browsers hand the address over as the page gave it
+        let action = new_window_action("https://example.org/?sid=abc", "_blank", None);
+        assert!(matches!(&action, Some(CtxAction::OpenNewWindowUrl { url, .. }) if url == "https://example.org/?sid=abc"));
+    }
+
+    /// Review of PR #5705: a page's script cannot open windows by itself.
+    /// One new window per press on the page, and only shortly after it.
+    #[test]
+    fn a_new_window_needs_a_press_and_takes_it() {
+        let now = Instant::now();
+        // a script alone, with no press
+        let mut gesture = None;
+        assert!(!take_gesture(&mut gesture, now));
+        // the Marketplace's "See in Second Life", just clicked
+        let mut gesture = Some(now);
+        assert!(take_gesture(&mut gesture, now + std::time::Duration::from_millis(300)));
+        // a second window (a `setInterval` of `window.open`) needs another press
+        assert!(!take_gesture(&mut gesture, now + std::time::Duration::from_millis(350)));
+        assert_eq!(gesture, None);
+        // a press long ago does not open one
+        let mut gesture = Some(now);
+        assert!(!take_gesture(
+            &mut gesture,
+            now + GESTURE_WINDOW + std::time::Duration::from_millis(1)
+        ));
+        assert_eq!(gesture, None, "spent even when too late");
+    }
+
+    /// Review of PR #5705: before login (the sign-up window), and until the
+    /// app says it is in the world, the new windows stay unopened.
+    #[test]
+    fn new_windows_open_only_once_the_app_says_so() {
+        let ctx = egui::Context::default();
+        assert!(!new_windows_open(&ctx));
+        set_new_windows_open(&ctx, true);
+        assert!(new_windows_open(&ctx));
+        set_new_windows_open(&ctx, false);
+        assert!(!new_windows_open(&ctx));
     }
 
     #[test]
