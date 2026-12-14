@@ -156,7 +156,7 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
     }
     let mut raw = Vec::new();
     raw.extend_from_slice(&(faces.len() as u32).to_le_bytes());
-    let mut numbers: std::collections::HashMap<[u32; 11], u16> = std::collections::HashMap::new();
+    let mut numbers: std::collections::HashMap<[u32; 11], Option<u16>> = std::collections::HashMap::new();
     for (f, src) in faces.iter().zip(from) {
         let n = f.positions.len();
         if n > MAX_VERTICES || f.indices.len() > MAX_INDICES || src.positions.len() > MAX_VERTICES {
@@ -167,11 +167,32 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
         raw.extend_from_slice(&(f.indices.len() as u32).to_le_bytes());
         raw.push(u8::from(normals));
         numbers.clear();
-        for i in 0..src.positions.len() {
-            numbers.entry(vertex_key(src, i)).or_insert(i as u16);
+        // Coarse levels request only a few of the source vertices. Index
+        // just their keys, still choosing the first occurrence in the
+        // source when several vertices have the same position, UV and skin.
+        if n * 2 < src.positions.len() {
+            numbers.reserve(n);
+            for i in 0..n {
+                numbers.insert(vertex_key(f, i), None);
+            }
+            let mut missing = numbers.len();
+            for i in 0..src.positions.len() {
+                if missing == 0 {
+                    break;
+                }
+                if let Some(slot @ None) = numbers.get_mut(&vertex_key(src, i)) {
+                    *slot = Some(i as u16);
+                    missing -= 1;
+                }
+            }
+        } else {
+            numbers.reserve(src.positions.len());
+            for i in 0..src.positions.len() {
+                numbers.entry(vertex_key(src, i)).or_insert(Some(i as u16));
+            }
         }
         for i in 0..n {
-            let number = numbers.get(&vertex_key(f, i))?;
+            let number = numbers.get(&vertex_key(f, i)).copied().flatten()?;
             raw.extend_from_slice(&number.to_le_bytes());
         }
         if normals {
@@ -340,6 +361,26 @@ mod tests {
         let c = [n[1] * m[2] - n[2] * m[1], n[2] * m[0] - n[0] * m[2], n[0] * m[1] - n[1] * m[0]];
         let same_side = n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.0;
         same_side && (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() < 0.01f32.to_radians().sin()
+    }
+
+    #[test]
+    fn both_indexing_paths_choose_the_first_matching_source_vertex() {
+        for n in [8, 24] {
+            let mut src = source(n, true);
+            src.positions[7] = src.positions[0];
+            src.uvs[7] = src.uvs[0];
+            let made = level(&src);
+            let bytes = encode(0.002, Some((Source::Level, &[made], &[src])), 7).unwrap();
+            let Kept::Made(_, made) = decode(&bytes, 0.002, 7).unwrap() else {
+                panic!("generated level")
+            };
+            let mut c = Cursor(&made.0);
+            assert_eq!(c.u32(), Some(1));
+            assert_eq!(c.u32(), Some(4));
+            assert_eq!(c.u32(), Some(6));
+            assert_eq!(c.take(1), Some([1].as_slice()));
+            assert_eq!(c.u16s(4).unwrap().collect::<Vec<_>>(), [0, 3, 5, 0]);
+        }
     }
 
     /// A level comes back as it was made, its normals within a hundredth
