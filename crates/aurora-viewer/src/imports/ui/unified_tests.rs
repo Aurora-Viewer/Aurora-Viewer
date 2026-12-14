@@ -1374,6 +1374,49 @@ fn the_price_request_has_one_line_on_the_land_impact_card_with_its_cancel() {
 }
 
 #[test]
+fn an_image_shows_transparency_and_lossless_only_when_there_is_a_choice() {
+    let has = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+    };
+    let shown = |components: u8, size: u32, empty_alpha: bool| {
+        let mut f = Fixture::new();
+        f.imports.entries[1] = Entry::new(
+            "picture.png".into(),
+            Ok(Source::Texture(Arc::new(aurora_assets::DecodedImage {
+                width: size,
+                height: size,
+                components,
+                data: vec![200; size as usize * size as usize * components as usize],
+                discard: 0,
+            }))),
+            Default::default(),
+        );
+        f.imports.entries[1].empty_alpha = empty_alpha;
+        let id = f.imports.entries[1].id;
+        f.settle();
+        f.click_row(id);
+        f.settle()
+    };
+    let transparency = aurora_i18n::tr!("import-card-transparency");
+    let lossless = aurora_i18n::tr!("import-lossless");
+    // no alpha, or one in use: nothing to decide
+    let output = shown(3, 1024, false);
+    assert!(!has(&output, transparency) && !has(&output, lossless));
+    let output = shown(4, 1024, false);
+    assert!(!has(&output, transparency), "an alpha in use goes up as it is");
+    // an alpha that hides nothing: keep it or remove it
+    let output = shown(4, 1024, true);
+    assert!(has(&output, transparency));
+    assert!(has(&output, aurora_i18n::tr!("import-alpha-remove")));
+    // a small texture: lossless is offered
+    let output = shown(3, 128, false);
+    assert!(has(&output, lossless));
+}
+
+#[test]
 fn a_one_press_fix_signed_out_says_to_calculate_and_asks_nothing() {
     let mut f = Fixture::new();
     let id = f.imports.entries[0].id;

@@ -506,8 +506,9 @@ pub(super) fn size_tiles(
     tiles
 }
 
-/// A texture's cards: the size it goes up at, its transparency and its
-/// compression. Its preview is in the preview column.
+/// A texture's cards: the size it goes up at, then, only when there is a
+/// choice, its transparency and lossless compression. Its preview is in the
+/// preview column.
 pub(super) fn texture(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &Preferences, prices: &Prices, actions: &mut Vec<Action>) {
     let Some(Source::Texture(image)) = &entry.source else { return };
     let (file_width, file_height, has_alpha) = (image.width, image.height, matches!(image.components, 2 | 4));
@@ -544,73 +545,66 @@ pub(super) fn texture(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: 
     );
     let old = entry.options;
     let (width, height) = import_texture::dimensions(file_width, file_height, entry.options);
-    let note = if !has_alpha {
-        aurora_i18n::tr!("import-alpha-note-none")
-    } else if entry.empty_alpha {
-        aurora_i18n::tr!("import-alpha-note-empty")
-    } else {
-        aurora_i18n::tr!("import-alpha-note-used")
-    };
-    let sentence = if !has_alpha {
-        aurora_i18n::tr!("import-alpha-says-none")
-    } else if entry.empty_alpha {
-        aurora_i18n::tr!("import-alpha-says-empty")
-    } else {
-        aurora_i18n::tr!("import-alpha-says-used")
-    };
-    card(ui, p, aurora_i18n::tr!("import-card-transparency"), note, |ui| {
-        // the alpha channel itself, small, beside what it means
-        ui.horizontal(|ui| {
-            let (thumb, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-            let radius = ui.visuals().widgets.inactive.corner_radius;
-            ui.painter().rect_filled(thumb, radius, p.field);
-            match &entry.preview_alpha {
-                Some(alpha) => {
-                    ui.painter().image(
-                        alpha.id(),
-                        thumb.shrink(3.0),
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        widgets::PICTURE_TINT,
-                    );
-                }
-                None => super::studio::paint_icon(ui, "photo-filled", thumb.shrink(11.0), p.muted_dim),
-            }
-            ui.add(egui::Label::new(RichText::new(sentence).color(p.ink)).wrap());
-        });
-        if entry.empty_alpha {
-            // LLFloaterImagePreview drops an alpha channel that hides nothing
-            ui.add_space(8.0);
-            // the shared choice switch (coherence mockup, board 3)
-            let labels = [
-                (aurora_i18n::tr!("import-alpha-keep"), false),
-                (aurora_i18n::tr!("import-alpha-remove"), false),
-            ];
-            let mut selected = usize::from(entry.options.strip_alpha);
-            let tip = if entry.options.strip_alpha {
-                aurora_i18n::tr!("import-alpha-remove-detail")
-            } else {
-                aurora_i18n::tr!("import-alpha-keep-detail")
-            };
-            ui.scope(|ui| widgets::segmented(ui, p, &mut selected, &labels))
-                .response
-                .on_hover_text(tip);
-            entry.options.strip_alpha = selected == 1;
-        }
-        ui.add_space(6.0);
-        if width * height <= 128 * 128 {
-            row(
-                ui,
-                p,
-                aurora_i18n::tr!("import-lossless"),
-                aurora_i18n::tr!("import-lossless-help"),
-                |ui| {
-                    widgets::switch(ui, p, &mut entry.options.lossless_small);
-                },
-            );
-        } else {
-            ui.label(RichText::new(aurora_i18n::tr!("import-compression-line")).size(12.0).color(p.muted));
-        }
-    });
+    // transparency only when there is something to decide (human request,
+    // round 14 grid test): an alpha channel that hides nothing, which
+    // LLFloaterImagePreview drops; none, or one in use, goes up as it is
+    if has_alpha && entry.empty_alpha {
+        card(
+            ui,
+            p,
+            aurora_i18n::tr!("import-card-transparency"),
+            aurora_i18n::tr!("import-alpha-note-empty"),
+            |ui| {
+                // the alpha channel itself, small, beside what it means
+                ui.horizontal(|ui| {
+                    let (thumb, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
+                    let radius = ui.visuals().widgets.inactive.corner_radius;
+                    ui.painter().rect_filled(thumb, radius, p.field);
+                    match &entry.preview_alpha {
+                        Some(alpha) => {
+                            ui.painter().image(
+                                alpha.id(),
+                                thumb.shrink(3.0),
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                widgets::PICTURE_TINT,
+                            );
+                        }
+                        None => super::studio::paint_icon(ui, "photo-filled", thumb.shrink(11.0), p.muted_dim),
+                    }
+                    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-alpha-says-empty")).color(p.ink)).wrap());
+                });
+                ui.add_space(8.0);
+                // the shared choice switch (coherence mockup, board 3)
+                let labels = [
+                    (aurora_i18n::tr!("import-alpha-keep"), false),
+                    (aurora_i18n::tr!("import-alpha-remove"), false),
+                ];
+                let mut selected = usize::from(entry.options.strip_alpha);
+                let tip = if entry.options.strip_alpha {
+                    aurora_i18n::tr!("import-alpha-remove-detail")
+                } else {
+                    aurora_i18n::tr!("import-alpha-keep-detail")
+                };
+                ui.scope(|ui| widgets::segmented(ui, p, &mut selected, &labels))
+                    .response
+                    .on_hover_text(tip);
+                entry.options.strip_alpha = selected == 1;
+            },
+        );
+    }
+    // lossless only where it is offered: a choice for small textures, and
+    // nothing to say for the others
+    if width * height <= 128 * 128 {
+        header_card(
+            ui,
+            p,
+            aurora_i18n::tr!("import-lossless"),
+            aurora_i18n::tr!("import-lossless-help"),
+            |ui| {
+                widgets::switch(ui, p, &mut entry.options.lossless_small);
+            },
+        );
+    }
     if old != entry.options {
         entry.preview_generation += 1;
         actions.push(Action::Preview(entry.id));
