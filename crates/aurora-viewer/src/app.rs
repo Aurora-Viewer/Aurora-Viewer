@@ -2198,7 +2198,10 @@ impl App {
         window.set_min_inner_size(Some(min));
         let current = window.inner_size().to_logical::<f64>(window.scale_factor());
         if current.width < f64::from(w) || current.height < f64::from(h) {
-            let _ = window.request_inner_size(min);
+            // raise only the axis below the floor: asking for the least size
+            // on both would also shrink the axis that is already larger (#4001)
+            let size = winit::dpi::LogicalSize::new(current.width.max(f64::from(w)), current.height.max(f64::from(h)));
+            let _ = window.request_inner_size(size);
         }
     }
 
