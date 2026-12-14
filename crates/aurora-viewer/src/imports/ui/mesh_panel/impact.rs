@@ -28,7 +28,8 @@ use crate::imports::land_impact::{self, Sets, Weights};
 use crate::ui::widgets::ActionKind;
 
 /// A fix pressed in this card, kept so that it can be undone while the
-/// figures are from before it.
+/// figures are from before it. Fixes pressed one after the other stack:
+/// Undo takes back the last one (human request, round 14 grid test).
 #[derive(Clone, Copy, PartialEq)]
 enum Applied {
     /// A level made lighter: its source, triangle limit and criterion before.
@@ -64,14 +65,14 @@ const TILE: f32 = 54.0;
 /// (the preview rebuilds).
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, triangles: usize) -> bool {
     let memory = egui::Id::unique(("import_land_impact_fix", id));
-    let mut applied: Option<Applied> = ui.ctx().data(|data| data.get_temp(memory));
+    let mut applied: Vec<Applied> = ui.ctx().data(|data| data.get_temp(memory)).unwrap_or_default();
     let fresh = draft.quote.as_ref().map(|quote| &quote.data);
     // the fix stays undoable beside the figures it brought; Calculate price
     // pressed by hand since (it clears the baseline) answers for more than
     // the fix: nothing left to undo then
-    if fresh.is_some() && applied.is_some() && draft.fix_baseline.is_none() {
-        applied = None;
-        ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
+    if fresh.is_some() && !applied.is_empty() && draft.fix_baseline.is_none() {
+        applied.clear();
+        ui.ctx().data_mut(|data| data.remove::<Vec<Applied>>(memory));
     }
     let stale = fresh.is_none();
     // a one-press fix asks for the new figures itself (round 14, board 4)
@@ -166,7 +167,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
             } else {
                 proposed(draft, &weights, bytes, radius, shares, triangles, minimum)
             };
-            if let Some(done) = applied {
+            // the same fix again, while the figures still call for it,
+            // sits right of Undo; another fix keeps its own line
+            let last = applied.last().copied();
+            let again = fix.filter(|fix| last.is_some_and(|done| same_fix(*fix, done)));
+            let mut pressed = None;
+            if let Some(done) = last {
                 ui.add_space(4.0);
                 // the fix's name while the figures come and once they are
                 // there; the old sentence only when nothing will ask (no
@@ -176,35 +182,57 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                 } else {
                     aurora_i18n::tr!("import-li-fix-done").to_owned()
                 };
-                if fix_line(ui, p, &head, &applied_words(done), saved.as_deref(), None) {
+                let more = again.map(|fix| (fix_words(fix).2, gain_words(fix)));
+                let (more_pressed, undo_pressed) = fix_line(
+                    ui,
+                    p,
+                    &head,
+                    &applied_words(done),
+                    saved.as_deref(),
+                    more.as_ref().map(|(label, gain)| (label.as_str(), gain.as_deref())),
+                    true,
+                );
+                if undo_pressed {
+                    applied.pop();
                     changed |= undo(draft, done);
-                    draft.one_press_undo();
-                    ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
+                    if applied.is_empty() {
+                        draft.one_press_undo();
+                    } else {
+                        // the fixes still on keep the figures from before
+                        // the first one
+                        draft.auto_quote = true;
+                    }
+                } else if more_pressed {
+                    pressed = again;
                 }
             } else if let Some(saved) = saved.as_deref() {
                 // a tip's fix: its Undo is in the checks card, the saving here
                 ui.add_space(2.0);
                 ui.add(egui::Label::new(RichText::new(saved).small().strong().color(p.success)).wrap());
             }
-            if applied.is_none()
+            if again.is_none()
                 && let Some(fix) = fix
             {
                 ui.add_space(4.0);
                 let (head, detail, action) = fix_words(fix);
-                let delta = match fix {
-                    Fix::Level { gain, .. } => Some(aurora_i18n::tr!(
-                        "import-li-about",
-                        delta = format!("−{}", aurora_i18n::number(gain, 2))
-                    )),
-                    Fix::Physics => None,
-                };
-                if fix_line(ui, p, &head, &detail, delta.as_deref(), Some(&action)) {
-                    draft.one_press_fix();
-                    let done = apply(draft, fix);
-                    changed |= matches!(done, Applied::Level { .. });
-                    ui.ctx().data_mut(|data| data.insert_temp(memory, done));
+                let gain = gain_words(fix);
+                if fix_line(ui, p, &head, &detail, gain.as_deref(), Some((&action, None)), false).0 {
+                    pressed = Some(fix);
                 }
             }
+            if let Some(fix) = pressed {
+                draft.one_press_fix();
+                let done = apply(draft, fix);
+                changed |= matches!(done, Applied::Level { .. });
+                applied.push(done);
+            }
+            ui.ctx().data_mut(|data| {
+                if applied.is_empty() {
+                    data.remove::<Vec<Applied>>(memory);
+                } else {
+                    data.insert_temp(memory, applied.clone());
+                }
+            });
         },
     );
     changed
@@ -484,6 +512,27 @@ fn fix_words(fix: Fix) -> (String, String, String) {
     }
 }
 
+/// The gain a fix promises, from the figures it was worked out on.
+fn gain_words(fix: Fix) -> Option<String> {
+    match fix {
+        Fix::Level { gain, .. } => Some(aurora_i18n::tr!(
+            "import-li-about",
+            delta = format!("−{}", aurora_i18n::number(gain, 2))
+        )),
+        Fix::Physics => None,
+    }
+}
+
+/// Whether a fix does again what a pressed one did: the same level made
+/// lighter, so its button can sit beside that one's Undo.
+fn same_fix(fix: Fix, done: Applied) -> bool {
+    match (fix, done) {
+        (Fix::Level { level, .. }, Applied::Level { level: was, .. }) => level == was,
+        (Fix::Physics, Applied::Physics { .. }) => true,
+        _ => false,
+    }
+}
+
 fn applied_words(done: Applied) -> String {
     match done {
         Applied::Level { level, .. } => aurora_i18n::tr!("import-li-fix-level", level = lod_label(level)),
@@ -503,10 +552,19 @@ fn saved_words(saved: f64) -> String {
 }
 
 /// A fix on one line: what it does (the detail on hover), its estimated
-/// gain and its button, or Undo once pressed. True when the button was
-/// pressed.
-fn fix_line(ui: &mut egui::Ui, p: &Palette, head: &str, detail: &str, delta: Option<&str>, action: Option<&str>) -> bool {
-    let mut pressed = false;
+/// gain or what it saved, then Undo once pressed (`done`), and right of it
+/// the fix's button with its gain on hover. Whether the fix's button and
+/// Undo were pressed.
+fn fix_line(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    head: &str,
+    detail: &str,
+    delta: Option<&str>,
+    action: Option<(&str, Option<&str>)>,
+    done: bool,
+) -> (bool, bool) {
+    let mut pressed = (false, false);
     egui::Frame::new()
         .fill(p.bar)
         .corner_radius(ui.visuals().window_corner_radius)
@@ -522,26 +580,33 @@ fn fix_line(ui: &mut egui::Ui, p: &Palette, head: &str, detail: &str, delta: Opt
             // would take all the height below it
             let row = Vec2::new(ui.available_width(), 26.0);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                pressed = match action {
+                if let Some((label, gain)) = action {
                     // a suggestion, not the window's main action: neutral
-                    Some(label) => widgets::action_button(ui, p, "check", label, ActionKind::Flat, Vec2::new(0.0, 26.0)).clicked(),
-                    None => tool_button(ui, p, aurora_i18n::tr!("import-check-undo"), true).clicked(),
-                };
+                    let button = widgets::action_button(ui, p, "check", label, ActionKind::Flat, Vec2::new(0.0, 26.0));
+                    let button = match gain {
+                        Some(gain) => button.on_hover_text(gain),
+                        None => button,
+                    };
+                    pressed.0 = button.clicked();
+                }
+                if done {
+                    pressed.1 = tool_button(ui, p, aurora_i18n::tr!("import-check-undo"), true).clicked();
+                }
                 if let Some(delta) = delta {
                     ui.label(RichText::new(delta).strong().color(p.success));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let (icon, colour) = if action.is_some() {
-                        ("bulb-filled", p.amber)
-                    } else {
+                    let (icon, colour) = if done {
                         ("circle-check-filled", p.success)
+                    } else {
+                        ("bulb-filled", p.amber)
                     };
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
                     super::super::studio::paint_icon(ui, icon, rect, colour);
-                    let text = if action.is_some() {
-                        RichText::new(head).strong()
-                    } else {
+                    let text = if done {
                         RichText::new(head).small().color(p.muted)
+                    } else {
+                        RichText::new(head).strong()
                     };
                     ui.add(egui::Label::new(text).truncate()).on_hover_text(detail);
                 });

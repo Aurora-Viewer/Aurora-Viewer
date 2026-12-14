@@ -330,12 +330,16 @@ impl Draft {
     /// Before a one-press fix changes the draft: remember the land impact
     /// it starts from (only a fresh answer's, never figures already stale
     /// from changes made by hand) and ask for the new price once it is done.
+    /// A fix pressed after another keeps the first one's: the saving shown
+    /// is that of every fix still on.
     pub fn one_press_fix(&mut self) {
-        self.fix_baseline = self
-            .quote
-            .as_ref()
-            .and_then(|quote| crate::imports::land_impact::Weights::from_quote(&quote.data))
-            .map(|weights| weights.land_impact);
+        if self.fix_baseline.is_none() {
+            self.fix_baseline = self
+                .quote
+                .as_ref()
+                .and_then(|quote| crate::imports::land_impact::Weights::from_quote(&quote.data))
+                .map(|weights| weights.land_impact);
+        }
         self.auto_quote = true;
     }
     /// A fix undone: the new price is asked for again, with nothing to

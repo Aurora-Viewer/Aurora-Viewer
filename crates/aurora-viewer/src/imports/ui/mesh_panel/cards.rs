@@ -264,14 +264,17 @@ pub(in crate::imports::ui) fn typed_limit(text: &str, error_mode: bool) -> Optio
 }
 
 /// Lays `add` out in `rect`, left to right and centred on its height.
+/// `rect` lies in space already taken: a child that allocates nothing, so
+/// the cursor stays below that space (a scope would set it back up to
+/// `rect`'s bottom, and the next level line covered the shown one's
+/// outline: human report, round 14 grid test).
 fn in_rect<R>(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.scope_builder(
+    let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        add,
-    )
-    .inner
+    );
+    add(&mut child)
 }
 
 /// A short choice button: its value and a chevron, opening a menu.

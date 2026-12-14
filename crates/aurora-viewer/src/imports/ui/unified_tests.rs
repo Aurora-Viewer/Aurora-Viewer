@@ -1036,6 +1036,129 @@ fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
     assert_eq!(quotes(&actions), 1, "the undone shape's price is asked too");
 }
 
+/// A quote answer whose download weight comes from a heavy Lowest level.
+fn quote_download(download: f64, lowest_bytes: f64) -> aurora_net::inventory::mesh_upload::Quote {
+    let mut data = aurora_llsd::Llsd::new_map();
+    for (key, value) in [
+        ("model_streaming_cost", download),
+        ("physics_cost", 0.2),
+        ("simulation_cost", 0.5),
+        ("resource_cost", download),
+    ] {
+        data.insert(key, aurora_llsd::Llsd::Real(value));
+    }
+    let mut params = aurora_llsd::Llsd::new_map();
+    for (key, value) in [
+        ("lowest_lod", lowest_bytes),
+        ("low_lod", 400.0),
+        ("medium_lod", 400.0),
+        ("high_lod", 2000.0),
+    ] {
+        params.insert(key, aurora_llsd::Llsd::Real(value));
+    }
+    data.insert("streaming_params", params);
+    aurora_net::inventory::mesh_upload::Quote {
+        token: Uuid::new_v4(),
+        cost: 15,
+        data,
+    }
+}
+
+#[test]
+fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        // a Lowest level of its own file, with many triangles
+        let mut lowest = (*draft.scene).clone();
+        for face in lowest.models.iter_mut().flat_map(|model| model.faces.iter_mut()) {
+            let indices = face.indices.clone();
+            for _ in 0..40 {
+                face.indices.extend_from_slice(&indices);
+            }
+        }
+        draft.lods[0].source = crate::imports::mesh::LodSource::File;
+        draft.lods[0].file = Some(Arc::new(lowest));
+        draft.quote = Some(quote_download(6.0, 60_000.0));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let press = |f: &mut Fixture, pos: egui::Pos2| {
+        let pos = pos + Vec2::new(5.0, 5.0);
+        for pressed in [true, false] {
+            f.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    };
+    let lowest = |f: &Fixture| {
+        let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        (draft.lods[0].source, draft.lods[0].triangles, draft.fix_baseline)
+    };
+    let action = aurora_i18n::tr!("import-li-fix-level-action");
+    press(&mut f, text_position(&output, action));
+    let (source, first, baseline) = lowest(&f);
+    assert_ne!(source, crate::imports::mesh::LodSource::File, "the Lowest level is generated now");
+    assert_eq!(baseline, Some(6.0), "the land impact before the fix");
+    // Second Life answers: lighter, and the Lowest still weighs most
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_download(4.0, 30_000.0));
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    let undo = text_position(&output, aurora_i18n::tr!("import-check-undo"));
+    let again = text_position(&output, action);
+    assert!((undo.y - again.y).abs() < 4.0, "on the same line");
+    assert!(again.x > undo.x, "right of Undo");
+    press(&mut f, again);
+    let (_, second, baseline) = lowest(&f);
+    assert!(second <= first, "lighter again, or at the floor");
+    assert_eq!(baseline, Some(6.0), "still measured from before the first fix");
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_download(3.0, 15_000.0));
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    text_position(&output, &aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(3.0, 2)));
+    // one Undo takes back the second fix only
+    press(&mut f, text_position(&output, aurora_i18n::tr!("import-check-undo")));
+    let (source, triangles, baseline) = lowest(&f);
+    assert_ne!(source, crate::imports::mesh::LodSource::File, "the first fix stays");
+    assert_eq!(triangles, first);
+    assert_eq!(baseline, Some(6.0), "the first fix is still measured");
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_download(4.0, 30_000.0));
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    press(&mut f, text_position(&output, aurora_i18n::tr!("import-check-undo")));
+    let (source, _, baseline) = lowest(&f);
+    assert_eq!(source, crate::imports::mesh::LodSource::File, "both fixes undone");
+    assert!(baseline.is_none());
+}
+
 #[test]
 fn a_one_press_fix_signed_out_says_to_calculate_and_asks_nothing() {
     let mut f = Fixture::new();
