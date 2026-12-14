@@ -687,15 +687,17 @@ impl WorldVoice {
     }
 
     /// New distance gain and direction: rendered binaurally from now on
-    /// (crossfading from the panning if it was). A voice without a state
-    /// (the pool exhausted, which `MAX_WORLD` prevents) stays panned.
-    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) {
+    /// (crossfading from the panning if it was). False when no state is
+    /// free (every slot held, fading voices included): the voice stays
+    /// panned as it was, and a new one must fall back to panned gains
+    /// instead of starting silent at zero.
+    fn set_binaural(&mut self, gain: f32, direction: [f32; 3], pool: &mut BinauralPool) -> bool {
         let g = sanitize_volume(gain);
         if self.slot.is_none() {
             self.slot = pool.free.pop();
         }
         let Some(state) = self.slot.and_then(|s| pool.states.get_mut(s)) else {
-            return;
+            return false;
         };
         Hrtf::embedded().lookup(direction, &mut pool.hrir);
         self.binaural_target = g;
@@ -711,6 +713,7 @@ impl WorldVoice {
             state.steer(&pool.hrir);
         }
         self.binaural = true;
+        true
     }
 
     /// Mixes one buffer into `bus`, and into the reverb's mono `send` when
@@ -1049,8 +1052,13 @@ impl Mixer {
                     // drained after its stop (a loop restarting at a
                     // crossing, while the mixer is full)
                     if self.world.iter().filter(|w| !w.stopping).count() < MAX_WORLD {
-                        if let Some((gain, direction)) = v.start_binaural.take() {
-                            v.set_binaural(gain, direction, &mut self.binaural);
+                        if let Some((gain, direction)) = v.start_binaural.take()
+                            && !v.set_binaural(gain, direction, &mut self.binaural)
+                        {
+                            // no spatial slot free (fading voices hold
+                            // theirs this buffer): panned at the distance
+                            // gain, not silent at the binaural start gain 0
+                            v.set_gain((gain, gain));
                         }
                         self.world.push(v);
                     } else {
@@ -2374,5 +2382,51 @@ mod tests {
         assert!(dropped_rx.try_recv().is_err(), "the restart plays, nothing is reported");
         assert!(m.world.iter().any(|w| w.id == 1000), "the restarted voice is in the mix");
         assert!(!m.world.iter().any(|w| w.id == 0), "the stopped voice faded out");
+    }
+
+    /// A binaural play admitted while every spatial slot is held by
+    /// fading voices falls back to panned at its distance gain instead
+    /// of starting silent at the binaural start gain of zero.
+    #[test]
+    fn a_binaural_play_without_a_free_slot_falls_back_to_panned() {
+        let params = Arc::new(SharedParams::new());
+        let (tx, rx) = unbounded();
+        let (dropped_tx, dropped_rx) = crossbeam_channel::bounded(4);
+        let mut m = Mixer::new(params, rx, dropped_tx);
+        let data: Arc<[f32]> = vec![0.1f32; 4_800].into();
+        for id in 0..MAX_WORLD as u64 {
+            tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+                id,
+                Channel::Sfx,
+                data.clone(),
+                true,
+                0.5,
+                [0.0, 1.0, 0.0],
+            )))
+            .unwrap();
+        }
+        settle(&mut m);
+        assert!(m.binaural.free.is_empty(), "every spatial slot is held");
+        // one voice fades out in the same batch as a new binaural play:
+        // admitted past the fading voice, but no slot is free for it yet
+        tx.send(Command::StopWorld(0)).unwrap();
+        tx.send(Command::PlayWorld(WorldVoice::new_binaural(
+            999,
+            Channel::Sfx,
+            data.clone(),
+            true,
+            0.4,
+            [0.0, 1.0, 0.0],
+        )))
+        .unwrap();
+        settle(&mut m);
+        assert!(dropped_rx.try_recv().is_err(), "the play was admitted, not dropped");
+        let v = m.world.iter().find(|w| w.id == 999).expect("the new voice is in the mix");
+        assert!(!v.binaural && v.slot.is_none(), "it plays panned without a slot");
+        assert!(
+            (v.target.0 - 0.4).abs() < 1e-6 && (v.target.1 - 0.4).abs() < 1e-6,
+            "at its distance gain, not silent: {:?}",
+            v.target
+        );
     }
 }

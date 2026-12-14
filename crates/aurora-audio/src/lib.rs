@@ -60,7 +60,7 @@ mod wind;
 
 use std::sync::Arc;
 
-use crossbeam_channel::{Receiver, Sender, bounded};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
@@ -135,9 +135,6 @@ const COMMAND_QUEUE: usize = 256;
 /// covers.
 pub const MAX_WORLD_VOICES: usize = 48;
 
-/// Capacity of the mixer-to-caller report of plays dropped at the voice cap.
-const DROPPED_WORLD_QUEUE: usize = 256;
-
 impl AudioEngine {
     /// Opens the default output device and starts the mixer.
     ///
@@ -154,7 +151,9 @@ impl AudioEngine {
     pub fn new_with_device(device: Option<String>) -> Result<Self, AudioError> {
         let params = Arc::new(SharedParams::new());
         let (cmd_tx, cmd_rx) = bounded(COMMAND_QUEUE);
-        let (dropped_tx, dropped_rx) = bounded(DROPPED_WORLD_QUEUE);
+        // unbounded: a lost report would leave a phantom voice believed
+        // playing, and reports only happen on the rare cap-drop path
+        let (dropped_tx, dropped_rx) = unbounded();
         let mixer = Arc::new(Mutex::new(Mixer::new(params.clone(), cmd_rx, dropped_tx)));
         let info = Arc::new(Mutex::new(OutputInfo::default()));
         let echo_reference = EchoReference::default();
