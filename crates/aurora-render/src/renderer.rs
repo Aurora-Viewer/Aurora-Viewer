@@ -15054,6 +15054,13 @@ impl Backend {
             main.motion_prev_vp = eye_view_proj(prev_proj, prev_view, eye, false).to_cols_array_2d();
             main.motion_reproj = camera_reproj(prev_proj * prev_view, unjittered_vp).to_cols_array_2d();
         }
+        // while the depth is jittered, the world labels are steadied over the
+        // frames (label_depth.rs); their history goes with TAA's and DLSS's
+        let label_steady = self.taa.as_ref().map(|taa| crate::label_depth::Steady {
+            reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
+            frame: self.frame_index,
+            reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
+        });
         if let Some((view, proj)) = air_view {
             main.water_air_vp = air_vp.to_cols_array_2d();
             main.water_air_inv_vp = air_vp.inverse().to_cols_array_2d();
@@ -20797,6 +20804,7 @@ impl Backend {
                         pixels_per_point: scale,
                         size,
                         jitter: depth_jitter,
+                        steady: label_steady,
                     },
                 );
             } else {
@@ -20883,23 +20891,7 @@ impl Backend {
                 }
             }
         } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world labels"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.label_depth.render(&mut pass, &self.egui);
+            self.label_depth.render(&mut encoder, &surface_view, &self.egui);
         }
         if !f.rlva_overlays.is_empty() {
             self.rlva_overlays
