@@ -6040,7 +6040,9 @@ impl Scene {
                 let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
                     return false;
                 };
-                if par.is_avatar() || par.parent_id != 0 {
+                // (a physical root's children are left out of the survey
+                // too: not waited for)
+                if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
                     return false;
                 }
                 at = par.position + par.rotation * o.position;

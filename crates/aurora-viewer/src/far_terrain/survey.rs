@@ -709,6 +709,15 @@ pub struct Around<'a> {
 }
 
 impl Rounds {
+    /// Everything starts over (another grid), but the request numbers go
+    /// on, so that a late picture answers no new request.
+    pub fn reset(&mut self) {
+        *self = Rounds {
+            next: self.next,
+            ..Rounds::default()
+        };
+    }
+
     /// A region forgotten (Saved regions › Forget): its squares start over,
     /// as if never surveyed this session.
     pub fn forget(&mut self, cell: Cell) {
@@ -772,7 +781,9 @@ impl Rounds {
             .fold(0u16, |m, (k, _)| m | 1 << k);
         let done = self.done.get(&place);
         let Some(kept) = a.kept else {
-            let again = done.is_none_or(|(t, _)| a.now.duration_since(*t) >= AGAIN);
+            // (a capture for the maps alone, of some parts, does not put
+            // off the whole square's)
+            let again = done.is_none_or(|(t, parts)| *parts != ALL || a.now.duration_since(*t) >= AGAIN);
             return (settled == ALL && again).then_some(ALL);
         };
         let square = (place.1.1 * SQUARES + place.1.0) as usize;
@@ -1567,5 +1578,38 @@ mod tests {
         assert_eq!(rounds.done.get(&place).map(|d| d.1), Some(0b0011));
         rounds.kept(place, 0);
         assert!(!rounds.done.contains_key(&place), "nothing left: as if never surveyed");
+    }
+
+    #[test]
+    fn another_grid_starts_over_with_new_request_numbers() {
+        let mut rounds = Rounds {
+            next: 7,
+            ..Rounds::default()
+        };
+        rounds.done.insert(((1000, 1000), (0, 0)), (Instant::now(), ALL));
+        rounds.reset();
+        assert_eq!(rounds.next, 7, "a late picture of the other grid answers no new request");
+        assert!(rounds.done.is_empty());
+    }
+
+    #[test]
+    fn a_capture_for_the_maps_alone_does_not_put_off_the_whole_square() {
+        let (place, start) = (((1000, 1000), (1, 2)), Instant::now());
+        let land = HashMap::new();
+        let a = Around {
+            now: start + SETTLED,
+            eye: (0.0, 0.0),
+            over_sea: 2.0,
+            draw_distance: 50.0,
+            land: &land,
+            quiet: true,
+            kept: None,
+        };
+        let mut rounds = Rounds::default();
+        rounds.in_range.insert(place, [Some(start); 16]);
+        rounds.done.insert(place, (start, 0b11));
+        assert_eq!(rounds.wanted(&a, place), Some(ALL), "some parts only: the whole square now");
+        rounds.done.insert(place, (start, ALL));
+        assert_eq!(rounds.wanted(&a, place), None, "the whole square lately: not again yet");
     }
 }

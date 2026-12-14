@@ -1460,7 +1460,8 @@ pub fn percent_slider(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, value: &m
     let w = if ui.is_sizing_pass() {
         natural
     } else {
-        ui.available_width().max(natural)
+        // (never wider than the menu's room: its field stays in view)
+        ui.available_width().max(natural).min(row_room(ui))
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, VOICE_ROW_H), Sense::hover());
     let (key, frame) = (

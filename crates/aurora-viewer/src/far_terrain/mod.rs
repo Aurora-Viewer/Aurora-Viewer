@@ -221,9 +221,9 @@ pub struct FarTerrain {
     /// when; those pictured this session; those compared this visit; those
     /// changed, to be surveyed again.
     prints: HashMap<Place, (u64, Instant)>,
-    /// The print of each square whose survey was taken, until its
-    /// picture is kept (`survey_taken`).
-    taken: HashMap<Place, u64>,
+    /// The print of the objects of each survey taken, by its request,
+    /// until its picture is kept (`survey_taken`).
+    taken: HashMap<u64, u64>,
     next_prints: Option<Instant>,
     pictured: HashSet<Place>,
     checked: HashSet<Place>,
@@ -636,11 +636,18 @@ impl FarTerrain {
         while let Ok(picture) = self.pictures.1.try_recv() {
             if let Some((place, parts, spent)) = self.rounds.back(picture.tag, now) {
                 self.came.push((place, parts, spent, picture));
+            } else {
+                self.taken.remove(&picture.tag);
             }
         }
         while let Ok((epoch, place, parts, survey)) = self.added.1.try_recv() {
             self.adding = false;
-            match survey.filter(|_| epoch == self.epoch + self.survey_epoch) {
+            // (one of before a region was forgotten or the grid changed:
+            // dropped, not counted as a failure that `forget` just cleared)
+            if epoch != self.epoch + self.survey_epoch {
+                continue;
+            }
+            match survey {
                 Some(survey) => {
                     let at = (place.1.1 * survey::SQUARES + place.1.0) as usize;
                     let has = survey.parts.get(at).copied().unwrap_or(0);
@@ -663,7 +670,7 @@ impl FarTerrain {
             // (kept with it, to tell on the next visit whether its objects
             // changed: `square_prints`; the print of when it was taken, not
             // a later one, `survey_taken`)
-            let print = self.taken.remove(&(cell, square)).unwrap_or(0);
+            let print = self.taken.remove(&picture.tag).unwrap_or(0);
             // (for the maps alone, a region's survey older than
             // `MAPS_AGAIN` starts over: its parts are surveyed anew)
             let keep = self.draws_land
@@ -744,7 +751,9 @@ impl FarTerrain {
         self.draws = Arc::default();
         self.chosen = None;
         self.seen.clear();
-        self.rounds = Rounds::default();
+        // (its request numbers go on: a late picture of the other grid
+        // answers none of this one's)
+        self.rounds.reset();
         self.prints.clear();
         self.taken.clear();
         self.pictured.clear();
@@ -762,11 +771,10 @@ impl FarTerrain {
         self.epoch += 1;
     }
 
-    /// A square's survey taken this frame: the print of its objects as
-    /// they are now goes with its picture.
-    pub fn survey_taken(&mut self, place: Place) {
-        let print = self.prints.get(&place).map_or(0, |p| p.0);
-        self.taken.insert(place, print);
+    /// A square's survey taken this frame (request `tag`): the print of
+    /// its objects as drawn in it goes with its picture.
+    pub fn survey_taken(&mut self, tag: u64, print: u64) {
+        self.taken.insert(tag, print);
     }
 
     /// Whether the squares' objects are to be compared now: every

@@ -214,8 +214,14 @@ impl App {
             let survey = self.scene.survey(&self.world, place, far.survey_waits(place), tag, reply);
             match survey {
                 // (the print of its objects as they are drawn now, kept with
-                // the picture)
-                Some(_) => far.survey_taken(place),
+                // the picture: walked now, not the last comparison's)
+                Some(_) => {
+                    let print = square_prints(&self.world, &HashSet::from([place]))
+                        .get(&place)
+                        .copied()
+                        .unwrap_or(0);
+                    far.survey_taken(tag, print);
+                }
                 None => far.survey_not_ready(tag, std::time::Instant::now()),
             }
             survey.map(std::sync::Arc::new)
