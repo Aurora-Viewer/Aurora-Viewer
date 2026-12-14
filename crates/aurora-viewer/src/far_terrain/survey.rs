@@ -34,6 +34,9 @@ const FILLED: f32 = 0.65;
 /// How far under the ground (m) what lies flat on it may be and still show:
 /// a road, a floor, a rug.
 const FLUSH: f32 = 0.1;
+/// How far over the ground (m) what is there must be to count as standing
+/// or floating, not lying on it.
+const STANDS_OUT: f32 = 0.25;
 /// How far a block's heights may differ (units).
 const FLAT: u8 = 3;
 /// The most of a square whose textures may still be loading.
@@ -390,7 +393,7 @@ fn standing(base: f32, tops: &[f32]) -> (f32, usize) {
     let (mut height, mut layer) = (0.0, 0);
     for (k, (&cut, &top)) in CUTS.iter().zip(tops).enumerate() {
         let over = top - base;
-        if over > height && over >= 0.25 {
+        if over > height && over >= STANDS_OUT {
             (height, layer) = (over, k + 1);
         }
         if height < cut * FILLED {
@@ -400,11 +403,23 @@ fn standing(base: f32, tops: &[f32]) -> (f32, usize) {
     (height, layer)
 }
 
-/// The layer whose colour a pixel takes: the standing one, or the lowest
-/// cut's when only something lying flat on the ground is there (too low to
-/// stand, `standing`, yet over the ground: a road on the terrain).
+/// The layer whose colour a pixel takes: the one of the highest thing up to
+/// the last cut, standing or with air under it (a sky platform, seen from
+/// above, hides what is under it, as on the live minimap); the lowest cut's
+/// when only something lying flat on the ground is there (too low to stand,
+/// `standing`, yet over the ground: a road on the terrain). Its height stays
+/// `standing`'s: the far land raises no block under what floats.
 fn shown(layer: usize, base: f32, tops: &[f32]) -> usize {
-    if layer == 0 && tops.first().is_some_and(|top| *top >= base - FLUSH) {
+    // (the lowest cut that holds the highest thing: the cuts above hold it too)
+    let (mut highest, mut seen) = (f32::NEG_INFINITY, 0);
+    for (k, &top) in tops.iter().enumerate() {
+        if top - base >= STANDS_OUT && top > highest {
+            (highest, seen) = (top, k + 1);
+        }
+    }
+    if seen > 0 {
+        seen.max(layer)
+    } else if layer == 0 && tops.first().is_some_and(|top| *top >= base - FLUSH) {
         1
     } else {
         layer
@@ -529,11 +544,12 @@ impl Square {
 }
 
 const MAGIC: [u8; 4] = *b"AFSV";
+/// 6: what floats up to the last cut (a sky platform) in the pictures;
 /// 5: blended metal among the see-through faces (a lake's water made with a
 /// glTF material); 4: see-through faces in the pictures; 3: the prints of
 /// the squares' objects; 2: the parts of the squares (1
 /// kept whole squares only).
-const VERSION: u16 = 5;
+const VERSION: u16 = 6;
 
 /// Whose a survey file is, without the rest of it: the grid's mark, the
 /// region and when it was last added to (`heights::heights_header`'s for
@@ -586,10 +602,10 @@ impl Kept for RegionSurvey {
                 _ => u16_at(32 + k * 2)?,
             };
         }
-        // (a picture of before the fifth version, without blended metal,
+        // (a picture of before the sixth version, without what floats,
         // keeps no print: pictured again once, on the next visit)
         let mut prints = [0; 16];
-        if version >= 5 {
+        if version >= 6 {
             for (k, p) in prints.iter_mut().enumerate() {
                 *p = u64_at(64 + k * 8)?;
             }
@@ -868,9 +884,9 @@ mod tests {
         );
     }
     #[test]
-    fn what_hangs_in_the_air_is_left_out_and_towers_are_kept() {
+    fn what_hangs_in_the_air_shows_but_stands_on_nothing_and_towers_are_kept() {
         let none = -1.0e9;
-        // a sign 60 m over bare land: only in the highest cut
+        // a sign 60 m over bare land: only in the highest cut, no height
         assert_eq!(standing(20.0, &[none, none, none, 80.0]), (0.0, 0));
         // a house, and a skybox over it
         assert_eq!(standing(20.0, &[26.0, 26.0, 26.0, 100.0]), (6.0, 1));
@@ -883,6 +899,14 @@ mod tests {
         assert_eq!(standing(20.0, &[20.1; 4]), (0.0, 0));
         // a road on the land shows, though it does not stand; one under it not
         assert_eq!(shown(0, 20.0, &[20.05; 4]), 1);
+        // what floats shows over what is under it, its height left out: a
+        // platform 40 m over bare land, over a house, a skybox over 96 m
+        let platform = [none, none, 60.0, 60.0];
+        assert_eq!((standing(20.0, &platform), shown(0, 20.0, &platform)), ((0.0, 0), 3));
+        let over_house = [26.0, 26.0, 60.0, 60.0];
+        assert_eq!((standing(20.0, &over_house), shown(1, 20.0, &over_house)), ((6.0, 1), 3));
+        assert_eq!(shown(1, 20.0, &[26.0; 4]), 1, "the house alone");
+        assert_eq!(shown(4, 20.0, &[31.0, 43.0, 67.0, 100.0]), 4, "the tower");
         assert_eq!(shown(0, 20.0, &[19.95; 4]), 1);
         assert_eq!(shown(0, 20.0, &[19.5; 4]), 0);
         assert_eq!(shown(0, 20.0, &[none; 4]), 0);
@@ -938,17 +962,17 @@ mod tests {
     }
 
     #[test]
-    fn a_square_keeps_the_house_and_the_land_under_the_sign() {
+    fn a_square_keeps_the_house_and_shows_the_sign_with_no_height() {
         let s = Square::of(&picture(), ALL, false).expect("square");
         let color = |x: usize, y: usize| {
             let k = (y * 64 + x) * 3;
             [s.colors[k], s.colors[k + 1], s.colors[k + 2]]
         };
         assert_eq!(color(5, 5), [200, 20, 20]);
-        assert_eq!(color(50, 5), [20, 160, 20], "the land, not the sign");
+        assert_eq!(color(50, 5), [20, 20, 220], "the sign over the land");
         assert_eq!(color(50, 60), [20, 160, 20]);
         assert_eq!(s.tops[3], 20, "10 m");
-        assert_eq!(s.tops[31 * 32 + 30], 0);
+        assert_eq!(s.tops[31 * 32 + 30], 0, "nothing standing under the sign");
         // broken pictures are no square
         let mut p = picture();
         p.layers.pop();
@@ -991,7 +1015,7 @@ mod tests {
             let k = (y * 64 + x) * 3;
             [s.colors[k], s.colors[k + 1], s.colors[k + 2]]
         };
-        assert_eq!(color(50, 5), [20, 160, 20], "the land, no lake over it");
+        assert_eq!(color(50, 5), [20, 20, 220], "the sign, no lake under it");
         let lake = color(50, 50);
         assert!(lake[2] > 120 && lake[1] < 110, "water, not its bed: {lake:?}");
         assert_eq!(color(5, 50), [200, 20, 20], "the house");
@@ -1026,10 +1050,10 @@ mod tests {
         assert_eq!(RegionSurvey::decode(&data, 7, 8), None);
         assert_eq!(RegionSurvey::decode(&data[..data.len() / 2], 7, 9), None);
         assert_eq!(RegionSurvey::decode(&[], 7, 9), None);
-        // a file of the fourth version, without blended metal: its prints
+        // a file of the fifth version, without what floats: its prints
         // dropped, pictured again once
         let mut fourth = data.clone();
-        fourth[4..6].copy_from_slice(&4u16.to_le_bytes());
+        fourth[4..6].copy_from_slice(&5u16.to_le_bytes());
         assert_eq!(
             RegionSurvey::decode(&fourth, 7, 9).map(|s| (s.parts, s.prints)),
             Some((two.parts, [0; 16]))
