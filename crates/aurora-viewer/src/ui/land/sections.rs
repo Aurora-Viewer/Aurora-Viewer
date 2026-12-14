@@ -252,6 +252,14 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             rows.row(e, Line::of(Setting::Payment, says), |ui| {
                 switch(ui, p, &mut now.payment, can && !parcel.region_deny_anonymous);
             });
+            // the group past one limit (LLPanelLandAccess::refresh_ui: open
+            // to the group while exactly one of the two limits is on)
+            if group_known {
+                let name = aurora_i18n::tr!("ui-land-access-allow-group-without-restrictions", value0 = e.group.to_owned());
+                rows.row(e, Line::plain(&name, ""), |ui| {
+                    switch(ui, p, &mut now.group, can && (now.age ^ now.payment));
+                });
+            }
         } else {
             passes(rows, e, &mut now, can, group_known);
         }
@@ -587,7 +595,9 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
     let usage = PrimUsage::of(parcel, region_max);
     let capacity = super::manage::parcel_capacity(parcel, region_max);
     let can_owned = !e.lock && v.can(powers::LAND_RETURN_GROUP_OWNED);
-    let can_group = !e.lock && v.can(powers::LAND_RETURN_GROUP_SET);
+    // the group's objects are the simulator's group's: not while another
+    // group waits to be saved (the question would name it)
+    let can_group = !e.lock && v.can(powers::LAND_RETURN_GROUP_SET) && e.was.group_id == parcel.group_id;
     let can_other = !e.lock && v.can(powers::LAND_RETURN_NON_GROUP);
     let any = can_owned || can_group || can_other;
 
@@ -1111,13 +1121,19 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                     let rh = ui.add(
                         egui::DragValue::new(&mut height)
                             .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024),
+                            .range(0..=1024)
+                            // a scripted 2048 stays until it is edited, as the reference
+                            // viewers keep it (#5700): drawing it must not change it
+                            .clamp_existing_to_range(false),
                     );
                     ui.label(RichText::new("×").size(12.0).color(p.muted));
                     let rw = ui.add(
                         egui::DragValue::new(&mut width)
                             .custom_parser(aurora_i18n::parse_number)
-                            .range(0..=1024),
+                            .range(0..=1024)
+                            // a scripted 2048 stays until it is edited, as the reference
+                            // viewers keep it (#5700): drawing it must not change it
+                            .clamp_existing_to_range(false),
                     );
                     (rh, rw)
                 });
@@ -1543,14 +1559,20 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         }
     });
 
-    // what cannot be undone: deed and abandon, the land's name typed first
+    // what cannot be undone: deed and abandon, the land's name typed first;
+    // they act on the parcel the simulator has, so not over unsaved changes
+    // (a staged group or "Allow deed" would offer a deed it refuses)
+    let real = e.was;
+    let staged = !e.changed.is_empty();
     let can_deed = !e.lock
-        && allow_deed
-        && !parcel.group_id.is_nil()
-        && v.rights().has_power(&parcel.group_id, powers::LAND_DEED)
-        && !parcel.is_group_owned;
-    let release =
-        !e.lock && (v.owns(powers::LAND_RELEASE) || (estate_manager && v.region.as_ref().is_some_and(|r| parcel.owner_id != r.owner)));
+        && !staged
+        && real.flags & pf::ALLOW_DEED_TO_GROUP != 0
+        && !real.group_id.is_nil()
+        && v.rights().has_power(&real.group_id, powers::LAND_DEED)
+        && !real.is_group_owned;
+    let release = !e.lock
+        && !staged
+        && (v.owns(powers::LAND_RELEASE) || (estate_manager && v.region.as_ref().is_some_and(|r| real.owner_id != r.owner)));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(2.0);
@@ -1579,7 +1601,7 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         danger: true,
     };
     rows.row(e, line, |ui| {
-        if widgets::action_button_if(
+        let abandon = widgets::action_button_if(
             ui,
             p,
             "",
@@ -1587,9 +1609,13 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             widgets::ActionKind::SoftDanger,
             vec2(0.0, 30.0),
             release,
-        )
-        .clicked()
-        {
+        );
+        let abandon = if staged {
+            abandon.on_disabled_hover_text(aurora_i18n::tr!("ui-land-m-save-first"))
+        } else {
+            abandon
+        };
+        if abandon.clicked() {
             s.dialog = Some(Dialog::Typed {
                 action: Confirm::Release,
                 typed: String::new(),
@@ -1605,6 +1631,11 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             can_deed,
         )
         .on_hover_text(aurora_i18n::tr!("ui-land-general-you-can-only-deed-land-if-you-have-an"))
+        .on_disabled_hover_text(if staged {
+            aurora_i18n::tr!("ui-land-m-save-first")
+        } else {
+            aurora_i18n::tr!("ui-land-general-you-can-only-deed-land-if-you-have-an")
+        })
         .clicked()
         {
             s.dialog = Some(Dialog::Typed {

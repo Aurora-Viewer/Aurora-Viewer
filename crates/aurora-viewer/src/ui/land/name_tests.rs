@@ -1,4 +1,5 @@
-//! Parcel-name commits through the actual Aurora and classic windows.
+//! Parcel-name commits through the actual Aurora and classic windows, and
+//! what drawing a pane must never send.
 
 use super::*;
 use crate::world::land::powers;
@@ -293,4 +294,67 @@ fn parcel_rename_closing_keeps_valid_edits_in_both_layouts() {
             aurora_net::NetCommand::Land(LandCommand::Update { update, .. }) if update.name == RENAMED
         )));
     }
+}
+
+/// #5700: a media size set by script above the fields' 1024 (the server
+/// takes 2048) is neither sent nor staged by drawing the media fields.
+#[test]
+fn a_scripted_media_size_is_kept_by_both_layouts() {
+    for classic in [false, true] {
+        let mut harness = Harness::new(classic);
+        let p = harness.parcel();
+        p.media.mime = "text/html".into();
+        p.media.width = 2048;
+        p.media.height = 2048;
+        if classic {
+            harness.land.tab = Tab::Media;
+        } else {
+            harness.land.page = Page::Manage;
+            harness.land.manage_sec = manage::Section::Media;
+        }
+        for _ in 0..4 {
+            harness.frame(vec![]);
+        }
+        assert!(harness.land.stage.is_empty(), "nothing staged");
+        assert!(
+            !harness
+                .world
+                .land
+                .take_commands()
+                .iter()
+                .any(|c| matches!(c, aurora_net::NetCommand::Land(LandCommand::Update { .. }))),
+            "nothing sent"
+        );
+    }
+}
+
+/// "View as" shows the page as someone else; a purchase would still be
+/// ours: no Buy pass on our own land selling passes, previewed as a visitor.
+#[test]
+fn a_preview_offers_no_purchase() {
+    let mut harness = Harness::new(false);
+    harness.parcel().flags |= aurora_net::parcel_flags::USE_PASS_LIST | aurora_net::parcel_flags::FOR_SALE;
+    harness.parcel().sale_price = 10;
+    harness.land.view_as = Some(aurora::Preview::Visitor);
+    let output = harness.frame(vec![]);
+    for label in [aurora_i18n::tr!("ui-land-foot-buy-pass"), aurora_i18n::tr!("ui-land-foot-buy-land")] {
+        assert!(
+            !output.shapes.iter().any(|s| Harness::label_rect(&s.shape, label).is_some()),
+            "{label} while previewing"
+        );
+    }
+}
+
+/// A dialog of Manage confirmed on another page would go out unreviewed:
+/// a new page closes it.
+#[test]
+fn a_new_page_closes_the_dialogs() {
+    let mut harness = Harness::new(false);
+    harness.land.page = Page::Manage;
+    harness.frame(vec![]);
+    harness.land.dialog = Some(Dialog::MediaUrl("https://example.org".into()));
+    harness.frame(vec![]);
+    assert!(harness.land.dialog.is_some(), "open on Manage");
+    harness.click(aurora_i18n::tr!("ui-land-overview-tab"));
+    assert!(harness.land.dialog.is_none());
 }

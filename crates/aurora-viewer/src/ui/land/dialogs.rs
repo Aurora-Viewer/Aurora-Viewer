@@ -260,7 +260,7 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
         // the callbacks drop the highlight and send the parcel again so
         // its counts refresh
         world.land.unhighlight();
-        world.land.update(|_| {});
+        world.land.send_again();
     };
     match c {
         Confirm::Release => world

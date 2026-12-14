@@ -1127,6 +1127,15 @@ impl Land {
         self.send_update(u);
     }
 
+    /// Send the selected parcel again as it is, past the stage
+    /// (LLPanelLandObjects' return callbacks: sendParcelPropertiesUpdate, so
+    /// that its counts refresh).
+    pub fn send_again(&mut self) {
+        if let Some(u) = self.sel.as_ref().and_then(|s| s.parcel.as_deref()).map(ParcelUpdate::from_parcel) {
+            self.send_update(u);
+        }
+    }
+
     /// Send `u` for the selected parcel and show it until the simulator
     /// answers.
     fn send_update(&mut self, u: ParcelUpdate) {
@@ -1908,6 +1917,11 @@ mod tests {
         // once taken back, a change goes out at once again
         land.update(|u| u.name = "C".into());
         assert_eq!(updates(&mut land).len(), 1);
+        // after a return, the parcel goes again even while a stage is lent
+        land.lend_stage(Stage::default());
+        land.send_again();
+        assert_eq!(updates(&mut land).len(), 1);
+        land.capture = None;
         // a stage of another parcel is not sent to this one
         let mut other = Stage::default();
         other.follow(Some((7, 4)));

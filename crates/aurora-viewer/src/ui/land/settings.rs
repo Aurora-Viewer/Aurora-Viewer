@@ -320,7 +320,8 @@ impl Setting {
             SoundLocal => (0, pf::SOUND_LOCAL),
             AvatarSounds => (field::ANY_AV_SOUNDS | field::GROUP_AV_SOUNDS, 0),
             Music => (field::MUSIC_URL, 0),
-            MediaUrl => (field::MEDIA_URL, 0),
+            // the URL shown now goes with it (the Media URL dialog sets both)
+            MediaUrl => (field::MEDIA_URL | field::MEDIA_CURRENT_URL, 0),
             MediaDesc => (field::MEDIA_DESC, 0),
             MediaType => (field::MEDIA_TYPE, 0),
             MediaTexture => (field::MEDIA_ID, 0),

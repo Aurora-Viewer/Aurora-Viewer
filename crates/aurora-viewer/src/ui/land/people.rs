@@ -78,14 +78,18 @@ const MAX_SUGGESTIONS: usize = 6;
 /// The name search starts once the typing has paused this long (seconds).
 const SEARCH_PAUSE: f64 = 0.45;
 
-/// The two lists as they were before a change made on this page, to put
-/// them back with "Undo" (the lists go out at once, `Land::send_lists`).
+/// The last change made on this page, to take back with "Undo" (the lists
+/// go out at once, `Land::send_lists`).
 #[derive(Clone, Debug)]
 pub(super) struct ListUndo {
     /// The parcel the lists belong to (region, local id).
     pub parcel: (aurora_net::RegionHandle, i32),
-    pub access: Vec<AccessEntry>,
-    pub bans: Vec<AccessEntry>,
+    /// The list changed (`AL_ACCESS` or `AL_BAN`), the residents the change
+    /// touched and their entries before it: Undo puts back only those, in
+    /// the list as it is then (a reply that came meanwhile is kept).
+    pub kind: u32,
+    pub touched: Vec<Uuid>,
+    pub before: Vec<AccessEntry>,
     /// What was done, for the bottom bar.
     pub words: String,
     /// Until when (egui time) it can be undone.
@@ -168,6 +172,10 @@ pub(super) fn show(
         list_card(ui, p, s, v, world, pics, AL_BAN, preview, ban_rect, now_t, None);
         list_card(ui, p, s, v, world, pics, AL_ACCESS, preview, allow_rect, now_t, None);
     }
+    // nothing is sent while previewing, Undo included
+    if preview {
+        s.list_undo = None;
+    }
     footer(ui, p, s, world, foot, now_t);
     super::access::poll_files(s, world);
 }
@@ -201,10 +209,13 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
                 .clicked()
                     && let Some(sel) = world.land.sel.as_mut()
                 {
-                    sel.access = undo.access.clone();
-                    sel.bans = undo.bans.clone();
+                    if undo.kind == AL_BAN {
+                        sel.bans = undone(&sel.bans, &undo);
+                    } else {
+                        sel.access = undone(&sel.access, &undo);
+                    }
                     sel.revision += 1;
-                    world.land.send_lists(AL_ACCESS | AL_BAN);
+                    world.land.send_lists(undo.kind);
                     s.list_undo = None;
                 }
             });
@@ -216,20 +227,30 @@ fn footer(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, foo
 }
 
 /// Keep the two lists as they are now, before a change `words` says.
-fn remember(s: &mut LandUi, world: &World, words: String, now_t: f64) {
+fn remember(s: &mut LandUi, world: &World, kind: u32, touched: &[Uuid], words: String, now_t: f64) {
     let Some(sel) = world.land.sel.as_ref() else {
         return;
     };
     let Some(local) = sel.local_id() else {
         return;
     };
+    let list = if kind == AL_BAN { &sel.bans } else { &sel.access };
     s.list_undo = Some(ListUndo {
         parcel: (sel.handle, local),
-        access: sel.access.clone(),
-        bans: sel.bans.clone(),
+        kind,
+        touched: touched.to_vec(),
+        before: list.iter().filter(|e| touched.contains(&e.id)).cloned().collect(),
         words,
         until: now_t + UNDO_SECS,
     });
+}
+
+/// `list` with the change of `undo` taken back: the residents it touched
+/// leave, and those that were there come back as they were.
+fn undone(list: &[AccessEntry], undo: &ListUndo) -> Vec<AccessEntry> {
+    let mut out: Vec<AccessEntry> = list.iter().filter(|e| !undo.touched.contains(&e.id)).cloned().collect();
+    out.extend(undo.before.iter().cloned());
+    out
 }
 
 /// A list's card: its head (what the list does, how many it holds of the
@@ -428,11 +449,18 @@ fn list_card(
     if let Some(id) = taken {
         let (name, _) = names(world, &id);
         if ban {
-            remember(s, world, aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
+            remember(s, world, AL_BAN, &[id], aurora_i18n::tr!("ui-land-p-did-ban", name = name), now_t);
             let time = ban_time(s.ban_pick, v.now);
             super::access::add_banned(world, &[id], time);
         } else {
-            remember(s, world, aurora_i18n::tr!("ui-land-p-did-allow", name = name), now_t);
+            remember(
+                s,
+                world,
+                AL_ACCESS,
+                &[id],
+                aurora_i18n::tr!("ui-land-p-did-allow", name = name),
+                now_t,
+            );
             super::access::add_allowed(world, &[id]);
         }
     }
@@ -541,6 +569,8 @@ fn list_card(
         remember(
             s,
             world,
+            kind,
+            &remove,
             aurora_i18n::tr!("ui-land-p-did-remove", count = remove.len() as i64),
             now_t,
         );
@@ -665,7 +695,14 @@ fn near_chip(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, pics: &Pictures, id
     if size.x > ui.available_width() {
         return None;
     }
-    let (rect, r) = ui.allocate_exact_size(size, if can { Sense::click() } else { Sense::hover() });
+    // its id is the resident's: the chips follow the distance, and a press
+    // must not be credited to whoever takes its place before the release
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let r = ui.interact(
+        rect,
+        ui.scope_id().with(("near", id)),
+        if can { Sense::click() } else { Sense::hover() },
+    );
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let face = if can && r.hovered() {
         p.raised
@@ -1318,6 +1355,36 @@ fn owner_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_takes_back_only_what_it_did() {
+        let e = |n: u128, time: i32| AccessEntry {
+            id: Uuid::from_u128(n),
+            time,
+            flags: 0,
+        };
+        // 2 removed (it had a time), then the list's reply brought 3 and 4
+        let undo = ListUndo {
+            parcel: (1, 1),
+            kind: AL_BAN,
+            touched: vec![Uuid::from_u128(2)],
+            before: vec![e(2, 50)],
+            words: String::new(),
+            until: 0.0,
+        };
+        let now = vec![e(1, 0), e(3, 0), e(4, 0)];
+        let ids: Vec<(u128, i32)> = undone(&now, &undo).iter().map(|e| (e.id.as_u128(), e.time)).collect();
+        assert_eq!(ids, vec![(1, 0), (3, 0), (4, 0), (2, 50)]);
+        // 5 added: it leaves, the rest stays
+        let undo = ListUndo {
+            touched: vec![Uuid::from_u128(5)],
+            before: Vec::new(),
+            ..undo
+        };
+        let now = vec![e(1, 0), e(5, 0), e(6, 0)];
+        let ids: Vec<u128> = undone(&now, &undo).iter().map(|e| e.id.as_u128()).collect();
+        assert_eq!(ids, vec![1, 6]);
+    }
 
     #[test]
     fn time_left_of_the_entries() {

@@ -109,9 +109,11 @@ impl Stage {
         self.fields == 0 && self.bits == 0 && self.clean_time.is_none() && self.day.is_none() && self.lists == 0
     }
 
-    /// Drop the changes when they were made for another parcel.
+    /// Drop the changes when they were made for another parcel. A parcel
+    /// not known yet (`None`: the same one selected again, About Land
+    /// reopened, until its properties arrive) keeps them.
     pub fn follow(&mut self, target: Option<(RegionHandle, i32)>) {
-        if self.target != target {
+        if target.is_some() && self.target != target {
             *self = Stage {
                 target,
                 ..Stage::default()
@@ -315,6 +317,9 @@ mod tests {
         st.follow(Some((1, 4)));
         st.update(&real, |u| u.desc = "x".into());
         st.follow(Some((1, 4)));
+        assert!(!st.is_empty());
+        // selected again, its properties on their way
+        st.follow(None);
         assert!(!st.is_empty());
         st.follow(Some((1, 5)));
         assert!(st.is_empty());

@@ -478,6 +478,17 @@ impl LandUi {
         }
     }
 
+    /// A new page or "View as": the open dialogs and pickers go. Manage's
+    /// changes are staged only while Manage draws, so one of its dialogs
+    /// confirmed from another page would go out at once, unreviewed (and a
+    /// preview sends nothing).
+    fn drop_dialogs(&mut self) {
+        self.dialog = None;
+        self.picker.open = false;
+        self.pick_for = None;
+        self.texture.open = false;
+    }
+
     /// Open on the parcel at a global position (right-click on land, mini-map).
     pub fn select_at_global(world: &mut World, gx: f64, gy: f64) {
         if let Some((h, pos, size)) = Self::region_at_global(world, gx, gy) {
@@ -760,6 +771,7 @@ impl LandUi {
         // window and its dialogs draw, so that every `world.land.update` of
         // the shared panes lands in it instead of going out
         let staging = !classic && self.page == Page::Manage && self.view_as.is_none();
+        let shown_as = (self.page, self.view_as);
         if staging {
             world.land.lend_stage(std::mem::take(&mut self.stage));
             if self.demo_changes > 0 && world.land.sel.as_ref().is_some_and(|s| s.parcel.is_some()) {
@@ -855,6 +867,13 @@ impl LandUi {
             self.texture
                 .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
         }
+        if !*open {
+            // The close button clears `open` after drawing the body, so flush
+            // here before the next frame takes the closed-state early return
+            // (on Manage the name joins the stage, so the review below asks
+            // for it too).
+            self.commit_name(world);
+        }
         if !*open && !classic && self.has_staged(world) {
             // closing with changes not saved: the review asks first
             *open = true;
@@ -862,11 +881,6 @@ impl LandUi {
             self.view_as = None;
             self.review = true;
             self.closing = true;
-        }
-        if !*open {
-            // The close button clears `open` after drawing the body, so flush
-            // here before the next frame takes the closed-state early return.
-            self.commit_name(world);
         }
         dialogs::show(ctx, p, self, &view, world);
         scripts::show(ctx, p, &mut self.scripts, &view, world);
@@ -918,6 +932,10 @@ impl LandUi {
         self.wanted_images.extend(self.texture.wanted_images.drain());
         if let Some(stage) = world.land.capture.take() {
             self.stage = stage;
+        }
+        // whatever moved the page (the header, People's "Edit", the review)
+        if !classic && (self.page, self.view_as) != shown_as {
+            self.drop_dialogs();
         }
         self.finish_stage(world, ctx.input(|i| i.time));
         if std::mem::take(&mut self.close_now) {

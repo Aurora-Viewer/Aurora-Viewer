@@ -1516,10 +1516,13 @@ fn footer(
     // at the right end the pass and the purchase, each only when it can be
     // done (the user's choice over Firestorm's greyed buttons): one alone
     // sits at the right edge
-    let refusal = pass_refusal(parcel, v.agent, collision_banned(world));
-    let for_group = parcel_for_group(parcel, v, world);
+    // "View as" shows the page as someone else, but a purchase would be
+    // ours, for real: none while previewing
+    let preview = s.view_as.is_some();
+    let pass = !preview && pass_refusal(parcel, v.agent, collision_banned(world)).is_none();
+    let for_group = !preview && parcel_for_group(parcel, v, world);
     // onClickBuyLand: startBuyLand on the selection (LLFloaterBuyLand)
-    let land = can_agent_buy(parcel, &v.rights(), None, true);
+    let land = !preview && can_agent_buy(parcel, &v.rights(), None, true);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         let text = label(aurora_i18n::tr!("ui-land-foot-buy-land"));
         if land
@@ -1539,7 +1542,7 @@ fn footer(
             }
         }
         let text = label(aurora_i18n::tr!("ui-land-foot-buy-pass"));
-        if refusal.is_none()
+        if pass
             && widgets::action_button(ui, p, "ticket-filled", text, widgets::ActionKind::Flat, btn(text))
                 .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))
                 .clicked()
