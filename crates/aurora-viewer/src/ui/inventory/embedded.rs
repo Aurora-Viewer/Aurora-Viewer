@@ -898,6 +898,39 @@ mod tests {
             frame(&ctx, &mut source, &mut text, true, vec![]);
             assert_eq!(at(), end, "two presses: past the x, then past the whole emoji");
         }
+        // an emoji pasted in the same frame as the move counts as one in the
+        // text: the letter waits for the cursor to reach its edge
+        place(&mut text, "x", 1);
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![
+                egui::Event::Paste("\u{1F3F5}\u{FE0F}".into()),
+                key(egui::Key::ArrowLeft, false),
+                egui::Event::Text("a".into()),
+            ],
+        );
+        frame(&ctx, &mut source, &mut text, true, vec![]);
+        assert_eq!(text, "xa\u{1F3F5}\u{FE0F}", "typed before the pasted emoji");
+        // a move held behind a command (Ctrl+/) replays through the same rule
+        // and is aligned on the frame it reaches the editor
+        place(&mut text, "x\u{1F3F5}\u{FE0F}y", 4);
+        frame(
+            &ctx,
+            &mut source,
+            &mut text,
+            true,
+            vec![
+                key(egui::Key::Backspace, false),
+                key(egui::Key::Slash, true),
+                key(egui::Key::ArrowLeft, false),
+            ],
+        );
+        frame(&ctx, &mut source, &mut text, true, vec![]);
+        frame(&ctx, &mut source, &mut text, true, vec![egui::Event::Text("a".into())]);
+        assert_eq!(text, "xa\u{1F3F5}\u{FE0F}", "the replayed Left stopped before the emoji");
         // an input method composing an accent: its preedit range is egui's to
         // replace, not a cursor to align, or the commit types it twice
         place(&mut text, "e", 1);

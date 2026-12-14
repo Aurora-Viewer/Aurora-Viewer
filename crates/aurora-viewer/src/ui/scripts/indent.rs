@@ -172,8 +172,17 @@ pub(crate) fn edit_scoped<R>(
     // an input method's composition is egui's range to replace, not a
     // cursor: aligning it would type the next preedit twice
     let composing = super::graphemes::composing(ui, id, focused);
-    let input = focused && !composing && ui.input(|i| !i.events.is_empty());
+    // a click that gives the editor its focus lands where egui put it, maybe
+    // inside a character: aligned once `show` gave the focus (not while an
+    // input method is at work)
+    let click = !focused
+        && ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. }))
+                && !i.events.iter().any(|e| matches!(e, Event::Ime(_)))
+        });
     let changed = super::editing::keyboard(ui, id, source, scope);
+    // the events that reach `show`, those `keyboard` held aside excluded
+    let input = focused && !composing && ui.input(|i| !i.events.is_empty());
     let active = focused
         && ui.input(|i| {
             i.events.iter().any(|event| {
@@ -196,7 +205,7 @@ pub(crate) fn edit_scoped<R>(
         });
     // an idle frame leaves the cursor where it is: no scan of the text
     let align = |ui: &egui::Ui, source: &str| {
-        if input {
+        if input || (click && ui.memory(|m| m.has_focus(id))) {
             super::graphemes::align_cursor(ui.ctx(), id, source, backward);
         }
     };

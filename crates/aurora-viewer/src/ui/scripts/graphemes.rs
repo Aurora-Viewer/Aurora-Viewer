@@ -105,11 +105,12 @@ fn moves_back(event: &egui::Event) -> bool {
 }
 
 /// Events that move the cursor without editing: the arrows and their kin,
-/// and a click.
-fn moves(event: &egui::Event) -> bool {
+/// and a click on the editor (`editor`, its last rect): a click in another
+/// editor is that editor's, and its text input must reach it.
+fn moves(event: &egui::Event, editor: Option<egui::Rect>) -> bool {
     use egui::Key::*;
     moves_back(event)
-        || matches!(event, egui::Event::PointerButton { pressed: true, .. })
+        || matches!(event, egui::Event::PointerButton { pos, pressed: true, .. } if editor.is_some_and(|rect| rect.contains(*pos)))
         || pressed(event).is_some_and(|(key, modifiers)| {
             matches!(key, ArrowRight | ArrowDown | End | PageDown) || (matches!(key, F | N | E) && modifiers.ctrl && !modifiers.command)
         })
@@ -139,8 +140,8 @@ pub(super) fn composing(ui: &egui::Ui, id: egui::Id, focused: bool) -> bool {
 }
 
 /// Events egui applies at its cursor.
-fn acts(event: &egui::Event) -> bool {
-    moves(event)
+fn acts(event: &egui::Event, editor: Option<egui::Rect>) -> bool {
+    moves(event, editor)
         || pressed(event).is_some()
         || matches!(
             event,
@@ -155,9 +156,16 @@ fn acts(event: &egui::Event) -> bool {
 /// character's edge, as `editing::keyboard` does for its own commands. Only
 /// a text holding a character of several code points is concerned: any other
 /// keeps egui's order of events within the frame.
+/// The commands `editing::keyboard` held for the next frame replay through
+/// here first, so the same rule applies to them.
 /// Returns whether the frame moves the cursor backwards.
 pub(super) fn one_move_per_frame(ui: &mut egui::Ui, id: egui::Id, text: &str) -> bool {
     let queue = id.with("grapheme_held");
+    // held by `keyboard` from the frame's events before ours were
+    let commands = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<Vec<egui::Event>>(super::editing::held_commands(id)))
+        .unwrap_or_default();
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     // held for the next frame only: a later frame (the editor closed, the
     // focus gone) drops them rather than replaying old keys
@@ -168,15 +176,18 @@ pub(super) fn one_move_per_frame(ui: &mut egui::Ui, id: egui::Id, text: &str) ->
         .map(|(_, events)| events)
         .unwrap_or_default();
     let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
-    if !held.is_empty() {
-        events.splice(0..0, held);
+    if !held.is_empty() || !commands.is_empty() {
+        events.splice(0..0, commands.into_iter().chain(held));
     }
+    let editor = ui.ctx().read_response(id).map(|response| response.interact_rect);
+    // a character of several code points in the text, or typed or pasted
+    // before the move in this frame
     let split = events
         .iter()
-        .position(moves)
+        .position(|event| moves(event, editor))
         .map(|at| at + 1)
-        .filter(|at| events[*at..].iter().any(acts))
-        .filter(|_| has_clusters(text));
+        .filter(|at| events[*at..].iter().any(|event| acts(event, editor)))
+        .filter(|at| has_clusters(text) || events[..*at].iter().any(inserts_cluster));
     if let Some(at) = split {
         let tail = events.split_off(at);
         ui.ctx().data_mut(|d| d.insert_temp(queue, (frame, tail)));
@@ -192,6 +203,18 @@ pub(super) fn one_move_per_frame(ui: &mut egui::Ui, id: egui::Id, text: &str) ->
 fn has_clusters(text: &str) -> bool {
     use unicode_segmentation::UnicodeSegmentation;
     text.graphemes(true).any(|g| g != "\r\n" && g.chars().nth(1).is_some())
+}
+
+/// Whether `event` types text that holds, or may join the text into, a
+/// character of several code points: a cluster of its own, a first code
+/// point that extends the one before it (a combining mark, a selector, a
+/// joiner), or a flag's half.
+fn inserts_cluster(event: &egui::Event) -> bool {
+    let text = match event {
+        egui::Event::Text(text) | egui::Event::Paste(text) | egui::Event::Ime(egui::ImeEvent::Commit(text)) => text,
+        _ => return false,
+    };
+    has_clusters(text) || !is_boundary(&format!("x{text}"), CharIndex(1)) || text.chars().any(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c))
 }
 
 /// Both ends of the editor's selection on character edges, after egui moved

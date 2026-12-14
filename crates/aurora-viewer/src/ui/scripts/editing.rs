@@ -246,18 +246,22 @@ fn pseudo_tab_before(source: &str, at: usize) -> Option<usize> {
     })
 }
 
+/// Where [`keyboard`] holds a command and the events after it for the next
+/// frame.
+pub(super) fn held_commands(id: Id) -> Id {
+    id.with("selection_keys")
+}
+
 /// Commands run at an input boundary. If native cursor movement / typing came
 /// first, defer the suffix to the next frame so it uses egui's actual cursor.
 pub(super) fn keyboard(ui: &mut egui::Ui, id: Id, source: &mut String, scope: &dyn Fn(&str, usize) -> Option<Range<usize>>) -> bool {
     if !ui.memory(|m| m.has_focus(id)) {
         return false;
     }
-    let queue_id = id.with("selection_keys");
-    let mut events = ui
-        .ctx()
-        .data_mut(|d| d.remove_temp::<Vec<egui::Event>>(queue_id))
-        .unwrap_or_default();
-    events.extend(ui.input_mut(|i| std::mem::take(&mut i.events)));
+    // the commands held last frame came back through
+    // `graphemes::one_move_per_frame`, ahead of this frame's events
+    let queue_id = held_commands(id);
+    let events = ui.input_mut(|i| std::mem::take(&mut i.events));
     let mut native = Vec::new();
     let mut changed = false;
     let mut events = events.into_iter();
