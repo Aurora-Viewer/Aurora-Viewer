@@ -1069,6 +1069,7 @@ impl App {
             CtxAction::Inspect(id) => self.inspect_object(id),
             CtxAction::InspectAvatar(id) => self.inspect_avatar(id),
             CtxAction::Derender { id, permanent } => self.derender(id, permanent),
+            CtxAction::DerenderOwner { id, permanent } => self.derender_owner_of(id, permanent),
 
             CtxAction::ScriptInfo(id) => {
                 let root = self

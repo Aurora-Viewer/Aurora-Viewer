@@ -224,6 +224,7 @@ pub mod outfit;
 pub mod outfit_backup;
 pub mod outfit_folders;
 pub mod outfit_paste;
+pub mod owner_derender;
 pub mod parcel_env;
 pub mod parcel_visibility;
 pub mod parked;

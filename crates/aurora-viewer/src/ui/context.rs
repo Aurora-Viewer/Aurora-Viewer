@@ -622,6 +622,12 @@ pub enum CtxAction {
         id: Uuid,
         permanent: bool,
     },
+    /// "Derender everything they own" (world/owner_derender.rs): `id` is the
+    /// owner (an avatar's menu) or an object whose owner it means.
+    DerenderOwner {
+        id: Uuid,
+        permanent: bool,
+    },
 
     /// Firestorm Tools.ScriptInfo: read simulator script statistics via the bridge.
     ScriptInfo(Uuid),
@@ -1470,6 +1476,24 @@ fn avatar_menu_reporting(
                     act(CtxAction::Derender { id, permanent });
                 }
             }
+            // Aurora's owner rule: what they own, rezzed later included
+            menu::submenu(
+                ui,
+                p,
+                "eye-closed",
+                aurora_i18n::tr!("ui-context-derender-their-objects"),
+                true,
+                |ui| {
+                    for (icon, label, permanent) in [
+                        ("eye-off", aurora_i18n::tr!("ui-context-derender-temporarily"), false),
+                        ("eye-closed", aurora_i18n::tr!("ui-context-derender-blacklist"), true),
+                    ] {
+                        if menu::item(ui, p, icon, label) {
+                            act(CtxAction::DerenderOwner { id, permanent });
+                        }
+                    }
+                },
+            );
             // menu_fs_radar.xml's "Render Settings" (Nearby.People.SetRenderMode,
             // CheckRenderMode): the in-world menu's display choices
             let render = world.render_exceptions.get(&id).copied().unwrap_or(0);

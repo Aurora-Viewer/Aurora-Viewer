@@ -94,6 +94,7 @@ const ACCOUNT_FILES: &[&str] = &[
     crate::world::groups::FAVORITE_GROUPS_FILE,
     crate::world::calls::VOLUMES_FILE,
     crate::world::derender::FILE,
+    crate::world::owner_derender::FILE,
     crate::media::filter::FILE,
     crate::world::favorites::FILE,
     crate::world::hud_scale::FILE,

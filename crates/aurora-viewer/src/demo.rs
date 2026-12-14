@@ -873,6 +873,37 @@ pub(crate) fn next_rez_local_id() -> u32 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// `AURORA_DEMO_DERENDER=owner`: a griefer's spam, twelve cubes Nova
+/// rezzed in an arc in front of the start, with no OwnerID in their updates
+/// as on the grid (only a sound or particles bring it). Their owner comes
+/// with their properties (`owner_spam_owner`, build/demo_sim.rs).
+pub fn owner_spam() -> Vec<ObjectUpdate> {
+    (0..12)
+        .map(|n| {
+            let a = n as f32 / 11.0 * std::f32::consts::PI;
+            let (x, y) = (132.0 + 4.0 * a.cos(), 130.0 + 3.0 * a.sin());
+            let mut o = prim(
+                next_rez_local_id(),
+                Vec3::new(x, y, floor_at(x, y) + 0.4),
+                Quat::IDENTITY,
+                Vec3::splat(0.6),
+                shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0),
+                te([0.95, 0.3, 0.55, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            o.full_id = Uuid::from_u128(0xA0E0_5BA0_0000_0000_0000_0000_0000_0000 | n as u128);
+            o.update_flags = crate::ui::context::flags::OBJECT_ANY_OWNER;
+            o
+        })
+        .collect()
+}
+
+/// The owner the demo simulator answers for a spam cube: Nova.
+pub fn owner_spam_owner(id: &Uuid) -> Option<Uuid> {
+    (id.as_u128() >> 64 == 0xA0E0_5BA0_0000_0000).then_some(DEMO_NOVA)
+}
+
 /// Synthetic inventory rez stand-in: a cube, never a grid asset download.
 pub fn inventory_rez(rez: &aurora_net::inventory::rez::RezInventory) -> ObjectUpdate {
     let id = Uuid::new_v4();
