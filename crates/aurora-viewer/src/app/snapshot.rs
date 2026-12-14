@@ -439,6 +439,12 @@ pub(super) struct Snapshots {
     /// A table being imported (its file chosen, read and copied on a
     /// worker; None: the dialog was closed).
     pub(super) lut_import: Option<crossbeam_channel::Receiver<Option<Vec<Imported>>>>,
+    /// Whether that import's file dialog is still open: once it closes, the
+    /// worker may still be reading the chosen files.
+    lut_picking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A refusal is said in the looks editors (`photo_dialog_refused`): it
+    /// goes once the dialog that was open closes, an error said since stays.
+    refusal_noted: bool,
     /// The window that asked for that import: its editor takes the first
     /// table (with its own Replace); the World filters window's goes into
     /// the world's stack. Set only once the import's dialog opens
@@ -856,6 +862,8 @@ impl Default for Snapshots {
             folder_text: None,
             luts: None,
             lut_import: None,
+            lut_picking: Default::default(),
+            refusal_noted: false,
             lut_import_for: Asker::Photo,
             look_focus: None,
             world_ui: Default::default(),
@@ -2013,7 +2021,8 @@ impl App {
         open_dialog(
             self.snapshots.dialog.is_some().then_some(self.snapshots.dialog_title),
             self.capture_360.dialog_open().then(|| aurora_i18n::tr!("capture-360-save-dialog")),
-            self.snapshots.lut_import.is_some().then(|| aurora_i18n::tr!("photo-lut-dialog")),
+            (self.snapshots.lut_import.is_some() && self.snapshots.lut_picking.load(std::sync::atomic::Ordering::Relaxed))
+                .then(|| aurora_i18n::tr!("photo-lut-dialog")),
         )
     }
 
@@ -2037,8 +2046,15 @@ impl App {
         let raised = raise_dialog(title);
         log::info!("photo: a file dialog is already open ({title}), raised: {raised}");
         let text = aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned();
+        self.photo_say_to(asker, text, false);
+        self.snapshots.refusal_noted = true;
+    }
+
+    /// `text` in the window `asker`: the Photo window's message line, or the
+    /// note of the Director's or the World filters' looks editor.
+    fn photo_say_to(&mut self, asker: Asker, text: String, error: bool) {
         match asker {
-            Asker::Photo => self.snapshots.message = Some((text, false)),
+            Asker::Photo => self.snapshots.message = Some((text, error)),
             Asker::Director => self.director.looks.note = Some(text),
             Asker::World => self.snapshots.world_ui.looks.note = Some(text),
         }
@@ -2673,7 +2689,15 @@ impl App {
                 self.snapshots.dialog = Some(rx);
             }
             Action::OpenFolder => {
-                gallery::reveal(&self.settings.snapshot.folder(), self.snapshots.last_saved.as_deref());
+                // the folder shown, its last photo selected only when it
+                // is in it (a photo saved before the folder changed is not)
+                let folder = self.settings.snapshot.folder();
+                let last = self
+                    .snapshots
+                    .last_saved
+                    .as_deref()
+                    .filter(|f| f.parent() == Some(folder.as_path()));
+                gallery::reveal(&folder, last);
             }
             Action::OpenPhoto(path) => gallery::open(&path),
             Action::Freeze(on) => {
@@ -2708,13 +2732,23 @@ impl App {
                     self.photo_dialog_refused(asker, title);
                     return;
                 }
+                // the dialog closed, the tables it chose still being read:
+                // one import at a time, and it says so
+                if self.snapshots.lut_import.is_some() {
+                    self.photo_say_to(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), false);
+                    self.snapshots.refusal_noted = true;
+                    return;
+                }
                 let dir = self.photo_luts().dir().to_path_buf();
                 let (tx, rx) = crossbeam_channel::bounded(1);
+                let picking = self.snapshots.lut_picking.clone();
+                picking.store(true, std::sync::atomic::Ordering::Relaxed);
                 std::thread::spawn(move || {
                     let picked = rfd::FileDialog::new()
                         .set_title(aurora_i18n::tr!("photo-lut-dialog"))
                         .add_filter(aurora_i18n::tr!("photo-lut-files"), &["cube", "CUBE"])
                         .pick_files();
+                    picking.store(false, std::sync::atomic::Ordering::Relaxed);
                     let _ = tx.send(picked.map(|paths| LutLibrary::import_all(&dir, &paths)));
                 });
                 self.snapshots.lut_import = Some(rx);
@@ -2754,8 +2788,10 @@ impl App {
         if self.snapshots.ui.lut_names != names {
             self.snapshots.ui.lut_names = names;
         }
-        // a refusal is said until the dialog that was open closes
-        if self.photo_open_dialog().is_none() {
+        // a refusal is said until the dialog that was open closes (and the
+        // import it chose is read)
+        if self.snapshots.refusal_noted && self.photo_open_dialog().is_none() && self.snapshots.lut_import.is_none() {
+            self.snapshots.refusal_noted = false;
             self.director.looks.note = None;
             self.snapshots.world_ui.looks.note = None;
         }
@@ -2768,8 +2804,13 @@ impl App {
             Err(crossbeam_channel::TryRecvError::Disconnected) => {
                 log::warn!("photo LUT import: the dialog's thread ended without an answer");
                 self.snapshots.lut_import = None;
+                self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
+                // said in the window that asked, and kept: not a refusal
+                // that goes with the dialog
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
-                self.snapshots.message = Some((text.to_owned(), true));
+                let asker = self.snapshots.lut_import_for;
+                self.photo_say_to(asker, text.to_owned(), true);
+                self.snapshots.refusal_noted = false;
                 self.photo_vf_error(text);
                 return;
             }
