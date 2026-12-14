@@ -4089,6 +4089,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_menu_pick_reaches_ignore_huds_only_in_build() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let menu = |world: &World, scene: &Scene, build_open: bool| scene.hud_menu_pick(world, cursor, build_open).map(|(idx, _, _)| idx);
+        // Both plain prims: the menu takes the front one either way.
+        assert_eq!(menu(&world, &scene, false), Some(front));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // The front prim ignores clicks (#6417): with Build closed the menu
+        // falls through to the prim behind it, with Build open the front
+        // prim keeps the menu, and the Edit tool's pick is unchanged.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), Some(back));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        assert_eq!(scene.hud_edit_pick(&world, cursor).unwrap().0, front);
+        // Both ignore: closed reaches the world behind (no HUD hit), open
+        // still takes the front prim for editing.
+        world.objects.get_mut(back).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), None);
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // A plain front prim takes the menu again with Build closed.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+        assert_eq!(menu(&world, &scene, false), Some(front));
+    }
+
+    #[test]
     fn hud_left_clicks_ignore_alpha_while_move_picks_respect_texture_holes() {
         let (mut world, mut scene, front, back) = scene_with_two_objects();
         let own = world.objects.index_of_uuid(&world.agent_id).unwrap();

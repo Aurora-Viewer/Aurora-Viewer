@@ -16767,7 +16767,10 @@ impl App {
         }
         if self.demo
             && let Ok(mode) = std::env::var("AURORA_DEMO_HUDS")
-            && matches!(mode.as_str(), "menu" | "edit" | "edit-zoom" | "edit-no-mod" | "rotate-no-mod")
+            && matches!(
+                mode.as_str(),
+                "menu" | "edit" | "edit-zoom" | "edit-no-mod" | "rotate-no-mod" | "ignore-menu" | "ignore-menu-build"
+            )
         {
             let key = crate::world::objects::ObjKey {
                 region: self.world.main_region.unwrap_or_default(),
@@ -16777,8 +16780,11 @@ impl App {
                 && let Some(view) = self.scene.lists.hud_view
             {
                 self.cursor_pos = view.pixel(Vec3::new(0.0, 0.18, 0.028)).into();
+                if mode == "ignore-menu-build" {
+                    self.build.open_build(crate::build::Tool::Edit);
+                }
                 self.open_context_menu();
-            } else if mode != "menu" {
+            } else if !matches!(mode.as_str(), "menu" | "ignore-menu" | "ignore-menu-build") {
                 if self.frame_count == 760 {
                     self.on_ctx_action(ui::context::CtxAction::EditAttachment(key));
                     if mode == "rotate-no-mod" {
@@ -27934,6 +27940,8 @@ impl ApplicationHandler for App {
                     crate::demo::hud::no_modify_events()
                 } else if faces {
                     crate::demo::hud::face_events(mode == "faces-turned")
+                } else if matches!(mode.as_str(), "ignore-menu" | "ignore-menu-build") {
+                    crate::demo::hud::ignore_menu_events()
                 } else {
                     crate::demo::hud::events()
                 };
