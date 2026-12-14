@@ -14811,7 +14811,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PERCEPTUAL_VOLUME=0` or `1` | The volume sliders' perceptual curve forced off or on for this launch |
 | `AURORA_DEMO_VOICE=speaking`, `loud`, `listening`, `off`, `cycle` or `sweep` | Voice states and colours of the avatar name tags; `sweep`: a plate from a whisper to a shout |
 | `AURORA_DEMO_CALL=p2p`, `hangup`, `group`, `conference`, `conference-legacy`, `conference-invite`, `conference-focus`, `incoming` or `incoming-group` | A voice call started or received, with a simulated voice server |
-| `AURORA_DEMO_TAGS=voice`, `status`, `cycle`, `wall`, `height` or `render` | Name plates in all their states, at the three distances; occlusion, stable height and manual rendering limits |
+| `AURORA_DEMO_TAGS=voice`, `status`, `cycle`, `wall`, `foliage`, `height` or `render` | Name plates in all their states, at the three distances; occlusion (behind a wall, behind leaves), stable height and manual rendering limits |
 | `AURORA_DEMO_CONTACT_MARKERS=region`, `parcel`, `fade` or `body` | Contact-set markers in the world, on loaded and coarse residents |
 | `AURORA_DEMO_CHAT_BUBBLES=1`, `typing` or `talk` | With `AURORA_DEMO_TAGS`: the residents talk, chat bubbles above the heads for this run; `typing`: the typing dots too; `talk`: as Preferences say |
 | `AURORA_DEMO_OBJECT_BUBBLES=1` or `talk` | With `AURORA_DEMO_TAGS`: two boxes talk, chat bubbles above objects for this run; `talk`: as Preferences say |
@@ -15059,6 +15059,17 @@ What the inventory must show with these scenarios:
     the right are whole. `AURORA_LABEL_OCCLUSION=0` gives the image without
     the cut. To look at in `AURORA_AA=3`, `5` and `6` (with 5, the cut must
     not shimmer from one frame to the next).
+  - `foliage`: `wall` with cut-out leaves and blades (an alpha mask, the
+    texture of `AURORA_DEMO_FOLIAGE`, about a metre a repeat) in the wall's
+    place: Nova's and Tess's plates, Sol's pill and the hidden box's
+    floating text are seen through the gaps, cut by each leaf. Under
+    temporal anti-aliasing (`AURORA_AA=5`, `7`, DLSS) the scene's depth is
+    jittered and the cut is steadied over the frames
+    (`aurora-render/src/label_depth.rs`): the plates must not shimmer
+    between the leaves while the camera is still, and follow the leaves
+    smoothly while it turns. Capture consecutive frames
+    (`AURORA_CAPTURE_FRAMES=700,701,702,703`) and compare the plates; with
+    `AURORA_AA=6` the cut is the frame's own, as in Firestorm.
   - With `AURORA_DEMO_FRIEND_PLATES=1` (the setting Preferences › Aurora ›
     "Full plates for friends only" for this run, not saved): only Orion, the
     friend, and our own plate are complete; Nova, Tess, Lune and La Brume are
@@ -15506,6 +15517,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
+| `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
@@ -16108,6 +16120,12 @@ What the inventory must show with these scenarios:
   `AURORA_FPS_LIMIT=120`. With a still camera, a plate that has not moved
   is redrawn without a copy: the cost in motion shows when turning the
   camera during the reading.
+- **`AURORA_LABEL_STEADY=0`**: under temporal anti-aliasing (`AURORA_AA=5`,
+  `7`, DLSS, MetalFX) the labels take each frame's own depth test, as
+  before: no history of the part shown (`aurora-render/src/label_depth.rs`),
+  and plates seen through cut-out leaves shimmer at each leaf's edge.
+  Scene: `AURORA_DEMO_TAGS=foliage`, consecutive frames captured with and
+  without it. Read at start.
 - **`AURORA_LABEL_OCCLUSION=0`**: the avatar name tags (plates and classic)
   and the floating texts are no longer compared with the scene's depth
   (`aurora-render/src/label_depth.rs`): egui-wgpu draws them over the scene,
