@@ -71,6 +71,10 @@ pub(crate) struct SurfaceState {
     /// DLSS frame generation may run: the window is in front, or a timed
     /// run (`MainThread::set_frame_generation_allowed`).
     pub fg_allowed: bool,
+    /// The window is minimised (0 x 0): no image is asked of the swapchain,
+    /// which cannot be created at that size (Vulkan: `imageExtent` must be
+    /// the window's current extent, (0, 0) once minimised).
+    pub minimised: bool,
 }
 
 /// The scene's data on the GPU for one frame: handles (reference counted)
@@ -81,24 +85,22 @@ pub(crate) struct SceneGpu {
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
     pub skin_binds: wgpu::Buffer,
+    pub skin_products: crate::skin_products::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
-    /// The avatars' wet memory (types.rs `AVATAR_WET_BLOCKS`): made once,
-    /// never reallocated.
-    pub avatar_wet: wgpu::Buffer,
-    /// Changes when one of the five buffers above was reallocated.
+    /// Changes when any of the buffers above was reallocated.
     pub records_key: (u64, u64),
-    /// Face table (one entry per draw record) and object table of the GPU
-    /// culling, with their sizes.
+    /// Face table (indexed by record id) and object table of the GPU
+    /// culling, with their uploaded lengths.
     pub faces: wgpu::Buffer,
     pub face_count: usize,
     pub objects: wgpu::Buffer,
     pub object_count: usize,
     /// Joint boxes of the rigged geometries the culling poses.
     pub joint_boxes: wgpu::Buffer,
-    /// Record ids handed out so far (sizes the occlusion's visibility flags).
+    /// Record slots that fit this frame, including those without a culling entry.
     pub record_slots: usize,
     /// Texture pages, sampler and locations.
     pub textures: wgpu::BindGroup,

@@ -153,6 +153,8 @@ pub mod coplanar_decal;
 /// (AURORA_DEMO_COPLANAR_LAYERS).
 #[path = "demo_coplanar_layers.rs"]
 pub mod coplanar_layers;
+#[path = "demo_crowd_skin.rs"]
+pub(crate) mod crowd_skin;
 /// A deformed avatar to reset (AURORA_DEMO_DEFORM).
 #[path = "demo_deform.rs"]
 pub mod deform;
@@ -7636,11 +7638,13 @@ pub fn events() -> Vec<NetEvent> {
         avatars.extend(market::objects(start, &height));
     }
     // AURORA_DEMO_POS="x,y" moves the start position (captures)
+    let dancers = crowd_skin::mode().is_some();
     let start = match std::env::var("AURORA_DEMO_POS")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
     {
         Some(p) if p.len() >= 2 => Vec3::new(p[0], p[1], height(p[0], p[1]).max(20.0) + 1.0),
+        _ if dancers => Vec3::new(100.0, 90.0, height(100.0, 90.0).max(20.0) + 1.0),
         _ => start,
     };
     // AURORA_DEMO_MIRROR: in front of the mirror, facing it
@@ -7649,6 +7653,8 @@ pub fn events() -> Vec<NetEvent> {
     } else if neon_room::enabled() {
         // AURORA_DEMO_NEON_ROOM: inside the room, facing its pink strip
         neon_room::start()
+    } else if dancers {
+        (start, Vec3::X)
     } else {
         (start, Vec3::new(0.8, 0.4, 0.0))
     };
@@ -9234,8 +9240,15 @@ fn stress_cubes(n: u32, keep: impl Fn(u32) -> bool, texture_offset: u32) -> Vec<
 /// number), as in a busy shop or club. Returns the avatar count.
 pub fn crowd_count() -> Option<u32> {
     let v = std::env::var("AURORA_DEMO_CROWD").ok()?;
-    Some(v.split(',').next().unwrap_or("").trim().parse().unwrap_or(40).min(400))
+    Some(v.split(',').next().unwrap_or("").trim().parse().unwrap_or(40).min(CROWD_LIMIT))
 }
+
+// Keep the ground objects and HUD outside every dancer's attachment
+// range. A shared local ID silently replaces a garment on arrival.
+const CROWD_LIMIT: u32 = 400;
+const CROWD_WORN_START: u32 = 2_000_000;
+const CROWD_WORN_STRIDE: u32 = 512;
+const BUSY_PROPS: u32 = CROWD_WORN_START + CROWD_LIMIT * CROWD_WORN_STRIDE;
 
 /// AURORA_DEMO_CROWD=<n>,busy: the crowd with what a busy place adds to
 /// the scene sync ([`crowd_busy_events`]).
@@ -9312,7 +9325,7 @@ pub fn crowd_busy_events(n: u32) -> Vec<NetEvent> {
     }
     for i in 0..BUSY_SPINNERS {
         let (x, y) = (132.0 + (i % 12) as f32 * 2.2, 118.0 + (i / 12) as f32 * 2.2);
-        let id = 2_000_000 + i * 2;
+        let id = BUSY_PROPS + i * 2;
         let mut root = prim(
             id,
             Vec3::new(x, y, floor_at(x, y) + 0.6),
@@ -9339,7 +9352,7 @@ pub fn crowd_busy_events(n: u32) -> Vec<NetEvent> {
         objects.push(arm);
     }
     // the HUD: a root and a panel of small tiles, bottom centre (point 36)
-    let hud_id = 2_100_000;
+    let hud_id = BUSY_PROPS + 2 * BUSY_SPINNERS;
     for i in 0..BUSY_HUD_PRIMS {
         let mut tile = if i == 0 {
             let mut root = prim(
@@ -9527,12 +9540,18 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let mut objects = Vec::new();
     let mut anims = Vec::new();
     let club = crowd_worn().filter(|_| rigged);
+    // One dense shirt per dancer. The usual quadruped meshes would
+    // override the skeleton's rest positions. Keep the eight linksets.
+    let shirts = club.is_some() && crowd_skin::mode().is_some();
+    let crowd = std::env::var("AURORA_DEMO_CROWD").unwrap_or_default();
+    let shirt_option = |name| shirts && crowd.split(',').skip(1).any(|s| s.trim() == name);
+    let sheer = shirt_option("sheer");
+    let panels = shirt_option("panels");
     for k in 0..n {
-        let (x, y) = (138.0 + (k % 10) as f32 * 1.6, 132.0 + (k / 10) as f32 * 1.6);
-        let avatar_id = 100_000 + k * 64;
+        let avatar_id = crowd_skin::local_id(k);
         let mut a = prim(
             avatar_id,
-            Vec3::new(x, y, floor_at(x, y) + 0.84),
+            crowd_skin::origin(k, n, shirts),
             Quat::from_rotation_z(k as f32 * 0.7),
             Vec3::new(0.45, 0.6, 1.9),
             boxp,
@@ -9551,21 +9570,32 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
         objects.push(a);
         // the meshes of a dressed avatar: body, hair, clothes; some with a
         // script and see-through faces, which the hover search must test
-        for i in 0..club.map_or(0, |c| c.0) {
+        for i in 0..club.map_or(0, |c| if shirts { 1 } else { c.0 }) {
             let dense = i % 100 == 0;
             let mesh = SculptParams {
                 texture: if dense { CROWD_DENSE_MESH } else { ANIMESH_MESH },
                 sculpt_type: LL_SCULPT_TYPE_MESH,
             };
             let mut t = (*te([0.6, 0.7, 0.9, 1.0], 0, false, 0.0)).clone();
-            for f in &mut t.faces {
-                f.texture = if dense { ANIMESH_TEXTURE } else { BLANK_TEXTURE };
+            for (face, f) in t.faces.iter_mut().enumerate() {
+                f.texture = if dense && !shirts { ANIMESH_TEXTURE } else { BLANK_TEXTURE };
+                if shirts {
+                    let colors = [[0.08, 0.70, 0.75, 1.0], [0.98, 0.38, 0.15, 1.0], [0.65, 0.25, 0.85, 1.0]];
+                    f.color = colors[k as usize % 3];
+                    if panels {
+                        // Alternate the light sleeve, heavy sleeve and
+                        // torso so gaps occur even within a single draw.
+                        f.color[3] = [0.97, 0.35, 0.68][(k as usize + face) % 3];
+                    } else if sheer {
+                        f.color[3] = 0.35;
+                    }
+                }
                 if material_arrivals().is_some() {
                     f.material_id = MAT_NONE;
                 }
             }
             let mut worn = prim(
-                2_000_000 + k * 512 + i,
+                CROWD_WORN_START + k * CROWD_WORN_STRIDE + i,
                 Vec3::ZERO,
                 Quat::IDENTITY,
                 Vec3::splat(if dense { 1.0 } else { 0.1 }),
@@ -9622,7 +9652,7 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
                 objects.push(child);
             }
         }
-        if rigged {
+        if rigged && !shirts {
             let mesh = SculptParams {
                 texture: ANIMESH_MESH,
                 sculpt_type: LL_SCULPT_TYPE_MESH,

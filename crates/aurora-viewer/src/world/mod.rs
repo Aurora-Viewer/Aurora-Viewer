@@ -107,6 +107,9 @@
 //   newview/skins/default/xui/en/teleport_strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3363,9 +3366,16 @@ impl World {
         self.main().is_some_and(|region| region.avatar_hover_height)
     }
 
+    /// The region a hover height is written to (LLVOAvatarSelf::sendHoverHeight,
+    /// indra/newview/llvoavatarself.cpp), once it has confirmed the arrival.
+    /// The Second Life viewer sends a height after a region change from
+    /// LLVOAvatarSelf::updateRegion, when the new region's updates have moved
+    /// our avatar into it. A post that left at CrossedRegion or
+    /// TeleportFinish, before AgentMovementComplete, was refused about once
+    /// in two (grid reading of 2026-12-11: 6 of 11, HTTP 4xx).
     pub fn hover_height_target(&self) -> Option<RegionHandle> {
         self.main()
-            .filter(|region| region.avatar_hover_height && region.caps.contains_key("AgentPreferences"))
+            .filter(|region| self.movement_complete && region.avatar_hover_height && region.caps.contains_key("AgentPreferences"))
             .map(|region| region.handle)
     }
 
@@ -4335,11 +4345,15 @@ impl World {
                 }
                 self.appearance_counter += 1;
                 if own {
-                    // (with the outfit restore lines: when our bakes came)
+                    // (with the outfit restore lines: when our bakes came; the
+                    // hover height is the one the region tells the other
+                    // viewers: after a region change, what the region left
+                    // handed on, it is not written again)
                     log::info!(
-                        "own appearance received: COF version {}, bakes {}",
+                        "own appearance received: COF version {}, bakes {}, hover height {:+.3} m",
                         a.cof_version,
-                        if a.texture_entry.is_some() { "present" } else { "absent" }
+                        if a.texture_entry.is_some() { "present" } else { "absent" },
+                        a.hover_height
                     );
                 }
                 self.appearances.insert(id, (a, self.appearance_counter));
@@ -11480,6 +11494,14 @@ mod motion_tests {
                 assert!(world.hover_height.next_update(None).is_none());
                 world.apply(NetEvent::Capabilities { handle: here, caps });
             }
+            // nothing is written before the region has confirmed the arrival
+            assert_eq!(world.hover_height_target(), None);
+            assert!(world.hover_height.next_update(None).is_none());
+            world.apply(NetEvent::AgentMovementComplete {
+                handle: here,
+                position: Vec3::new(40.0, 50.0, 30.0),
+                look_at: Vec3::X,
+            });
             assert_eq!(world.hover_height_target(), Some(here));
             let target = world.hover_height_target();
             assert!(
@@ -11490,6 +11512,65 @@ mod motion_tests {
             assert_eq!(world.hover_height_target(), None);
             assert_eq!(world.appearance_hover(&world.agent_id), 0.0);
         }
+    }
+
+    /// A region change writes no hover height the region left had accepted
+    /// (LLVOAvatarSelf::setHoverOffset, mLastHoverOffsetSent), and a new one
+    /// only once the region entered has confirmed the arrival.
+    #[test]
+    fn a_region_change_writes_the_hover_height_only_when_it_changed_and_after_the_arrival() {
+        use aurora_net::NetCommand;
+        let (mut world, here) = teleport_fixture();
+        let there = west_of(here);
+        world.ensure_region(there, (256, 256));
+        for handle in [here, there] {
+            let region = world.regions.get_mut(&handle).expect("region");
+            region.avatar_hover_height = true;
+            Arc::make_mut(&mut region.caps).insert("AgentPreferences".into(), String::new());
+        }
+        let arrival = |handle| NetEvent::AgentMovementComplete {
+            handle,
+            position: Vec3::new(128.0, 128.0, 25.0),
+            look_at: Vec3::X,
+        };
+        world.hover_height.preview(0.2);
+        world.hover_height.commit();
+        let target = world.hover_height_target();
+        assert_eq!(target, Some(here));
+        let Some(NetCommand::SetHoverHeight { region, request, value }) = world.hover_height.next_update(target) else {
+            panic!("the height of the login")
+        };
+        assert_eq!((region, value), (here, 0.2));
+        world.apply(NetEvent::HoverHeightUpdated {
+            region,
+            request,
+            success: true,
+        });
+
+        // CrossedRegion: the neighbour's capabilities and features are known
+        world.apply(NetEvent::MainRegionChanged { handle: there });
+        assert_eq!(world.hover_height_target(), None, "not before AgentMovementComplete");
+        assert!(world.hover_height.next_update(None).is_none());
+        world.apply(arrival(there));
+        let target = world.hover_height_target();
+        assert_eq!(target, Some(there));
+        assert!(
+            world.hover_height.next_update(target).is_none(),
+            "the simulator handed the height on"
+        );
+
+        // a height changed while crossing back waits for the arrival
+        world.apply(NetEvent::MainRegionChanged { handle: here });
+        world.hover_height.preview(-0.1);
+        world.hover_height.commit();
+        let target = world.hover_height_target();
+        assert!(world.hover_height.next_update(target).is_none());
+        world.apply(arrival(here));
+        let target = world.hover_height_target();
+        assert!(matches!(
+            world.hover_height.next_update(target),
+            Some(NetCommand::SetHoverHeight { region, value, .. }) if region == here && value == -0.1
+        ));
     }
 
     #[test]

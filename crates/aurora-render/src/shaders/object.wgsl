@@ -240,11 +240,10 @@ struct VsIn {
 // Live morphs of the system avatar body (lip sync, body physics, facial
 // expressions, hand poses) share one static, sparse delta bank in the
 // palette buffer, read as vectors: per vertex of a part, (first entry,
-// entry count); per entry, (position delta, weight column) then (normal
+// entry count, morph mask); per entry, (position delta, weight column) then (normal
 // delta, 0). anim.xyz holds the geometry's first vertex, the vector of its
-// first vertex in the bank and the vertex count; anim.w the column that is
-// not zero while one of the part's weights is not: a part at rest (most of
-// the time) costs one read. The weights are the skeleton's
+// first vertex in the bank and the vertex count; anim.w the column of its
+// active morph mask. A part at rest costs one read. The weights are the skeleton's
 // (LIVE_MORPH_WEIGHTS).
 fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }
 
@@ -254,13 +253,26 @@ fn live_weight(rec: DrawRecord, k: u32) -> f32 {
 
 fn lip_delta(rec: DrawRecord, in: VsIn) -> mat2x3<f32> {
     var result = mat2x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0));
-    if ((rec.flags.x & FLAG_LIP_SYNC) != 0u && in.vertex >= rec.anim.x && in.vertex - rec.anim.x < rec.anim.z
-        && live_weight(rec, rec.anim.w) != 0.0) {
+    if ((rec.flags.x & FLAG_LIP_SYNC) != 0u && in.vertex >= rec.anim.x && in.vertex - rec.anim.x < rec.anim.z) {
+        let moving = u32(live_weight(rec, rec.anim.w));
+        if (moving == 0u) { return result; }
         let head = palette_vector(rec.anim.y + in.vertex - rec.anim.x);
         let first = u32(head.x);
         // (a bound on the bank's own data: no part has more live morphs)
         let count = min(u32(head.y), 64u);
-        for (var i = 0u; i < count; i++) {
+        let mask = u32(head.z);
+        var selected = mask & moving;
+        for (var k = 0u; k < count; k++) {
+            var i = k;
+            // Bits follow bank order. The number of earlier entries at
+            // this vertex is the offset of the next active one. A zero
+            // mask keeps the linear walk (large parts or repeated deltas).
+            if (mask != 0u) {
+                if (selected == 0u) { break; }
+                let below = (selected & (0u - selected)) - 1u;
+                i = countOneBits(mask & below);
+                selected &= selected - 1u;
+            }
             let delta = palette_vector(first + 2u * i);
             let w = live_weight(rec, u32(delta.w));
             if (w != 0.0) {
@@ -293,9 +305,9 @@ fn terrain_tangent(weights: vec4<f32>) -> vec3<f32> {
     return terrain_direction(vec4<u32>(w.x & 0xffu, w.x >> 8u, w.y & 0xffu, w.y >> 8u));
 }
 
-fn vertex_normal(rec: DrawRecord, in: VsIn) -> vec3<f32> {
+fn vertex_normal(rec: DrawRecord, in: VsIn, delta: vec3<f32>) -> vec3<f32> {
     if ((rec.flags.x & FLAG_TERRAIN) != 0u) { return terrain_direction(in.joints); }
-    return in.normal.xyz + lip_delta(rec, in)[1];
+    return in.normal.xyz + delta;
 }
 
 // The tangent packed in the normal's w (aurora_render::pack_tangent): an
@@ -338,9 +350,40 @@ fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
 }
 
+// The first half holds this pose's products, the second the last pose's.
+// A zero offset requests the direct path. Check even the unused indices
+// before fetching in pairs so a bad joint never reads another mesh.
+fn product_start(info: u32, j: vec4<u32>) -> u32 {
+    let start = (info >> 1u) & 0x7ffffu;
+    let count = info >> 20u;
+    let fits = (start - 1u + count <= arrayLength(&avatar_data.products) / 2u) & all(j < vec4<u32>(count));
+    return select(0u, start, fits);
+}
+
+fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f32> {
+    // Preserve the sum's order even with holes in the weights.
+    let a = avatar_data.products[base + j.x] * w.x;
+    let b = avatar_data.products[base + j.y] * w.y;
+    if (w.z == 0.0 && w.w == 0.0) {
+        if (w.y > 0.0) { return (a + b) * (1.0 / ws); }
+        return a * (1.0 / ws);
+    }
+    let c = avatar_data.products[base + j.z] * w.z;
+    let d = avatar_data.products[base + j.w] * w.w;
+    var product = a;
+    if (w.y > 0.0) { product += b; }
+    if (w.z > 0.0) { product += c; }
+    if (w.w > 0.0) { product += d; }
+    return product * (1.0 / ws);
+}
+
 // Linear blend skinning.
-fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
+fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, invariant_position: bool) -> mat4x4<f32> {
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
+    let start = product_start(rec.identity.z, j);
+    if (invariant_position & (start != 0u)) {
+        return weighted_products(start - 1u, j, w, ws);
+    }
     var m = joint_matrix(rec, j.x) * w.x;
     if (w.y > 0.0) { m += joint_matrix(rec, j.y) * w.y; }
     if (w.z > 0.0) { m += joint_matrix(rec, j.z) * w.z; }
@@ -362,9 +405,9 @@ fn from_eye(m: mat4x4<f32>, eye: vec3<f32>) -> mat4x4<f32> {
 // first, a worn prim holds its placement relative to its point. The eye is
 // taken away from the translation of the matrix that holds the place in
 // the world (the record's, or its anchor's) before anything is multiplied.
-fn placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
+fn placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>, invariant_position: bool) -> mat4x4<f32> {
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
-        let skin = skin_matrix(rec, in.joints, in.weights);
+        let skin = skin_matrix(rec, in.joints, in.weights, invariant_position);
         if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
             return from_eye(palettes[rec.flags.y + SKELETON_ANCHOR], eye) * skin;
         }
@@ -385,6 +428,10 @@ fn prev_joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
 
 fn prev_skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
+    let start = product_start(rec.identity.z, j);
+    if (start != 0u) {
+        return weighted_products(start - 1u + arrayLength(&avatar_data.products) / 2u, j, w, ws);
+    }
     var m = prev_joint_matrix(rec, j.x) * w.x;
     if (w.y > 0.0) { m += prev_joint_matrix(rec, j.y) * w.y; }
     if (w.z > 0.0) { m += prev_joint_matrix(rec, j.z) * w.z; }
@@ -411,17 +458,18 @@ fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
 // this frame's (`ep`, placed relative to the eye) and the last frame's,
 // placed as it was then. Its live morphs (lip_delta) count as they are now:
 // their motion is left out.
-fn motion_clips(rec: DrawRecord, in: VsIn, ep: vec4<f32>) -> mat2x4<f32> {
-    let prev = prev_placed_model(rec, in, frame.eye.xyz) * vec4<f32>(vertex_position(rec, in), 1.0);
+fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> mat2x4<f32> {
+    let prev = prev_placed_model(rec, in, frame.eye.xyz) * rest;
     // both on this frame's curved planet: its centre moves with the camera,
     // which changes the drop by dÂ·Î”/R (a camera moving a metre a frame: a
     // fifth of a millimetre at 1 km on the Earth), no motion to show
     return mat2x4<f32>(frame.motion_vp * curve_eye(ep), frame.motion_prev_vp * curve_eye(prev));
 }
 
-// World matrix of a vertex.
+// The world-space passes do not use @invariant. Their matrix products
+// may contract multiply-adds, so preserve the original operations there.
 fn skinned_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
-    return placed_model(rec, in, vec3<f32>(0.0));
+    return placed_model(rec, in, vec3<f32>(0.0), false);
 }
 
 // The same, placed relative to the frame's eye, so the skinning, the vertex
@@ -430,7 +478,7 @@ fn skinned_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
 // 2048 m: up to a pixel on close objects, different whenever the view
 // changes).
 fn eye_model(rec: DrawRecord, in: VsIn) -> mat4x4<f32> {
-    return placed_model(rec, in, frame.eye.xyz);
+    return placed_model(rec, in, frame.eye.xyz, true);
 }
 
 // Clip position of an eye view (`ep` relative to the eye) with the face's
@@ -740,13 +788,16 @@ fn vs_main(in: VsIn) -> VsOut {
         return none;
     }
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    // Share one sparse morph walk with the normal, wet memory and snow.
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     // (lighting, shadows and fog keep region coordinates)
     let wp = vec4<f32>(ep.xyz + frame.eye.xyz, ep.w);
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = wp.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in);
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     // enhanced water on avatars: the water line around it and its wet
     // memory (avatar_water: the entry after the snow's block)
     let water = avatar_water(rec);
@@ -755,10 +806,9 @@ fn vs_main(in: VsIn) -> VsOut {
     out.rest_down = vec3<f32>(0.0, 0.0, -1.0);
     let wet_block = u32(max(water[2].x, 0.0) + 0.5);
     if (wet_block > 0u) {
-        out.rest_wet.w = avatar_wet_memory(rec, in, wet_block - 1u);
+        out.rest_wet.w = avatar_wet_memory(rec, in, rest, wet_block - 1u);
     }
     if (out.waterline.w > 0.0 || wet_block > 0u) {
-        let rest = vec4<f32>(vertex_position(rec, in), 1.0);
         let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
         out.rest_wet = vec4<f32>(select((rec.model * rest).xyz, rest.xyz, skinned), out.rest_wet.w);
         // the world's down taken back through what places the rest pose (a
@@ -780,7 +830,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.snow_at = vec3<f32>(0.0);
     if (avatar_snowed(rec)) {
         out.snow = avatar_snow(rec, in, out.normal);
-        out.snow_at = avatar_snow_at(rec, in);
+        out.snow_at = avatar_snow_at(rec, in, rest);
     }
     var st = face_st(in, rec);
     let animated = has_tex_anim(rec);
@@ -827,7 +877,9 @@ fn vs_main(in: VsIn) -> VsOut {
     out.tangent_sign = 1.0;
     let pbr = (rec.flags.x & FLAG_PBR) != 0u;
     var vt = vec4<f32>(0.0);
-    if ((frame_light_mode_z() & TANGENT_VERTEX) != 0u && !(pbr && animated)) {
+    // FLAT_NORMAL (slot 1) always keeps the geometric normal in
+    // eval_material, even when diagnostic texture reads are enabled.
+    if ((frame_light_mode_z() & TANGENT_VERTEX) != 0u && rec.tex.y != 1u && !(pbr && animated)) {
         vt = vertex_tangent(in);
     }
     if (vt.w != 0.0) {
@@ -886,7 +938,9 @@ fn fs_hud(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
 fn vs_depth(in: VsIn) -> DepthOut {
     let rec = records[in.instance];
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: DepthOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
@@ -954,11 +1008,13 @@ fn normal_composition(rec: DrawRecord) -> f32 {
 fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let rec = records[in.instance];
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: DepthNormalOut;
     out.clip = eye_clip(rec, ep);
-    out.normal = cofactor(model) * vertex_normal(rec, in);
-    let motion = motion_clips(rec, in, ep);
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
     out.motion_prev = motion[1];
     out.composition = normal_composition(rec);
@@ -987,14 +1043,16 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
         return none;
     }
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: DepthMaskOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in);
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
-    let motion = motion_clips(rec, in, ep);
+    let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
     out.motion_prev = motion[1];
     return out;
@@ -1390,7 +1448,7 @@ fn avatar_water(rec: DrawRecord) -> mat4x4<f32> {
 // the joint, and turn with it: an arm dipped stays wet where it was in
 // the water, wherever it goes.
 fn avatar_wet_joint(block: u32, joint: u32, offset: vec3<f32>, linear: mat3x3<f32>) -> f32 {
-    let d = avatar_wet[block * AVATAR_WET_JOINTS + min(joint, AVATAR_WET_JOINTS - 1u)];
+    let d = avatar_data.wet[block * AVATAR_WET_JOINTS + min(joint, AVATAR_WET_JOINTS - 1u)];
     if ((d.x | d.y) == 0u) { return 0.0; }
     let a = unpack2x16snorm(d.z);
     let b = unpack2x16snorm(d.w);
@@ -1409,8 +1467,7 @@ fn avatar_wet_joint(block: u32, joint: u32, offset: vec3<f32>, linear: mat3x3<f3
 // How wet the memory keeps a vertex: a rigged mesh's, its joints' by their
 // weights (the vertex where each holds it); a worn prim's, its attachment
 // point's. `block`: the wearer's block (types.rs AVATAR_WET_BLOCKS).
-fn avatar_wet_memory(rec: DrawRecord, in: VsIn, block: u32) -> f32 {
-    let pos = vec4<f32>(vertex_position(rec, in), 1.0);
+fn avatar_wet_memory(rec: DrawRecord, in: VsIn, pos: vec4<f32>, block: u32) -> f32 {
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
         var wet = 0.0;
         var sum = 0.0;
@@ -1931,8 +1988,7 @@ fn avatar_snowed(rec: DrawRecord) -> bool {
 // body, its sleeve) agree there, where their UVs (the patches' place
 // before) are cut and laid out each their own way: a hard line across a
 // shoulder.
-fn avatar_snow_at(rec: DrawRecord, in: VsIn) -> vec3<f32> {
-    let pos = vec4<f32>(vertex_position(rec, in), 1.0);
+fn avatar_snow_at(rec: DrawRecord, in: VsIn, pos: vec4<f32>) -> vec3<f32> {
     if ((rec.flags.x & FLAG_SKINNED) == 0u) {
         return (rec.model * pos).xyz;
     }
@@ -5364,12 +5420,68 @@ fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @locati
     return vec4<f32>(s.color.rgb, 1.0);
 }
 
-// Blended faces (hair, lace): kept where mostly opaque.
+// The lowest alpha of a blended face's texel in an impostor's picture: the
+// Second Life viewer's (MINIMUM_IMPOSTOR_ALPHA, lldrawpoolalpha.cpp, which
+// alphaF.glsl discards under with FOR_IMPOSTOR).
+const IMPOSTOR_MIN_ALPHA: f32 = 0.1;
+// From here a blended texel is drawn solid, with its depth.
+const IMPOSTOR_SOLID_ALPHA: f32 = 0.5;
+
+// Blended faces (hair, lace), where mostly opaque: solid, with their depth.
+// By the tests fs_blend makes before its lighting, neither the back of a
+// single-sided face nor a texel under its mask's cutoff is in the picture,
+// as on the avatar drawn in full. The rest leaves before the lighting,
+// unless the lighting can raise its alpha (the rule of fs_blend's invisible
+// fragments): the empty texels of a hair cost their texture samples only.
 @fragment
 fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let s = shade(in, front);
-    if (s.color.a < 0.5) {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    if (m.color.a < IMPOSTOR_SOLID_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_SOLID_ALPHA) {
         discard;
     }
     return vec4<f32>(s.color.rgb, 1.0);
+}
+
+// Their fainter texels (thin and layered hair, lace), drawn after the solid
+// ones: blended over the picture behind no depth of their own, so that the
+// layers of a hair add up to what they cover together, and the card shows a
+// pixel from half covered (impostor_color). The Second Life viewer blends
+// them over a black picture and takes the card's shape from every texel it
+// kept (LLPipeline::generateImpostor's depth pass, pipeline.cpp): one thin
+// layer there is a dark solid patch. Here its colour is its own (the
+// picture is premultiplied) and one layer under half is left out. Without
+// this pass every texel under half was, and a layered hair, each layer
+// faint, was missing from its impostor.
+@fragment
+fn fs_impostor_capture_faint(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+        discard;
+    }
+    let m = eval_material(in, front);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    // (the lighting only raises an alpha: a solid texel stays the other
+    // pass's, an empty one stays empty unless it may glare)
+    if (m.color.a >= IMPOSTOR_SOLID_ALPHA ||
+        (m.color.a < IMPOSTOR_MIN_ALPHA && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy))) {
+        discard;
+    }
+    let s = shade_material(in, m);
+    if (s.color.a < IMPOSTOR_MIN_ALPHA || s.color.a >= IMPOSTOR_SOLID_ALPHA) {
+        discard;
+    }
+    return vec4<f32>(s.color.rgb * s.color.a, s.color.a);
 }
