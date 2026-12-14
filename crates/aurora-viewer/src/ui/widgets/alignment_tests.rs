@@ -219,6 +219,14 @@ fn rail_tree_folders_line_up_with_or_without_a_caret() {
         let (_, deeper) = rail_indent(0.0, 240.0, depth + 1, RailCaret::Leaf, true);
         assert!(deeper > leaf);
     }
+    // the deepest levels clamp, and leaf and branch clamp alike
+    let leaf_at = |depth| rail_indent(0.0, 200.0, depth, RailCaret::Leaf, false).1;
+    let branch_at = |depth| rail_indent(0.0, 200.0, depth, RailCaret::Branch { open: true }, false).1;
+    for depth in [10, 20] {
+        assert_eq!(leaf_at(depth), branch_at(depth), "depth {depth}");
+    }
+    assert_eq!(leaf_at(10), leaf_at(20), "past the clamp, deeper stays put");
+    assert!(leaf_at(10) > leaf_at(1));
     let (flat, icon) = rail_indent(0.0, 240.0, 0, RailCaret::None, false);
     assert_eq!(flat, icon);
 }
