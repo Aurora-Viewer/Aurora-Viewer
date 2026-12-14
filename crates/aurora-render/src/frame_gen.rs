@@ -980,7 +980,15 @@ impl FrameGen {
             }
             self.presenter = Some(presenter);
         }
-        self.presenter.as_mut().map(|p| p.target(device, frame))
+        let target = self.presenter.as_mut()?.target(device, frame);
+        if target.is_none() {
+            // (its image still held by a hung GPU, and no memory for the
+            // spare one: the pacing thread ends and the window presents its
+            // own frames; noted, frame generation stays off a while,
+            // `memory_settled`)
+            self.presenter = None;
+        }
+        target
     }
 
     /// What frame generation adds to the input's way to the screen (ms):

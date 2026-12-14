@@ -476,8 +476,10 @@ impl Presenter {
     /// through with it. Still held past `TARGET_WAIT_LIMIT` (the GPU hung
     /// short of a loss), the frame is drawn aside, into a spare image, and
     /// is not presented (`present`): the window does not freeze, and the
-    /// copy still queued does not read an image being drawn again.
-    pub(crate) fn target(&mut self, device: &wgpu::Device, frame: u64) -> wgpu::Texture {
+    /// copy still queued does not read an image being drawn again. `None`
+    /// when the image is held and video memory refuses the spare: no image
+    /// can be drawn into, and the caller ends this presenter.
+    pub(crate) fn target(&mut self, device: &wgpu::Device, frame: u64) -> Option<wgpu::Texture> {
         let slot = (frame % SLOTS as u64) as usize;
         if let Some(wanted) = self.held.before(frame) {
             let t = Instant::now();
@@ -502,17 +504,17 @@ impl Presenter {
             }
             drop(done);
             *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()) += t.elapsed().as_secs_f32() * 1000.0;
-            if held && let Some(spare) = self.spare(device) {
+            if held {
+                let spare = self.spare(device)?;
                 self.held.aside(frame);
-                return spare;
+                return Some(spare);
             }
         }
-        self.real[slot].clone()
+        Some(self.real[slot].clone())
     }
 
     /// The spare image, made when first needed. `None` when the video
-    /// memory refuses it: the frame is then drawn into its own image, as
-    /// before (a copy still queued may show it half drawn).
+    /// memory refuses it.
     fn spare(&mut self, device: &wgpu::Device) -> Option<wgpu::Texture> {
         if self.spare.is_none() {
             let (format, size) = (self.format, self.size);
