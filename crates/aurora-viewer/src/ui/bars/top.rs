@@ -47,6 +47,21 @@ fn compact_row(ctx: &egui::Context) -> bool {
     crate::ui::bar_scale::screen(ctx).width() < 800.0
 }
 
+/// Whether the full row of `buttons` fits in `room` with the bar's own sizing
+/// rules: the composed row turns compact only while it does not (#4001). The
+/// fixed 800-point switch let the full row overflow and pushed the bell off the
+/// right edge until the width the row needed.
+fn full_row_fits(ctx: &egui::Context, buttons: &[crate::ui::skin::ToolButton], style: crate::ui::toolbar::Style, room: f32) -> bool {
+    let labelled = style.mode != crate::ui::toolbar::ButtonMode::IconsOnly;
+    let natural: Vec<f32> = buttons
+        .iter()
+        .map(|button| natural_width(ctx, button, style.mode, islands::SLOT, islands::ICON, 38.0))
+        .collect();
+    let widths = sizing::toolbar(ctx, buttons, &natural, style.sizing, labelled, room, islands::GAP, islands::SLOT);
+    let total = widths.iter().sum::<f32>() + islands::GAP * buttons.len().saturating_sub(1) as f32;
+    total <= room + 0.5
+}
+
 /// The top row without the buttons a compact row hides. The chrome blocks
 /// whose compact width is zero go too (`chrome::set_top_compact`), and the
 /// separators left at an end or beside another one with them.
@@ -402,9 +417,14 @@ fn composed(
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(islands::PAD, 0.0))));
         child.set_clip_rect(rect);
         // a narrow row keeps the wolf, the place and the first readout, and
-        // hides the bug report and the balance (#2737)
-        // both styles' composed rows turn compact, Aurora and Legacy (#4001)
-        let compact = !row.editing && !ToolbarUi::dragging(ui.ctx()) && !ToolbarUi::editing(ui.ctx()) && compact_row(ui.ctx());
+        // hides the bug report and the balance (#2737). Both styles' composed
+        // rows turn compact as soon as the full row would not fit (#4001).
+        // (the compact flag must be off for the full widths to be read)
+        super::chrome::set_top_compact(ui.ctx(), false);
+        let compact = !row.editing
+            && !ToolbarUi::dragging(ui.ctx())
+            && !ToolbarUi::editing(ui.ctx())
+            && !full_row_fits(ui.ctx(), buttons, style, rect.width() - islands::PAD * 2.0);
         super::chrome::set_top_compact(ui.ctx(), compact);
         let shown = if compact {
             compact_buttons(ui.ctx(), buttons)
@@ -499,4 +519,116 @@ fn composed(
         islands::area_surface(&ctx, p, "composed_top_toolbar", rect, !split && !row.editing, |ui| body(ui, rect));
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::bars::{BellState, MicButton, chrome, islands, tool_button_id};
+    use crate::ui::icons::Icons;
+
+    /// The notification bell stays fully on screen at every width from the
+    /// least window to a wide one, for the default composed toolbar in both
+    /// styles (#4001). Before the adaptive compact switch the full row was
+    /// drawn from 800 up, pushing the bell off the right edge until the width
+    /// the full row needed.
+    #[test]
+    fn the_notification_bell_is_never_hidden_at_any_width() {
+        for classic in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            let skin = Layout::default();
+            let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+            let mut toolbar = ToolbarUi::default();
+            let mut notif = crate::ui::notifications::NotifUi::default();
+            let bell = BellState::default();
+            let favorites = crate::ui::bars::favorites::View::default();
+            // two unread conversations with the top-right thumbnails reserve
+            // their block in the row
+            let mut st = islands::tests::status(true, true);
+            st.conversation_thumbnails = 2;
+            let mut settings = ToolbarSettings::default();
+            settings.compose_top();
+            let row = Row {
+                unread: 0,
+                latest_unread: None,
+                flash: 0.0,
+                flying: false,
+                seated: false,
+                mouselook: false,
+                ao_active: false,
+                locked: false,
+                favorites: &favorites,
+                bar: Bar::Top,
+                style: settings.top_style.resolve(Bar::Top, !classic),
+                editing: false,
+                floating: false,
+            };
+            const HEIGHT: f32 = 700.0;
+            let mut widths: Vec<u32> = (480..=1200).collect();
+            widths.extend((1208..=1920).step_by(8));
+            for width in widths {
+                notif.bell = None;
+                let input = || egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width as f32, HEIGHT))),
+                    ..Default::default()
+                };
+                for _ in 0..3 {
+                    let mut out = ctx.run_ui(input(), |ui| {
+                        toolbar.prepare(ui.ctx(), &settings);
+                        chrome::prepare(ui, &p, &st, &settings, false);
+                        show(
+                            ui,
+                            &p,
+                            &icons,
+                            &skin,
+                            &mut toolbar,
+                            &settings,
+                            &mut panels,
+                            &mut MicButton::default(),
+                            &row,
+                            classic,
+                        );
+                        chrome::show(
+                            ui,
+                            &p,
+                            &icons,
+                            &mut panels,
+                            &st,
+                            &mut Default::default(),
+                            &mut Default::default(),
+                            Default::default(),
+                            &mut notif,
+                            bell,
+                            &mut toolbar,
+                            &settings,
+                        );
+                    });
+                    out.textures_delta.clear();
+                }
+                let width = width as f32;
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, HEIGHT));
+                let bell_rect = notif
+                    .bell
+                    .unwrap_or_else(|| panic!("classic {classic} width {width}: no bell drawn"));
+                assert!(
+                    bell_rect.left() >= screen.left() - 0.5
+                        && bell_rect.right() <= screen.right() + 0.5
+                        && bell_rect.top() >= screen.top() - 0.5
+                        && bell_rect.bottom() <= screen.bottom() + 0.5,
+                    "classic {classic} width {width}: bell {bell_rect:?} outside the window {screen:?}"
+                );
+                let response = ctx
+                    .read_response(tool_button_id("bar_notifications"))
+                    .unwrap_or_else(|| panic!("classic {classic} width {width}: no bell block drawn"));
+                assert!(
+                    response.interact_rect.contains_rect(bell_rect),
+                    "classic {classic} width {width}: bell {bell_rect:?} clipped to {:?}",
+                    response.interact_rect
+                );
+            }
+        }
+    }
 }

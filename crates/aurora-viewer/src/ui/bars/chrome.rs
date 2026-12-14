@@ -215,6 +215,10 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
     compact_widths[0] = if widths[0] > 0.0 { super::place::COMPACT_WIDTH } else { 0.0 };
     compact_widths[1] = widths[5];
     compact_widths[2] = islands::system_width_for(ui, st, true);
+    // the conversation thumbnails leave the compact row and fall back to
+    // their glass island (thumbnails::show), as in the Legacy top bar,
+    // keeping the bell inside the row (#4001)
+    compact_widths[4] = 0.0;
     compact_widths[6] = 0.0;
     compact_widths[7..=13].fill(0.0);
     if !settings.top.iter().any(|button| button.command == "bar_system") {
