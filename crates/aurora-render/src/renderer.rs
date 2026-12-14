@@ -1320,6 +1320,94 @@ fn blend_runs(sided: &[bool], range: std::ops::Range<u32>) -> impl Iterator<Item
     })
 }
 
+/// Raw alpha test, before lighting, rez effects or legacy glare. The
+/// fringe colour pass rejects >= 0.5. Its depth pass and glow do not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Coverage {
+    All,
+    Half,
+    Opaque,
+    Fringe,
+}
+
+impl Coverage {
+    fn accepts(self, face: RiggedCoverage) -> bool {
+        use RiggedCoverage::*;
+        match self {
+            Self::All => true,
+            Self::Half => face != Fringe,
+            Self::Opaque => matches!(face, Opaque | UniformOpaque),
+            Self::Fringe => !matches!(face, UniformHalf | UniformOpaque),
+        }
+    }
+}
+
+// `fs_blend` with split 2 discards the half-covered texels. If even one
+// reserved full-alpha texel was lost, keep every fringe draw from then
+// on, including views which replay no writes of their own.
+const FRINGE_CONSTANTS: &[(&str, f64)] = &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)];
+
+fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage {
+    if lost.iter().copied().any(RiggedCoverage::fixed_alpha) {
+        lost_fixed_alpha.store(true, Ordering::Relaxed);
+    }
+    if lost_fixed_alpha.load(Ordering::Relaxed) {
+        Coverage::All
+    } else {
+        Coverage::Fringe
+    }
+}
+
+/// A face which fails the shader's coverage test never writes a
+/// sample. Trim the ends of each run, and split around a gap only if it
+/// saves a substantial draw. Alternating tints on small hair cards must
+/// not turn a single indirect call into thousands of calls.
+fn covered_runs<'a>(
+    mut run: std::ops::Range<u32>,
+    coverage: &'a [RiggedCoverage],
+    test: Coverage,
+    draws: &'a [DrawCmd],
+) -> impl Iterator<Item = std::ops::Range<u32>> + 'a {
+    const MIN_INDICES: u32 = 3 * 16_384;
+    let check = test != Coverage::All && run.end as usize <= coverage.len().min(draws.len());
+    if check {
+        while run.start < run.end && !test.accepts(coverage[run.start as usize]) {
+            run.start += 1;
+        }
+        while run.start < run.end && !test.accepts(coverage[run.end as usize - 1]) {
+            run.end -= 1;
+        }
+    }
+    std::iter::from_fn(move || {
+        if run.is_empty() {
+            return None;
+        }
+        let start = run.start;
+        if check {
+            let mut i = start + 1;
+            while i < run.end {
+                if test.accepts(coverage[i as usize]) {
+                    i += 1;
+                    continue;
+                }
+                let hole = i;
+                let mut indices = 0u32;
+                // The last face passed the test above.
+                while i < run.end && !test.accepts(coverage[i as usize]) {
+                    indices = indices.saturating_add(draws[i as usize].index_count);
+                    i += 1;
+                }
+                if indices >= MIN_INDICES {
+                    run.start = i;
+                    return Some(start..hole);
+                }
+            }
+        }
+        run.start = run.end;
+        Some(start..run.end)
+    })
+}
+
 struct Pipelines {
     hud_opaque: wgpu::RenderPipeline,
     hud_blend: wgpu::RenderPipeline,
@@ -3017,6 +3105,7 @@ pub(crate) struct Backend {
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
+    skin_products: crate::skin_products::Prepare,
     /// The scene moved as a whole (`FramePacket::motion_cut`) and no frame
     /// was submitted since: the next one takes its matrices as the previous.
     motion_cut: bool,
@@ -3216,6 +3305,9 @@ pub(crate) struct Backend {
     /// The texture table's slots whose texture writes could not be made
     /// since the last result (write_staging.rs `Staged::lost`).
     lost_textures: Vec<u32>,
+    /// Once the fixed texels failed to upload we cannot assume their
+    /// alpha is one, even after handing the lost slots back for a retry.
+    lost_fixed_alpha: Arc<AtomicBool>,
     /// The surfaces of the interface's windows outside the viewer's
     /// (outside.rs); the window's renderer alone has any.
     outside: crate::outside::Surfaces,
@@ -3350,6 +3442,8 @@ struct XrWorld {
 pub(crate) struct BackendInit {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Shared by every camera and replacement backend using this table.
+    pub lost_fixed_alpha: Arc<AtomicBool>,
     /// None in a kept seed (`Backend::seed_of`): the window's surface of
     /// the moment is put in when a renderer is made from it, since
     /// `renew_surface` can replace it.
@@ -3802,7 +3896,14 @@ fn begin_scene_b<'a>(
     last: bool,
     write_depth: bool,
 ) -> wgpu::RenderPass<'a> {
-    begin_scene_b_on(encoder, t, label, last, write_depth, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss))
+    begin_scene_b_on(
+        encoder,
+        t,
+        label,
+        last,
+        write_depth.then_some(wgpu::StoreOp::Store),
+        t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+    )
 }
 
 /// [`begin_scene_b`], not writing the depth, multisampled resolving into
@@ -3840,13 +3941,14 @@ fn begin_scene_b_into<'a>(
 }
 
 /// [`begin_scene_b`] on another depth attachment of the same size and
-/// samples (`Targets::blend_layers`).
+/// samples. The private depth of `Targets::blend_layers` is used only
+/// inside this pass and overwritten in full before the next use.
 fn begin_scene_b_on<'a>(
     encoder: &'a mut wgpu::CommandEncoder,
     t: &Targets,
     label: &'static str,
     last: bool,
-    write_depth: bool,
+    depth_store: Option<wgpu::StoreOp>,
     depth: &wgpu::TextureView,
 ) -> wgpu::RenderPass<'a> {
     let (view, resolve) = match &t.color_msaa {
@@ -3871,9 +3973,9 @@ fn begin_scene_b_on<'a>(
         })],
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
-            depth_ops: write_depth.then_some(wgpu::Operations {
+            depth_ops: depth_store.map(|store| wgpu::Operations {
                 load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
+                store,
             }),
             stencil_ops: None,
         }),
@@ -6202,6 +6304,7 @@ impl Backend {
         let BackendInit {
             device,
             queue,
+            lost_fixed_alpha,
             surface,
             window,
             external,
@@ -6284,8 +6387,20 @@ impl Backend {
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
-        if !external {
-            crate::present::configure_main(&surface, &device, &lost, &config);
+        // A surface whose first configuration wgpu refused must never be
+        // drawn: wgpu would panic at the first frame's `get_current_texture`
+        // (present.rs `try_configure`, #5341). The start stops with the
+        // reason instead: the message of a renderer that could not start, or
+        // after a device-lost recovery, the close it already makes for one.
+        // A device lost meanwhile stays a loss, which the recovery tries
+        // again: a loss alone passes the check (wgpu reports it to the
+        // device-lost callback, not to the error scope) and is met later in
+        // the start, as before; a refusal that came with one returns the
+        // loss here (`lost_at_start`).
+        if !external && let Err(why) = crate::present::try_configure_main(&surface, &device, &lost, &config) {
+            lost_at_start(&lost, &surface)?;
+            log::error!("presentation: the window's surface: {why}");
+            return Err(RenderError::Surface(why));
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -6699,7 +6814,7 @@ impl Backend {
                 },
                 count: None,
             },
-            // the avatars' wet memory (enhanced water's wet look)
+            // the avatars' wet memory and prepared skinning matrices
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
                 visibility: wgpu::ShaderStages::VERTEX,
@@ -7141,6 +7256,7 @@ impl Backend {
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
+        let skin_products = crate::skin_products::Prepare::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
         let lights_debug = crate::rt_shadows::lights_diag()
             .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
@@ -7335,6 +7451,7 @@ impl Backend {
             ui_kept,
             impostors,
             motion_history,
+            skin_products,
             motion_cut: true,
             motion_kept: false,
             cull_cpu: Vec::new(),
@@ -7414,6 +7531,7 @@ impl Backend {
                 staging
             },
             lost_textures: Vec::new(),
+            lost_fixed_alpha,
             outside: Default::default(),
         };
         r.rebuild_bind_groups();
@@ -7471,7 +7589,7 @@ impl Backend {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: scene.avatar_wet.as_entire_binding(),
+                    resource: scene.skin_products.vertex_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -8102,7 +8220,7 @@ impl Backend {
             write_mask: wgpu::ColorWrites::ALL,
             depth_write: false,
             depth_compare: wgpu::CompareFunction::GreaterEqual,
-            constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)],
+            constants: FRINGE_CONSTANTS,
             ..base("blend rigged fringe", "vs_main", "fs_blend")
         });
         // `RiggedBlendDepth::Layers` (#1300): after an object's fringes,
@@ -10657,6 +10775,7 @@ impl Backend {
             color: &self.targets.color,
             depth,
             motion,
+            exposure: self.exposure.state(),
             fg,
             gbuf: rr_here.then_some(self.targets.gbuf.as_ref()).flatten(),
             albedo: rr_here.then_some(self.targets.albedo.as_ref()).flatten(),
@@ -13824,7 +13943,14 @@ impl Backend {
                 self.oom.targets_failed(Instant::now());
             }
             // (a lost device, which ends the viewer: egui's renderer stays
-            // here, nothing is made on the lost device)
+            // here, nothing is made on the lost device; or the window's
+            // swapchain refused, `try_configure_main`: this one stays and a
+            // later try configures it again. The surface was configured
+            // before, so wgpu reports a refusal to the device's handler, never
+            // the panic of a first configuration; except a surface DLSS frame
+            // generation made again on Wayland, `remake_surface`, which
+            // `stop_fg_presenter` configures unchecked: not guarded yet,
+            // TASKS.md)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
@@ -14075,6 +14201,7 @@ impl Backend {
         );
         writes.replay(&mut sink);
         let mut staged = sink.finish_staged();
+        let fringe_test = fringe_after_uploads(&self.lost_fixed_alpha, &staged.lost);
         crate::write_staging::merge_slots(&mut self.lost_textures, std::mem::take(&mut staged.lost));
         let replay_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
         let upload_cmds = frame_uploads.take_commands();
@@ -15116,7 +15243,8 @@ impl Backend {
         if light_skip_off_now(light_skip, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x800;
         }
-        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth draws every
+        // AURORA_DEPTH_FACE_CULL=off|alt: the occlusion's depth and the
+        // coverage-limited rigged passes (covered_runs) draw every
         // blended face of the view, those of which it keeps no texel too
         // (#5563), as before, or five seconds in ten: the image must not
         // change, only its cost (common.wgsl DEPTH_FACE_CULL_OFF, object.wgsl
@@ -15921,7 +16049,7 @@ impl Backend {
             let start = cpu.len() as u64 * std::mem::size_of::<DrawIndexedIndirect>() as u64;
             cpu.extend(l.iter().map(|c| {
                 let mut d = DrawIndexedIndirect::from(c);
-                if crate::gpu_cull::bound_cpu_draw(&mut d, index_limit) {
+                if crate::gpu_cull::bound_cpu_draw(&mut d, index_limit, scene.record_slots) {
                     cpu_clamped.set(cpu_clamped.get() + 1);
                 }
                 d
@@ -16142,7 +16270,7 @@ impl Backend {
         if cpu_clamped.get() > 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
             let n = cpu_clamped.get();
-            ONCE.call_once(|| log::warn!("indirect draws: {n} CPU-built draws had an index range past the index buffer and were skipped"));
+            ONCE.call_once(|| log::warn!("indirect draws: skipped {n} CPU-built draws beyond the index or draw record buffer"));
         }
         let needed = (self.indirect_cpu.len() * std::mem::size_of::<DrawIndexedIndirect>()) as u64;
         if needed > self.indirect.size() {
@@ -16312,6 +16440,24 @@ impl Backend {
             );
         }
 
+        // With CPU culling this can be the first measured GPU work.
+        let ts = if scene.skin_products.groups != 0 && take_first() {
+            self.timer.as_ref().map(|t| wgpu::ComputePassTimestampWrites {
+                query_set: &t.query_set,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: None,
+            })
+        } else {
+            None
+        };
+        self.skin_products.dispatch(
+            &self.device,
+            &mut encoder,
+            (&scene.skin_products, self.motion_now),
+            scene.records_key,
+            (&scene.palettes, &scene.prev_palettes, &scene.skin_binds),
+            ts,
+        );
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.records_bind_group, &[]);
@@ -16354,21 +16500,31 @@ impl Backend {
                     crate::selection::selection_viewport(pass, size, true);
                 }
             };
-        let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool]| {
+        let coverage = if main.light_sets.mode[3] & 0x1000 == 0 {
+            lists.blend_coverage.as_slice()
+        } else {
+            &[]
+        };
+        let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool], test| {
             let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
             for (run, double_sided) in blend_runs(sided, first..first + r.1) {
-                draw(
-                    pass,
-                    &pipes[usize::from(double_sided)],
-                    (r.0 + u64::from(run.start - first) * stride, run.end - run.start),
-                );
+                for part in covered_runs(run, coverage, test, &lists.blend) {
+                    draw(
+                        pass,
+                        &pipes[usize::from(double_sided)],
+                        (r.0 + u64::from(part.start - first) * stride, part.end - part.start),
+                    );
+                }
             }
         };
+        let draw_covered = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first, test| {
+            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided, test);
+        };
         let draw_sided = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first| {
-            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided);
+            draw_covered(pass, pipes, r, first, Coverage::All);
         };
         let draw_under = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r| {
-            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided);
+            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided, Coverage::All);
         };
         let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
             if r.1 > 0 {
@@ -18395,6 +18551,7 @@ impl Backend {
                         skin: &scene.skin,
                         indices: &scene.indices,
                         index_limit,
+                        record_slots: scene.record_slots,
                     },
                 );
             }
@@ -18999,17 +19156,17 @@ impl Backend {
             .unwrap_or(&self.pipelines.blend);
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
-        let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32| {
+        let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
             let mut start = from;
             for i in from..to {
                 if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
                     continue;
                 }
-                draw_sided(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start);
+                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
                 draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
                 start = i + 1;
             }
-            draw_sided(pass, pipe, (b0 + start as u64 * stride, to - start), start);
+            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -19021,7 +19178,7 @@ impl Backend {
                 if exact.is_none() {
                     draw(pass, &self.pipelines.creation_preview, rg.creation_preview);
                 }
-                blended(pass, blend_pipe, rest_from, bn);
+                blended(pass, blend_pipe, rest_from, bn, Coverage::All);
             }
             // the face-select pattern, whatever "Show highlight" gives the
             // halo: LL's renderHighlights calls renderSelectedFaces without
@@ -19350,15 +19507,15 @@ impl Backend {
             if n_depth > 0 {
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend depth", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
-                let pipe = match lists.blend_depth_mode {
-                    RiggedBlendDepth::Write | RiggedBlendDepth::Split => &self.pipelines.blend_depth_fringe_depth,
+                let (pipe, min) = match lists.blend_depth_mode {
+                    RiggedBlendDepth::Write | RiggedBlendDepth::Split => (&self.pipelines.blend_depth_fringe_depth, Coverage::All),
                     RiggedBlendDepth::HalfCovered
                     | RiggedBlendDepth::Layered
                     | RiggedBlendDepth::Runs
                     | RiggedBlendDepth::Layers
-                    | RiggedBlendDepth::Exact => &self.pipelines.blend_depth_mask,
+                    | RiggedBlendDepth::Exact => (&self.pipelines.blend_depth_mask, Coverage::Half),
                 };
-                draw_sided(&mut pass, pipe, rigged, 0);
+                draw_covered(&mut pass, pipe, rigged, 0, min);
             }
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
             bind_mesh(&mut pass, &self.groups.b);
@@ -19431,7 +19588,7 @@ impl Backend {
             if n_depth > 0 {
                 let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
-                draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
             }
         } else if split {
             // (the frame group without the scene copy and the depth: the
@@ -19442,13 +19599,13 @@ impl Backend {
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::HalfCovered => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
-                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
+                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::Layered => {
                     // their colour as the Legacy Viewer draws it, each
@@ -19458,15 +19615,16 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass = begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, true, layers);
+                        let mut pass =
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
                         bind_mesh(&mut pass, &self.groups.blend);
-                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                     }
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
                 }
                 RiggedBlendDepth::Split => {
                     // object by object in their drawing order, what is at
@@ -19480,12 +19638,13 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_solid, from, end);
-                        draw_sided(
+                        blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
+                        draw_covered(
                             &mut pass,
                             &self.pipelines.blend_depth_fringe,
                             (b0 + from as u64 * stride, end - from),
                             from,
+                            fringe_test,
                         );
                         from = end;
                     }
@@ -19498,7 +19657,8 @@ impl Backend {
                     if let Some((layers_tex, layers)) = &t.blend_layers {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
-                        let mut pass = begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, true, layers);
+                        let mut pass =
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
                         bind_mesh(&mut pass, &self.groups.blend);
                         let mut from = 0;
                         for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
@@ -19515,12 +19675,16 @@ impl Backend {
                                 // blurred into a band by the mipmaps cut
                                 // the hair drawn after them in straight
                                 // edges (#2121)
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_opaque, run, from);
-                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
+                                draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
+                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
                             } else {
-                                blended(&mut pass, &self.pipelines.blend_depth_solid, from, end);
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe, run, from);
-                                draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                                blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
+                                draw_covered(&mut pass, &self.pipelines.blend_depth_fringe, run, from, fringe_test);
+                                // Only subsequent runs read this temporary
+                                // depth. The last one's colour is complete.
+                                if end < n_depth {
+                                    draw_sided(&mut pass, &self.pipelines.blend_depth_fringe_depth, run, from);
+                                }
                             }
                             from = end;
                         }
@@ -19529,25 +19693,26 @@ impl Backend {
                     // covered, for what is drawn after them (#556)
                     let mut pass = begin_scene_b(&mut encoder, t, "scene b rigged blend depth", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
                 }
                 RiggedBlendDepth::Runs => {
                     // their depth where nearly opaque, then run by run
                     // their colour and their depth where half covered (#935)
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    draw_sided(&mut pass, &self.pipelines.blend_depth_opaque, (b0, n_depth), 0);
+                    draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, (b0, n_depth), 0, Coverage::Opaque);
                     let mut from = 0;
                     for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
-                        draw_sided(
+                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
+                        draw_covered(
                             &mut pass,
                             &self.pipelines.blend_depth_mask,
                             (b0 + from as u64 * stride, end - from),
                             from,
+                            Coverage::Half,
                         );
                         from = end;
                     }
@@ -19954,6 +20119,7 @@ impl Backend {
                 // without HDR there is none to keep)
                 hold: (snapshot.is_some() || f.exposure_lock || f.cutout) && self.settings.hdr,
                 glow: self.glow_drawn,
+                scale: post.exposure,
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
@@ -21381,12 +21547,13 @@ impl Backend {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
             self.publish_reflex_alone();
         }
+        prof.mark("present");
         self.lost.poll(&self.device);
         // a click answered by now goes back with this frame's result
         self.depth_pick.harvest_clicks();
         self.drawn_pick.harvest();
         self.part_pick.harvest();
-        prof.mark("present");
+        prof.mark("poll");
         let phase = |step: &str| RENDER_PHASES.iter().position(|p| *p == step);
         stats.cpu_phases[0] = (t0 - t_acquire).as_secs_f32() * 1000.0;
         // the journal's replay is part of "resources"
@@ -22711,6 +22878,149 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_fixed_texel_keeps_fringe_draws_in_all_later_views() {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, TRANSPARENT, WHITE};
+        assert!(FRINGE_CONSTANTS.contains(&("BLEND_SPLIT", 2.0)));
+        for slot in [WHITE, FLAT_NORMAL, BLACK, PLACEHOLDER, MISSING] {
+            let first = Arc::new(AtomicBool::new(false));
+            let second = first.clone();
+            assert_eq!(fringe_after_uploads(&first, &[TRANSPARENT, 8, 900]), Coverage::Fringe);
+            assert_eq!(fringe_after_uploads(&second, &[]), Coverage::Fringe);
+            assert_eq!(fringe_after_uploads(&first, &[15, slot, 7]), Coverage::All);
+            assert_eq!(fringe_after_uploads(&second, &[]), Coverage::All);
+            assert_eq!(fringe_after_uploads(&first, &[TRANSPARENT]), Coverage::All);
+        }
+    }
+
+    #[test]
+    fn only_a_fixed_full_alpha_texel_guarantees_no_fringe_colour() {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, TRANSPARENT, WHITE};
+        let mut rec = DrawRecord::default();
+        for slot in [WHITE, FLAT_NORMAL, BLACK, PLACEHOLDER, MISSING, TRANSPARENT, 7, 8192, u32::MAX] {
+            rec.tex[0] = slot;
+            let fixed = matches!(slot, WHITE | FLAT_NORMAL | BLACK | PLACEHOLDER | MISSING);
+            if fixed {
+                let levels = crate::textures::reserved_levels(slot).unwrap();
+                assert_eq!(levels.len(), 1);
+                assert_eq!((levels[0].0, levels[0].1, levels[0].2[3]), (1, 1, 255));
+            }
+            for alpha in [
+                0.0,
+                0.5_f32.next_down(),
+                0.5,
+                0.95_f32.next_down(),
+                0.95,
+                1.0,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                rec.base_color[3] = alpha;
+                let bound = RiggedCoverage::of(&rec);
+                assert!(Coverage::All.accepts(bound));
+                assert_eq!(Coverage::Fringe.accepts(bound), !fixed || !alpha.is_finite() || alpha < 0.5);
+                assert_eq!(Coverage::Half.accepts(bound), !alpha.is_finite() || alpha >= 0.5);
+                assert_eq!(Coverage::Opaque.accepts(bound), !alpha.is_finite() || alpha >= 0.95);
+                rec.flags[0] |= flags::PORTAL_EFFECT;
+                assert!(Coverage::Fringe.accepts(RiggedCoverage::of(&rec)));
+                rec.flags[0] &= !flags::PORTAL_EFFECT;
+            }
+        }
+        let limits = [
+            RiggedCoverage::UniformHalf,
+            RiggedCoverage::Half,
+            RiggedCoverage::UniformOpaque,
+            RiggedCoverage::Fringe,
+            RiggedCoverage::UniformHalf,
+        ];
+        let draws = [DrawCmd {
+            index_count: 60_000,
+            first_index: 0,
+            base_vertex: 0,
+            record: 0,
+            bounds: [0.; 4],
+        }; 5];
+        assert!(covered_runs(0..5, &limits, Coverage::Fringe, &draws).eq([1..2, 3..4]));
+        assert!(covered_runs(0..5, &limits, Coverage::All, &draws).eq(std::iter::once(0..5)));
+        assert!(covered_runs(0..5, &[], Coverage::Fringe, &draws).eq(std::iter::once(0..5)));
+    }
+
+    #[test]
+    fn rigged_coverage_only_trims_faces_that_cannot_contribute() {
+        use RiggedCoverage::{Fringe, Half, Opaque};
+        for (alpha, expected) in [
+            (0., Fringe),
+            (0.5_f32.next_down(), Fringe),
+            (0.5, Half),
+            (0.95_f32.next_down(), Half),
+            (0.95, Opaque),
+            (1., Opaque),
+            (f32::NAN, Opaque),
+            (f32::NEG_INFINITY, Opaque),
+        ] {
+            let mut rec = DrawRecord::default();
+            rec.tex[0] = 100;
+            rec.base_color[3] = alpha;
+            assert_eq!(RiggedCoverage::of(&rec), expected);
+            rec.flags[0] |= flags::PORTAL_EFFECT;
+            assert_eq!(RiggedCoverage::of(&rec), Opaque);
+        }
+        let limits = [Opaque, Fringe, Half, Fringe, Opaque, Fringe, Half, Fringe];
+        let face = DrawCmd {
+            index_count: 3,
+            first_index: 0,
+            base_vertex: 0,
+            record: 0,
+            bounds: [0.; 4],
+        };
+        let mut draws = [face; 8];
+        assert!(covered_runs(1..8, &limits, Coverage::All, &draws).eq(std::iter::once(1..8)));
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws).eq(std::iter::once(2..7)));
+        assert!(covered_runs(1..8, &limits, Coverage::Opaque, &draws).eq(std::iter::once(4..5)));
+        assert!(covered_runs(5..8, &limits, Coverage::Opaque, &draws).next().is_none());
+        assert!(covered_runs(1..8, &limits[..7], Coverage::Half, &draws).eq(std::iter::once(1..8)));
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws[..7]).eq(std::iter::once(1..8)));
+        draws[3].index_count = 3 * 16_384;
+        draws[5].index_count = u32::MAX;
+        assert!(covered_runs(1..8, &limits, Coverage::Half, &draws).eq([2..3, 4..5, 6..7]));
+        draws[3].index_count -= 3;
+        assert!(covered_runs(0..8, &limits, Coverage::Half, &draws).eq([0..5, 6..7]));
+        assert!(covered_runs(0..8, &limits, Coverage::Opaque, &draws).eq([0..1, 4..5]));
+        // A nonzero offset and a gap made of several smaller faces.
+        // A glow boundary inside the gap must preserve the same indices
+        // in the colour pass and leave the glow draw at index 4.
+        let panel = [Half, Fringe, Opaque, Half, Fringe, Half, Opaque, Fringe];
+        let mut garment = [face; 8];
+        garment[3].index_count = 16_383;
+        garment[4].index_count = 16_386;
+        garment[5].index_count = 16_383;
+        assert!(covered_runs(2..7, &panel, Coverage::Opaque, &garment).eq([2..3, 6..7]));
+        assert!(covered_runs(2..5, &panel, Coverage::Opaque, &garment).eq(std::iter::once(2..3)));
+        assert!(covered_runs(5..7, &panel, Coverage::Opaque, &garment).eq(std::iter::once(6..7)));
+        garment[4].index_count -= 3;
+        assert!(covered_runs(2..7, &panel, Coverage::Opaque, &garment).eq(std::iter::once(2..7)));
+        let sides = [false, true, true, false, false, false, true, true];
+        for from in 0..=8 {
+            for to in from..=8 {
+                for test in [Coverage::All, Coverage::Half, Coverage::Opaque, Coverage::Fringe] {
+                    let mut visible = Vec::new();
+                    for (run, side) in blend_runs(&sides, from..to) {
+                        for part in covered_runs(run.clone(), &limits, test, &draws) {
+                            assert!(part.start >= run.start && part.end <= run.end && !part.is_empty());
+                            for i in part {
+                                assert_eq!(side, sides[i as usize]);
+                                if test.accepts(limits[i as usize]) {
+                                    visible.push(i);
+                                }
+                            }
+                        }
+                    }
+                    assert!(visible.into_iter().eq((from..to).filter(|&i| test.accepts(limits[i as usize]))));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn blend_runs_preserve_order_and_subranges_and_keep_single_sided_faces_culled() {
         assert_eq!(blend_cull(false), Some(wgpu::Face::Back));
         assert_eq!(blend_cull(true), None);
@@ -23191,21 +23501,23 @@ mod tests {
                 center + offset,
             )
         };
-        const LIP_BANK: u32 = SKELETON + 212;
-        // the sparse live morph bank: per vertex (first entry, count), then
-        // two entries per vertex, weighed by columns 4 and 5; column 15 says
-        // the part moves
+        const LIP_BANK: u32 = SKELETON + crate::types::PALETTE_STRIDE;
+        // Keep the bank clear of the weights. The prepass traverses both
+        // entries, while the scene reaches the same active delta through
+        // the mask, skipping one inactive entry and one absent target.
         let mut bank: Vec<[f32; 4]> = Vec::new();
-        let entries = 4 * LIP_BANK as usize + vertices.len();
-        for i in 0..vertices.len() {
-            bank.push([(entries + 4 * i) as f32, 2.0, 0.0, 0.0]);
+        let entries = 4 * LIP_BANK as usize + 2 * vertices.len();
+        for mask in [0, 0b101] {
+            for i in 0..vertices.len() {
+                bank.push([(entries + 4 * i) as f32, 2.0, mask as f32, 0.0]);
+            }
         }
         for vertex in &vertices {
             bank.extend([[0.02, 0.0, vertex.pos[0] * 0.09, 4.0], [0.0, 0.01, 0.0, 0.0]]);
             bank.extend([[0.0, -0.03, 0.02, 5.0], [0.0; 4]]);
         }
         let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); LIP_BANK as usize + bank.len().div_ceil(4)];
-        palettes[(SKELETON + LIVE_MORPH_WEIGHTS) as usize] = [[0.0; 4], [0.7, 0.3, 0.0, 0.0], [0.0; 4], [0.0, 0.0, 0.0, 1.0]];
+        palettes[(SKELETON + LIVE_MORPH_WEIGHTS) as usize] = [[0.0; 4], [0.0, 0.3, 0.0, 0.0], [0.0; 4], [0.0, 0.0, 0.0, 4.0]];
         for (i, v) in bank.iter().enumerate() {
             palettes[LIP_BANK as usize + i / 4][i % 4] = *v;
         }
@@ -23221,7 +23533,14 @@ mod tests {
         palettes[(SKELETON + SKELETON_ANCHOR + 1) as usize] = rigid(Vec3::new(-0.8, 0.7, 0.4), -1.1).to_cols_array_2d();
         let binds: Vec<SkinBind> = (0..4)
             .map(|j| SkinBind {
-                inverse_bind: Mat4::from_translation(Vec3::new(0.004 * j as f32, 0.0, -0.002)).to_cols_array_2d(),
+                // Nontrivial products catch a compute pass that contracts
+                // multiplies and adds where the invariant vertex path rounds.
+                inverse_bind: Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.932, 1.028, 0.994),
+                    Quat::from_euler(glam::EulerRot::ZXY, 0.13, 0.023 * j as f32, -0.06),
+                    Vec3::new(0.004 * j as f32, 0.005, -0.002),
+                )
+                .to_cols_array_2d(),
                 joint: [j, 0, 0, 0],
             })
             .collect();
@@ -23241,7 +23560,10 @@ mod tests {
             // worn prim placed by its attachment point's anchor
             record(local, [flags::ANCHORED, SKELETON + SKELETON_ANCHOR + 1, 0, 0]),
             // terrain patch (drawn with vs_terrain by the scene pass)
-            record(place(Vec3::new(0.1, 0.4, -0.9), 0.1) * Mat4::from_scale(Vec3::splat(3.0)), [0; 4]),
+            record(
+                place(Vec3::new(0.1, 0.4, -0.9), 0.1) * Mat4::from_scale(Vec3::splat(3.0)),
+                [flags::TERRAIN, 0, 0, 0],
+            ),
             // Lip morphs must have exactly the same depth in both vertex passes.
             DrawRecord {
                 anim: [0, 4 * LIP_BANK, vertices.len() as u32, 15],
@@ -23253,9 +23575,34 @@ mod tests {
         ];
         const TERRAIN: u32 = 4;
         let storage = wgpu::BufferUsages::STORAGE;
-        let records_buf = buffer("records", bytemuck::cast_slice(&records), storage);
         let palettes_buf = buffer("palettes", bytemuck::cast_slice(&palettes), storage);
         let binds_buf = buffer("skin binds", bytemuck::cast_slice(&binds), storage);
+        // Force a growth before the shared product range. Compare the
+        // original vertex products in the prepass against the compute
+        // products in the colour pass, including the anchored and live
+        // morph faces. A single bit in depth can open a hole.
+        let mut products = crate::skin_products::Products::new(&device);
+        for i in 1..=4 {
+            let mut other = record(Mat4::IDENTITY, [flags::SKINNED, i, 0, 0]);
+            products.attach(&mut other, 256);
+        }
+        let mut prepared = records;
+        for rec in &mut prepared {
+            products.attach(rec, 4);
+        }
+        assert_ne!(prepared[1].identity[2], 0);
+        assert_eq!(prepared[1].identity[2], prepared[2].identity[2]);
+        let records_buf = buffer("records", bytemuck::cast_slice(&prepared), storage);
+        prepared[5].anim[1] += vertices.len() as u32;
+        let prepared_buf = buffer("prepared records", bytemuck::cast_slice(&prepared), storage);
+        let mut writes = crate::writes::GpuWrites::default();
+        assert!(products.flush(&device, &mut writes, true) > 0);
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        let product_frame = products.frame();
+        // Suspend the same ranges for the prepass. No products have been
+        // calculated yet, so the vertex must fall back to the original path.
+        products.direct = true;
+        let direct_frame = products.frame();
 
         let depth = |label: &str| {
             make_view(
@@ -23271,7 +23618,7 @@ mod tests {
         };
         let (prepass_depth, scene_depth) = (depth("prepass"), depth("scene"));
         let (pre, main, terrain) = (pipeline("vs_depth"), pipeline("vs_main"), pipeline("vs_terrain"));
-        let groups = |p: &wgpu::RenderPipeline| {
+        let groups = |p: &wgpu::RenderPipeline, draw_records: &wgpu::Buffer, skin: &crate::skin_products::Frame| {
             fn entry(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
                 wgpu::BindGroupEntry {
                     binding,
@@ -23287,14 +23634,33 @@ mod tests {
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
                     layout: &p.get_bind_group_layout(1),
-                    entries: &[entry(0, &records_buf), entry(1, &palettes_buf), entry(2, &binds_buf)],
+                    entries: &[
+                        entry(0, draw_records),
+                        entry(1, &palettes_buf),
+                        entry(2, &binds_buf),
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: skin.vertex_binding(),
+                        },
+                    ],
                 }),
             ]
         };
         let mut encoder = device.create_command_encoder(&Default::default());
-        let draws: [(&wgpu::TextureView, [&wgpu::RenderPipeline; 2]); 2] =
-            [(&prepass_depth, [&pre, &pre]), (&scene_depth, [&main, &terrain])];
-        for (target, [objects, ground]) in draws {
+        let draws = [
+            (&prepass_depth, [&pre, &pre], &records_buf, &direct_frame),
+            (&scene_depth, [&main, &terrain], &prepared_buf, &product_frame),
+        ];
+        let mut prepare = crate::skin_products::Prepare::new(&device);
+        for (target, [objects, ground], draw_records, skin) in draws {
+            prepare.dispatch(
+                &device,
+                &mut encoder,
+                (skin, false),
+                (0, 0),
+                (&palettes_buf, &palettes_buf, &binds_buf),
+                None,
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[],
@@ -23315,7 +23681,7 @@ mod tests {
             pass.set_index_buffer(index_buf.slice(..), wgpu::IndexFormat::Uint16);
             for r in 0..records.len() as u32 {
                 let p = if r == TERRAIN { ground } else { objects };
-                let [g0, g1] = groups(p);
+                let [g0, g1] = groups(p, draw_records, skin);
                 pass.set_pipeline(p);
                 pass.set_bind_group(0, &g0, &[]);
                 pass.set_bind_group(1, &g1, &[]);

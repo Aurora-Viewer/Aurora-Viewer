@@ -370,6 +370,15 @@ impl GroupProfileUi {
         }
     }
 
+    /// Open the Administration tab on Banned residents (the demo's
+    /// captures).
+    pub fn show_bans(&mut self) {
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Admin);
+            w.admin.section = administration::Section::Bans;
+        }
+    }
+
     /// Open the Experiences tab (the demo's captures).
     pub fn show_experiences(&mut self) {
         if let Some(w) = self.current() {

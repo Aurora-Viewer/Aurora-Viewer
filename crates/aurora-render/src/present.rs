@@ -262,13 +262,34 @@ pub(crate) fn try_configure(
     lost: &crate::device_lost::DeviceLost,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), String> {
+    checked(device, lost, || configure(surface, device, lost, config))
+}
+
+/// [`try_configure`] for the main window's surface, through
+/// [`configure_main`], when its renderer is made (renderer.rs `Backend::new`):
+/// the first configuration of a new window at the start and after each
+/// device-lost recovery, and again when the renderer is made again on the
+/// same window (`remake_refused`). Its resizes are not checked here: once a
+/// configuration succeeded, wgpu reports a refusal to the device's error
+/// handler instead of panicking.
+pub(crate) fn try_configure_main(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    checked(device, lost, || configure_main(surface, device, lost, config))
+}
+
+/// [`try_configure`]'s wait and error scope around `configure`.
+fn checked(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, configure: impl FnOnce()) -> Result<(), String> {
     match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
         None => return Ok(()),
         Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
         Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(surface, device, lost, config);
+    configure();
     match pollster::block_on(refused.pop()) {
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),

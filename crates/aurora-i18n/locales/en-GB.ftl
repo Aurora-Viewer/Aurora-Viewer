@@ -629,7 +629,6 @@ region-terrain-heights-desc = Low: highest point of texture 1. High: lowest poin
 
 ui-land-manage-see-avatars = See and talk from the neighbouring parcels
 
-ui-land-manage-media-why = Music (URL, favourites), the parcel’s media (type, page, replaced texture, size, loop), gesture and object sounds, avatar sounds (everyone / group), voice (on, limited to the parcel), hide shared media.
 
 ui-group-create-cost-to-join-tip = Choose whether new members must pay an enrolment fee.
 

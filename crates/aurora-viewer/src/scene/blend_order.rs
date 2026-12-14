@@ -438,6 +438,113 @@ fn depth_mode_in(mode: Mode, old_now: bool) -> RiggedBlendDepth {
     }
 }
 
+fn draw_order(a: &BlendEntry, b: &BlendEntry, rigged_apart: bool) -> Ordering {
+    let group = |e: &BlendEntry| !(rigged_apart && e.rigged);
+    group(a)
+        .cmp(&group(b))
+        .then(b.distance.total_cmp(&a.distance))
+        .then(rig_cmp(a.rig, b.rig))
+        .then(a.object.cmp(&b.object))
+        .then(a.face.cmp(&b.face))
+        .then(a.cmd.first_index.cmp(&b.cmd.first_index))
+        .then(a.cmd.record.cmp(&b.cmd.record))
+}
+
+// Sort the leading fields of each entry as one integer. Its low 21 bits
+// carry the original index, so the entries themselves need only move
+// once. Larger lists keep the comparison sort.
+const INDEX_BITS: usize = 21;
+
+/// In order: the group, descending distance, then either a rig's
+/// skeleton, face detail, attachment point and root, or an ordinary
+/// face's object, face number and first index. A missing rig comes last
+/// at equal distance. The rest of the comparison is only needed on ties.
+fn order_key(entry: &BlendEntry, index: usize, rigged_apart: bool) -> u128 {
+    let group = !(rigged_apart && entry.rigged);
+    // Descending f32::total_cmp, including signed zeros and NaNs.
+    let bits = entry.distance.to_bits();
+    let depth = if entry.distance.is_sign_negative() {
+        bits
+    } else {
+        bits ^ 0x7fff_ffff
+    };
+    // The high 33 bits hold the group and distance. Bit 94 marks a
+    // missing rig. Each branch uses at most 73 further bits.
+    let head = (u128::from(group) << 127) | (u128::from(depth) << 95);
+    let tail = match entry.rig {
+        Some(r) => {
+            (u128::from(r.skeleton) << 62)
+                | (u128::from(!r.face_detail) << 61)
+                | (u128::from(!r.point) << 53)
+                | (u128::from(!r.root) << INDEX_BITS)
+        }
+        None => {
+            (1u128 << 94) | (u128::from(entry.object) << 62) | (u128::from(entry.face) << 54) | (u128::from(entry.cmd.first_index) << 22)
+        }
+    };
+    head | tail | index as u128
+}
+
+/// False leaves the input in its original order, for the regular sort.
+fn sort_keys(entries: &mut [BlendEntry], rigged_apart: bool) -> bool {
+    if !(128..=1 << INDEX_BITS).contains(&entries.len()) {
+        return false;
+    }
+    let compare = |a: &BlendEntry, b: &BlendEntry| draw_order(a, b, rigged_apart);
+    // A single linkset can share one prefix throughout. Use the plain
+    // comparison sort when both ends already have that prefix.
+    if order_key(&entries[0], 0, rigged_apart) == order_key(&entries[entries.len() - 1], 0, rigged_apart) {
+        return false;
+    }
+    if entries.is_sorted_by(|a, b| compare(a, b).is_lt()) {
+        return true;
+    }
+    if entries.is_sorted_by(|a, b| compare(a, b).is_gt()) {
+        entries.reverse();
+        return true;
+    }
+    let mut keys = Vec::new();
+    if keys.try_reserve_exact(entries.len()).is_err() {
+        return false;
+    }
+    keys.extend(entries.iter().enumerate().map(|(i, e)| order_key(e, i, rigged_apart)));
+    keys.sort_unstable();
+
+    let same = |a: &u128, b: &u128| a >> INDEX_BITS == b >> INDEX_BITS;
+    let source = |key: u128| key as usize & ((1 << INDEX_BITS) - 1);
+    let by_entry = |a: &u128, b: &u128| compare(&entries[source(*a)], &entries[source(*b)]);
+    for run in keys.chunk_by_mut(same) {
+        if run.len() > 1 && !run.is_sorted_by(|a, b| by_entry(a, b).is_lt()) {
+            run.sort_unstable_by(by_entry);
+            // Equal even down to the record: preserve the old unstable
+            // sort's tie order by giving it exactly the original input.
+            if !run.is_sorted_by(|a, b| by_entry(a, b).is_lt()) {
+                return false;
+            }
+        }
+    }
+    // The source indices are a permutation. Follow each cycle, marking
+    // positions already filled as their own source.
+    for i in 0..keys.len() {
+        if source(keys[i]) == i {
+            continue;
+        }
+        let first = entries[i];
+        let mut at = i;
+        loop {
+            let from = source(keys[at]);
+            keys[at] = at as u128;
+            if from == i {
+                entries[at] = first;
+                break;
+            }
+            entries[at] = entries[from];
+            at = from;
+        }
+    }
+    true
+}
+
 /// Sort `entries` into drawing order and return how many of them, at the
 /// start, are drawn writing depth: the rigged faces, skeleton by skeleton
 /// back to front, each in its `RigOrder`, then the others back to front
@@ -447,17 +554,9 @@ fn depth_mode_in(mode: Mode, old_now: bool) -> RiggedBlendDepth {
 /// object): the lists are gathered in parallel, in no fixed order, and an
 /// unstable tie would flicker.
 pub fn sort(entries: &mut [BlendEntry], rigged_apart: bool) -> usize {
-    entries.sort_unstable_by(|a, b| {
-        let group = |e: &BlendEntry| !(rigged_apart && e.rigged);
-        group(a)
-            .cmp(&group(b))
-            .then(b.distance.total_cmp(&a.distance))
-            .then(rig_cmp(a.rig, b.rig))
-            .then(a.object.cmp(&b.object))
-            .then(a.face.cmp(&b.face))
-            .then(a.cmd.first_index.cmp(&b.cmd.first_index))
-            .then(a.cmd.record.cmp(&b.cmd.record))
-    });
+    if !sort_keys(entries, rigged_apart) {
+        entries.sort_unstable_by(|a, b| draw_order(a, b, rigged_apart));
+    }
     if rigged_apart {
         entries.iter().take_while(|e| e.rigged).count()
     } else {
@@ -789,6 +888,52 @@ mod tests {
 
     fn records(e: &[BlendEntry]) -> Vec<u32> {
         e.iter().map(|e| e.cmd.record).collect()
+    }
+
+    #[test]
+    fn large_transparent_lists_preserve_rig_and_face_order() {
+        let depths = [0.0, -0.0, 3.0, -5.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -f32::NAN];
+        let entries: Vec<_> = (0..513u32)
+            .map(|i| {
+                let k = i.wrapping_mul(0x9e37_79b9);
+                let mut e = entry(i, depths[(k % 8) as usize], k & 16 != 0);
+                e.object = k % 5;
+                e.face = (k % 3) as u8;
+                e.cmd.first_index = k % 7;
+                if k & 32 != 0 {
+                    e.rig = Some(RigOrder {
+                        skeleton: if k & 64 != 0 { u32::MAX } else { 0 },
+                        point: if k & 128 != 0 { 0 } else { 255 },
+                        face_detail: k & 256 != 0,
+                        root: k % 2,
+                        local: !k,
+                    });
+                }
+                e
+            })
+            .collect();
+        for apart in [false, true] {
+            let mut reference = entries.clone();
+            reference.sort_unstable_by(|a, b| draw_order(a, b, apart));
+            let mut got = entries.clone();
+            assert!(sort_keys(&mut got, apart));
+            assert_eq!(records(&got), records(&reference));
+            got.reverse();
+            let rigged = sort(&mut got, apart);
+            assert_eq!(records(&got), records(&reference));
+            assert_eq!(rigged, reference.iter().take_while(|e| apart && e.rigged).count());
+
+            // A tie even on the last field must return the original input
+            // untouched for the comparison sort.
+            let mut tied = entries.clone();
+            tied[0].cmd.base_vertex = 1;
+            tied[511] = tied[0];
+            tied[511].cmd.base_vertex = 2;
+            let order = |e: &[BlendEntry]| e.iter().map(|f| (f.cmd.record, f.cmd.base_vertex)).collect::<Vec<_>>();
+            let before = order(&tied);
+            assert!(!sort_keys(&mut tied, apart));
+            assert_eq!(order(&tied), before);
+        }
     }
 
     #[test]

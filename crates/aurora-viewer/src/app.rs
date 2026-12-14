@@ -205,6 +205,7 @@ macro_rules! timed {
         let started = Instant::now();
         let result = $e;
         crate::frame_profile::slow_step($name, started);
+        crate::frame_profile::step($name, started);
         result
     }};
 }
@@ -432,6 +433,8 @@ struct Gfx {
     fullscreen_on_show: Option<winit::window::Fullscreen>,
     /// Since when it draws with nothing reaching the screen, until shown.
     unpresented: Option<Instant>,
+    /// The active keyboard layout, on the window's connection (Wayland).
+    layout_watch: Option<crate::keybinds::LayoutWatch>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1515,6 +1518,7 @@ pub struct App {
     /// The sun and moon beacons when the first environment editor opened.
     env_beacons_saved: Option<[bool; 2]>,
     demo: bool,
+    demo_shirts: Option<crate::scene::animesh::DemoShirts>,
     inventory_ui: ui::inventory::InventoryUi,
     /// Independent browsing and selection state for the dual-panel inventory.
     dual_inventory_ui: ui::inventory::InventoryUi,
@@ -2208,6 +2212,7 @@ impl App {
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
+            settings.defaults_follow_reported_layout = true;
         }
         apply_test_overrides(&mut settings);
         // AURORA_DEMO_OMNIFILTER: on, on the demo's rules, for this run
@@ -2868,6 +2873,7 @@ impl App {
             env_applying: None,
             env_beacons_saved: None,
             demo: false,
+            demo_shirts: None,
             inventory_ui: Default::default(),
             dual_inventory_ui: ui::inventory::InventoryUi::dual_pane(),
             inventory_mutation_editor: None,
@@ -8121,6 +8127,22 @@ impl App {
         None
     }
 
+    /// The active keyboard layout changed (Wayland reports it once the
+    /// window has the focus): the labels follow on their own; defaults placed
+    /// for the layout that stood in move to the reported one, once.
+    fn follow_keyboard_layout(&mut self) {
+        let Some(change) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()).and_then(|w| w.poll()) else {
+            return;
+        };
+        let settings = &mut self.settings;
+        if settings
+            .keybinds
+            .follow_reported_layout(&change, &mut settings.defaults_follow_reported_layout)
+        {
+            settings.save();
+        }
+    }
+
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
@@ -11319,6 +11341,16 @@ impl App {
                 self.ui_image_cache.note(image, t.id(), w, h, Instant::now());
                 self.ui_images.insert(image, t);
                 self.note_ui_copy(image);
+                self.land_band(image, w, h, &rgba);
+            }
+        }
+        // About Land's band of a picture already shown: its pixels again
+        if let Some(image) = self.land_ui.band_missing()
+            && self.ui_images.contains_key(&image)
+        {
+            match self.scene.textures.take_ui_image(&image) {
+                Some((w, h, rgba)) if rgba.len() == (w * h * 4) as usize => self.land_band(image, w, h, &rgba),
+                _ => self.scene.textures.request_ui_pixels(image, &self.scene.jobs),
             }
         }
         self.update_inventory_hover_images(renderer);
@@ -11363,6 +11395,18 @@ impl App {
     /// What a profile picture's pixels give besides its texture: the Aurora
     /// profile's banner, our own login portrait, and whether a finer copy
     /// is still to come.
+    /// About Land's blurred band, made from its parcel picture's pixels
+    /// the way the profile's banner is (a few pixels the filter spreads).
+    fn land_band(&mut self, image: uuid::Uuid, w: u32, h: u32, rgba: &[u8]) {
+        if self.land_ui.band_missing() == Some(image) {
+            let band = ui::land::band_image(w as usize, h as usize, rgba);
+            let band = self
+                .egui_ctx
+                .load_texture(format!("land-band-{image}"), band, egui::TextureOptions::LINEAR);
+            self.land_ui.band = Some((image, band));
+        }
+    }
+
     fn picture_pixels(&mut self, image: uuid::Uuid, w: u32, h: u32, rgba: Vec<u8>) {
         // the Aurora profile's banner: a few pixels the filter blurs
         let banner = ui::profile::banner_image(w as usize, h as usize, &rgba);
@@ -11873,6 +11917,17 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.demo_shirts.is_some()
+            && let Some(g) = &mut self.gfx
+        {
+            // Pump native events without advancing the demo or its capture
+            // clock before the initial levels are ready for presentation.
+            if !crate::scene::animesh::DemoShirts::poll(&mut self.demo_shirts, &mut self.scene, &mut g.renderer) {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
+                return;
+            }
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+        }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
         // minimised and gaming mode's rate out of sight: while both are off
@@ -11916,6 +11971,7 @@ impl App {
         self.scene.textures.set_card_sharing(!self.demo && !timed);
         self.scene.textures.set_peers(&self.instances.peers());
         aurora_render::frame_priority::apply();
+        aurora_render::frame_priority::frame_thread_turn();
         self.world.anti_spam.configure(self.settings.anti_spam);
         self.update_rlva();
         if self.demo && self.frame_count == 700 && std::env::var_os("AURORA_DEMO_ANTI_SPAM").is_some() {
@@ -12375,6 +12431,9 @@ impl App {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
+                self.on_app_event(e);
+            }
+            if let Some(e) = crate::demo::crowd_skin::motion(self.frame_count, &self.scene).and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
             // AURORA_DEMO_SHAPE_MORPH: the Wolf and the crowd change shape
@@ -16027,6 +16086,16 @@ impl App {
             if let Some((avatar, animations)) = crate::demo::deform::reset_at(self.frame_count, mode) {
                 self.on_ctx_action(ui::context::CtxAction::ResetSkeleton { avatar, animations });
             }
+            // the root's body offset just before and after the list change
+            if mode.legs
+                && [crate::demo::deform::REMEASURE_FRAME - 10, crate::demo::deform::REMEASURE_FRAME + 20].contains(&self.frame_count)
+            {
+                log::info!(
+                    "demo deform: frame {} body offset {:.3} m",
+                    self.frame_count,
+                    self.world.avatar_shape_dz.get(&mode.avatar()).copied().unwrap_or(0.0)
+                );
+            }
         }
         if self.demo
             && let Some(mode) = crate::demo::emote::mode()
@@ -17713,6 +17782,7 @@ impl App {
                     crate::build::demo::Step::Press => self.click(click_pick::Click::Build),
                     crate::build::demo::Step::Release => self.build_release(),
                     crate::build::demo::Step::Shift(on) => self.shift = on,
+                    crate::build::demo::Step::NoCopy(idx) => crate::build::demo::no_copy(&mut self.world, idx),
                     crate::build::demo::Step::Ctrl(on) => self.ctrl = on,
                     crate::build::demo::Step::FocusLost => {
                         self.drop_clicks();
@@ -18090,6 +18160,16 @@ impl App {
                 let old = self.sync_alt.is_multiple_of(3);
                 aurora_render::frame_priority::set_raised(!old);
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_FRAME_CORES=alt: cores kept for the main and render
+            // threads two seconds in three (sys_probe/cores.rs)
+            {
+                use crate::sys_probe::cores::{FrameCores, set_kept};
+                if FrameCores::from_env() == FrameCores::Alternate {
+                    let old = self.sync_alt.is_multiple_of(3);
+                    set_kept(!old);
+                    self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+                }
             }
             // AURORA_RIGGED_BLEND=alt: the rigged blended faces drawn as
             // `runs` (#966) one second in three
@@ -20003,6 +20083,7 @@ impl App {
     /// before login; only the transcripts folder belongs to an account, and
     /// its group says so until one is logged in (`chat_log_dir` stays empty).
     fn draw_options(&mut self, ctx: &egui::Context, p: &Palette, a: &mut UiActions) {
+        let started = std::time::Instant::now();
         let mut open = self.panels.settings;
         self.options_ui.cache_usage = self.disk_cache.usage();
         self.options_ui.cache_clearing = self.disk_cache.is_clearing();
@@ -20100,7 +20181,10 @@ impl App {
         self.options_ui.game_control = crate::game_control::View::of(&self.game_control.engine);
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
+        let shown = crate::frame_profile::step("options_state", started);
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        crate::frame_profile::step("options_show", shown);
+        let _after = crate::frame_profile::Scope::new("options_after");
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }
@@ -20811,6 +20895,9 @@ impl App {
                     self.draw_walk_mark(&ctx, &p, projector);
                     self.draw_focus_point(&ctx, projector);
                 }
+                // (AURORA_PROFILE: the pieces of `u_tags`, from the start of
+                // the interface)
+                let tg = crate::frame_profile::step("tags_before", t);
                 let classic_tags = self.classic_name_tags();
                 // AURORA_DEMO_FRIEND_PLATES=1: the setting for this run, without saving it
                 self.plates.friends_only_full =
@@ -20843,6 +20930,7 @@ impl App {
                         !classic_tags,
                     );
                 }
+                let tg = crate::frame_profile::step("tags_bubbles", tg);
                 self.name_tags = if bare {
                     self.name_tag_visibility.clear();
                     Vec::new()
@@ -20894,6 +20982,7 @@ impl App {
                         self.look_hover.and_then(|(idx, _)| idx),
                     )
                 };
+                let tg = crate::frame_profile::step("tags_names", tg);
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -20933,6 +21022,7 @@ impl App {
                         &camera,
                     );
                 }
+                let tg = crate::frame_profile::step("tags_markers", tg);
                 // the hover tips of what the pointer rested on (none in
                 // mouselook nor over a held photo)
                 if let Some(action) = self.draw_hover_tips(&ctx, &p, !self.camera.mouselook() && !bare) {
@@ -20972,11 +21062,13 @@ impl App {
                     self.camera.position,
                     &self.settings.debug,
                 );
+                let tg = crate::frame_profile::step("tags_hover", tg);
                 aurora_render::end_world_labels(&ctx);
                 ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
                 if self.demo && crate::demo::floating_text::scenario() {
                     crate::demo::floating_text::guides(&ctx, &self.world, &self.scene);
                 }
+                crate::frame_profile::step("tags_hud", tg);
                 t = self.ui_parts.lap(Part::UiTags, t);
                 // (no landmark of this parcel under @showloc: its name is the place's)
                 let parcel_landmark = self.parcel_landmark().filter(|_| !self.world.rlva.has("showloc"));
@@ -20991,6 +21083,8 @@ impl App {
                 let (classic_bars, islands) = self.bars_look();
                 self.poser_consent_ui(&ctx, &p, false);
                 let own_name = self.world.own_name();
+                // (AURORA_PROFILE: the pieces of `u_bars`)
+                let mut tb = crate::frame_profile::step("bars_places", t);
                 // AURORA_DEMO_BARS: the long parcel name of the mockup (the
                 // islands only: Firestorm's bars stay as they were)
                 // AURORA_DEMO_PARCEL_NAME=<text>: any parcel name ("\n" is a
@@ -21228,6 +21322,7 @@ impl App {
                 // what the toolbar buttons of menu commands show, given before
                 // any bar is drawn: the bottom and side bars also show
                 // without the top bar (hidden interface, mouselook chat)
+                tb = crate::frame_profile::step("bars_status", tb);
                 self.toolbar_ui.edit_particles = status.edit_particles;
                 self.toolbar_ui.fly_override_active = status.fly_override;
                 self.toolbar_ui.quickjump_active = status.quickjump;
@@ -21436,9 +21531,11 @@ impl App {
                 {
                     ui::toolbar::drawers::set_open(&ctx, drawer, true);
                 }
+                tb = crate::frame_profile::step("bars_toolbar", tb);
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
+                tb = crate::frame_profile::step("bars_items", tb);
                 // the bars at their own scale (`ui::bar_scale`): laid out in
                 // their own points, what they leave given back on the screen
                 ui::bar_scale::scope(&ctx, || {
@@ -21453,6 +21550,7 @@ impl App {
                         },
                     );
                 });
+                tb = crate::frame_profile::step("bars_prepare", tb);
                 if chrome.top && !toolbar_settings.composed {
                     let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top"), |ui| {
                         ui::bars::top_bars(
@@ -21474,6 +21572,7 @@ impl App {
                     a.bar = bar;
                     a.audio = Some(audio_action);
                 }
+                tb = crate::frame_profile::step("bars_top_classic", tb);
                 // the feed is polled while its button stands on a toolbar
                 // (LLFloaterGridStatus::checkGridStatusRSS, hasCommand)
                 self.grid_status_listed = toolbar_settings.placed("gridstatus", bar_layout);
@@ -21512,6 +21611,7 @@ impl App {
                     suggest.set_nearby(ui::chat::suggest::nearby(&self.world), now);
                 }
                 let ao_active = self.settings.ao.accounts.get(&self.world.agent_id).is_some_and(|a| a.enabled) && !self.ao_runtime.paused;
+                tb = crate::frame_profile::step("bars_misc", tb);
                 let (mut chat, bar2, bottom_top, mut chat_width_set) = if !chrome.bottom {
                     // hidden: the chat lines go down to the screen's bottom
                     (None, BarAction::None, screen_rect.bottom() - ui::bars::islands::MARGIN, false)
@@ -21546,6 +21646,7 @@ impl App {
                         (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
                     })
                 };
+                tb = crate::frame_profile::step("bars_bottom", tb);
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
                 let mut area = ui::layout::bars_room(ui.available_rect_before_wrap(), bottom_top, classic_bars);
@@ -21588,6 +21689,7 @@ impl App {
                     editing: self.toolbar_ui.open,
                     floating: false,
                 };
+                tb = crate::frame_profile::step("bars_room", tb);
                 if chrome.top {
                     let top_action = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top_toolbar"), |ui| {
                         ui::bars::top::show(
@@ -21610,6 +21712,7 @@ impl App {
                         area.min.y = area.min.y.max(ui.available_rect_before_wrap().top());
                     }
                 }
+                tb = crate::frame_profile::step("bars_top", tb);
                 let mut shown_sides = if self.toolbar_ui.open { [true, true] } else { sides };
                 if self.chat_ui.in_use() {
                     match chat_edge {
@@ -21636,6 +21739,7 @@ impl App {
                     (ui::bar_scale::to_screen(ui.ctx(), room), action)
                 });
                 area = room;
+                tb = crate::frame_profile::step("bars_side", tb);
                 if toolbar_settings.composed {
                     let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chrome"), |ui| {
                         ui::bars::chrome::show(
@@ -21659,6 +21763,7 @@ impl App {
                     if !matches!(audio_action, ui::audio::AudioAction::None) {
                         a.audio = Some(audio_action);
                     }
+                    tb = crate::frame_profile::step("bars_chrome", tb);
                     let (out, resized) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chat"), |ui| {
                         ui::bars::chrome::show_chat(
                             ui,
@@ -21684,6 +21789,7 @@ impl App {
                         area.min.y = area.top().max(bottom + ui::bars::islands::MARGIN);
                     }
                 }
+                tb = crate::frame_profile::step("bars_chat", tb);
                 // the floating blocks, the quick import bar's included
                 let floating_action = ui::bar_scale::scope(&ctx, || {
                     ui::toolbar::floating::show(
@@ -21749,6 +21855,7 @@ impl App {
                         conversations_top,
                     )
                 });
+                tb = crate::frame_profile::step("bars_floating", tb);
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
@@ -21893,6 +22000,7 @@ impl App {
                 if !matches!(bar2, BarAction::None) {
                     a.bar = bar2;
                 }
+                crate::frame_profile::step("bars_after", tb);
                 t = self.ui_parts.lap(Part::UiBars, t);
                 // overlays
                 self.draw_hud_view_bounds(&ctx);
@@ -23365,6 +23473,8 @@ impl App {
                 let withdrawn = was_waiting && land_view == GateView::Closed;
                 if land_view == GateView::Refused || withdrawn {
                     self.panels.about_land = false;
+                    let classic = self.classic_land();
+                    self.land_ui.force_close(&mut self.world, classic);
                     // the parcel picked for a refused window (the ground menu's) must
                     // not stay selected: the next request would be judged on it.
                     // The Buy access question and the Buy Land window keep the one
@@ -24125,6 +24235,8 @@ impl App {
                 );
                 self.draw_env_editor(&ctx, &p);
                 self.draw_day_editor(&ctx, &p);
+                // (the environment windows above, the Preferences in draw_options)
+                crate::frame_profile::step("env_windows", t);
                 self.draw_options(&ctx, &p, &mut a);
                 self.startup_windows.remember(&self.panels, &mut self.settings);
                 self.chat_ui.remember_layout(&mut self.settings);
@@ -24487,6 +24599,10 @@ impl ApplicationHandler for App {
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
         // without VR when the last start ended in its VR step (#6217)
         self.vr_start_crash_at_start();
+        // Build dense offline shirts while the graphics device starts.
+        if std::env::var_os("AURORA_DEMO").is_some() {
+            self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
@@ -24541,6 +24657,7 @@ impl ApplicationHandler for App {
         self.screen_rate.poll(&window, Instant::now());
         let egui_state = self.egui_state_for(&window, &renderer);
         self.cursor_shown.forget();
+        let layout_watch = crate::keybinds::LayoutWatch::new(&window);
         self.gfx = Some(Gfx {
             window,
             shown: false,
@@ -24549,6 +24666,7 @@ impl ApplicationHandler for App {
             unpresented: None,
             renderer,
             egui_state,
+            layout_watch,
         });
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo = true;
@@ -24885,10 +25003,15 @@ impl ApplicationHandler for App {
                     self.settings.avatar_physics = false;
                 }
             }
-            if crate::demo::deform::mode().is_some() {
+            if let Some(mode) = crate::demo::deform::mode() {
+                let pose = if mode.legs {
+                    crate::demo::deform::legs_animation(&rig)
+                } else {
+                    crate::demo::deform::animation(&rig)
+                };
                 self.scene.anims.insert(
                     crate::demo::deform::DEFORM_ANIM,
-                    Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::deform::animation(&rig), &rig)),
+                    Arc::new(crate::scene::anim::BoundAnim::bind(pose, &rig)),
                 );
             }
             if let Some(mode) = crate::demo::emote::mode() {
@@ -25482,6 +25605,15 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_LAND=<tab>[:role][:classic]: About Land on that tab
             if let Some(scenario) = crate::demo::land::scenario() {
                 self.land_ui.set_tab(&scenario.tab);
+                self.land_ui.demo_view_as(scenario.view_as.as_deref());
+                self.land_ui.demo_changes(scenario.changes.as_deref());
+                // always one of the two layouts' sizes (`aurora::SIZE` and
+                // `MIN_SIZE`), whatever size the window was left at
+                let size = match scenario.size.as_deref() {
+                    Some("compact") => egui::vec2(500.0, 600.0),
+                    _ => egui::vec2(1000.0, 720.0),
+                };
+                ui::widgets::place_floater(&self.egui_ctx, "about_land_aurora", egui::pos2(120.0, 60.0), size);
                 self.panels.about_land = true;
                 self.panels.perf = false;
             }
@@ -25502,7 +25634,9 @@ impl ApplicationHandler for App {
                     self.world.group_data.set_read(group, read);
                     self.group_profile_ui.show_notices(compose);
                 }
-                if crate::demo::group::admin_tab() {
+                if crate::demo::group::bans_section() {
+                    self.group_profile_ui.show_bans();
+                } else if crate::demo::group::admin_tab() {
                     self.group_profile_ui.show_admin(crate::demo::group::identity_section());
                 }
                 if crate::demo::group::experiences_tab() {
@@ -27513,14 +27647,16 @@ impl ApplicationHandler for App {
                 let rigged = std::env::var_os("AURORA_DEMO_ANIMESH").is_some();
                 // (<n>,<worn>: dancers dressed in rigged meshes)
                 if let Some((_, triangles)) = crate::demo::crowd_worn().filter(|_| rigged) {
-                    if let Some(g) = &mut self.gfx {
+                    if self.demo_shirts.is_none()
+                        && let Some(g) = &mut self.gfx
+                    {
                         self.scene
                             .install_demo_rigged_mesh(&mut g.renderer, crate::demo::CROWD_DENSE_MESH, Some(triangles));
                     }
                     let rig = self.scene.avatar_lib.rig.clone();
                     self.scene.anims.insert(
                         crate::demo::CROWD_DANCE_ANIM,
-                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_dance_animation(), &rig)),
+                        Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::crowd_skin::dance(), &rig)),
                     );
                 }
                 for ev in crate::demo::crowd_events(n, rigged) {
@@ -28334,6 +28470,9 @@ impl ApplicationHandler for App {
                 self.focused = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
+                if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
+                    watch.focused();
+                }
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
                     && !self.login_form.editing
@@ -28880,6 +29019,7 @@ impl ApplicationHandler for App {
             return;
         }
         self.sync_minimized_mute();
+        self.follow_keyboard_layout();
         if self.settings.window_fullscreen != self.fullscreen_applied {
             self.apply_fullscreen_setting();
         }
