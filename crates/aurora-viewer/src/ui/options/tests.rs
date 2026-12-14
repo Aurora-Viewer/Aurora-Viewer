@@ -2833,101 +2833,6 @@ fn a_game_control_link_never_cancels_a_waiting_capture() {
     assert_eq!(st.game_control_capture, Some(capture));
 }
 
-/// A link that replaces one still pending undoes its mode first: a refusal
-/// then puts back the mode the resident was editing.
-#[test]
-fn a_replaced_game_control_link_puts_back_the_first_mode() {
-    use crate::game_control::Mode as Gc;
-    let ctx = egui::Context::default();
-    let p = crate::theme::Theme::default().palette();
-    let mut settings = Settings::default();
-    let defaults = Settings::default();
-    let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Avatar),
-        ..Default::default()
-    };
-    let mut result = OptionsResult::default();
-    st.open_setting("game_control.flycam.zoom_in".into());
-    st.open_setting("game_control.captive.no_such_binding".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(result.setting_unavailable);
-    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
-    // the same once the first link is found but not opened yet
-    let mut result = OptionsResult::default();
-    st.open_setting("game_control.flycam.zoom_in".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(st.go_to.is_some() && !result.setting_unavailable);
-    st.open_setting("game_control.captive.no_such_binding".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(result.setting_unavailable);
-    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
-}
-
-/// A mode the resident chooses while a link waits to open stays when a
-/// second link replaces the first and finds no row.
-#[test]
-fn a_replaced_game_control_link_keeps_the_mode_chosen_since() {
-    use crate::game_control::Mode as Gc;
-    let ctx = egui::Context::default();
-    let p = crate::theme::Theme::default().palette();
-    let mut settings = Settings::default();
-    let defaults = Settings::default();
-    let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Avatar),
-        ..Default::default()
-    };
-    let mut result = OptionsResult::default();
-    st.open_setting("game_control.flycam.zoom_in".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(st.go_to.is_some() && !result.setting_unavailable);
-    // the resident picks Captive in the mode selector
-    st.game_control_mode = Some(Gc::Captive);
-    st.open_setting("game_control.flycam.no_such_binding".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(result.setting_unavailable);
-    assert_eq!(st.game_control_mode, Some(Gc::Captive));
-}
-
-/// A mode the resident chooses after a link's row was found refuses the
-/// link: its row is no longer drawn.
-#[test]
-fn a_mode_chosen_after_a_link_was_found_refuses_it() {
-    use crate::game_control::Mode as Gc;
-    let ctx = egui::Context::default();
-    let p = crate::theme::Theme::default().palette();
-    let mut settings = Settings::default();
-    let defaults = Settings::default();
-    let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Avatar),
-        ..Default::default()
-    };
-    st.open(Page::System, 0);
-    let mut result = OptionsResult::default();
-    st.open_setting("game_control.flycam.zoom_in".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(st.go_to.is_some() && !result.setting_unavailable);
-    st.game_control_mode = Some(Gc::Captive);
-    let mut close = false;
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
-    });
-    assert!(result.setting_unavailable);
-    assert_eq!(st.page, Page::System);
-    assert_eq!(st.game_control_mode, Some(Gc::Captive));
-}
-
 /// Another window that opens a page of its own before a found link opens
 /// drops the link and puts back the mode it showed.
 #[test]
@@ -2970,47 +2875,31 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
-/// A link to a row behind a folded cog unfolds it and lights that very row;
-/// one refused after it was found (a binding started waiting) leaves the
-/// cog folded.
+/// A link to a row behind a folded cog unfolds it and lights that very row.
 #[test]
-fn a_folded_row_link_lights_that_row_and_a_refused_one_leaves_it_folded() {
+fn a_folded_row_link_unfolds_and_lights_that_row() {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
     let defaults = Settings::default();
     let mut close = false;
-    let capture = pages::game_controls::Capture {
-        mode: crate::game_control::Mode::Avatar,
-        axis: false,
-        action: crate::game_control::mappings::button_choices(crate::game_control::Mode::Avatar)[0],
-    };
-    for refused in [false, true] {
-        let mut st = OptionsUi::default();
-        let mut result = OptionsResult::default();
-        st.open_setting("name_tag_show_seconds".to_owned());
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("name_tag_show_seconds".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    let parent = st.open_parent.expect("the row sits behind a cog");
+    let row = st.link_row.clone().expect("the link found its row");
+    for _ in 0..2 {
         run_ui(&ctx, egui::RawInput::default(), |ui| {
-            count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+            body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
         });
-        let parent = st.open_parent.expect("the row sits behind a cog");
-        let row = st.link_row.clone().expect("the link found its row");
-        if refused {
-            st.game_control_capture = Some(capture);
-        }
-        for _ in 0..2 {
-            run_ui(&ctx, egui::RawInput::default(), |ui| {
-                body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
-            });
-        }
-        assert_eq!(st.open_subs.contains(&parent), !refused);
-        assert_eq!(result.setting_unavailable, refused);
-        if refused {
-            assert!(st.flashed_row.is_none());
-        } else {
-            assert_eq!(st.page, Page::Avatars);
-            assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
-        }
     }
+    assert!(st.open_subs.contains(&parent));
+    assert!(!result.setting_unavailable);
+    assert_eq!(st.page, Page::Avatars);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
 }
 
 /// Closing Preferences drops a link found but not opened yet: the next
@@ -3041,84 +2930,6 @@ fn closing_preferences_drops_a_waiting_link() {
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
     assert_eq!(st.page, Page::System);
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
-}
-
-/// A binding that starts waiting in the mode a link showed keeps that mode:
-/// a link that replaces the first one is refused and leaves the waiting row
-/// drawn.
-#[test]
-fn a_replaced_game_control_link_keeps_a_capture_started_in_its_mode() {
-    use crate::game_control::Mode as Gc;
-    let ctx = egui::Context::default();
-    let p = crate::theme::Theme::default().palette();
-    let mut settings = Settings::default();
-    let defaults = Settings::default();
-    let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Avatar),
-        ..Default::default()
-    };
-    let mut result = OptionsResult::default();
-    st.open_setting("game_control.flycam.zoom_in".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(st.go_to.is_some() && !result.setting_unavailable);
-    let capture = pages::game_controls::Capture {
-        mode: Gc::Flycam,
-        axis: false,
-        action: crate::game_control::mappings::button_choices(Gc::Flycam)[0],
-    };
-    st.game_control_capture = Some(capture);
-    st.open_setting("game_control.captive.zoom_in".into());
-    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(result.setting_unavailable);
-    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
-    assert_eq!(st.game_control_capture, Some(capture));
-}
-
-/// A binding that starts waiting after the count pass accepted a link (the
-/// Record button is drawn later in the same pass) still refuses it: the link
-/// never opens another tab, which would end the capture.
-#[test]
-fn a_capture_started_after_a_link_was_found_refuses_it() {
-    use crate::game_control::Mode as Gc;
-    let ctx = egui::Context::default();
-    let p = crate::theme::Theme::default().palette();
-    let mut settings = Settings::default();
-    let defaults = Settings::default();
-    let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Avatar),
-        ..Default::default()
-    };
-    st.game_control.devices.push(crate::game_control::DeviceView {
-        id: "pad".to_owned(),
-        ..Default::default()
-    });
-    st.open(Page::GameControls, 0);
-    let mut result = OptionsResult::default();
-    st.open_setting("game_controls.device".into());
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
-    });
-    assert!(st.go_to.is_some() && !result.setting_unavailable);
-    let capture = pages::game_controls::Capture {
-        mode: Gc::Avatar,
-        axis: false,
-        action: crate::game_control::mappings::button_choices(Gc::Avatar)[0],
-    };
-    st.game_control_capture = Some(capture);
-    let mut close = false;
-    run_ui(&ctx, egui::RawInput::default(), |ui| {
-        body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
-    });
-    assert!(result.setting_unavailable);
-    assert!(st.go_to.is_none());
-    assert_eq!((st.page, st.tab), (Page::GameControls, 0));
-    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
-    assert_eq!(st.game_control_capture, Some(capture));
 }
 
 /// While a binding waits for input or a device calibrates, every link is

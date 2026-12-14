@@ -526,8 +526,8 @@ pub struct OptionsUi {
     /// A received preferences link, resolved against the real rows in the count pass.
     pending_setting: Option<String>,
     /// The game-control mode a link replaced, put back if the link finds no
-    /// row, and the mode the link showed.
-    link_restore: Option<(Option<crate::game_control::Mode>, crate::game_control::Mode)>,
+    /// row.
+    link_restore: Option<Option<crate::game_control::Mode>>,
     /// The label of the row a link found (the tests check the very row).
     #[cfg(test)]
     link_row: Option<String>,
@@ -807,7 +807,7 @@ impl OptionsUi {
         if let Some(mode) = pages::game_controls::mode_of_link(&path)
             && !self.game_control_busy()
         {
-            self.link_restore = Some((self.game_control_mode, mode));
+            self.link_restore = Some(self.game_control_mode);
             self.game_control_mode = Some(mode);
         }
         self.pending_setting = Some(path);
@@ -826,16 +826,10 @@ impl OptionsUi {
         self.game_control_capture.is_some() || self.game_control_calibration.is_some()
     }
 
-    /// A link whose row was never opened (replaced, refused, or overtaken by
-    /// another destination) puts back the game-control mode it showed. Once a
-    /// binding waits for input or a device calibrates in that mode, the mode
-    /// stays: the capture or calibration belongs to it, and its row must stay
-    /// drawn. A mode the resident chose since then stays too.
+    /// A link whose row was never opened (refused, or dropped for another
+    /// page) puts back the game-control mode it showed.
     fn undo_link_mode(&mut self) {
-        if let Some((before, shown)) = self.link_restore.take()
-            && self.game_control_mode == Some(shown)
-            && !self.game_control_busy()
-        {
+        if let Some(before) = self.link_restore.take() {
             self.game_control_mode = before;
         }
     }
@@ -1706,18 +1700,22 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
     let mut seen = HashSet::new();
     let mut rows: Vec<LinkRow> = Vec::new();
     let mut seen_rows = HashSet::new();
-    // logged out, then once per game-control mode with every conditional
-    // row drawn (logged in with a maturity, a controller, SOCKS with a user
-    // name): a row a resident can reach has a link even when the default
-    // state hides it. Only the catalogue sees these states.
-    let passes = std::iter::once(None).chain(crate::game_control::Mode::ALL.map(Some));
-    for mode in passes {
+    // logged out, then logged in with every state that adds rows (a
+    // maturity, a controller, SOCKS with a user name): a row a resident can
+    // reach has a link even when the default state hides it. A Collect pass
+    // runs the branches `Cx::conditional` hides, so the logged-in pass holds
+    // every game-control mode's rows. The account is Second Life's: its
+    // offline-IM row has the plain label (the OpenSim one names an address,
+    // empty here, and two labels for one id would make it ambiguous).
+    for logged_in in [false, true] {
         let mut s = Settings::default();
         let mut st = OptionsUi::default();
-        if let Some(mode) = mode {
-            st.account = Some(privacy::Account::default());
+        if logged_in {
+            st.account = Some(privacy::Account {
+                second_life: true,
+                ..Default::default()
+            });
             st.maturity = Some(aurora_net::search::AgentAccess::default());
-            st.game_control_mode = Some(mode);
             st.game_control.devices.push(crate::game_control::DeviceView {
                 id: "collect".to_owned(),
                 ..Default::default()
@@ -2205,34 +2203,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     // under the title bar (the body is flush with the window's edges)
     let full = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
-    // the rows behind a cog shown by "Go to", unfolded only once the
-    // destination is accepted below
-    let parent = st.open_parent.take();
+    // the rows behind a cog shown by "Go to"
+    if let Some(parent) = st.open_parent.take() {
+        st.open_subs.insert(parent);
+    }
     if let Some((page, tab, row)) = st.go_to.take() {
-        let link = matches!(row, Some(RowFlash::Link(_)));
-        // the resident chose another game-control mode after the count pass
-        // found the link's row: that row is no longer drawn
-        let mode_left = st.link_restore.is_some_and(|(_, shown)| st.game_control_mode != Some(shown));
-        if link && (st.game_control_busy() || mode_left) {
-            // a binding started waiting, or a device calibrating, after the
-            // count pass accepted the link: refused like one that came during
-            st.undo_link_mode();
-            r.setting_unavailable = true;
-        } else {
-            // only the link's own row keeps the mode it showed; another "Go
-            // to" that replaced it in the same pass puts that mode back
-            if link {
-                st.link_restore = None;
-            } else {
-                st.undo_link_mode();
-            }
-            if let Some(parent) = parent {
-                st.open_subs.insert(parent);
-            }
-            st.show(page, tab);
-            st.flash = row.map(|id| (id, now));
-            st.flash_scroll = row.is_some();
-        }
+        // a link's row opens: the game-control mode it showed stays
+        st.link_restore = None;
+        st.show(page, tab);
+        st.flash = row.map(|id| (id, now));
+        st.flash_scroll = row.is_some();
     }
     if std::mem::take(&mut st.demo_reset) {
         reset_page(ui, p, s, d, st, r, st.page, now);

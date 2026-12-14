@@ -54,6 +54,12 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
 /// `settings::audio_channels` (the sliders share `audio.volume`).
 const VOLUME_LINKS: [&str; 7] = ["main", "interface", "ambient", "sounds", "music", "media", "voice"];
 
+/// Each channel with its link id: both arrays have the same length, so a
+/// channel added without its link id does not compile.
+fn with_links<const N: usize>(names: [&'static str; N], links: [&'static str; N]) -> [(&'static str, &'static str); N] {
+    std::array::from_fn(|i| (names[i], links[i]))
+}
+
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => volumes(cx),
@@ -132,7 +138,7 @@ fn volumes(cx: &mut Cx) {
             });
     });
     cx.group(tr!("ui-options-volumes"), |cx| {
-        for (i, name) in crate::settings::audio_channels().iter().enumerate() {
+        for (i, (name, link)) in with_links(crate::settings::audio_channels(), VOLUME_LINKS).into_iter().enumerate() {
             let t = Custom {
                 path: "audio.volume",
                 modified: move |s: &crate::settings::Settings, d: &crate::settings::Settings| {
@@ -146,63 +152,61 @@ fn volumes(cx: &mut Cx) {
                     *s.audio.channel_box(i) = d.audio.channel_on(i);
                 },
             };
-            cx.link_as(format_args!("audio.volume.{}", VOLUME_LINKS[i]))
-                .wide()
-                .row(name, "", &t, |ui, s| {
-                    let a = &mut s.audio;
-                    let mut ch = false;
-                    ui.spacing_mut().slider_width = SLIDER_W + 40.0;
-                    // this page's own copy of the setting: the sliders follow a
-                    // click on the switch below at once
-                    let enabled = !a.muted[i] && a.enabled[i];
-                    ch |= widgets::volume_slider_with(
-                        ui,
-                        &mut a.volume[i],
-                        widgets::VolumeScale::Gain,
-                        widgets::perceptual_override().unwrap_or(a.perceptual_volume),
-                        enabled,
-                        |s| s.custom_parser(aurora_i18n::parse_number).trailing_fill(true).show_value(false),
-                    )
-                    .changed();
-                    // the percentage in a fixed column, painted from its right
-                    // edge: its text never moves the row (a font without even
-                    // digits, OpenDyslexic, made " 80 %" wider than "100 %")
-                    let font = egui::FontId::proportional(12.0);
-                    let percent_width = ui.painter().layout_no_wrap("100 %".to_owned(), font.clone(), p.muted).size().x;
-                    let (cell, _) = ui.allocate_exact_size(egui::vec2(percent_width, ui.spacing().interact_size.y), egui::Sense::hover());
-                    ui.painter().text(
-                        cell.right_center(),
-                        egui::Align2::RIGHT_CENTER,
-                        format!("{:.0} %", a.volume[i] * 100.0),
-                        font,
-                        p.muted,
-                    );
-                    let mut on = !a.muted[i];
-                    if widgets::switch(ui, &p, &mut on)
-                        .on_hover_text(if on { tr!("common-cut") } else { tr!("ui-options-restore") })
-                        .changed()
-                    {
-                        a.muted[i] = !on;
-                        ch = true;
-                    }
-                    if i > 0 {
-                        let tip = if i == crate::settings::VOICE_CHANNEL {
-                            tr!("ui-options-enable-voice")
-                        } else {
-                            tr!("ui-options-enable-this-channel")
-                        };
-                        ch |= widgets::checkbox(ui, &p, a.channel_box(i), "").on_hover_text(tip).changed();
+            cx.link_as(format_args!("audio.volume.{link}")).wide().row(name, "", &t, |ui, s| {
+                let a = &mut s.audio;
+                let mut ch = false;
+                ui.spacing_mut().slider_width = SLIDER_W + 40.0;
+                // this page's own copy of the setting: the sliders follow a
+                // click on the switch below at once
+                let enabled = !a.muted[i] && a.enabled[i];
+                ch |= widgets::volume_slider_with(
+                    ui,
+                    &mut a.volume[i],
+                    widgets::VolumeScale::Gain,
+                    widgets::perceptual_override().unwrap_or(a.perceptual_volume),
+                    enabled,
+                    |s| s.custom_parser(aurora_i18n::parse_number).trailing_fill(true).show_value(false),
+                )
+                .changed();
+                // the percentage in a fixed column, painted from its right
+                // edge: its text never moves the row (a font without even
+                // digits, OpenDyslexic, made " 80 %" wider than "100 %")
+                let font = egui::FontId::proportional(12.0);
+                let percent_width = ui.painter().layout_no_wrap("100 %".to_owned(), font.clone(), p.muted).size().x;
+                let (cell, _) = ui.allocate_exact_size(egui::vec2(percent_width, ui.spacing().interact_size.y), egui::Sense::hover());
+                ui.painter().text(
+                    cell.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    format!("{:.0} %", a.volume[i] * 100.0),
+                    font,
+                    p.muted,
+                );
+                let mut on = !a.muted[i];
+                if widgets::switch(ui, &p, &mut on)
+                    .on_hover_text(if on { tr!("common-cut") } else { tr!("ui-options-restore") })
+                    .changed()
+                {
+                    a.muted[i] = !on;
+                    ch = true;
+                }
+                if i > 0 {
+                    let tip = if i == crate::settings::VOICE_CHANNEL {
+                        tr!("ui-options-enable-voice")
                     } else {
-                        // the master has no enable box: its room kept, so that
-                        // its slider lines up with the channels' (the row is
-                        // laid out from the right)
-                        ui.scope(|ui| {
-                            ui.set_invisible();
-                            widgets::checkbox(ui, &p, &mut true, "");
-                        });
-                    }
-                    ch
-                });
+                        tr!("ui-options-enable-this-channel")
+                    };
+                    ch |= widgets::checkbox(ui, &p, a.channel_box(i), "").on_hover_text(tip).changed();
+                } else {
+                    // the master has no enable box: its room kept, so that
+                    // its slider lines up with the channels' (the row is
+                    // laid out from the right)
+                    ui.scope(|ui| {
+                        ui.set_invisible();
+                        widgets::checkbox(ui, &p, &mut true, "");
+                    });
+                }
+                ch
+            });
         }
         cx.toggle(
             tr!("ui-options-perceptual-volume"),
