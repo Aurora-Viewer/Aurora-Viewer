@@ -7,6 +7,15 @@
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewercontrol.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings_per_account.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
