@@ -54,10 +54,14 @@ fn instance_name(pid: u32) -> String {
     format!("{}-v2-{pid}", legacy_name(&Scope { demo: false, title: None }))
 }
 
-/// Sends the link to the viewer already running; false when there is none
-/// (this process then starts with it).
+/// Sends the link to the Aurora already running. When none accepts it, a
+/// Second Life viewer or Firestorm of this session may take it; false when
+/// neither does (this process then starts with the link).
 pub fn hand_off(url: &str) -> bool {
-    route_to(&Scope::current(), url) || hand_off_to(&pipe_name(), url)
+    if route_to(&Scope::current(), url) || hand_off_to(&pipe_name(), url) {
+        return true;
+    }
+    super::other_viewer::forward_to_running_viewer(url)
 }
 
 fn route_to(scope: &Scope, url: &str) -> bool {

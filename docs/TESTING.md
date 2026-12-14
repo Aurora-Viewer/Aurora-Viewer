@@ -165,6 +165,14 @@ receiver, including titled test windows. Explicitly titled senders select
 only receivers with that title; offline demos never receive online links.
 Actual grid login and teleporting are performed by the human.
 
+With Aurora not running, and Firestorm or the Second Life viewer logged in
+in the same Windows session, a `secondlife://`, `hop://` or
+`x-grid-location-info://` link (Preferences, "Open SLurl and Hypergrid links
+in Aurora") must open in that viewer. Aurora must not start. With Aurora
+already running, the same link still goes to Aurora, even if the other
+viewer is open. A link longer than the handoff bound, or a web address,
+still starts Aurora when no Aurora is running.
+
 ## General
 
 | Variable | Effect |
