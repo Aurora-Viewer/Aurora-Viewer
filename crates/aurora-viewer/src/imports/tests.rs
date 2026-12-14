@@ -855,6 +855,74 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
 }
 
 #[test]
+fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() {
+    let ctx = egui::Context::default();
+    let (jobs, _) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut mesh = mesh_fixture();
+    let request = Uuid::new_v4();
+    mesh.pending = Some((request, 0));
+    let entry = Entry::new(
+        "mesh.dae".into(),
+        Ok(Source::Mesh(Box::new(mesh))),
+        Preferences::default().texture(),
+    );
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    // another level or the physics shown: the preview rebuilds, nothing
+    // sent changes
+    imports.entries[0].invalidate_preview();
+    imports
+        .tx
+        .send(Worker::MeshPrepared(id, request, 0, Err("no hull".into())))
+        .expect("worker reply");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none(), "the reply is taken, the fee no longer waits");
+    assert_eq!(imports.message, "no hull");
+    assert_eq!(draft.quote_error.as_deref(), Some("no hull"), "the Land impact card says why");
+    // the answer from Second Life likewise
+    let asked = Uuid::new_v4();
+    draft.pending = Some((asked, 0));
+    imports.entries[0].invalidate_preview();
+    let token = Uuid::new_v4();
+    imports.mesh_quoted(
+        asked,
+        Ok(aurora_net::inventory::mesh_upload::Quote {
+            token,
+            cost: 10,
+            data: aurora_llsd::Llsd::Undef,
+        }),
+    );
+    let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none());
+    assert_eq!(draft.quote.as_ref().expect("the answer is kept").token, token);
+    // a change to what is sent retires the request: its answer is dropped
+    let retired = Uuid::new_v4();
+    draft.pending = Some((retired, 2));
+    draft.invalidate_quote();
+    imports.mesh_quoted(
+        retired,
+        Ok(aurora_net::inventory::mesh_upload::Quote {
+            token: Uuid::new_v4(),
+            cost: 10,
+            data: aurora_llsd::Llsd::Undef,
+        }),
+    );
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.quote.is_none(), "an answer for what is no longer sent is not shown");
+}
+
+#[test]
 fn material_map_file_results_survive_image_limit_changes_and_prepare_at_the_current_limit() {
     let ctx = egui::Context::default();
     let (jobs, _) = crate::scene::jobs::Jobs::new();

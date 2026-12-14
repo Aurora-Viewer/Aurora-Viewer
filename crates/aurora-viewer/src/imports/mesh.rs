@@ -209,6 +209,10 @@ pub struct Draft {
     /// The land impact before the last one-press fix, from a fresh answer:
     /// what the fix saved, once the new figures come.
     pub fix_baseline: Option<f64>,
+    /// Why the last fee could not be asked (the shape could not be built,
+    /// or Second Life refused): the Land impact card says it beside a
+    /// fix's Undo. Cleared with the quote.
+    pub quote_error: Option<String>,
     pub pending: Option<(Uuid, u64)>,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<std::sync::atomic::AtomicU32>,
@@ -305,6 +309,7 @@ impl Draft {
             discarded_quotes: Vec::new(),
             auto_quote: false,
             fix_baseline: None,
+            quote_error: None,
             pending: None,
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
@@ -385,6 +390,7 @@ impl Draft {
         self.cancel = Arc::new(AtomicBool::new(false));
         self.progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
         self.pending = None;
+        self.quote_error = None;
         if let Some(quote) = self.quote.take() {
             self.previous_quote = Some(quote.data);
             self.discarded_quotes.push(quote.token);
@@ -952,10 +958,9 @@ impl Imports {
     }
     pub fn mesh_quoted(&mut self, request: Uuid, result: Result<aurora_net::inventory::mesh_upload::Quote, Error>) {
         for entry in &mut self.entries {
+            // the request alone, as for its preparation (Imports::poll)
             if let Some(Source::Mesh(draft)) = &mut entry.source
-                && draft
-                    .pending
-                    .is_some_and(|(id, revision)| id == request && revision == entry.preview_generation)
+                && draft.pending.is_some_and(|(id, _)| id == request)
             {
                 draft.pending = None;
                 match result {
@@ -969,6 +974,7 @@ impl Imports {
                             self.mesh_permission_denied = true;
                         }
                         self.message = ui::error(error);
+                        draft.quote_error = Some(self.message.clone());
                         draft.inspector.push(&self.message, true);
                     }
                 }

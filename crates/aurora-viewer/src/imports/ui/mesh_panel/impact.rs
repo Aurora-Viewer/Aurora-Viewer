@@ -145,6 +145,22 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                     egui::Spinner::new().size(12.0).color(p.violet_light).paint_at(ui, rect);
                     ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-asking")).small().color(p.muted)).wrap());
                 });
+            } else if let Some(error) = draft.quote_error.as_deref().filter(|_| stale) {
+                // the new figures could not be worked out: say why, beside
+                // the fix's Undo, rather than ask for Calculate price again
+                // (round 14 grid test: a second lighter Lowest left Exact fit
+                // without a shape)
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    super::super::studio::paint_icon(ui, "alert-triangle-filled", rect, p.danger);
+                    let words = if applied.is_empty() {
+                        aurora_i18n::tr!("import-li-failed", error = error)
+                    } else {
+                        aurora_i18n::tr!("import-li-failed-fix", error = error)
+                    };
+                    ui.add(egui::Label::new(RichText::new(words).small().color(p.danger)).wrap());
+                });
             } else if stale {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
@@ -177,7 +193,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                 // the fix's name while the figures come and once they are
                 // there; the old sentence only when nothing will ask (no
                 // connection, or a change by hand since)
-                let head = if asking || !stale {
+                let head = if asking || !stale || draft.quote_error.is_some() {
                     applied_words(done)
                 } else {
                     aurora_i18n::tr!("import-li-fix-done").to_owned()
@@ -636,7 +652,8 @@ fn apply(draft: &mut mesh::Draft, fix: Fix) -> Applied {
             }
             lod.error_mode = false;
             lod.triangles = triangles;
-            draft.preview_lod = level;
+            // the preview stays on the level the user chose (human request,
+            // round 14 grid test)
             before
         }
         Fix::Physics => {

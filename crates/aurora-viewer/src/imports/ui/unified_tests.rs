@@ -1109,7 +1109,15 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
         (draft.lods[0].source, draft.lods[0].triangles, draft.fix_baseline)
     };
     let action = aurora_i18n::tr!("import-li-fix-level-action");
+    let shown = |f: &Fixture| {
+        let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.preview_lod
+    };
+    let before = shown(&f);
     press(&mut f, text_position(&output, action));
+    assert_eq!(shown(&f), before, "the preview stays on the level the user chose");
     let (source, first, baseline) = lowest(&f);
     assert_ne!(source, crate::imports::mesh::LodSource::File, "the Lowest level is generated now");
     assert_eq!(baseline, Some(6.0), "the land impact before the fix");
@@ -1130,6 +1138,24 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
     let (_, second, baseline) = lowest(&f);
     assert!(second <= first, "lighter again, or at the floor");
     assert_eq!(baseline, Some(6.0), "still measured from before the first fix");
+    // the shape could not be built from it: the card says so beside Undo,
+    // not to press Calculate price again
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = None;
+        draft.auto_quote = false;
+        draft.quote_error = Some("no hull".into());
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    text_position(&output, &aurora_i18n::tr!("import-li-failed-fix", error = "no hull"));
+    text_position(&output, aurora_i18n::tr!("import-check-undo"));
+    assert!(
+        !output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-li-fix-done"))),
+        "no Calculate price again"
+    );
     {
         let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
             panic!("mesh fixture");

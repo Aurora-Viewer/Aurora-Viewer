@@ -1731,10 +1731,16 @@ impl Imports {
                         }
                     }
                 }
-                Worker::MeshPrepared(id, request, generation, result) => {
-                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation)
+                Worker::MeshPrepared(id, request, _, result) => {
+                    // the request alone says the reply is still wanted: every
+                    // change to what is sent retires it (invalidate_quote),
+                    // while a change of view only (a level, the physics or
+                    // weights shown) starts a new preview generation and
+                    // must not leave the fee asking for ever (round 14 grid
+                    // test: the land impact stayed on "Asking")
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
-                        && draft.pending == Some((request, generation))
+                        && draft.pending.is_some_and(|(pending, _)| pending == request)
                     {
                         match result {
                             Ok((prepared, upload)) => {
@@ -1750,6 +1756,7 @@ impl Imports {
                             Err(error) => {
                                 draft.pending = None;
                                 draft.inspector.push(&error, true);
+                                draft.quote_error = Some(error.clone());
                                 self.message = error;
                             }
                         }
