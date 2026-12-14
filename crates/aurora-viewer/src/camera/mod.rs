@@ -765,10 +765,11 @@ impl Camera {
     /// Common to both modes that can hold the view: focus on the avatar, no
     /// roll or lens-zoom offset (the lens zoom itself still easing counts
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
-    /// track, an imposed fixed view) or glide holding the view. Third person adds: no orbit or
-    /// pitch, the settings' zoom framing, the boom distance reached (it
-    /// eases out of mouselook from `MIN_CAMERA_DISTANCE` with no animation
-    /// running) and the position smoothing caught up with its goal.
+    /// track, an imposed fixed view) or glide holding the view. Third
+    /// person adds: no orbit or pitch, the settings' zoom framing, the
+    /// boom distance reached (it eases out of mouselook from
+    /// `MIN_CAMERA_DISTANCE` with no animation running) and the position
+    /// smoothing caught up with its goal.
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -778,15 +779,14 @@ impl Camera {
     /// (`change_to_default` stays in Follow) — comparing against any
     /// particular eye would chase each of those constraints in turn. Its
     /// pitch and orbit are part of the scripted pose, not offsets a reset
-    /// removes. Mouselook is never
-    /// settled here: Escape leaves it by resetting. Escape uses this to
-    /// choose between recentring the camera and cancelling a follow
-    /// (`App::escape_reset_camera_view`).
+    /// removes. Mouselook is never settled here: Escape leaves it by
+    /// resetting. Escape uses this to choose between recentring the
+    /// camera and cancelling a follow (`App::escape_reset_camera_view`).
     pub fn on_avatar(&self) -> bool {
-        let settled = self.focus_on_avatar
+        let common = self.focus_on_avatar
             && self.roll == 0.0
             && self.fov_zoom == 0.0
-            && (self.current_fov_zoom - self.fov_zoom).abs() <= ON_AVATAR_TOLERANCE
+            && self.current_fov_zoom.abs() <= ON_AVATAR_TOLERANCE
             && self.avatar_pan_offset == Vec3::ZERO
             && self.flycam.is_none()
             && self.flycam_lens.is_none()
@@ -795,7 +795,7 @@ impl Camera {
             && self.fixed_view.is_none()
             && self.anim.is_none()
             && self.drag_zoom.is_none();
-        if !settled {
+        if !common {
             return false;
         }
         match self.mode {
@@ -806,9 +806,6 @@ impl Camera {
                     && (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE
                     && (self.smoothing_last_agent - self.smoothing_goal_agent).length() <= f64::from(ON_AVATAR_TOLERANCE)
             }
-            // Settled by construction once the common checks pass (see the
-            // doc comment): no eye comparison, so display constraints on
-            // the scripted eye cannot keep it unsettled.
             CameraMode::Follow => self.follow_available,
             CameraMode::Mouselook => false,
         }
