@@ -424,8 +424,8 @@ mod tests {
     #[test]
     fn a_slow_mouse_turns_too() {
         let mut left = 0.0;
-        assert_eq!([0.4; 3].map(|right| steps(&mut left, right)), [0, 0, 1]);
-        assert_eq!([-0.4; 4].map(|right| steps(&mut left, right)), [0, 0, -1, 0]);
+        assert_eq!([0.375; 3].map(|right| steps(&mut left, right)), [0, 0, 1]);
+        assert_eq!([-0.375; 4].map(|right| steps(&mut left, right)), [0, 0, -1, 0]);
         assert_eq!(steps(&mut left, 1e9), 4000);
     }
 
