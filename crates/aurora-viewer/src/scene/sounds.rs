@@ -205,6 +205,24 @@ struct Source {
     /// dropped: its restart waits until that stop lands, other sounds'
     /// starts do not (the suspended voice counts the same way).
     stopped_voice: Option<u64>,
+    /// Where the object was last heard from: a playing sound whose object
+    /// is unplaced for a moment keeps this placement (see `update`).
+    last_place: Option<LastPlace>,
+}
+
+/// A source's last placement, as `update` computed it while its object
+/// was placed.
+#[derive(Debug, Clone, Copy)]
+struct LastPlace {
+    /// World position for the cut-off radius and the Sound explorer (the
+    /// wearer's for an attachment, getPosGlobal).
+    origin: Vec3,
+    /// The object's own render-space position.
+    pos: Vec3,
+    /// Played at the listener (a HUD).
+    hud: bool,
+    /// Velocity for the Doppler shift.
+    velocity: Vec3,
 }
 
 /// Promote the queued successor (if any) to the waiting sound, with its
@@ -562,6 +580,7 @@ impl SoundManager {
             suspended_voice: None,
             retired_voices: Vec::new(),
             stopped_voice: None,
+            last_place: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
@@ -971,9 +990,6 @@ impl SoundManager {
             Some((idx, pos, hud))
         };
         let mut gone: Vec<(Uuid, &'static str)> = Vec::new();
-        // Voices playing on while their object is unplaced (below): they
-        // stay in the mixer and in the Sound explorer.
-        let mut unplaced: Vec<u64> = Vec::new();
         // Candidates: (distance, kind, key, audio position, within cut-off,
         // played at the listener, velocity for the Doppler shift).
         let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3)> = Vec::new();
@@ -1011,17 +1027,22 @@ impl SoundManager {
                     gone.push((*id, "its object stayed missing"));
                     continue;
                 }
-                if let Some(p) = s.playing
+                if s.playing.is_some()
                     && world.objects.index_of_uuid(id).is_some()
+                    && let Some(last) = s.last_place
                 {
                     // Unplaced but not gone: the Second Life viewer keeps
                     // the object and its LLAudioSourceVO over a border
-                    // (LLViewerObject::setRegion), so its sound plays on.
-                    // The voice keeps its last placement until the object
-                    // is placed again, instead of stopping and starting
-                    // over from the beginning of its clip (an engine's loop
-                    // cut at every crossing).
-                    unplaced.push(p.voice);
+                    // (LLViewerObject::setRegion), where it last was, so its
+                    // sound plays on from there instead of stopping and
+                    // starting over from the beginning of its clip (an
+                    // engine's loop cut at every crossing). It stays a
+                    // candidate like any other: gain changes, occlusion,
+                    // its cut-off and the voice budget still apply. The
+                    // parcel check waits for the object's placement.
+                    let within_radius = self.radius.get(id).is_none_or(|radius| last.origin.distance(l.pos) < *radius);
+                    let pos = if last.hud { l.pos } else { last.pos };
+                    active.push((pos.distance(l.pos), 0, *id, pos, within_radius, last.hud, last.velocity));
                     continue;
                 }
                 // Absent: the object was killed (LLViewerObject::markDead
@@ -1085,8 +1106,14 @@ impl SoundManager {
             // in HUD coordinates. Its cut-off still uses the wearer's world
             // position (getPosGlobal / updateMute, llaudiosourcevo.cpp).
             let within_radius = self.radius.get(id).is_none_or(|radius| origin.distance(l.pos) < *radius);
-            let pos = if hud { l.pos } else { pos };
             let velocity = doppler::source_velocity(&world.objects, idx);
+            s.last_place = Some(LastPlace {
+                origin,
+                pos,
+                hud,
+                velocity,
+            });
+            let pos = if hud { l.pos } else { pos };
             active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
         }
         for (id, why) in gone {
@@ -1119,14 +1146,13 @@ impl SoundManager {
         }
         // the nearest within their cut-off radius play
         active.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // the voices playing on for an unplaced object hold their slots
-        let mut voices = unplaced.len();
+        let mut voices = 0usize;
         // previews playing and stops the mixer has not landed yet share
         // the mixer's voice cap with the world sounds: one budget for
         // both, so a world play is not started past the cap either (the
         // mixer would drop it unseen; reconcile_dropped is the backstop
         // for the other producers sharing the mixer)
-        let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len() + unplaced.len();
+        let mut in_mixer = self.previews.values().filter(|(_, p)| p.is_some()).count() + self.stops_retry.len();
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
@@ -1292,13 +1318,20 @@ impl SoundManager {
         let origin = glam::DVec3::new(f64::from(x), f64::from(y), 0.0);
         let attached = self.sources.iter().filter_map(|(id, s)| {
             let p = s.playing?;
-            let (idx, mut pos, hud) = pos_of(id)?;
-            if hud
-                && let Some((_, wearer)) = Scene::wearer_avatar(world, idx)
-                && let Some(t) = Scene::object_transform(world, wearer, now, 0)
-            {
-                pos = t.0;
-            }
+            let (idx, pos) = match pos_of(id) {
+                Some((idx, pos, true)) => (
+                    idx,
+                    Scene::wearer_avatar(world, idx)
+                        .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
+                        .map_or(pos, |t| t.0),
+                ),
+                Some((idx, pos, false)) => (idx, pos),
+                // an unplaced object's sound playing on, from its last place
+                None => {
+                    let last = s.last_place?;
+                    (world.objects.index_of_uuid(id)?, if last.hud { last.origin } else { last.pos })
+                }
+            };
             let owner = if s.owner.is_nil() {
                 world.objects.get(idx)?.owner_id
             } else {
@@ -1330,10 +1363,7 @@ impl SoundManager {
                 looped: false,
             })
         });
-        // a voice playing on unplaced keeps its row (and the row its
-        // logged position) rather than showing stopped while it sounds
-        let kept: Vec<history::Entry> = unplaced.iter().filter_map(|v| self.history.get(*v).cloned()).collect();
-        self.history.sync(attached.chain(triggered).chain(kept), now);
+        self.history.sync(attached.chain(triggered), now);
     }
 
     pub fn set_owner(&mut self, object: Uuid, owner: Uuid) {
@@ -2159,7 +2189,7 @@ mod tests {
         let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         let voice = sounds.sources[&child].playing.expect("loop playing").voice;
-        let row_open = |sounds: &SoundManager| sounds.history.get(voice).is_some_and(|e| e.stopped.is_none());
+        let row_open = |sounds: &SoundManager| sounds.history.entries().any(|e| e.id == voice && e.stopped.is_none());
         assert!(row_open(&sounds));
         // unplaced for a few frames: same voice, row still playing
         world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
@@ -2194,6 +2224,49 @@ mod tests {
         world.objects.upsert(handle, update);
         sounds.update(None, &world, &listener, later + Duration::from_millis(20));
         assert_eq!(sounds.voices(), 1, "it starts again when the object comes back");
+    }
+
+    /// A world loop playing on while its object is unplaced stays a
+    /// candidate at its last place: a gain change (`llAdjustSoundVolume`)
+    /// still reaches its voice, and it stays among the audible sounds the
+    /// occlusion follows.
+    #[test]
+    fn an_unplaced_loop_still_takes_gain_changes_and_stays_audible() {
+        let mut world = hud_world();
+        let object = object_id(&world, 101);
+        let idx = world.objects.index_of_uuid(&object).unwrap();
+        let now = Instant::now();
+        let at = Scene::object_transform(&world, idx, now, 0).expect("the demo object is placed").0;
+        let asset = Uuid::from_u128(67);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, object, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: at + Vec3::X * 2.0,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &listener, now);
+        let before = sounds.sources[&object].playing.expect("loop playing");
+        // unplaced: a parent that has not arrived
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        sounds.set_gain(object, 0.3);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        let after = sounds.sources[&object].playing.expect("the loop plays on");
+        assert_eq!(after.voice, before.voice);
+        assert!(
+            (after.gain.0 - before.gain.0 * 0.5).abs() < 1e-4 && (after.gain.1 - before.gain.1 * 0.5).abs() < 1e-4,
+            "the new gain reaches the voice: {:?} then {:?}",
+            before.gain,
+            after.gain
+        );
+        assert!(
+            sounds.audible().iter().any(|a| a.voice == before.voice),
+            "still followed by the occlusion"
+        );
     }
 
     /// A loop stopped on purpose (the Sound explorer) is not restarted by
