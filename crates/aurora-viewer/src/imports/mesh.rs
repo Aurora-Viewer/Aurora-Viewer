@@ -201,6 +201,14 @@ pub struct Draft {
     /// again, so a one-press fix can be seen and undone.
     pub previous_quote: Option<aurora_llsd::Llsd>,
     pub discarded_quotes: Vec<Uuid>,
+    /// A one-press fix (a tip's, the land impact card's) or its Undo asks
+    /// Second Life for the new figures itself, once the shape is rebuilt
+    /// (human decision, round 14 board 4, 2026-12-14). A setting changed by
+    /// hand still waits for Calculate price.
+    pub auto_quote: bool,
+    /// The land impact before the last one-press fix, from a fresh answer:
+    /// what the fix saved, once the new figures come.
+    pub fix_baseline: Option<f64>,
     pub pending: Option<(Uuid, u64)>,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<std::sync::atomic::AtomicU32>,
@@ -295,6 +303,8 @@ impl Draft {
             quoted_at: None,
             previous_quote: None,
             discarded_quotes: Vec::new(),
+            auto_quote: false,
+            fix_baseline: None,
             pending: None,
             cancel: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
@@ -316,6 +326,23 @@ impl Draft {
         if self.options.scale.is_finite() {
             self.options.scale = self.options.scale.min(self.dimensions_and_limit().1).max(0.01);
         }
+    }
+    /// Before a one-press fix changes the draft: remember the land impact
+    /// it starts from (only a fresh answer's, never figures already stale
+    /// from changes made by hand) and ask for the new price once it is done.
+    pub fn one_press_fix(&mut self) {
+        self.fix_baseline = self
+            .quote
+            .as_ref()
+            .and_then(|quote| crate::imports::land_impact::Weights::from_quote(&quote.data))
+            .map(|weights| weights.land_impact);
+        self.auto_quote = true;
+    }
+    /// A fix undone: the new price is asked for again, with nothing to
+    /// compare it with.
+    pub fn one_press_undo(&mut self) {
+        self.fix_baseline = None;
+        self.auto_quote = true;
     }
     pub fn invalidate(&mut self) {
         self.invalidate_quote();

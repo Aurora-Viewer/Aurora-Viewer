@@ -66,12 +66,16 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
     let memory = egui::Id::unique(("import_land_impact_fix", id));
     let mut applied: Option<Applied> = ui.ctx().data(|data| data.get_temp(memory));
     let fresh = draft.quote.as_ref().map(|quote| &quote.data);
-    // a new price answer is the server's word on a fix: nothing left to undo
-    if fresh.is_some() && applied.is_some() {
+    // the fix stays undoable beside the figures it brought; Calculate price
+    // pressed by hand since (it clears the baseline) answers for more than
+    // the fix: nothing left to undo then
+    if fresh.is_some() && applied.is_some() && draft.fix_baseline.is_none() {
         applied = None;
         ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
     }
     let stale = fresh.is_none();
+    // a one-press fix asks for the new figures itself (round 14, board 4)
+    let asking = stale && (draft.auto_quote || draft.pending.is_some());
     let data = fresh.or(draft.previous_quote.as_ref()).cloned();
     let weights = data.as_ref().and_then(Weights::from_quote);
     let mut changed = false;
@@ -130,7 +134,14 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                 ui.add_space(2.0);
                 levels(ui, p, shares);
             }
-            if stale {
+            if asking {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                    egui::Spinner::new().size(12.0).color(p.violet_light).paint_at(ui, rect);
+                    ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-asking")).small().color(p.muted)).wrap());
+                });
+            } else if stale {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
@@ -138,6 +149,11 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                     ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-stale")).small().color(p.amber)).wrap());
                 });
             }
+            // what the fix saved, once Second Life answered
+            let saved = draft
+                .fix_baseline
+                .filter(|_| !stale)
+                .map(|before| saved_words(before - weights.land_impact));
             ui.add_space(2.0);
             // a quiet line under the figures (human request, 2026-12-06)
             ui.add(egui::Label::new(RichText::new(reason).size(11.0).color(p.muted_dim)).wrap());
@@ -149,11 +165,27 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
             };
             if let Some(done) = applied {
                 ui.add_space(4.0);
-                if fix_line(ui, p, aurora_i18n::tr!("import-li-fix-done"), &applied_words(done), None, None) {
+                // the fix's name while the figures come and once they are
+                // there; the old sentence only when nothing will ask (no
+                // connection, or a change by hand since)
+                let head = if asking || !stale {
+                    applied_words(done)
+                } else {
+                    aurora_i18n::tr!("import-li-fix-done").to_owned()
+                };
+                if fix_line(ui, p, &head, &applied_words(done), saved.as_deref(), None) {
                     changed |= undo(draft, done);
+                    draft.one_press_undo();
                     ui.ctx().data_mut(|data| data.remove::<Applied>(memory));
                 }
-            } else if let Some(fix) = fix {
+            } else if let Some(saved) = saved.as_deref() {
+                // a tip's fix: its Undo is in the checks card, the saving here
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(saved).small().strong().color(p.success)).wrap());
+            }
+            if applied.is_none()
+                && let Some(fix) = fix
+            {
                 ui.add_space(4.0);
                 let (head, detail, action) = fix_words(fix);
                 let delta = match fix {
@@ -164,6 +196,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                     Fix::Physics => None,
                 };
                 if fix_line(ui, p, &head, &detail, delta.as_deref(), Some(&action)) {
+                    draft.one_press_fix();
                     let done = apply(draft, fix);
                     changed |= matches!(done, Applied::Level { .. });
                     ui.ctx().data_mut(|data| data.insert_temp(memory, done));
@@ -452,6 +485,17 @@ fn applied_words(done: Applied) -> String {
     match done {
         Applied::Level { level, .. } => aurora_i18n::tr!("import-li-fix-level", level = lod_label(level)),
         Applied::Physics { .. } => aurora_i18n::tr!("import-li-fix-physics").to_owned(),
+    }
+}
+
+/// What a one-press fix saved: the land impact before it minus now.
+fn saved_words(saved: f64) -> String {
+    if saved >= 0.005 {
+        aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(saved, 2))
+    } else if saved <= -0.005 {
+        aurora_i18n::tr!("import-li-fix-more", delta = aurora_i18n::number(-saved, 2))
+    } else {
+        aurora_i18n::tr!("import-li-fix-same").to_owned()
     }
 }
 

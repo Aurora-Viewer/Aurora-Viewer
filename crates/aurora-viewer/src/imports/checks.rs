@@ -61,7 +61,8 @@ pub struct Check {
 /// What a fix changed, to put back on Undo.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Undo {
-    Physics(i32),
+    /// The collision source and its Exact fit before Use the Lowest.
+    Physics { source: i32, decompose: bool },
     SizeLimit(ImageSizeLimit),
     AlphaMode(aurora_assets::AlphaMode),
     Start(f32),
@@ -165,11 +166,15 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
     let id = entry.id;
     let undo = match (&mut entry.source, check.kind) {
         (Some(Source::Mesh(draft)), Kind::NoPhysics) => {
+            draft.one_press_fix();
             let old = draft.options.clone();
             // the Lowest level, as the Legacy Viewer's physics combo names it
             draft.options.physics_source = 0;
             draft.options.decompose = false;
-            let undo = Undo::Physics(old.physics_source);
+            let undo = Undo::Physics {
+                source: old.physics_source,
+                decompose: old.decompose,
+            };
             if draft.finish_edit(&old, false) {
                 entry.invalidate_preview();
             }
@@ -178,6 +183,7 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
         (Some(Source::Mesh(draft)), Kind::BadCollision) => {
             // the footer's repair: convex hulls for the collision shape only,
             // the visual levels unchanged (Exact fit in the Collision card)
+            draft.one_press_fix();
             let old = draft.options.clone();
             draft.options.decompose = true;
             draft.preview_physics = true;
@@ -246,14 +252,17 @@ pub fn undo(entry: &mut Entry, kind: Kind, limit_texture_size: bool, actions: &m
     };
     let (_, undo) = entry.checks.fixed.remove(index);
     match (&mut entry.source, undo) {
-        (Some(Source::Mesh(draft)), Undo::Physics(source)) => {
+        (Some(Source::Mesh(draft)), Undo::Physics { source, decompose }) => {
+            draft.one_press_undo();
             let old = draft.options.clone();
             draft.options.physics_source = source;
+            draft.options.decompose = decompose;
             if draft.finish_edit(&old, false) {
                 entry.invalidate_preview();
             }
         }
         (Some(Source::Mesh(draft)), Undo::Decompose(decompose)) => {
+            draft.one_press_undo();
             let old = draft.options.clone();
             draft.options.decompose = decompose;
             if draft.finish_edit(&old, false) {

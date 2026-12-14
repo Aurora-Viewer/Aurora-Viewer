@@ -939,6 +939,178 @@ fn land_impact_fix_changes_the_collision_shape_and_undo_puts_it_back() {
     assert_eq!(draft.options.physics_source, 3, "Undo puts the High level back");
 }
 
+/// A quote answer with these weights, as the server sends it.
+fn quote_with(physics: f64) -> aurora_net::inventory::mesh_upload::Quote {
+    let mut data = aurora_llsd::Llsd::new_map();
+    for (key, value) in [
+        ("model_streaming_cost", 0.62),
+        ("physics_cost", physics),
+        ("simulation_cost", 0.5),
+        ("resource_cost", physics.max(0.62)),
+    ] {
+        data.insert(key, aurora_llsd::Llsd::Real(value));
+    }
+    aurora_net::inventory::mesh_upload::Quote {
+        token: Uuid::new_v4(),
+        cost: 15,
+        data,
+    }
+}
+
+#[test]
+fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
+    let mut f = Fixture::new();
+    // signed in: the window can ask Second Life
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.options.physics_source = 3;
+        draft.options.decompose = true;
+        draft.quote = Some(quote_with(2.31));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let press = |f: &mut Fixture, output: &egui::FullOutput, label: &str| -> Vec<Action> {
+        let pos = text_position(output, label) + Vec2::new(5.0, 5.0);
+        let mut actions = Vec::new();
+        for pressed in [true, false] {
+            actions.extend(
+                f.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ])
+                .1,
+            );
+        }
+        actions
+    };
+    let quotes = |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Quote(e) if *e == id)).count();
+    let mut actions = press(&mut f, &output, aurora_i18n::tr!("import-li-fix-physics-action"));
+    // the shape is rebuilt first: nothing is asked while it is
+    for _ in 0..3 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert_eq!(quotes(&actions), 0, "no request while the preview rebuilds");
+    let output = f.frame(Vec::new()).0;
+    text_position(&output, aurora_i18n::tr!("import-li-asking"));
+    f.imports.entries[0].preview_not_before = None;
+    let mut actions = Vec::new();
+    for _ in 0..4 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert_eq!(quotes(&actions), 1, "one request, once the shape is ready");
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        assert!(!draft.auto_quote, "asked once");
+        assert!(draft.fix_baseline.is_some_and(|before| before > 2.0), "the land impact before the fix");
+        // Second Life answers: the collision weighs less now
+        draft.quote = Some(quote_with(0.4));
+    }
+    let output = f.settle();
+    let saved = aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(2.31 - 0.62, 2));
+    text_position(&output, &saved);
+    // Undo stays beside the new figures, and asks again
+    let mut actions = press(&mut f, &output, aurora_i18n::tr!("import-check-undo"));
+    {
+        let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        assert_eq!(draft.options.physics_source, 3, "Undo puts the High level back");
+        assert!(draft.fix_baseline.is_none(), "nothing to compare once undone");
+    }
+    f.imports.entries[0].preview_not_before = None;
+    for _ in 0..4 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert_eq!(quotes(&actions), 1, "the undone shape's price is asked too");
+}
+
+#[test]
+fn a_one_press_fix_signed_out_says_to_calculate_and_asks_nothing() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.options.physics_source = 3;
+        draft.quote = Some(quote_with(2.31));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let pos = text_position(&output, aurora_i18n::tr!("import-li-fix-physics-action")) + Vec2::new(5.0, 5.0);
+    let mut actions = Vec::new();
+    for pressed in [true, false] {
+        actions.extend(
+            f.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ])
+            .1,
+        );
+    }
+    f.imports.entries[0].preview_not_before = None;
+    for _ in 0..4 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert!(!actions.iter().any(|a| matches!(a, Action::Quote(_))), "nothing can ask");
+    let output = f.settle();
+    text_position(&output, aurora_i18n::tr!("import-li-stale"));
+}
+
+#[test]
+fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
+    let mut entry = Entry::new(
+        "mesh.dae".into(),
+        Ok(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture()))),
+        Default::default(),
+    );
+    {
+        let Some(Source::Mesh(draft)) = &mut entry.source else {
+            panic!("mesh fixture");
+        };
+        draft.options.physics_source = -1;
+        draft.options.decompose = true;
+        draft.quote = Some(quote_with(2.31));
+    }
+    let check = crate::imports::checks::Check {
+        kind: crate::imports::checks::Kind::NoPhysics,
+        value: 0.0,
+    };
+    let mut actions = Vec::new();
+    crate::imports::checks::fix(&mut entry, check, false, &mut actions);
+    {
+        let Some(Source::Mesh(draft)) = &entry.source else {
+            panic!("mesh fixture");
+        };
+        assert_eq!((draft.options.physics_source, draft.options.decompose), (0, false));
+        assert!(draft.auto_quote && draft.fix_baseline.is_some());
+    }
+    crate::imports::checks::undo(&mut entry, crate::imports::checks::Kind::NoPhysics, false, &mut actions);
+    let Some(Source::Mesh(draft)) = &entry.source else {
+        panic!("mesh fixture");
+    };
+    assert_eq!((draft.options.physics_source, draft.options.decompose), (-1, true), "Exact fit is back");
+    assert!(draft.auto_quote && draft.fix_baseline.is_none());
+}
+
 #[test]
 fn a_collision_tile_keeps_its_place_when_the_cards_above_change_height() {
     let mut f = Fixture::new();

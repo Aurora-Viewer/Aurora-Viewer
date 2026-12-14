@@ -239,6 +239,7 @@ pub(super) fn show(
             (footer_margin, (queue_w - margin.sum().x).max(COMPOSITION))
         };
         column(ui, "import_footer", footer, footer_margin, |ui| {
+            auto_quotes(imports, world, actions);
             footer_bar(ui, p, imports, world, prices, figures, summary_width, actions);
         });
         if with_preview {
@@ -2279,6 +2280,40 @@ pub(super) fn paint_icon(ui: &egui::Ui, name: &str, rect: egui::Rect, color: egu
 /// What the footer shows: the list with its price (or "not calculated
 /// yet") and its button, the inline payment question, the upload under way,
 /// or what the last upload did.
+/// Sends the price request a one-press fix asked for (`Draft::auto_quote`)
+/// once its shape is rebuilt and the window could ask: the folders valid,
+/// the entry not reloading. A shape Second Life would refuse (bad
+/// triangles) drops the request: its tip says why. Signed out, nothing can
+/// ask: the requests are dropped and the card says to press Calculate price.
+fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut Vec<Action>) {
+    let connected = imports.demo_started || world.login.is_some();
+    if !connected {
+        for entry in &mut imports.entries {
+            if let Some(Source::Mesh(draft)) = &mut entry.source {
+                draft.auto_quote = false;
+            }
+        }
+        return;
+    }
+    if !imports.folder_plan_valid(world) {
+        return;
+    }
+    for entry in &mut imports.entries {
+        let settled = !entry.reloading && !entry.preview_pending && entry.preview_not_before.is_none();
+        let id = entry.id;
+        let Some(Source::Mesh(draft)) = &mut entry.source else {
+            continue;
+        };
+        if !draft.auto_quote || !settled || draft.pending.is_some() {
+            continue;
+        }
+        draft.auto_quote = false;
+        if draft.quote.is_none() && draft.prepared.as_ref().is_none_or(|prepared| prepared.degenerate_triangles == 0) {
+            actions.push(Action::Quote(id));
+        }
+    }
+}
+
 fn footer_bar(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -2441,6 +2476,14 @@ fn footer_bar(
                 };
                 let button = action_button_if(ui, p, "coin-filled", label, ActionKind::Primary, size, can).on_hover_text(help);
                 if button.clicked() {
+                    // asked by hand: the answer covers more than a fix, so
+                    // nothing to compare it with
+                    for entry in imports.entries.iter_mut().filter(|e| unquoted.contains(&e.id)) {
+                        if let Some(Source::Mesh(draft)) = &mut entry.source {
+                            draft.fix_baseline = None;
+                            draft.auto_quote = false;
+                        }
+                    }
                     actions.extend(unquoted.iter().map(|id| Action::Quote(*id)));
                 }
                 // something is happening: a spinner beside it while the
