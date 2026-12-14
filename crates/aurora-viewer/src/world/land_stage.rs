@@ -118,16 +118,20 @@ pub struct XpDelta {
 
 impl XpDelta {
     /// Fold in the edit that turned `shown` into `now` (list `i`).
+    /// An edit that takes back an earlier one (added then removed, or the
+    /// reverse) cancels it and leaves nothing.
     pub fn fold(&mut self, i: usize, shown: &[Uuid], now: &[Uuid]) {
         for id in now.iter().filter(|id| !shown.contains(id)) {
-            self.remove[i].retain(|x| x != id);
-            if !self.add[i].contains(id) {
+            if self.remove[i].contains(id) {
+                self.remove[i].retain(|x| x != id);
+            } else if !self.add[i].contains(id) {
                 self.add[i].push(*id);
             }
         }
         for id in shown.iter().filter(|id| !now.contains(id)) {
-            self.add[i].retain(|x| x != id);
-            if !self.remove[i].contains(id) {
+            if self.add[i].contains(id) {
+                self.add[i].retain(|x| x != id);
+            } else if !self.remove[i].contains(id) {
                 self.remove[i].push(*id);
             }
         }
@@ -441,6 +445,26 @@ mod tests {
         assert_eq!(back.desc, "");
         assert_ne!(back.flags & pf::ALLOW_FLY, 0);
         assert_eq!(undo.clean_time, Some((60, 0)));
+    }
+
+    /// An experience added then removed, or removed then added back,
+    /// leaves no edit: Discard and Undo never bring in one that was not
+    /// there, nor take out one that was.
+    #[test]
+    fn opposite_experience_edits_cancel() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut d = XpDelta::default();
+        d.fold(0, &[a], &[a, b]);
+        d.fold(0, &[a, b], &[a]);
+        assert_eq!(d, XpDelta::default());
+        d.fold(0, &[a], &[]);
+        d.fold(0, &[], &[a]);
+        assert_eq!(d, XpDelta::default());
+        assert_eq!(d.revert(0, &[a]), vec![a]);
+        // one edit alone stays
+        d.fold(0, &[a], &[]);
+        assert_eq!(d.remove[0], vec![a]);
+        assert_eq!(d.revert(0, &[]), vec![a]);
     }
 
     /// A value another manager already set before Save is not in the
