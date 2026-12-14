@@ -697,7 +697,11 @@ struct SkinBind {
 @group(1) @binding(4) var<storage, read> prev_models: array<mat4x4<f32>>;
 // The avatars' wet memory (types.rs AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS;
 // object.wgsl avatar_wet_memory).
-@group(1) @binding(5) var<storage, read> avatar_wet: array<vec4<u32>>;
+struct AvatarData {
+    wet: array<vec4<u32>, 8192>,
+    products: array<mat4x4<f32>>,
+};
+@group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)

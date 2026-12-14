@@ -1142,8 +1142,13 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
     ] {
         assert!(contact.contains(line), "depth_contact: {line}");
     }
-    // the pipelines that leave faces out, and no other: every fragment of
-    // theirs goes through depth_contact before it writes anything
+    // The solid split and opaque passes test the same product themselves.
+    // Keep this check tied to their thresholds and to the split direction.
+    let split = body(&object, "fs_blend");
+    assert!(split.contains("let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;"));
+    assert!(split.contains("if ((BLEND_SPLIT == 1u) != half) {\n            discard;"));
+    assert!(body(&object, "fs_depth_opaque").contains("sample_tex(rec.tex.x, in.uv).a * rec.base_color.a < 0.95"));
+    assert!(object.contains("override DEPTH_CONTACT_ALPHA: f32 = 0.5;"));
     assert!(
         object.contains("\noverride DEPTH_FACE_CULL: bool = false;\n"),
         "off unless a pipeline asks"
@@ -1210,6 +1215,7 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
         + &frame_accessors(&common, &["frame_misc", "frame_light_mode_w"]);
     for limit in [
         0.5,
+        0.95,
         crate::renderer::SCREEN_BLEND_ALPHA as f32,
         crate::renderer::SCREEN_SOLID_ALPHA as f32,
     ] {
@@ -1239,7 +1245,7 @@ fn rule(v:vec4<f32>)->f32 {{
     var kept=true;
     if(flags!=FLAG_PORTAL_EFFECT){{
         let alpha=v.x*v.y;
-        kept=alpha>=DEPTH_CONTACT_ALPHA||receiver_coverage(rec,vec2<f32>(0.5),alpha)>=DEPTH_CONTACT_ALPHA;
+        kept=!(alpha<DEPTH_CONTACT_ALPHA)||!(receiver_coverage(rec,vec2<f32>(0.5),alpha)<DEPTH_CONTACT_ALPHA);
     }}
     return select(0.0,1.0,kept)+select(0.0,2.0,depth_contact_none(rec));
 }}
@@ -1249,6 +1255,7 @@ fn rule(v:vec4<f32>)->f32 {{
         texels.extend([127.0, 128.0, 224.0, 225.0, 243.0, 253.0, 254.0].map(|a| a / 255.0));
         // (the limit itself, and the nearest opacity on each side of it)
         let mut owns: Vec<f32> = (0..=50).map(|a| a as f32 / 50.0).collect();
+        owns.extend([-0.01, 1.01]);
         owns.extend([f32::from_bits(limit.to_bits() - 1), limit, f32::from_bits(limit.to_bits() + 1)]);
         let mut inputs = Vec::new();
         for &texel in &texels {

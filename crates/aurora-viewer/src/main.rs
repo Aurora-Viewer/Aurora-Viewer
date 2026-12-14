@@ -376,6 +376,9 @@ fn run_viewer() -> anyhow::Result<()> {
     // the frame's threads one step above normal (frame_priority.rs)
     use aurora_render::frame_priority::{PriorityMode, set_raised};
     set_raised(PriorityMode::from_env() != PriorityMode::Normal);
+    // the main and render threads on the cores kept for them on a hybrid
+    // processor (sys_probe/cores.rs)
+    aurora_render::frame_priority::set_frame_thread_turn(sys_probe::cores::frame_thread_turn);
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.saturating_sub(1).max(2))
         .thread_name(|i| format!("aurora-worker-{i}"))
