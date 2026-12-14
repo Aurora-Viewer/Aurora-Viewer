@@ -1438,6 +1438,16 @@ impl<'a> Floater<'a> {
                 .default_width(self.default_size.x)
                 .min_width(self.default_size.x)
                 .min_height(EGUI_WINDOW_HEIGHT.min(work.height()));
+            // A fixed window opened anew (its cascade `Opening`) or reset is
+            // laid out from its own width again. egui's Resize keeps the width
+            // the window last had and only ever grows it, so a preview drawn
+            // wide once (#6179, before the fix above) opened as wide forever,
+            // across restarts and resets. Held for that one frame, the width
+            // is stored back at the default, and the content grows it again
+            // from there as for a new window.
+            if reset || opening.is_some() {
+                w = w.max_width(self.default_size.x);
+            }
         }
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then

@@ -1395,8 +1395,6 @@ mod tests {
         );
     }
 
-    /// An animation's preview keeps the width it opens at (#6179), with its
-    /// statistics loading and loaded, at the scales of the steady-window check.
     /// A wide preview's saved rect (one with a long name, or from an older
     /// run) gives the next preview its place, not its width (#6179).
     #[test]
@@ -1444,6 +1442,89 @@ mod tests {
         );
     }
 
+    /// A preview drawn wide before the fix (egui's stored size of the window
+    /// itself, not the group's rect) opens at its own width again: opened
+    /// anew, after a restart (the memory through `ron`) and after "Reset
+    /// window positions and sizes" (#6179).
+    #[test]
+    fn an_animation_preview_drawn_wide_before_opens_at_its_own_width() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        let group = egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation));
+        let new_frames = || {
+            let frames = Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            frames
+        };
+        let run = |frames: &mut Frames, st: &mut InventoryUi, count: usize| {
+            for _ in 0..count {
+                frames.run(Vec::new(), |ui| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ui.ctx(),
+                        &p,
+                        &Icons::default(),
+                        &inv,
+                        &inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                });
+            }
+        };
+        let width = |frames: &Frames| {
+            frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+                .expect("the preview is shown")
+                .width()
+        };
+        // the preview as a run with the bug left it: drawn 815 px wide, then
+        // closed, the group's saved rect gone
+        let mut frames = new_frames();
+        run(&mut frames, &mut st, 4);
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide: {}", width(&frames));
+        st.preview = None;
+        run(&mut frames, &mut st, 3);
+        frames.ctx.data_mut(|d| d.remove::<egui::Rect>(group));
+        let saved = ron::to_string(&frames.ctx.memory(|m| m.clone())).expect("layout");
+        // opened again
+        st.preview = Some(item);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "opened again: {}", width(&frames));
+        // after a restart
+        let mut restarted = new_frames();
+        restarted
+            .ctx
+            .memory_mut(|m| *m = ron::from_str::<egui::Memory>(&saved).expect("layout"));
+        run(&mut restarted, &mut st, 10);
+        assert!(
+            width(&restarted) < super::ANIMATION_WIDTH + 40.0,
+            "after a restart: {}",
+            width(&restarted)
+        );
+        // reset while it is open
+        crate::ui::widgets::place_floater(&frames.ctx, &id, egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0));
+        run(&mut frames, &mut st, 4);
+        assert!(width(&frames) > 800.0, "the preview was drawn wide again: {}", width(&frames));
+        crate::ui::widgets::reset_windows(&frames.ctx);
+        run(&mut frames, &mut st, 10);
+        assert!(width(&frames) < super::ANIMATION_WIDTH + 40.0, "after a reset: {}", width(&frames));
+    }
+
+    /// An animation's preview keeps the width it opens at (#6179), with its
+    /// statistics loading and loaded, at the scales of the steady-window check.
     #[test]
     fn an_animation_preview_keeps_its_size() {
         let item = Uuid::from_u128(8103);
