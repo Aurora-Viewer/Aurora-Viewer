@@ -11023,8 +11023,14 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
+        // a change of the name settings relabels the offers' givers at once:
+        // the refresh after a name packet reads only the givers it names
+        if self.world.social.avatar_names.options != options {
+            self.world.social.avatar_names.options = options;
+            self.world.refresh_all_inventory_offer_names();
+        }
+        let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
-        names.options = options;
         names.notify_changes = s.display_name_notices;
         // nearby avatars, in view or not (tags, radar, minimap)
         for list in self.world.coarse.values() {

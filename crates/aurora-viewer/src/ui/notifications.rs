@@ -482,9 +482,12 @@ pub(super) fn card(
     let indent = if aurora { 0.0 } else { 22.0 };
     // A title with no body under it is the whole message (a resident's
     // inventory offer: "X gives you «item»"): it wraps instead of cutting the
-    // item off, like Firestorm's toast, which shows the whole text
-    // (LLToastNotifyPanel, lltoastnotifypanel.cpp). A long title over a body
-    // keeps one line.
+    // item off, like the toast of the Second Life viewer, Firestorm and
+    // Alchemy, which shows the whole text (LLToastNotifyPanel,
+    // lltoastnotifypanel.cpp, unchanged by the two). Every notice without a
+    // body wraps the same way (an accepted friendship, an inventory accepted
+    // or declined, a URL notice), its time and close button on the first
+    // line. A long title over a body keeps one line.
     let wrap_title = world.notification_body(n).is_empty();
     let mut content = |ui: &mut egui::Ui| {
         {
@@ -2776,7 +2779,10 @@ mod tests {
             );
             let notification = list.last_id();
             list.link_name(notification, "Jane Doe", crate::world::notifications::NameTarget::Avatar(JANE));
+            let time = super::super::chat::hhmm(list.list[0].time);
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let mut shown = None;
+            let mut time_y = None;
             for frame in 0..3 {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -2792,6 +2798,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             true,
@@ -2801,16 +2808,31 @@ mod tests {
                 );
                 output.textures_delta.clear();
                 shown = output.shapes.iter().find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text().starts_with("Jane Doe") => {
-                        Some((t.galley.text().to_owned(), t.galley.rows.len(), t.galley.elided))
-                    }
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Jane Doe") => Some((
+                        t.galley.text().to_owned(),
+                        t.galley.rows.len(),
+                        t.galley.elided,
+                        // the first row's span on the screen
+                        t.pos.y + t.galley.rows[0].min_y(),
+                        t.pos.y + t.galley.rows[0].max_y(),
+                    )),
+                    _ => None,
+                });
+                time_y = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == time => Some(t.pos.y + t.galley.rect.center().y),
                     _ => None,
                 });
             }
-            let (text, rows, elided) = shown.expect("title drawn");
+            let (text, rows, elided, first_top, first_bottom) = shown.expect("title drawn");
             assert_eq!(text, title, "the whole title, aurora={aurora}");
             assert!(!elided, "nothing cut off, aurora={aurora}");
             assert!(rows > 1, "wrapped over {rows} rows, aurora={aurora}");
+            // the time (and the close button beside it) on the title's first line
+            let time_y = time_y.expect("time drawn");
+            assert!(
+                (first_top..=first_bottom).contains(&time_y),
+                "time at {time_y}, first row {first_top}..{first_bottom}, aurora={aurora}"
+            );
         }
     }
 }
