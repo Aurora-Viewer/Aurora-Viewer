@@ -4933,6 +4933,14 @@ What passes from one thread to the other:
   of the GPU culling, egui shapes still to tessellate and changes to its
   textures (`ui_frame.rs`), window size / vsync / settings to apply,
   readback requests (hovered pixel, clicked pixels, screenshot).
+- **Enhanced hair pose** (`hair_pose.rs`, `shaders/hair_pose.wgsl` and
+  `shaders/hair_read.wgsl`). On devices with storage-readable geometry,
+  the frame packet carries a bounded list of nearby worn faces that the
+  ray tracer will pose again. A compute pass calls the scene's hair
+  solver once per vertex before the draws and
+  the ray tracer's pose pass. Each draw record indexes its own positions
+  and rotations. The previous pose still uses the previous joint palettes
+  and current contact data. A cache miss uses the full inline solver.
 - **Rendezvous handoff** (`render_thread::handoff`): the render thread holds at most one
   packet, none waits behind. If the rendering is late, the main thread
   waits (back-pressure) instead of piling up frames; each side measures its

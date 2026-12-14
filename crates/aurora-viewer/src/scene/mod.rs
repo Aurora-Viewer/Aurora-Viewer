@@ -5153,6 +5153,10 @@ impl Scene {
                 let block = cards.get(face.te_index as usize).copied().unwrap_or(0);
                 let offset = if block == 0 { 0 } else { face.cmd.base_vertex as u32 };
                 let hair = [object.hair_kind.as_u32(), block, offset, record.hair[3]];
+                let mesh = geom
+                    .and_then(|g| *g.faces.get(face.te_index as usize)?)
+                    .filter(|m| hair[0] != 0 && m.vertex_offset as i32 == face.cmd.base_vertex);
+                renderer.records.set_hair_mesh(face.record, mesh);
                 if record.hair != hair {
                     record.hair = hair;
                     renderer.records.set(face.record, record);

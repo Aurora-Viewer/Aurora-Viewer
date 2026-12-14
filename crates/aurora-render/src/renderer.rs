@@ -2823,6 +2823,7 @@ pub(crate) struct Backend {
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
+    hair_pose: Option<crate::hair_pose::Pass>,
     /// The scene moved as a whole (`FramePacket::motion_cut`) and no frame
     /// was submitted since: the next one takes its matrices as the previous.
     motion_cut: bool,
@@ -6282,7 +6283,7 @@ impl Backend {
             label: Some("frame"),
             entries: &frame_entries,
         });
-        let records_entries = vec![
+        let mut records_entries = vec![
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -6357,6 +6358,18 @@ impl Backend {
                 count: None,
             },
         ];
+        if device.features().contains(crate::rt_shadows::FEATURES) {
+            records_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+        }
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
             entries: &records_entries,
@@ -6757,6 +6770,7 @@ impl Backend {
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
+        let hair_pose = crate::hair_pose::Pass::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
         let lights_debug = crate::rt_shadows::lights_diag()
             .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
@@ -6955,6 +6969,7 @@ impl Backend {
             label_depth,
             impostors,
             motion_history,
+            hair_pose,
             motion_cut: true,
             motion_kept: false,
             cull_cpu: Vec::new(),
@@ -7065,39 +7080,46 @@ impl Backend {
     }
 
     fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer) -> wgpu::BindGroup {
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: scene.records.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: scene.palettes.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: scene.skin_binds.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: scene.prev_palettes.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: scene.prev_models.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: scene.avatar_wet.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: masks.as_entire_binding(),
+            },
+        ];
+        if device.features().contains(crate::rt_shadows::FEATURES) {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 7,
+                resource: scene.hair.output.as_entire_binding(),
+            });
+        }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("records"),
             layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: scene.records.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: scene.palettes.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: scene.skin_binds.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: scene.prev_palettes.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: scene.prev_models.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: scene.avatar_wet.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: masks.as_entire_binding(),
-                },
-            ],
+            entries: &entries,
         })
     }
 
@@ -15817,6 +15839,10 @@ impl Backend {
                 self.occlusion.visibility(),
                 ts,
             );
+        }
+
+        if let Some(hair) = &self.hair_pose {
+            hair.encode(&self.device, &mut encoder, &scene);
         }
 
         let bind_mesh = |pass: &mut wgpu::RenderPass, frame_bg: &wgpu::BindGroup| {

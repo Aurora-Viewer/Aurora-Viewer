@@ -81,6 +81,7 @@ pub(crate) struct SceneGpu {
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
     pub skin_binds: wgpu::Buffer,
+    pub hair: crate::hair_pose::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
@@ -88,7 +89,7 @@ pub(crate) struct SceneGpu {
     /// The avatars' wet memory (types.rs `AVATAR_WET_BLOCKS`): made once,
     /// never reallocated.
     pub avatar_wet: wgpu::Buffer,
-    /// Changes when one of the five buffers above was reallocated.
+    /// Changes when a records binding (including the hair output) changes.
     pub records_key: (u64, u64),
     /// Face table (one entry per draw record) and object table of the GPU
     /// culling, with their sizes.

@@ -4499,7 +4499,9 @@ impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows pose"),
-            source: wgpu::ShaderSource::Wgsl(source(&[include_str!("shaders/rt_pose.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]).into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt shadows pose"),
@@ -4516,6 +4518,7 @@ impl Poser {
                 },
                 storage_entry(1, true),
                 storage_entry(2, false),
+                storage_entry(3, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4570,6 +4573,7 @@ impl Poser {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         scene_group: &wgpu::BindGroup,
+        hair: &wgpu::Buffer,
         faces: &Faces,
         cells: &[&Cell],
     ) -> (usize, u32) {
@@ -4659,6 +4663,10 @@ impl Poser {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: posed.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: hair.as_entire_binding(),
                 },
             ],
         });
@@ -5525,7 +5533,8 @@ impl RtShadows {
         let pose_group = self.scene_group(device, scene);
         let (posed_faces, posed) = {
             let bake: Vec<&Cell> = bake.iter().map(|&n| &cells[n]).collect();
-            self.poser.pose(device, queue, encoder, &pose_group, faces, &bake)
+            self.poser
+                .pose(device, queue, encoder, &pose_group, &scene.hair.output, faces, &bake)
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
@@ -9414,7 +9423,10 @@ mod tests {
         };
         for (name, src) in [
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
-            ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
+            (
+                "rt_pose",
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]),
+            ),
             ("rt_lights", lights_source(false)),
             ("rt_lights noted", lights_source(true)),
             ("rt_reflect", reflect_source()),
@@ -9502,7 +9514,10 @@ mod tests {
     fn rt_sources() -> Vec<(&'static str, String)> {
         vec![
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
-            ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
+            (
+                "rt_pose",
+                source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]),
+            ),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
             ("rt_gi counted", gi_source(true)),

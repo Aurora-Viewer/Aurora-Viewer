@@ -612,6 +612,9 @@ pub struct RecordStore {
     fresh: Vec<u32>,
     /// GPU culling entry of each record (its face, when it is an object's).
     pub faces: GpuTable<CullFace>,
+    /// Only the ranges of worn hair, keyed by draw record. Instances of
+    /// one asset can have entirely different guides, poses and contacts.
+    pub(crate) hair_meshes: BTreeMap<u32, MeshAlloc>,
     mirror: Blocks<DrawRecord>,
     free: Vec<u32>,
     dirty: DirtyChunks,
@@ -633,6 +636,7 @@ impl RecordStore {
             buffer: Self::make(device, cap),
             prev_models: device.create_buffer(&Self::prev_desc(cap)),
             fresh: Vec::new(),
+            hair_meshes: BTreeMap::new(),
             faces: GpuTable::new(device, "cull faces", cap, CullFace::NONE),
             mirror: Blocks::new(),
             free: Vec::new(),
@@ -835,8 +839,19 @@ impl RecordStore {
         self.mirror.get(id as usize)
     }
 
+    /// Called alongside the attachment's hair classification. A missing
+    /// or changing mesh keeps the ordinary inline deformation path.
+    pub fn set_hair_mesh(&mut self, id: u32, mesh: Option<MeshAlloc>) {
+        if let Some(mesh) = mesh {
+            self.hair_meshes.insert(id, mesh);
+        } else {
+            self.hair_meshes.remove(&id);
+        }
+    }
+
     pub fn free(&mut self, id: u32) {
         if (id as usize) < self.mirror.len() {
+            self.hair_meshes.remove(&id);
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
             self.faces.set(id as usize, CullFace::NONE);

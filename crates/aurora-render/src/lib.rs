@@ -113,6 +113,7 @@ pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 mod gtao;
+mod hair_pose;
 mod helpers;
 mod histogram;
 pub mod hud;
@@ -454,6 +455,11 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
 /// takes it from here (#3751).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["object.wgsl"], include_str!("shaders/object.wgsl"));
+    let source = if features.contains(rt_shadows::FEATURES) {
+        hair_pose::with_lookup(&source).into()
+    } else {
+        source
+    };
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -528,6 +534,14 @@ mod shader_tests {
     #[test]
     fn dlss_fg_ui_shader_is_valid() {
         validate(include_str!("shaders/dlss_fg_ui.wgsl"));
+    }
+
+    #[test]
+    fn shared_hair_pose_shader_is_valid() {
+        let features = crate::rt_shadows::FEATURES;
+        let src = crate::hair_pose::source(features);
+        assert!(src.contains("let row = hair_row(in.instance, in.vertex);"));
+        validate(&src);
     }
 
     #[test]

@@ -9407,6 +9407,7 @@ pub fn lights_events(n: u32) -> Vec<NetEvent> {
 /// mesh whose single face holds `n` strand cards hanging around the back of
 /// the head, overlapping in a shuffled order, their strands fading softly
 /// (#935: the triangles of one face, not drawn back to front).
+/// AURORA_DEMO_HAIR_CARDS=<n>,long: they hang to the waist.
 /// AURORA_DEMO_HAIR_CARDS=<n>,layered: the cards of a hair as it is made:
 /// listed from the head outwards, the inner ones dark, the outer ones light,
 /// strands mostly opaque with a short soft edge and nothing between them,
@@ -9431,8 +9432,11 @@ pub struct HairDemo {
     pub period: u32,
     pub lashes: bool,
     pub cards: u32,
+    pub physical_cards: bool,
     pub layered: bool,
     pub outer_first: bool,
+    /// Whether they hang to the waist.
+    pub long: bool,
     pub sheer: bool,
     pub soft_mask: bool,
 }
@@ -9444,6 +9448,7 @@ pub fn hair_demo() -> Option<HairDemo> {
     let cards_args: Vec<&str> = cards_args.collect();
     let layered = cards > 0 && cards_args.contains(&"layered");
     let outer_first = layered && cards_args.contains(&"outer");
+    let long = cards > 0 && cards_args.contains(&"long");
     let sheer = std::env::var("AURORA_DEMO_SHEER").is_ok_and(|v| v.trim() == "1") || sheer_skin().is_some();
     let soft_mask = std::env::var("AURORA_DEMO_SOFT_MASK").is_ok_and(|v| v.trim() == "1");
     let demo = match std::env::var("AURORA_DEMO_HAIR").ok() {
@@ -9457,8 +9462,10 @@ pub fn hair_demo() -> Option<HairDemo> {
     Some(HairDemo {
         lashes: std::env::var("AURORA_DEMO_LASHES").is_ok_and(|v| v.trim() == "1"),
         cards,
+        physical_cards: cards > 0 && cards_args.contains(&"physics"),
         layered,
         outer_first,
+        long,
         sheer,
         soft_mask,
         ..demo
@@ -9477,8 +9484,10 @@ fn hair_demo_from(v: &str) -> HairDemo {
         period: next(16).clamp(4, 256),
         lashes: false,
         cards: 0,
+        physical_cards: false,
         layered: false,
         outer_first: false,
+        long: false,
         sheer: false,
         soft_mask: false,
     }
@@ -9544,6 +9553,7 @@ pub fn hair_mesh(layer: u32) -> Uuid {
 /// [`crowd_events`]: one rigged mesh per layer, blended (the texture's alpha).
 pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
     let mut objects = Vec::new();
+    let mut hair_name = None;
     let avatars = std::iter::once(9000).chain((0..crowd).map(|k| 100_000 + k * 64));
     for (k, avatar_id) in avatars.enumerate() {
         for layer in 0..demo.layers {
@@ -9612,6 +9622,13 @@ pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
         );
         cards.parent_id = 9000;
         cards.state = 0x10; // chest
+        if demo.physical_cards {
+            hair_name = Some(aurora_net::build::ObjectProps {
+                object_id: cards.full_id,
+                name: "Hair".into(),
+                ..Default::default()
+            });
+        }
         objects.push(cards);
     }
     if demo.lashes {
@@ -9717,7 +9734,11 @@ pub fn hair_events(demo: HairDemo, crowd: u32) -> Vec<NetEvent> {
         band.state = 0x10; // chest
         objects.push(band);
     }
-    vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+    let mut events = vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }];
+    if let Some(props) = hair_name {
+        events.push(NetEvent::ObjectProperties(vec![props]));
+    }
+    events
 }
 
 /// AURORA_DEMO_FEET=opaque|blend: our avatar and each one of the crowd
@@ -10106,6 +10127,22 @@ mod hair_tests {
         let below = alphas.iter().filter(|&&a| (13..84).contains(&a)).count();
         let above = alphas.iter().filter(|&&a| (84..243).contains(&a)).count();
         assert!(below > 0 && above > below, "{below} under the cut-off, {above} over it");
+    }
+
+    #[test]
+    fn the_physics_fixture_supplies_the_worn_cards_name() {
+        let demo = HairDemo {
+            cards: 24,
+            physical_cards: true,
+            layers: 0,
+            ..hair_demo_from("")
+        };
+        let events = hair_events(demo, 0);
+        let [NetEvent::ObjectUpdates { objects, .. }, NetEvent::ObjectProperties(properties)] = events.as_slice() else {
+            panic!("expected a mesh followed by its properties");
+        };
+        assert_eq!(properties[0].object_id, objects[0].full_id);
+        assert!(crate::world::objects::is_hair_attachment_name(&properties[0].name));
     }
 
     #[test]

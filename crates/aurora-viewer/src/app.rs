@@ -27370,6 +27370,9 @@ impl ApplicationHandler for App {
                     self.scene.install_demo_hair(&mut g.renderer, hair);
                 }
                 for ev in crate::demo::hair_events(hair, crate::demo::crowd_count().unwrap_or(0)) {
+                    if let NetEvent::ObjectProperties(properties) = &ev {
+                        self.scene.on_hair_object_properties(&mut self.world, properties);
+                    }
                     self.world.apply(ev);
                 }
             }

@@ -183,8 +183,20 @@ pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option
 /// `layered`: listed from the head outwards as a hair is made, the inner
 /// cards on the dark half of the texture, the outer ones on the light half,
 /// then drawn in the Legacy Viewer's triangle order like a mesh asset;
-/// `outer_first`: listed from the outside in.
-fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first: bool) -> super::jobs::FaceGeom {
+/// `outer_first`: listed from the outside in. `long`: down to the waist,
+/// some centimetres off the back of the shells of AURORA_DEMO_SHEER.
+fn demo_hair_cards(head: Vec3, joint: usize, demo: crate::demo::HairDemo) -> super::jobs::FaceGeom {
+    let crate::demo::HairDemo {
+        cards: n,
+        layered,
+        outer_first,
+        long,
+        physical_cards,
+        ..
+    } = demo;
+    // Leave the transparency fixture at two rows. The physics fixture
+    // needs bends between root and tip. 400 * 40 * 4 still fits u16.
+    let rows: u16 = if physical_cards { 40 } else { 2 };
     let mut face = super::jobs::FaceGeom {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -201,7 +213,7 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
         .map(|_| {
             // around -x, the back of the head the default camera looks at
             let angle = std::f32::consts::PI + (rand() - 0.5) * 3.4;
-            let radius = 0.11 + 0.09 * rand();
+            let radius = if long { 0.27 } else { 0.11 } + 0.09 * rand();
             (angle, radius, rand(), rand(), rand())
         })
         .collect();
@@ -211,15 +223,20 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
     for (angle, radius, r_width, r_length, r_u) in cards {
         let (out, side) = (Vec3::new(angle.cos(), angle.sin(), 0.0), Vec3::new(-angle.sin(), angle.cos(), 0.0));
         let center = head + Vec3::new(0.0, 0.0, 0.04) + out * radius;
-        let (half_width, top, bottom) = (0.05 + 0.03 * r_width, 0.12, -0.32 - 0.12 * r_length);
+        let bottom = if long { -0.8 } else { -0.32 } - 0.12 * r_length;
+        let (half_width, top) = (0.05 + 0.03 * r_width, 0.12);
+        // (the middle of the radii's range: the inner cards, then the outer)
+        let inner = radius < if long { 0.315 } else { 0.155 };
         let u0 = if layered {
-            (r_u * 2.0).floor() * 0.25 + if radius < 0.155 { 0.0 } else { 0.5 }
+            (r_u * 2.0).floor() * 0.25 + if inner { 0.0 } else { 0.5 }
         } else {
             (r_u * 4.0).floor() * 0.25
         };
         for facing in [1.0f32, -1.0] {
             let base = face.vertices.len() as u16;
-            for (dz, v) in [(top, 0.0), (bottom, 1.0)] {
+            for row in 0..rows {
+                let v = f32::from(row) / f32::from(rows - 1);
+                let dz = top * (1.0 - v) + bottom * v;
                 for (dx, u) in [(-half_width, u0), (half_width, u0 + 0.25)] {
                     let p = center + side * dx + Vec3::Z * dz;
                     face.vertices
@@ -233,7 +250,9 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
                 }
             }
             let quad = if facing > 0.0 { [0, 2, 3, 0, 3, 1] } else { [0, 3, 2, 0, 1, 3] };
-            face.indices.extend(quad.map(|k| base + k));
+            for row in 0..rows - 1 {
+                face.indices.extend(quad.map(|k| base + row * 2 + k));
+            }
         }
     }
     if layered && super::jobs::legacy_triangle_order() {
@@ -576,13 +595,7 @@ impl super::Scene {
         {
             meshes.push((
                 crate::demo::HAIR_CARDS_MESH,
-                vec![Some(demo_hair_cards(
-                    rest[j].w_axis.truncate(),
-                    j,
-                    demo.cards,
-                    demo.layered,
-                    demo.outer_first,
-                ))],
+                vec![Some(demo_hair_cards(rest[j].w_axis.truncate(), j, demo))],
             ));
         }
         if demo.lashes {

@@ -204,10 +204,12 @@ fn scene_gpu(
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
     avatar_wet: &wgpu::Buffer,
+    hair: &crate::hair_pose::Pool,
     bind_generation: u64,
 ) -> SceneGpu {
     SceneGpu {
         avatar_wet: avatar_wet.clone(),
+        hair: hair.frame(),
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
@@ -244,6 +246,7 @@ pub struct Renderer {
     /// submitted first in the frame's submit.
     pub uploads: UploadQueue,
     pub records: RecordStore,
+    hair: crate::hair_pose::Pool,
     pub textures: TextureTable,
     /// Video memory budget and use of the moment, as the driver reports
     /// them (vram.rs).
@@ -780,6 +783,7 @@ impl Renderer {
         );
         let geometry = GeometryArena::new(&device, alim.max_buffer_size.min(1 << 31));
         let records = RecordStore::new(&device);
+        let hair = crate::hair_pose::Pool::new(&device);
         let cull = CullTables::new(&device);
         let palette_buffer = Self::make_palette_buffer(&device, 64 * 160);
         let prev_palette_buffer = device.create_buffer(&Self::prev_palette_desc(64 * 160));
@@ -870,6 +874,7 @@ impl Renderer {
                 &prev_palette_buffer,
                 &skin_bind_buffer,
                 &avatar_wet_buffer,
+                &hair,
                 0,
             ),
             anim_clock,
@@ -908,6 +913,7 @@ impl Renderer {
             geometry,
             uploads,
             records,
+            hair,
             textures,
             video_memory,
             table_backoff: Default::default(),
@@ -1013,6 +1019,7 @@ impl Renderer {
             &self.prev_palette_buffer,
             &self.skin_bind_buffer,
             &self.avatar_wet_buffer,
+            &self.hair,
             self.bind_generation,
         )
     }
@@ -2043,6 +2050,35 @@ impl Renderer {
         if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
+        let rt = rt_gather.then(|| {
+            let mut faces = crate::rt_shadows::Faces::default();
+            let free = self.video_memory.read(&self.device);
+            crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
+            crate::rt_shadows::gather(
+                &mut self.records,
+                &mut self.cull,
+                &self.rt_palettes,
+                &mut self.rt_written,
+                rt_camera,
+                rt_far,
+                rt_shifted,
+                crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                &mut self.rt_poses,
+                &mut faces,
+            );
+            self.rt_waiting = (faces.waiting, faces.behind);
+            std::sync::Arc::new(faces)
+        });
+        if self.hair.prepare(
+            &self.device,
+            &mut spent.writes,
+            &self.records,
+            &self.geometry,
+            &self.rt_palettes,
+            rt.as_deref(),
+        ) {
+            self.bind_generation += 1;
+        }
         let packet = FramePacket {
             output,
             index,
@@ -2072,25 +2108,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            rt: rt_gather.then(|| {
-                let mut faces = crate::rt_shadows::Faces::default();
-                let free = self.video_memory.read(&self.device);
-                crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
-                crate::rt_shadows::gather(
-                    &mut self.records,
-                    &mut self.cull,
-                    &self.rt_palettes,
-                    &mut self.rt_written,
-                    rt_camera,
-                    rt_far,
-                    rt_shifted,
-                    crate::rt_shadows::posed_ceiling(&self.device.limits()),
-                    &mut self.rt_poses,
-                    &mut faces,
-                );
-                self.rt_waiting = (faces.waiting, faces.behind);
-                std::sync::Arc::new(faces)
-            }),
+            rt,
         };
         self.frames += 1;
         let built = t0.elapsed();

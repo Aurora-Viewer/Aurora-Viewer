@@ -1916,11 +1916,18 @@ fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
     return p;
 }
 
+// Only share the current evaluation. The motion pass needs the previous
+// palette against today's live surface and card bindings, just as before.
+fn current_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, need_rot: bool) -> HairEval {
+    // HAIR_POSE_LOOKUP
+    return eval_hair_skel(rec, in, vp, rec.model, false, need_rot);
+}
+
 fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     if (has_hair_physics(rec, false)) {
         let skel_base = hair_skel_base(rec);
-        let he = eval_hair_skel(rec, in, vp, rec.model, false, true);
+        let he = current_hair_skel(rec, in, vp, true);
         cached_hair_rot = he.rot;
         return from_eye(palettes[skel_base + SKELETON_ANCHOR], frame.eye.xyz) * vec4<f32>(he.pos, 1.0);
     }
@@ -1982,7 +1989,7 @@ fn attached_world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     if (has_hair_physics(rec, false)) {
         let skel_base = hair_skel_base(rec);
-        let p_skel = eval_hair_skel(rec, in, vp, rec.model, false, false).pos;
+        let p_skel = current_hair_skel(rec, in, vp, false).pos;
         return palettes[skel_base + SKELETON_ANCHOR] * vec4<f32>(p_skel, 1.0);
     }
     if (has_soft_deform(rec)) {
