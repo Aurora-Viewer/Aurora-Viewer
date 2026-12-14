@@ -1132,7 +1132,7 @@ fn results_keys(ui: &mut egui::Ui, id: egui::Id, area: Rect) -> Option<ListMove>
             },
         );
     });
-    ui.input_mut(|i| {
+    let step = ui.input_mut(|i| {
         let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);
         if key(egui::Key::ArrowDown) {
             Some(ListMove::Down)
@@ -1145,7 +1145,15 @@ fn results_keys(ui: &mut egui::Ui, id: egui::Id, area: Rect) -> Option<ListMove>
         } else {
             None
         }
-    })
+    });
+    // on the first frame after the click egui has not applied the filter yet
+    // (it reads the last frame's) and has already taken the arrow as a move
+    // of its focus: cancel that move, or the list would lose the keys. Only
+    // for an arrow, so Tab still moves on.
+    if matches!(step, Some(ListMove::Down | ListMove::Up)) {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+    step
 }
 
 /// A row of the list was clicked: the list takes the keys.
