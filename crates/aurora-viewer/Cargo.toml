@@ -82,10 +82,12 @@ spellbook = "0.4.2"
 trash = "5.2.9"
 ttf-parser = "0.25.1"
 # Right-to-left text in reading order (ui/bidi.rs): the Unicode Bidirectional
-# Algorithm (unicode-rs, already in the tree through url) and its mirrored
-# brackets (RazrFalcon, of rustybuzz), MIT/Apache-2.0.
+# Algorithm (unicode-rs, already in the tree through url), its mirrored
+# brackets (RazrFalcon, of rustybuzz) and the script of a character
+# (unicode-script, already in the tree through usvg), MIT/Apache-2.0.
 unicode-bidi = "0.3.18"
 unicode-bidi-mirroring = "0.4.0"
+unicode-script = "0.5.8"
 uuid = { version = "1.27.0", features = ["v4"] }
 winit = "0.30"
 ron = "0.12.2"

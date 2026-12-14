@@ -33,9 +33,11 @@
 
 use egui::epaint::text::{ByteIndex, FontsView, Galley, LayoutJob, LayoutSection, TextWrapping};
 use egui::{Pos2, Rect, Vec2};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
+use unicode_script::{Script, UnicodeScript};
 
 /// The direction of a paragraph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,9 +52,51 @@ pub enum Base {
     Sender(Range<usize>),
 }
 
-/// Whether egui would misplace part of `text`: a right-to-left letter or an
-/// Arabic-Indic digit. The other texts are laid out as they are.
+/// A letter the shaper sees a script for: alphabetic, and not of the
+/// Common or Inherited script. The shaper skips Common characters
+/// (mathematical and circled letters are alphabetic but Common), so a
+/// mark after one is still the first character with a script in its
+/// run, as after a space or a digit.
+fn letter_with_real_script(c: char) -> bool {
+    c.is_alphabetic() && !matches!(c.script(), Script::Common | Script::Inherited | Script::Unknown)
+}
+
+/// Whether egui would misplace part of `text`: a right-to-left letter, an
+/// Arabic-Indic digit, or a combining mark of a right-to-left script with
+/// no base letter of a real script before it. The other texts are laid
+/// out as they are.
 pub fn has_rtl(text: &str) -> bool {
+    // The nearest preceding character that is not a combining mark: the
+    // base an orphan mark would belong to. Tracked during the scan, so
+    // a long run of marks costs one visit per mark, not a search back
+    // per mark. Combining marks start at U+0300, so below it a
+    // character is never a mark and needs no class lookup.
+    let mut base: Option<char> = None;
+    for c in text.chars() {
+        if c >= '\u{0590}' {
+            match bidi_class(c) {
+                BidiClass::R | BidiClass::AL | BidiClass::AN => return true,
+                // A combining mark of a right-to-left script with no base
+                // letter before it (a space, a digit, the start): egui's
+                // shaper takes its script for the whole run and writes it
+                // right to left, Latin words included (#4156). Attached
+                // to a letter, the mark takes that letter's direction.
+                BidiClass::NSM if rtl_script(c) && !base.is_some_and(letter_with_real_script) => return true,
+                _ => {}
+            }
+        }
+        if c < '\u{0300}' || bidi_class(c) != BidiClass::NSM {
+            base = Some(c);
+        }
+    }
+    false
+}
+
+/// Whether `text` holds a right-to-left letter or an Arabic-Indic digit,
+/// stray combining marks aside: the texts whose pieces a left-to-right
+/// walk cannot place one after another (an emoji preview, whose pieces
+/// are pictures, still lays a stray-marked text out in reading order).
+pub fn has_rtl_letters(text: &str) -> bool {
     text.chars()
         .any(|c| c >= '\u{0590}' && matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::AN))
 }
@@ -317,6 +361,12 @@ struct Segment {
     word: bool,
     /// Holds one right-to-left character only: nothing may join it.
     alone: bool,
+    /// Only spaces so far: an orphan mark may join it (`segments`).
+    /// Tracked per append, so the check is not a rescan per mark.
+    blank: bool,
+    /// Holds a letter of a real script, read left to right: an orphan
+    /// mark may join it. Tracked per append, like `blank`.
+    ltr_letter: bool,
 }
 
 /// A row of the text: its segments in display order, and the characters of
@@ -332,7 +382,8 @@ struct VisualRow {
 
 /// Characters the shaper would write from right to left if a run started
 /// with them: those of the right-to-left scripts. Outside a word, each one
-/// goes in its own section.
+/// goes in its own section, except an orphan mark, which joins the
+/// segment before it (`segments`).
 fn rtl_script(c: char) -> bool {
     matches!(c as u32,
         0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
@@ -354,6 +405,10 @@ fn segments(row: &[RowChar]) -> Vec<Segment> {
     let levels: Vec<Level> = row.iter().map(|c| c.level).collect();
     let order = ParagraphBidiInfo::reorder_visual(&levels);
     let mut out: Vec<Segment> = Vec::new();
+    // the last segment absorbed an orphan mark (#4156): the next
+    // character starts a new one, so the shaper cannot take the mark's
+    // script for it
+    let mut sealed = false;
     let mut k = 0;
     while k < order.len() {
         let ch = row[order[k]];
@@ -376,30 +431,84 @@ fn segments(row: &[RowChar]) -> Vec<Segment> {
                 section: ch.section,
                 word: true,
                 alone: false,
+                blank: false,
+                ltr_letter: false,
             });
+            sealed = false;
             k = end;
             continue;
         }
         let shown = if ch.level.is_rtl() { mirror(ch.c) } else { ch.c };
-        let alone = rtl_script(ch.c);
+        // An orphan mark of a right-to-left script in left-to-right text
+        // (#4156) joins the segment before it when that segment holds a
+        // letter of a real script (or only spaces): the shaper draws it
+        // on its space, where alone it would gain a dotted-circle base.
+        // The segment is then sealed for base characters, so the word
+        // after the marks starts a new segment; a combining mark after
+        // them still joins it, tied to the same base. After digits,
+        // punctuation or a Common-script letter (mathematical, circled)
+        // the mark stays alone, as the shaper skips those and would
+        // take the mark's script for the whole segment. A further
+        // mark joins the sealed segment too, even when the first mark
+        // cleared its `blank` (a segment of only spaces before them):
+        // all of them are tied to that same base.
+        let orphan = !ch.level.is_rtl() && rtl_script(ch.c) && bidi_class(ch.c) == BidiClass::NSM;
+        let joins = orphan
+            && out
+                .last()
+                .is_some_and(|last| !last.word && !last.alone && last.section == ch.section && (last.blank || last.ltr_letter || sealed));
+        let alone = rtl_script(ch.c) && !joins;
         match out.last_mut() {
-            Some(last) if !alone && !last.word && !last.alone && last.section == ch.section => {
+            Some(last)
+                if !alone
+                    && !last.word
+                    && !last.alone
+                    && last.section == ch.section
+                    && (!sealed || joins || bidi_class(ch.c) == BidiClass::NSM) =>
+            {
+                last.blank &= shown.is_whitespace();
+                last.ltr_letter |= !ch.level.is_rtl() && letter_with_real_script(shown);
                 last.text.push(shown);
                 last.at.push(ch.at);
                 last.rtl.push(ch.level.is_rtl());
+                if joins {
+                    sealed = true;
+                }
             }
-            _ => out.push(Segment {
-                text: shown.to_string(),
-                at: vec![ch.at],
-                rtl: vec![ch.level.is_rtl()],
-                section: ch.section,
-                word: false,
-                alone,
-            }),
+            _ => {
+                out.push(Segment {
+                    text: shown.to_string(),
+                    at: vec![ch.at],
+                    rtl: vec![ch.level.is_rtl()],
+                    section: ch.section,
+                    word: false,
+                    alone,
+                    blank: shown.is_whitespace(),
+                    ltr_letter: !ch.level.is_rtl() && letter_with_real_script(shown),
+                });
+                sealed = false;
+            }
         }
         k += 1;
     }
     out
+}
+
+/// `text` as the bidi algorithm analyses it: the explicit embeddings
+/// and overrides (U+202A to U+202E) replaced by U+200B, which is BN and
+/// three bytes like them, so every byte offset stays the same. A stray
+/// mark must not switch the overrides on for a Latin text (before this,
+/// such a text skipped the pass and egui drew it in stored order, as
+/// Firestorm and the Second Life viewer do). The isolates (U+2066 to
+/// U+2069) are kept: an isolate does not reverse Latin text, and
+/// `Base::Sender` relies on FSI and PDI.
+fn neutralised(text: &str) -> Cow<'_, str> {
+    let explicit = |c: char| ('\u{202a}'..='\u{202e}').contains(&c);
+    if text.chars().any(explicit) {
+        Cow::Owned(text.chars().map(|c| if explicit(c) { '\u{200b}' } else { c }).collect())
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// The rows of `job` in display order. `measure` gives the width of a text
@@ -462,7 +571,8 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
             }
             None => para,
         };
-        let info = ParagraphBidiInfo::new(analysed, level);
+        let analysed = neutralised(analysed);
+        let info = ParagraphBidiInfo::new(&analysed, level);
         let rtl = info.paragraph_level.is_rtl();
         // the width of a run of the paragraph's characters, section by
         // section (a section is shaped on its own)
@@ -649,6 +759,8 @@ fn with_overflow(row: &VisualRow, overflow: char, section: usize) -> VisualRow {
         section,
         word: false,
         alone: true,
+        blank: false,
+        ltr_letter: false,
     };
     if row.rtl {
         out.segments.insert(0, seg);
@@ -868,6 +980,120 @@ mod tests {
         assert!(has_rtl("مرحبا"));
         assert!(has_rtl("שלום"));
         assert!(has_rtl("١٢٣"), "Arabic-Indic digits are reversed by the shaper");
+    }
+
+    /// A name shaped like the one of #4156 (invented): Arabic combining
+    /// marks on the spaces before two Latin-script words. No
+    /// right-to-left letter, yet egui's shaper takes the script of the
+    /// first marked character for the run and writes the words right to
+    /// left.
+    const STRAY_NAME: &str = "\u{10E6} \u{06E3}\u{06DC}K\u{03B9}r\u{03B1} \
+         \u{06E3}\u{06DC}L\u{03C5}n\u{03B1} \u{10E6}";
+
+    #[test]
+    fn stray_rtl_marks_open_the_bidi_pass() {
+        assert!(has_rtl(STRAY_NAME), "orphan Arabic marks on a space");
+        assert!(has_rtl(" \u{05B0}abc"), "an orphan Hebrew mark on a space");
+        assert!(has_rtl("\u{06E3}abc"), "a mark at the start has no base letter");
+        assert!(has_rtl("12 \u{06E3}abc"), "a mark after a digit has no base letter");
+        // a mark after a letter of the Common script has no base the
+        // shaper can see: mathematical and circled letters are
+        // alphabetic but Common, and the shaper skips Common
+        // characters, so the mark is still the first with a script
+        assert!(has_rtl("𝓚\u{06E3}𝓲\u{06E3}𝓻\u{06E3}"), "marks after mathematical letters");
+        assert!(has_rtl("Ⓚ\u{06E3}ⓘ\u{06E3}ⓡ"), "marks after circled letters");
+        // attached to a letter, a mark takes that letter's direction
+        assert!(!has_rtl("M\u{06E3}\u{06DC}"), "marks on a Latin letter");
+        assert!(!has_rtl("α\u{06E3}ι\u{06E3}"), "marks on Greek letters");
+        assert!(!has_rtl("abc\u{05B0}"), "a Hebrew mark on a Latin letter");
+        assert!(!has_rtl("abc\u{0301}"), "a Latin combining mark is outside the RTL blocks");
+        // a long run of marks stays linear: the base is tracked, not
+        // searched back per mark
+        let marks = "\u{06E3}".repeat(1_000);
+        assert!(!has_rtl(&format!("a{marks}")), "marks on a letter, however many");
+        assert!(has_rtl(&format!(" {marks}")), "marks on a space, however many");
+    }
+
+    #[test]
+    fn stray_marks_are_not_rtl_letters() {
+        // the emoji preview gate (ui::emoji): a stray-marked text keeps
+        // its pictures, a text with a right-to-left letter does not
+        assert!(!has_rtl_letters(STRAY_NAME));
+        assert!(!has_rtl_letters("hello \u{06E3}\u{1FAF6}"));
+        assert!(has_rtl_letters("مرحبا"));
+        assert!(has_rtl_letters("שלום"));
+        assert!(has_rtl_letters("١٢٣"), "Arabic-Indic digits are letters for the gate");
+    }
+
+    #[test]
+    fn stray_rtl_marks_stay_in_reading_order() {
+        // the marks join the segment before them (sealed there), the
+        // following word starts a new segment: all in logical order,
+        // the marks drawn on their space instead of a dotted circle
+        assert_eq!(
+            shown(&job(STRAY_NAME), Base::Auto),
+            ["[\u{10E6} \u{06E3}\u{06DC}][K\u{03B9}r\u{03B1} \u{06E3}\u{06DC}][L\u{03C5}n\u{03B1} \u{10E6}]"]
+        );
+        // after digits the mark stays alone: the shaper would take its
+        // script for a segment holding no letter
+        assert_eq!(shown(&job("12 \u{06E3}abc"), Base::Auto), ["[12 ][\u{06E3}][abc]"]);
+        assert_eq!(shown(&job("\u{06E3}abc"), Base::Auto), ["[\u{06E3}][abc]"]);
+        // a segment of only spaces also takes the mark
+        assert_eq!(shown(&job(" \u{06E3}abc"), Base::Auto), ["[ \u{06E3}][abc]"]);
+        // and the marks after it: the first one clears the segment's
+        // `blank`, so the following ones join it as its sealed segment
+        assert_eq!(shown(&job(" \u{06DF}\u{06DF}abc"), Base::Auto), ["[ \u{06DF}\u{06DF}][abc]"]);
+        // after a Common-script letter a mark stays alone, as the
+        // shaper skips such letters and would take its script for the
+        // whole segment, writing it right to left
+        assert_eq!(
+            shown(&job("𝓚\u{06E3}𝓲\u{06E3}𝓻\u{06E3}"), Base::Auto),
+            ["[𝓚][\u{06E3}][𝓲][\u{06E3}][𝓻][\u{06E3}]"]
+        );
+        assert_eq!(shown(&job("𝓚𝓲𝓻 \u{06E3}𝓛"), Base::Auto), ["[𝓚𝓲𝓻 ][\u{06E3}][𝓛]"]);
+        // eligibility is kept per segment, not rescanned per mark: a
+        // long punctuation prefix before the letter stays one segment
+        let run = format!("{}a{}", ".".repeat(200), "\u{06E3}".repeat(200));
+        let one = format!("[{}a{}]", ".".repeat(200), "\u{06E3}".repeat(200));
+        assert_eq!(shown(&job(&run), Base::Auto), vec![one]);
+        // a combining mark after a sealed orphan still joins its base:
+        // the acute stays with the letter the Hebrew mark sealed
+        assert_eq!(
+            shown(&job("a\u{05B0}\u{0301}bc \u{06E3}"), Base::Auto),
+            ["[a\u{05B0}\u{0301}][bc \u{06E3}]"]
+        );
+    }
+
+    #[test]
+    fn stray_rtl_marks_go_through_layout_in_reading_order() {
+        let ctx = fonts_ctx();
+        let visual = ctx.fonts_mut(|f| layout(f, job(STRAY_NAME), Base::Auto));
+        assert!(visual.reordered(), "the stray marks open the bidi pass (#4156)");
+        // on the glyphs of the packed galley, not on the boxes the
+        // layer measures itself (in a left-to-right row those always
+        // increase): with egui's test fonts the plain layout of this
+        // text is reversed and comes back with surplus glyphs, the
+        // bidi layout has one glyph per character, in order
+        let text = " \u{06E3}Kira Luna";
+        let visual = ctx.fonts_mut(|f| layout(f, job(text), Base::Auto));
+        let glyphs = &visual.galley.rows[0].glyphs;
+        assert_eq!(glyphs.len(), text.chars().count(), "one glyph per character");
+        let xs: Vec<f32> = glyphs.iter().map(|g| g.pos.x).collect();
+        assert!(xs.windows(2).all(|w| w[0] <= w[1]), "glyphs from left to right: {xs:?}");
+        assert!(xs[2] < xs[7], "K is drawn left of L: {xs:?}");
+    }
+
+    #[test]
+    fn explicit_overrides_do_not_reverse_latin_text() {
+        // a stray mark opens the pass for this text; the override in
+        // it must not then reverse the Latin word, as egui alone drew
+        // it in stored order, and as Firestorm and the Second Life
+        // viewer do
+        let text = "\u{202E}nedniL\u{202C} \u{06E3}";
+        assert_eq!(shown(&job(text), Base::Auto), ["[\u{202E}nedniL\u{202C} \u{06E3}]"]);
+        let ctx = fonts_ctx();
+        let galley = no_wrap(&ctx, text.to_owned(), egui::FontId::proportional(12.0), TextFormat::default().color);
+        assert_eq!(galley.job.text, text, "egui is given the text in stored order");
     }
 
     #[test]

@@ -713,7 +713,9 @@ fn paint_row(
                     0.0
                 };
                 job.wrap = egui::text::TextWrapping::truncate_at_width(room - staff);
-                let galley = ui.painter().layout_job(job);
+                // through the bidi layer like the other one-line names:
+                // a stray-marked name (#4156) keeps its reading order
+                let galley = crate::ui::bidi::galley(ui.ctx(), job, crate::ui::bidi::Base::Auto);
                 if galley.elided {
                     say(row.name.clone());
                 }

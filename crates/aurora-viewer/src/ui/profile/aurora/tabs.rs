@@ -507,7 +507,11 @@ fn pick_read(ui: &mut egui::Ui, env: &mut Env, v: &PickView, compact: bool) {
     let (p, world) = (env.p, env.world);
     let top = ui.cursor().top();
     ui.spacing_mut().item_spacing.y = 6.0;
-    ui.label(RichText::new(&v.name).font(semibold(ui, 16.0)).color(p.ink));
+    ui.add(widgets::elided_label(
+        ui,
+        RichText::new(&v.name).font(semibold(ui, 16.0)).color(p.ink),
+        ui.available_width(),
+    ));
     place_row(ui, p, &v.place);
     if !v.desc.trim().is_empty() {
         rich(ui, p, env.emoji, world, env.want_names, &v.desc);
@@ -531,7 +535,11 @@ fn place_row(ui: &mut egui::Ui, p: &Palette, place: &str) {
         ui.spacing_mut().item_spacing.x = 5.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::new(13.0, 16.0), Sense::hover());
         paint_icon(ui, "map-pin-filled", rect.center(), 12.0, p.muted);
-        ui.add(egui::Label::new(RichText::new(place).size(12.0).color(p.muted)).truncate());
+        ui.add(widgets::elided_label(
+            ui,
+            RichText::new(place).size(12.0).color(p.muted),
+            ui.available_width(),
+        ));
     });
 }
 
@@ -1087,7 +1095,11 @@ fn classified_head(ui: &mut egui::Ui, env: &mut Env, c: &ClassifiedInfo, compact
     let text = |ui: &mut egui::Ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(RichText::new(&c.name).font(semibold(ui, 13.5)).color(p.ink)).truncate());
+            ui.add(widgets::elided_label(
+                ui,
+                RichText::new(&c.name).font(semibold(ui, 13.5)).color(p.ink),
+                ui.available_width(),
+            ));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let category = world.classified_category(c.category);
@@ -1438,7 +1450,11 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         &mut |ui| {
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-place"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(place.as_str()).size(12.0).color(p.muted)).truncate());
+                    ui.add(widgets::elided_label(
+                        ui,
+                        RichText::new(place.as_str()).size(12.0).color(p.muted),
+                        ui.available_width(),
+                    ));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // LLPanelProfileClassified::onSetLocationClick
                         // (llpanelprofileclassifieds.cpp): no RLVa test, under
@@ -1770,7 +1786,11 @@ pub(in super::super) fn web(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::new(13.0, 20.0), Sense::hover());
                 paint_icon(ui, "lock-filled", r.center(), 12.0, p.muted);
-                ui.add(egui::Label::new(RichText::new(&shown).size(12.0).color(p.muted)).truncate());
+                ui.add(widgets::elided_label(
+                    ui,
+                    RichText::new(&shown).size(12.0).color(p.muted),
+                    ui.available_width(),
+                ));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::action_button(
                         ui,
