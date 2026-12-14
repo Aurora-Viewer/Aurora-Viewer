@@ -140,7 +140,9 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
             if matches!(&info.version, VersionState::Available { url, .. } if !url.is_empty()) {
                 reserved += 8.0 + widgets::action_button_fit(ui, "download-filled", aurora_i18n::tr!("ui-login-download-update"));
             }
-            let room = (screen.width() - 25.0 - reserved - 14.0 - 25.0).max(160.0);
+            // no 160-point floor: at 480 in French the full update row leaves
+            // less, and a floor would run the links under it (#4001)
+            let room = (screen.width() - 25.0 - reserved - 14.0 - 25.0).max(0.0);
             let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
             egui::ScrollArea::horizontal()
                 .id_salt("login_links_scroll")
