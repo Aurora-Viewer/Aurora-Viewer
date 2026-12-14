@@ -112,6 +112,8 @@ struct State {
     prompt_rects: HashMap<Id, (egui::LayerId, egui::Rect)>,
     /// The time of the user's last click or shortcut key.
     last_input: f64,
+    /// The window on top at the start of the last frame.
+    top: Option<Id>,
 }
 
 /// A window that appears this long after the user's last click or shortcut
@@ -188,6 +190,26 @@ impl State {
         }
     }
 
+    /// A window already shown came on top of one still there (`windows`
+    /// back to front) just after the user's click or shortcut: theirs, as
+    /// one they opened. A shortcut that brings an open window forward
+    /// (Ctrl+H raises Conversations) does it, with no click in it. One
+    /// raised on its own, long after their press (the grid), is not; nor the
+    /// one left on top when the window over it closes.
+    fn raised(&mut self, windows: &[Id], now: f64) {
+        let top = windows.last().copied();
+        if let (Some(top), Some(was)) = (top, self.top)
+            && top != was
+            && windows.contains(&was)
+            && self.last_input > 0.0
+            && now - self.last_input <= OPENED_BY_THE_USER
+            && self.active.get(&top).is_none_or(|(at, _)| *at < self.last_input)
+        {
+            self.active.insert(top, (now, APPEARED));
+        }
+        self.top = top;
+    }
+
     /// The window or prompt the user brought forward last, of those shown:
     /// the newest prompt, else the highest window, among those of the same
     /// moment. `windows` are back to front.
@@ -236,6 +258,20 @@ pub fn begin(ctx: &egui::Context) {
     active.retain(|id, _| shown.iter().any(|(other, _)| other == id) || prompts.iter().any(|(other, _, _)| other == id));
     prompt_rects.retain(|id, _| prompts.iter().any(|(other, _, _)| other == id));
     note_presses(ctx, &mut state);
+    // back to front: a window's own layer, Middle, or Foreground over the
+    // photo viewfinder (the poser)
+    let windows: Vec<Id> = ctx.memory(|m| {
+        m.layer_ids()
+            .filter_map(|layer| {
+                state
+                    .shown
+                    .iter()
+                    .find(|(id, _)| layer.id == *id && layer.order != Order::Background)
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    });
+    state.raised(&windows, ctx.input(|i| i.time));
     let outside = state.outside.take().filter(|(_, at)| at + 1 >= frame);
     // held down, it closes once, not on each repeat
     if ctx.memory(|m| m.top_modal_layer()).is_none() {
@@ -250,19 +286,6 @@ pub fn begin(ctx: &egui::Context) {
             ctx.input_mut(|i| i.consume_key(shift, egui::Key::W));
             state.all = true;
         } else if pressed_alone(ctx, egui::Key::W, egui::Modifiers::COMMAND) {
-            // back to front: a window's own layer, Middle, or Foreground
-            // over the photo viewfinder (the poser)
-            let windows: Vec<Id> = ctx.memory(|m| {
-                m.layer_ids()
-                    .filter_map(|layer| {
-                        state
-                            .shown
-                            .iter()
-                            .find(|(id, _)| layer.id == *id && layer.order != Order::Background)
-                    })
-                    .map(|(id, _)| *id)
-                    .collect()
-            });
             // The one the user opened or pressed in last, not what opened
             // on its own since: a script prompt, a permission question or a
             // window that came up while they worked elsewhere (#6032).
@@ -772,6 +795,60 @@ mod tests {
         frame(&mut frames, ctrl_w(true), &mut open);
         frame(&mut frames, ctrl_w(false), &mut open);
         assert!(open.is_empty());
+    }
+
+    /// A shortcut that raises a window already open (Ctrl+H on
+    /// Conversations) makes it the window in use, as a click in it would.
+    #[test]
+    fn ctrl_w_closes_a_window_a_shortcut_raised() {
+        let mut frames = Frames::new();
+        let chat = Id::unique("chat");
+        let other = Id::unique("other");
+        let mut open = vec!["chat", "other"];
+        let frame = |frames: &mut Frames, events: Vec<egui::Event>, open: &mut Vec<&'static str>| {
+            frames.run(events, |ui| {
+                let ctx = ui.ctx().clone();
+                begin(&ctx);
+                for (name, id, x) in [("chat", chat, 0.0), ("other", other, 400.0)] {
+                    if !open.contains(&name) {
+                        continue;
+                    }
+                    egui::Window::new(name).id(id).fixed_pos(egui::pos2(x, 0.0)).show(&ctx, |ui| {
+                        ui.add_space(80.0);
+                    });
+                    shown(&ctx, id);
+                    if take(&ctx, id) {
+                        open.retain(|n| *n != name);
+                    }
+                }
+            });
+        };
+        let click = |pos: egui::Pos2, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        for _ in 0..3 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        // the user clicks in "other", which comes on top
+        frame(&mut frames, click(egui::pos2(430.0, 40.0), true), &mut open);
+        frame(&mut frames, click(egui::pos2(430.0, 40.0), false), &mut open);
+        for _ in 0..90 {
+            frame(&mut frames, Vec::new(), &mut open);
+        }
+        // Ctrl+H raises "chat", already open behind it
+        frame(&mut frames, vec![key(egui::Key::H, egui::Modifiers::COMMAND)], &mut open);
+        frames.ctx.move_to_top(egui::LayerId::new(Order::Middle, chat));
+        frame(&mut frames, Vec::new(), &mut open);
+        frame(&mut frames, vec![key(egui::Key::W, egui::Modifiers::COMMAND)], &mut open);
+        assert_eq!(open, vec!["other"], "the window the shortcut raised closes");
     }
 
     #[test]

@@ -936,10 +936,15 @@ pub(super) fn close_script_prompt(ctx: &egui::Context, n: &Notification, window:
 
 /// The card of `n` drawn at `rect`: a click in a script prompt's own card
 /// makes it the one Close Window takes (#6032), not the others beside it.
+/// Only its visible part counts: while the notification center unrolls,
+/// the cards are laid out whole but clipped, and egui finds the layer under
+/// the pointer by its whole area, not its clip.
 pub(super) fn script_prompt_drawn(ui: &egui::Ui, n: &Notification, rect: egui::Rect) {
     if n.stays_until_answered() {
         let id = egui::Id::NULL.with(("script_prompt", n.id));
-        super::close_key::prompt_rect(ui.ctx(), id, ui.layer_id(), rect);
+        let visible = rect.intersect(ui.clip_rect());
+        let visible = if visible.is_positive() { visible } else { egui::Rect::NOTHING };
+        super::close_key::prompt_rect(ui.ctx(), id, ui.layer_id(), visible);
     }
 }
 

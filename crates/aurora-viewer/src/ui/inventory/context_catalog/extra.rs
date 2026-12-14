@@ -53,7 +53,9 @@ impl FolderCache {
     /// What each of `folders` would take off (`wearable_contents`: the
     /// originals of its wearables, objects and gestures), or an error while
     /// it cannot be planned yet, walked again only once the inventory
-    /// changes.
+    /// changes. The removal's own check comes first (`appearance::complete`,
+    /// every link's original loaded or known broken): `wearable_contents`
+    /// may skip a link it gave up reading, which the removal refuses.
     pub(in crate::ui::inventory) fn outfits(&mut self, inv: &Inventory, folders: &[Uuid]) -> &[Result<Vec<Uuid>, ()>] {
         if self
             .outfits_key
@@ -64,6 +66,9 @@ impl FolderCache {
             self.outfits = folders
                 .iter()
                 .map(|id| {
+                    if !crate::world::appearance::complete(inv, *id) {
+                        return Err(());
+                    }
                     crate::world::appearance::wearable_contents(inv, *id)
                         .map(|links| links.into_iter().map(|l| l.target).collect())
                         .map_err(|_| ())
