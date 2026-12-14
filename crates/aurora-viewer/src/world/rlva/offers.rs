@@ -849,11 +849,14 @@ mod tests {
 
     #[test]
     fn a_paid_owners_gift_accepted_once_shared_gifts_are_on_still_goes_to_rlv() {
-        let (mut world, shared, _, message) = purchase_world(false);
-        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
-        world.on_task_inventory_offer(&message, "Gift giver");
-        world.rlva.preferences.allow_shared_offers = true;
-        assert_eq!(accepted_into(&mut world), Some(shared));
+        for received_filing in [false, true] {
+            let (mut world, shared, _, message) = purchase_world(false);
+            world.received_items.enabled = received_filing;
+            world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+            world.on_task_inventory_offer(&message, "Gift giver");
+            world.rlva.preferences.allow_shared_offers = true;
+            assert_eq!(accepted_into(&mut world), Some(shared), "Received-items filing {received_filing}");
+        }
     }
 
     #[test]
