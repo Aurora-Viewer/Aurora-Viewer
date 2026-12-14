@@ -1224,7 +1224,8 @@ mod tests {
 
         fn run(&mut self, events: Vec<egui::Event>) {
             self.frame += 1;
-            self.st.visible.clear();
+            // as `show` does: a copied folder waiting for its row is selected
+            self.st.take_visible();
             let palette = crate::theme::Theme::default().palette();
             let (inv, st, prefs, facts, actions, width) = (
                 &mut self.inv,
@@ -2155,6 +2156,134 @@ mod tests {
         assert_eq!(h.st.browse, target);
         assert_ne!(h.st.reveal, Some(folder));
         assert!(h.st.pending_select.is_none());
+    }
+
+    /// #5646, once "Copy to inventory"'s folder is selected: each batch of
+    /// its items moves it up a date order (a folder sorts by its newest
+    /// item), by more than a screen here, and the list follows it so that it
+    /// stays in sight, as LLFolderView::update pins the selected item's place
+    /// when new items arrive: on All with the folders sorted by date, and on
+    /// Recent Items once it shows there. With the folders by name it does not
+    /// move. The wheel on the list meanwhile ends it: the folder then moves
+    /// out of sight and the list stays where the user put it.
+    #[test]
+    fn a_copied_folder_stays_in_sight_while_its_items_move_it() {
+        use super::super::RECENT_TAB;
+        use aurora_net::inventory::{InvFolder, InvItem};
+
+        for (tab, folders_by_name, wheel) in [(0, false, false), (0, true, false), (RECENT_TAB, false, false), (0, false, true)] {
+            let case = format!("tab {tab}, folders by name {folders_by_name}, wheel {wheel}");
+            let mut h = Harness::new(950.0);
+            let root = h.inv.root;
+            let now = view::now();
+            h.prefs.sort.folders_by_name = folders_by_name;
+            h.prefs.explorer.view = view::ExplorerView::List;
+            super::super::set_tab(&mut h.st, &h.prefs, tab);
+            // 160 folders of one item each: the first half dated half an hour
+            // ago, the second three hours ago (both recent)
+            let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+            h.inv.created_folders(
+                (0..160)
+                    .map(|n| InvFolder {
+                        id: sample(n),
+                        parent: root,
+                        name: format!("Sample folder {n:03}"),
+                        type_default: -1,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            h.inv.add_items(
+                (0..160)
+                    .map(|n| InvItem {
+                        id: Uuid::from_u128(30_000_000 + n),
+                        parent: sample(n),
+                        name: format!("Sample notecard {n:03}"),
+                        asset_type: 7,
+                        inv_type: 7,
+                        owner: h.facts.agent,
+                        created_at: now - if n < 80 { 1_800 } else { 10_800 },
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            h.frames(4);
+            let folder = Uuid::from_u128(10_000_000);
+            h.inv.created_folders(vec![InvFolder {
+                id: folder,
+                parent: root,
+                name: "ZZ Copied object".into(),
+                type_default: -1,
+                ..Default::default()
+            }]);
+            h.st.show_copied_folder(&h.inv, folder);
+            let row = |h: &Harness| {
+                if tab == RECENT_TAB {
+                    h.st.result_tree.order.iter().position(|id| *id == folder)
+                } else {
+                    h.st.flat.position(folder)
+                }
+            };
+            let mut last_row = None;
+            for (batch, (range, date)) in [(0..0, 0), (0..20, now - 7_200), (20..40, now)].into_iter().enumerate() {
+                if wheel && batch == 2 {
+                    let over = h.st.list_shown.expect("the list").rect.center();
+                    h.run(vec![
+                        egui::Event::PointerMoved(over),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0.0, -30.0),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: Default::default(),
+                        },
+                    ]);
+                    h.frames(20);
+                    assert!(h.st.copied_pin.is_none(), "{case}: the wheel ends the pin");
+                }
+                if !range.is_empty() {
+                    h.inv.server_updated(
+                        vec![],
+                        range
+                            .map(|n| InvItem {
+                                id: Uuid::from_u128(40_000_000 + n),
+                                parent: folder,
+                                name: format!("Copied notecard {n:03}"),
+                                asset_type: 7,
+                                inv_type: 7,
+                                owner: h.facts.agent,
+                                created_at: date,
+                                ..Default::default()
+                            })
+                            .collect(),
+                    );
+                }
+                h.frames(20);
+                assert_eq!(h.st.tab, tab, "{case}");
+                if tab == RECENT_TAB && batch == 0 {
+                    // an empty folder is not recent: still waiting
+                    assert_eq!(row(&h), None, "{case}");
+                    assert_ne!(h.st.selected, Some(folder), "{case}");
+                    continue;
+                }
+                assert_eq!(h.st.selected, Some(folder), "{case}, batch {batch}");
+                let now_row = row(&h).expect("the folder is listed");
+                if let Some(last) = last_row {
+                    if folders_by_name {
+                        assert_eq!(now_row, last, "{case}: by name, the folder keeps its row");
+                    } else {
+                        assert!(last >= now_row + 30, "{case}, batch {batch}: moved up {last} -> {now_row}");
+                    }
+                }
+                last_row = Some(now_row);
+                let shown = h.st.visible.contains(&folder);
+                if wheel && batch == 2 {
+                    assert!(!shown, "{case}: the list stays where the user scrolled");
+                } else {
+                    assert!(shown, "{case}, batch {batch}: the folder is in sight at row {now_row}");
+                }
+            }
+        }
     }
 
     #[test]

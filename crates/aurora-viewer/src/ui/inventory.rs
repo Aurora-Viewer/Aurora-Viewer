@@ -582,6 +582,42 @@ struct PendingSelect {
     view: (usize, String, view::Filters),
 }
 
+impl PendingSelect {
+    /// `id` waiting, with the selection and view in use now.
+    fn of(st: &InventoryUi, id: Uuid) -> Self {
+        Self {
+            id,
+            selected: st.selected,
+            selection: st.selection.clone(),
+            view: (st.tab, st.search.clone(), st.filters.clone()),
+        }
+    }
+
+    /// The selection or the view changed since.
+    fn changed(&self, st: &InventoryUi) -> bool {
+        st.selected != self.selected
+            || st.selection != self.selection
+            || self.view.0 != st.tab
+            || self.view.1 != st.search
+            || self.view.2 != st.filters
+    }
+}
+
+/// "Copy to inventory"'s folder once selected (`take_visible`). Its items
+/// keep arriving, and each one can move it in a date order, a folder
+/// sorting by its newest item (`ViewCache::prepare`): the list follows it so
+/// that it stays where it was on screen (`pin_copied_folder`), as
+/// LLFolderView::update (indra/llui/llfolderview.cpp) pins the selected
+/// item's place "when new items arrive". A change of the selection or of the
+/// view ends it, as it ends the waiting selection, and so does the wheel, a
+/// press or a drag on the list (mouse capture stops LLFolderView's scroll);
+/// a folder already out of sight is not brought back.
+struct CopiedPin {
+    since: PendingSelect,
+    /// The list it was listed in last frame, and its row there.
+    row: Option<(ListKey, usize)>,
+}
+
 /// The folder a window opened by "Show in a new window" (false) or "Open in
 /// a new window" (true) shows, as LLFloaterReg keys the first and
 /// LLPanelMainInventory::newFolderWindow looks for the second.
@@ -904,6 +940,8 @@ pub struct InventoryUi {
     reveal: Option<Uuid>,
     /// A selection waiting for its row to be drawn (`show_copied_folder`).
     pending_select: Option<PendingSelect>,
+    /// The copied folder kept in place while its items arrive (`CopiedPin`).
+    copied_pin: Option<CopiedPin>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1402,12 +1440,8 @@ impl InventoryUi {
     /// row is drawn (`take_visible`), so Recent Items shows it selected once
     /// its items arrive, and what the filter hides is never selected.
     pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
-        self.pending_select = Some(PendingSelect {
-            id,
-            selected: self.selected,
-            selection: self.selection.clone(),
-            view: (self.tab, self.search.clone(), self.filters.clone()),
-        });
+        self.pending_select = Some(PendingSelect::of(self, id));
+        self.copied_pin = None;
         self.reveal_item(inv, id);
     }
 
@@ -1467,7 +1501,8 @@ impl InventoryUi {
 
     /// Once a frame, before the rows are drawn again: the rows drawn last
     /// frame are forgotten, after a waiting selection whose row was among
-    /// them is made (`show_copied_folder`).
+    /// them is made (`show_copied_folder`), and kept in place from then on
+    /// (`CopiedPin`).
     fn take_visible(&mut self) {
         if !self.drop_stale_pending()
             && let Some(id) = self.pending_select.as_ref().map(|pending| pending.id)
@@ -1478,6 +1513,10 @@ impl InventoryUi {
             self.selected = Some(id);
             self.selection.clear();
             self.selection.insert(id);
+            self.copied_pin = Some(CopiedPin {
+                since: PendingSelect::of(self, id),
+                row: None,
+            });
         }
         self.visible.clear();
     }
@@ -1487,16 +1526,16 @@ impl InventoryUi {
     /// and the explorer is not taken back to its folder. Checked once a frame
     /// and again before a list uses the reveal, since a sidebar click and the
     /// list that follows it are drawn in the same frame. True when dropped.
+    /// The copied folder's pin (`CopiedPin`) ends the same way.
     fn drop_stale_pending(&mut self) -> bool {
+        if self.copied_pin.as_ref().is_some_and(|pin| pin.since.changed(self)) {
+            self.copied_pin = None;
+        }
         let Some(pending) = &self.pending_select else {
             return false;
         };
         let id = pending.id;
-        let stale = self.selected != pending.selected
-            || self.selection != pending.selection
-            || pending.view.0 != self.tab
-            || pending.view.1 != self.search
-            || pending.view.2 != self.filters;
+        let stale = pending.changed(self);
         if stale {
             self.pending_select = None;
             if self.reveal == Some(id) {
@@ -1511,6 +1550,7 @@ impl InventoryUi {
     /// `show_original` moves to the All tab and clears them.
     fn select_here(&mut self, inv: &Inventory, id: Uuid) {
         self.pending_select = None;
+        self.copied_pin = None;
         self.keyboard_selection = false;
         self.selected = Some(id);
         self.selection.clear();
@@ -1672,6 +1712,7 @@ impl InventoryUi {
 
     fn show_original_in(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
         self.pending_select = None;
+        self.copied_pin = None;
         self.switch_filter_tab(tab);
         self.keyboard_selection = false;
         // first: leaving advanced mode puts the quick-search text back
@@ -2755,7 +2796,9 @@ fn search_scroll(
     let navigated = keyboard::navigate(ui, inv, st, true);
     let total = st.result_tree.rows.len();
     let mut scroll = list_scroll(ui, height);
-    if let Some(offset) = st.scroll_restore.take() {
+    let restore = st.scroll_restore.take();
+    let restored = restore.is_some();
+    if let Some(offset) = restore {
         scroll = scroll.vertical_scroll_offset(offset);
     }
     let row_height = rows::row_height(ui, p, st);
@@ -2769,6 +2812,12 @@ fn search_scroll(
     if let Some(index) = st.reveal.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
         let pitch = row_height + ui.spacing().item_spacing.y;
         scroll = scroll.vertical_scroll_offset((index as f32 * pitch - height / 2.0).max(0.0));
+    }
+    // a restored place, the keys and a reveal set the offset first
+    let pitch = row_height + ui.spacing().item_spacing.y;
+    let pinned = pin_copied_folder(st, |st, id| st.result_tree.order.iter().position(|row| *row == id), pitch);
+    if let Some(offset) = pinned.filter(|_| !restored && !navigated) {
+        scroll = scroll.vertical_scroll_offset(offset);
     }
     let out = if total == 0 {
         scroll.show(ui, |ui| {
@@ -3163,6 +3212,9 @@ fn list(
         root,
     };
     let user = st.list_shown.is_some_and(|shown| user_on_list(ui, shown.rect));
+    if user {
+        st.copied_pin = None;
+    }
     hold_list_scroll(st, inv.generation, key, user, ui.input(|i| i.time));
     clipboard::list_focus(ui, st, list_h);
     if root.is_nil() {
@@ -3194,6 +3246,28 @@ fn list(
         return search_scroll(ui, p, icons, inv, st, prefs, facts, actions, list_h);
     }
     rows::scroll(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, show_root)
+}
+
+/// The offset that keeps the copied folder where it was on screen
+/// (`CopiedPin`), `index` giving its row in the list drawn this frame and
+/// `pitch` the rows' spacing: only when it moved in the same list since last
+/// frame, its row then in sight, and nothing revealed meanwhile. Records the
+/// row for the next frame in every case.
+fn pin_copied_folder(st: &mut InventoryUi, index: impl Fn(&InventoryUi, Uuid) -> Option<usize>, pitch: f32) -> Option<f32> {
+    let id = st.copied_pin.as_ref()?.since.id;
+    let now = st.last_list.map(|(_, key)| key).zip(index(st, id));
+    let (revealed, viewport) = (st.reveal.is_some(), st.list_viewport);
+    let pin = st.copied_pin.as_mut()?;
+    let (old_key, old) = std::mem::replace(&mut pin.row, now)?;
+    let (key, new) = now?;
+    if old_key != key || old == new || revealed {
+        return None;
+    }
+    let (offset, height) = viewport?;
+    let centre = (old as f32 + 0.5) * pitch;
+    (offset..offset + height)
+        .contains(&centre)
+        .then(|| (offset + (new as f32 - old as f32) * pitch).max(0.0))
 }
 
 /// Which list `list` draws: the tab, its result tree or plain tree, and the

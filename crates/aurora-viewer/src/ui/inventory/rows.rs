@@ -593,6 +593,12 @@ pub(super) fn scroll(
         // Bring it in sight; the row centres itself once drawn.
         offset = Some((index as f32 * pitch - height / 2.0).max(0.0));
     }
+    // "Copy to inventory"'s folder moved by its items keeps its place on
+    // screen, when nothing above set the offset
+    let pinned = super::pin_copied_folder(st, |st, id| listed(st, Some(id)), pitch);
+    if offset.is_none() {
+        offset = pinned;
+    }
     let mut area = list_scroll(ui, height);
     if let Some(offset) = offset {
         area = area.vertical_scroll_offset(offset);
