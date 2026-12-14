@@ -29013,6 +29013,16 @@ impl ApplicationHandler for App {
             if !self.in_world() || self.exit_prompt.open {
                 return;
             }
+            // Behind another window, the mouse is not the viewer's: Wayland
+            // keeps sending the relative motion of a pointer over the
+            // viewer's surface after the focus went, and mouselook turned
+            // with it. The headset's own view keeps its mouse turn. Like
+            // LLViewerWindow::handleFocusLost -> LLToolMgr::onAppFocusLost,
+            // which takes the mouselook tool away until the focus comes back
+            // (Firestorm, indra/newview/llviewerwindow.cpp).
+            if !effective_window_state(self.focused, false, self.vr_camera.is_some()).0 {
+                return;
+            }
             let dy = if self.settings.invert_mouse { -delta.1 } else { delta.1 };
             self.camera_mouse_delta(delta.0 as f32, dy as f32);
         }
