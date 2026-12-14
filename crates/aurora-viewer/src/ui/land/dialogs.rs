@@ -324,7 +324,9 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
             info(world, aurora_i18n::tr!("ui-land-dialogs-objects-of-owners-returned").into());
             returned(world, RT_LIST, owners.iter().map(|o| o.id).collect());
         }
-        Confirm::ResetEnvironment => world.land.environment(|local_id| LandCommand::EnvironmentReset { local_id }),
+        Confirm::ResetEnvironment => world
+            .land
+            .environment(world.main_region, |local_id| LandCommand::EnvironmentReset { local_id }),
     }
 }
 
@@ -991,7 +993,7 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
             _ => (-1, -1),
         };
         let (track, flags) = (f.track, settings_flags(owner_mask));
-        world.land.environment(|local_id| LandCommand::EnvironmentApply {
+        world.land.environment(world.main_region, |local_id| LandCommand::EnvironmentApply {
             local_id,
             track,
             asset,

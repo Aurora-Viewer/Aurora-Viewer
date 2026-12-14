@@ -12557,6 +12557,7 @@ ui-land-m-holds-environment = Ciel et eau.
 ui-land-m-holds-ownership = Vendre, céder ou abandonner.
 ui-land-m-save-first = Enregistrez ou annulez d’abord vos modifications.
 ui-land-m-day-elsewhere = Non enregistré : le cycle du jour ne se change que pour un terrain de la région où vous êtes.
+ui-land-env-other-region = L'environnement d'un terrain hors de la région où vous êtes ne peut pas être changé. Allez d'abord dans sa région.
 ui-land-m-review-save = { $n ->
     [one] Enregistrer { $n } changement ?
    *[other] Enregistrer { $n } changements ?

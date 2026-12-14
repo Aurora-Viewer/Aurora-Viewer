@@ -1247,7 +1247,7 @@ impl Land {
             if offset <= 0 {
                 offset += 24 * 3600;
             }
-            self.environment(|local_id| LandCommand::EnvironmentUpdate {
+            self.environment(agent_region, |local_id| LandCommand::EnvironmentUpdate {
                 local_id,
                 day_length: length,
                 day_offset: offset,
@@ -1326,10 +1326,21 @@ impl Land {
 
     /// Environment day length / offset (seconds) or reset, then the answer
     /// replaces what the tab shows.
-    pub fn environment(&mut self, c: impl FnOnce(i32) -> LandCommand) {
+    ///
+    /// The request goes to the agent's region (its ExtEnvironment
+    /// capability, with only the parcel's local id): for a parcel of another
+    /// region (left by a crossing) it would change the parcel of that id in
+    /// the region entered, so it is refused, and the Environment section
+    /// says why.
+    pub fn environment(&mut self, agent_region: Option<RegionHandle>, c: impl FnOnce(i32) -> LandCommand) {
         if let Some(sel) = self.sel.as_mut()
             && let Some(local_id) = sel.local_id()
         {
+            if agent_region != Some(sel.handle) {
+                sel.env = EnvState::Failed(aurora_i18n::tr!("ui-land-env-other-region").to_owned());
+                sel.revision += 1;
+                return;
+            }
             sel.env = EnvState::Loading;
             let cmd = c(local_id);
             if matches!(cmd, LandCommand::EnvironmentReset { .. } | LandCommand::EnvironmentApply { .. }) {
@@ -1984,6 +1995,13 @@ mod tests {
         assert!(land.save_stage(&day, Some(8), None).is_none());
         assert!(land.take_commands().is_empty());
         assert!(land.save_stage(&day, Some(7), None).is_some());
+        land.take_commands();
+        // the environment section's own requests too (reset, apply, timing)
+        land.environment(Some(8), |local_id| LandCommand::EnvironmentReset { local_id });
+        assert!(land.take_commands().is_empty());
+        assert!(matches!(land.sel.as_ref().map(|s| &s.env), Some(EnvState::Failed(_))));
+        land.environment(Some(7), |local_id| LandCommand::EnvironmentReset { local_id });
+        assert_eq!(land.take_commands().len(), 1);
     }
 
     /// The experience lists as edited stay over a reload of the same parcel

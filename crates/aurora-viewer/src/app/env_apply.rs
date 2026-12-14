@@ -790,15 +790,17 @@ impl App {
             ("custom", 900) if scenario == "custom-follow" => {
                 log::info!("demo environment: another day applied to the parcel");
                 let asset = crate::demo::env::library_day_asset();
-                self.world.land.environment(|local_id| LandCommand::EnvironmentApply {
-                    local_id,
-                    track: None,
-                    asset,
-                    name: "Dynamic Day".into(),
-                    flags: 0,
-                    day_length: -1,
-                    day_offset: -1,
-                });
+                self.world
+                    .land
+                    .environment(self.world.main_region, |local_id| LandCommand::EnvironmentApply {
+                        local_id,
+                        track: None,
+                        asset,
+                        name: "Dynamic Day".into(),
+                        flags: 0,
+                        day_length: -1,
+                        day_offset: -1,
+                    });
             }
             _ => {}
         }
