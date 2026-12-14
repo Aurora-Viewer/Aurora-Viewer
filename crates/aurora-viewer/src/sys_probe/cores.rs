@@ -340,8 +340,10 @@ mod win {
             }
             // (someone chose the viewer's cores, a tool or Task Manager: the
             // kept cores might be outside them, and the choice is theirs)
-            if affinity_restricted() {
-                log::info!("frame cores: none kept, the process's affinity is restricted ({mode:?}, AURORA_FRAME_CORES)");
+            if !affinity_unrestricted(processors) {
+                log::info!(
+                    "frame cores: none kept, the process's affinity is restricted or not known ({mode:?}, AURORA_FRAME_CORES)"
+                );
                 return None;
             }
             let reserved = reserved_processors(processors, KEPT_CORES);
@@ -357,17 +359,21 @@ mod win {
         })
     }
 
-    /// Whether the process may run on fewer processors than the system has.
-    /// (A process whose threads span several processor groups reads both
-    /// masks as zero: not restricted.)
-    fn affinity_restricted() -> bool {
+    /// Whether the process may run on every processor of the system, as far
+    /// as Windows tells. Its affinity masks describe one processor group: a
+    /// system of several (over 64 logical processors) is not known, nor
+    /// are masks read as zero.
+    fn affinity_unrestricted(processors: &[Processor]) -> bool {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+        if processors.is_empty() || processors.iter().any(|p| p.group != processors[0].group) {
+            return false;
+        }
         let (mut process, mut system) = (0usize, 0usize);
         // SAFETY: `GetCurrentProcess` has no precondition and returns a
         // pseudo-handle always valid for this process; the call only writes
         // the two masks it is given.
         let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) };
-        ok != 0 && process != system
+        ok != 0 && process != 0 && process == system
     }
 
     /// The CPU set ids the background pools run on: every one but the kept

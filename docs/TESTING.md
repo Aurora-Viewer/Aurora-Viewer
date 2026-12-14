@@ -18104,7 +18104,8 @@ What the inventory must show with these scenarios:
   stream: loaded in … s`; without it: `demo stream: fully loaded in …
   s`). The log says once what is kept (`frame cores:`), and nothing is
   kept when the process's affinity is restricted (a tool or Task Manager
-  chose its cores) or the processor has fewer than two performance cores.
+  chose its cores) or not known (over 64 logical processors), or the
+  processor has fewer than two performance cores.
   Windows only: elsewhere the variable changes nothing.
 - **`AURORA_ALLOCATOR=system`**: the process allocates with the system's
   allocator (the Windows process heap), as before, instead of mimalloc
