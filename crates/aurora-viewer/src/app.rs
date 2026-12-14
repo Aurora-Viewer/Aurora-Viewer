@@ -21846,9 +21846,10 @@ impl App {
                     fps_limit: self.settings.fps_limit,
                     // vsync as the window presents, like the frame limiter:
                     // DLSS frame generation can present without it while the
-                    // setting is on (`presents_in_vsync`)
+                    // setting is on (`presents_in_vsync`); the saved cap is
+                    // no target while the headset paces the frames (`frame_cap`)
                     fps_target: ui::bars::fps_target(
-                        self.settings.fps_cap,
+                        self.settings.fps_cap && !renderer.vr_engaged(),
                         self.settings.fps_limit,
                         presents_in_vsync(renderer.present_mode(), renderer.vsync()),
                         self.screen_rate.hz(),
