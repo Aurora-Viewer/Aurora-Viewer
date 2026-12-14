@@ -2712,6 +2712,11 @@ struct FrameGroups {
     /// whether they lie on the surface it was made for (common.wgsl
     /// `on_occlusion_surface`).
     blend: wgpu::BindGroup,
+    /// The blended texels solid to the eye, drawn into the lighting depth
+    /// before the solid depth is made of it: `a` with the prepass's depth,
+    /// against which they are measured (object.wgsl `texel_lies`), and
+    /// without the solid depth, which one of their passes draws into.
+    solid: wgpu::BindGroup,
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
     /// [8] probe irradiance capture, [9] far survey.
@@ -8973,7 +8978,7 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_FACE_CULL", 1.0)],
+                constants: &[("DEPTH_FACE_CULL", 1.0), ("LAYER_BEHIND", 2.0)],
                 ..base("prepass contact", "vs_main", "fs_opaque")
             })
         });
@@ -8988,6 +8993,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid", "vs_main", "fs_opaque")
             })
@@ -9066,6 +9072,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 2.0),
                 ],
                 ..base("prepass contact normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
@@ -9096,6 +9103,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
@@ -10219,6 +10227,24 @@ impl Backend {
                 &dummies.black,
                 &dummies.depth,
                 occlusion,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            ),
+            solid: mk(
+                "frame solid",
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                &t.depth_ss,
+                &dummies.depth,
                 contact,
                 glass,
                 il,
@@ -15257,6 +15283,12 @@ impl Backend {
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
         }
+        // `AURORA_RT_AB`'s `lying` taken out: a blended layer lying on the
+        // surface behind it stands in the lighting depth, as it did
+        // (common.wgsl LAYER_LYING_OFF, object.wgsl `texel_lies`)
+        if crate::rt_shadows::ab_lying_off() {
+            main.light_sets.mode[3] |= 0x8000;
+        }
         // the traced reflections take the place of the shading's reflection
         // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
         // `fs_ssr_rt`'s pass below)
@@ -17403,8 +17435,8 @@ impl Backend {
                 // apart for fading layers below. RT alone only needs the
                 // nearest receiver opaque to the eye (alpha >= 0.88).
                 let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
-                    (true, true) => (&self.groups.a, &self.pipelines.pre_solid_normal),
-                    (true, false) => (&self.groups.a, &self.pipelines.pre_solid),
+                    (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
+                    (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
                     (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
                     (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
                 };
@@ -17431,7 +17463,9 @@ impl Backend {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    bind_mesh(&mut pass, &self.groups.a);
+                    // (with the solid depth, against which they are
+                    // measured: object.wgsl `texel_lies`)
+                    bind_mesh(&mut pass, &self.groups.blend);
                     draw_sided(&mut pass, &self.pipelines.pre_contact_normal, rg.blend, 0);
                     draw_under(&mut pass, &self.pipelines.pre_contact_normal, rg.blend_under);
                 }
@@ -17533,7 +17567,7 @@ impl Backend {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    bind_mesh(&mut pass, &self.groups.a);
+                    bind_mesh(&mut pass, &self.groups.solid);
                     draw_sided(&mut pass, &self.pipelines.pre_solid, rg.blend, 0);
                     draw_under(&mut pass, &self.pipelines.pre_solid, rg.blend_under);
                 }

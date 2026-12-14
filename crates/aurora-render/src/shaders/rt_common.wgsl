@@ -262,6 +262,18 @@ struct Surface {
     back: bool,
 };
 
+// A normal `n` of a mesh as its matrix `m` places it: by the matrix's
+// cofactors, as the view's vertices take theirs (object.wgsl `cofactor`).
+// The matrix itself leans the normal of a face scaled unevenly along its
+// longer sides: a hit on a flattened dome or a stretched mesh was shaded,
+// and sorted front from back, by a normal the picture does not have.
+fn placed_normal(m: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    let a = m[0].xyz;
+    let b = m[1].xyz;
+    let c = m[2].xyz;
+    return cross(b, c) * n.x + cross(c, a) * n.y + cross(a, b) * n.z;
+}
+
 // The surface of triangle `primitive` of `record` at `bary` (the hit's
 // barycentrics, of its second and third vertices), seen along `dir`.
 fn surface_at(record: u32, primitive: u32, bary: vec2<f32>, dir: vec3<f32>) -> Surface {
@@ -274,7 +286,13 @@ fn surface_at(record: u32, primitive: u32, bary: vec2<f32>, dir: vec3<f32>) -> S
     let w = vec3<f32>(1.0 - bary.x - bary.y, bary.x, bary.y);
     let m = placed_matrix(record, v0);
     let local_n = vertex_normal(v0) * w.x + vertex_normal(v1) * w.y + vertex_normal(v2) * w.z;
-    var n = normalize((m * vec4<f32>(local_n, 0.0)).xyz + vec3<f32>(0.0, 0.0, 1e-6));
+    // (`AURORA_RT_AB`'s `normal` taken out: by the matrix, as before; the
+    // third low bit of the clock's last word, rt_shadows.rs `encode`)
+    let world_n = select(placed_normal(m, local_n), (m * vec4<f32>(local_n, 0.0)).xyz, (tex_clock.w & 4u) != 0u);
+    // (the cofactors of a small mesh are small: no constant stands in for
+    // a normal of no length)
+    let length2 = dot(world_n, world_n);
+    var n = select(vec3<f32>(0.0, 0.0, 1.0), world_n * inverseSqrt(length2), length2 > 0.0);
     var s: Surface;
     s.back = dot(n, dir) > 0.0;
     if (s.back) {
@@ -831,6 +849,26 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
 // the stop on the way in stood for. The sun's and the moon's rays alone,
 // and `AURORA_RT_AB`'s `facet` takes it out (`facet_rule`).
 //
+// No way in stops the ray by itself. The shading darkens a pixel whose
+// smooth normal is turned from the light, whatever its ray meets; and a
+// face met near the pixel is not always its own: a sky dome is often two
+// shells a few metres apart, and the ray of a pixel of one ended at the
+// other's facet, which is turned where the pixel's is not. The dome kept a
+// dark cap, hatched where the two shells cross (2026-12-13, grid report;
+// the demo under `AURORA_DEMO_DOME=500,pbr`).
+//
+// Not even the pixel's own face, well turned from the light, to spare
+// the rays of a body's dark side: the pixel's own shading is dark there
+// whatever the mask says, but the mask is not read by that pixel alone. A
+// blended layer lying on the surface takes it with its own normal
+// (object.wgsl `contact_share`, as far off as a hundredth of its
+// distance), and so would a normal map. With such a stop, the layer of
+// clouds a few metres before a dome's backdrop, on facets of its own, lost
+// the sun along the backdrop's facet edges: a straight seam in the clouds
+// (tried on the grid, 2026-12-13, for a twentieth of the sun's trace in a
+// crowd). The mask says what is cast on the pixel, and nothing of how it
+// is turned.
+//
 // Written short, with one reading of the mask: the rays that do not take
 // the rule pay for what stands here (a quarter more of the lights' second
 // pass in a crowd for a longer version of the same, 2026-12-13).
@@ -854,35 +892,43 @@ fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32
         return false;
     }
     if (kind == 0u) {
+        stop_note(select(1u, 2u, c.front_face));
         return true;
     }
     if (kind == 3u) {
         way.y = max(way.y, c.t);
-    } else if (c.t <= way.z) {
-        // the pixel's own surface, turned from the light by its smooth
-        // normal too: none of this light is for the pixel, and the ray
-        // ends here as it did, without looking for what else it would meet
-        return true;
     } else {
         way.x = min(way.x, c.t);
     }
+    stop_note(select(0u, 4u, way.x < way.y));
     return way.x < way.y;
 }
+
+// What stopped a ray, for `AURORA_RT_LIGHTS_DIAG=rays` (rt_shadows.rs
+// `RAYS_NOTED`: 1 a face met from its back, 2 one met from its front, 4 a
+// way out behind a way in, 5 a strand); nothing is kept without it.
+var<private> ray_stop: u32;
+fn stop_note(kind: u32) {}
+
+// The pane of glass that dimmed a sun ray, for the same view (rt_view.wgsl
+// `layer_passes`): which share of its shadow it cast and why, how far along
+// the ray, which object's.
+var<private> pane_seen: u32;
+fn pane_note(t: f32, record: u32, height: f32, near: f32, along: f32, leaves: vec3<f32>) {}
 
 // What the ray of a curved pixel towards the sun or the moon met so far
 // (`shadows_at`): x the nearest way in, a one-sided face turned from the
 // light that it enters something through (m), y the furthest way out, a
-// face let through as the pixel's own rounding, z how far along it a way
-// in is still the pixel's own surface (rt_view.wgsl `own_surface_within`;
-// 0: not such a ray, and the rule is not taken). A way out behind a way in is
+// face let through as the pixel's own rounding, z 1 for such a ray (0:
+// not such a ray, and the rule is not taken). A way out behind a way in is
 // a caster: the candidate that shows it stops the ray, whichever of the
 // two comes second (a traversal is in no order). Over both levels of one
 // ray, between `turned_ray_starts` and `turned_ray_ends` (rt_sun_ray.wgsl
 // `sun_ray`). The lamps' rays keep the rule they had: a shell that large
 // is lit from outside by the sun and the moon alone.
 var<private> way: vec3<f32>;
-fn turned_ray_starts(at: f32) {
-    way = vec3<f32>(1e30, -1.0, at);
+fn turned_ray_starts() {
+    way = vec3<f32>(1e30, -1.0, 1.0);
 }
 
 fn turned_ray_ends() {
@@ -968,8 +1014,13 @@ fn glass_passes(c: RayIntersection, posed: bool, dir: vec3<f32>) -> vec3<f32> {
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    let b = base_color(h.record, s.uv, 0.0);
-    if (!glass_casts(h.record, b.a)) {
+    return pane_leaves(h.record, s.uv);
+}
+
+// `glass_passes` for the pane of `record` met at `uv`.
+fn pane_leaves(record: u32, uv: vec2<f32>) -> vec3<f32> {
+    let b = base_color(record, uv, 0.0);
+    if (!glass_casts(record, b.a)) {
         return vec3<f32>(1.0);
     }
     let a = clamp(b.a, 0.0, 1.0);

@@ -47,10 +47,12 @@ fn water_clip_level(world_pos:vec3<f32>)->f32{{return frame.params.y;}}
 fn water_clip_camera_under()->bool{{return frame.camera_pos.z<frame.params.y;}}
 fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_level(world_pos);}}
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
-    @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>}};
+    @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) normal:vec3<f32>}};
 struct Material {{color:vec4<f32>}};
 struct Surface {{alpha:f32,color:vec3<f32>}};
-struct DepthMaskOut {{record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
+struct DepthMaskOut {{clip:vec4<f32>,record:u32,uv:vec2<f32>,world_pos:vec3<f32>,normal:vec3<f32>,motion_cur:vec4<f32>,motion_prev:vec4<f32>}};
+// (no pipeline of this test measures a texel against the surface behind it)
+fn texel_lies(r:DrawRecord,uv:vec2<f32>,clip:vec4<f32>,p:vec3<f32>,n:vec3<f32>)->f32 {{return 0.0;}}
 fn portal_surface(r:DrawRecord,uv:vec2<f32>,aa:f32)->Surface {{return Surface(1.0,vec3<f32>(1.0));}}
 fn apply_fog(c:vec3<f32>,p:vec3<f32>)->vec3<f32> {{return c;}}
 fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
@@ -66,14 +68,14 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
     let positions=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
     let index=select(vertex,2u-vertex,records[instance].flags.y!=0u);
     let height=select(-1.0,1.0,records[instance].flags.z!=0u);
-    return VsOut(vec4<f32>(positions[index],0.5,1.0),instance,vec3<f32>(0.0,0.0,height),vec2<f32>(0.5));
+    return VsOut(vec4<f32>(positions[index],0.5,1.0),instance,vec3<f32>(0.0,0.0,height),vec2<f32>(0.5),vec3<f32>(0.0,0.0,1.0));
 }}
 @fragment fn colour(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{return fs_blend(v,front);}}
 @fragment fn contact(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
     fs_depth_contact(v,front); return vec4<f32>(1.0);
 }}
 @fragment fn normal(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
-    let m=DepthMaskOut(v.record,v.uv,v.world_pos,vec3<f32>(0.0,0.0,1.0),vec4<f32>(0.0),vec4<f32>(0.0));
+    let m=DepthMaskOut(v.clip,v.record,v.uv,v.world_pos,vec3<f32>(0.0,0.0,1.0),vec4<f32>(0.0),vec4<f32>(0.0));
     return fs_depth_contact_normal(m,front);
 }}
 @fragment fn opaque(v:VsOut,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {{
@@ -1062,8 +1064,8 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     // Keep the solid depth at 0.95 when layers will read it. When only
     // GI needs the depth, its single draw can include the 0.88 receivers.
     for branch in [
-        "(true, true) => (&self.groups.a, &self.pipelines.pre_solid_normal)",
-        "(true, false) => (&self.groups.a, &self.pipelines.pre_solid)",
+        "(true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal)",
+        "(true, false) => (&self.groups.solid, &self.pipelines.pre_solid)",
         "(false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal)",
         "(false, false) => (&self.groups.blend, &self.pipelines.pre_contact)",
     ] {
@@ -1500,4 +1502,150 @@ fn rule(v:vec4<f32>)->f32 {{
             f32::from(u8::from(solid)) + 2.0 * f32::from(u8::from(faint)) + 8.0 * f32::from(u8::from(by_solid) + u8::from(by_faint));
         assert_eq!(*value, expected, "alpha {alpha}, may glare {may}, glare {glare}, face {face}");
     }
+}
+
+/// A layer of clouds hung some metres before the backdrop of a sky dome,
+/// hundreds of metres off, lies on that backdrop as the sun's rays and the
+/// shading hold it to (rt_view.wgsl `lies_on`, common.wgsl
+/// `layer_on_surface`): where its texels are opaque to the eye they stood
+/// in the lighting depth as islands metres before the backdrop, and the
+/// contact shadows cast dark dashes from them along the clouds
+/// (2026-12-13, grid). Such a texel stays out of that depth. Not a face
+/// turned across the surface behind it (the side of a shoe 2 cm over the
+/// ground, issue 988), one further off, nor one whose texture is opaque
+/// throughout (a crate's top seen from far above).
+#[test]
+fn a_layer_lying_on_the_surface_behind_it_stays_out_of_the_lighting_depth_gpu() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let source = shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&object, "lying_share", &["LYING_TURN_CLEAR", "LYING_TURN", "LYING_OPAQUE_MEAN"])
+        + "fn rule(v:vec4<f32>)->f32 {return lying_share(v.x,v.y,v.z,v.w);}";
+    // (the texel's distance, the surface's behind it, the cosine between
+    // the two, the mean opacity of the face's texture)
+    let cases = [
+        ([496.0, 500.0, 1.0, 0.87], 1.0, "a cloud layer 4 m before its backdrop, 500 m off"),
+        ([496.0, 500.0, 0.95, 0.4], 1.0, "the same on the next facet round"),
+        ([478.0, 500.0, 1.0, 0.87], 0.0, "22 m before it: a layer of its own"),
+        ([496.0, 500.0, 0.7, 0.87], 0.0, "turned 45 degrees from it"),
+        ([496.0, 500.0, 1.0, 1.0], 0.0, "a texture opaque throughout"),
+        ([3.0, 3.02, 0.1, 0.9], 0.0, "the side of a shoe 2 cm over the ground"),
+        ([3.0, 3.02, 1.0, 0.9], 1.0, "a decal 2 cm over a floor"),
+        ([3.0, 3.2, 1.0, 0.9], 0.0, "a pane 20 cm before a wall"),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|(input, _, _)| *input).collect();
+    let Some(shares) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((_, expected, what), share) in cases.iter().zip(&shares) {
+        assert!((share - expected).abs() < 1e-4, "{what}: {share}");
+    }
+    // no line where a layer leaves its surface, nor where it turns from it
+    let leaving: Vec<[f32; 4]> = (0..=100).map(|step| [500.0 - 5.0 - step as f32 * 0.05, 500.0, 1.0, 0.87]).collect();
+    let turning: Vec<[f32; 4]> = (0..=100).map(|step| [496.0, 500.0, 0.8 + step as f32 * 0.001, 0.87]).collect();
+    for (what, inputs) in [("leaving", leaving), ("turning", turning)] {
+        let shares = evaluate(&source, &inputs).expect("the adapter of the first run");
+        assert!(shares.iter().all(|share| (0.0..=1.0).contains(share)), "{what}: {shares:?}");
+        assert!((shares[0] - shares[100]).abs() > 0.99, "{what}: from all to none");
+        let steepest = shares.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0_f32, f32::max);
+        assert!(steepest < 0.02, "{what}: {steepest} in one step of a hundred");
+    }
+}
+
+/// The depth such a texel writes: its own while it does not lie on the
+/// surface, none (0, the sky's) once it does, and between the two a depth
+/// that goes from one to the other and never comes nearer than the face
+/// (`@early_depth_test(less_equal)`).
+#[test]
+fn a_lying_texel_goes_back_into_the_surface_behind_it_gpu() {
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let source = shader_function(&object, "lying_depth", &[])
+        + "fn rule(v:vec4<f32>)->f32 {return lying_depth(vec4<f32>(0.0,0.0,v.x,v.y),v.z,v.w);}";
+    let (near, here, there) = (0.05_f32, 496.0_f32, 500.0_f32);
+    let inputs: Vec<[f32; 4]> = (0..=100)
+        .map(|step| [near / here, 1.0 / here, near / there, step as f32 * 0.01])
+        .collect();
+    let Some(depths) = evaluate(&source, &inputs) else {
+        return;
+    };
+    assert_eq!(depths[0], near / here, "its own depth");
+    assert_eq!(depths[100], 0.0, "none written");
+    let behind: Vec<f32> = depths[..100].iter().map(|depth| near / depth - here).collect();
+    for pair in behind.windows(2) {
+        assert!(
+            pair[0] > -1e-3 && pair[1] >= pair[0] - 1e-3 && pair[1] < there - here + 1e-2,
+            "{behind:?}"
+        );
+    }
+    assert!(behind[99] > 3.9, "to the surface: {} m", behind[99]);
+}
+
+/// Each pass of the lighting depth measures a blended texel against the
+/// surface behind it: the solid texels against the prepass (they make the
+/// solid depth), the others against the solid depth.
+#[test]
+fn the_lighting_depth_passes_leave_out_the_lying_texels() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    let body = |source: &str, name: &str| {
+        let from = source
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("production function {name}"));
+        source[from..from + source[from..].find("\n}").expect("function end")].to_owned()
+    };
+    assert!(object.contains("override LAYER_BEHIND: u32 = 0u;"), "off in every other pipeline");
+    let lies = body(&object, "texel_lies");
+    assert!(lies.contains("LAYER_BEHIND == 0u"), "{lies}");
+    assert!(
+        lies.contains("(frame_light_mode_w() & LAYER_LYING_OFF) != 0u"),
+        "the diagnosis's switch"
+    );
+    assert!(lies.contains("FLAG_SKINNED | FLAG_PORTAL_EFFECT"), "not the rigged faces");
+    assert!(lies.contains("lying_share("));
+    let behind = body(&object, "behind_depth");
+    assert!(behind.contains("textureLoad(depth_tex,") && behind.contains("textureLoad(solid_depth,"));
+    for entry in ["fs_depth_contact", "fs_depth_contact_normal"] {
+        assert!(
+            body(&object, entry)
+                .contains("if (texel_lies(records[in.record], in.uv, in.clip, in.world_pos, in.normal) > 0.0) { discard; }"),
+            "{entry}"
+        );
+    }
+    assert!(
+        !body(&object, "fs_depth_rr_face").contains("texel_lies"),
+        "Ray Reconstruction's guides keep the face"
+    );
+    let rising = body(&object, "fs_depth_occlusion");
+    assert!(
+        rising.contains("lying_depth(in.clip, behind_depth(vec2<i32>(in.clip.xy)), lies)"),
+        "{rising}"
+    );
+    assert!(common.contains("const LAYER_LYING_OFF: u32 = 0x8000u;"));
+    for (name, behind) in [
+        ("prepass solid", "1.0"),
+        ("prepass solid normals", "1.0"),
+        ("prepass contact normals", "2.0"),
+        ("prepass contact", "2.0"),
+    ] {
+        let at = renderer
+            .find(&format!("base(\"{name}\","))
+            .unwrap_or_else(|| panic!("pipeline {name}"));
+        let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..at];
+        assert!(described.contains(&format!("(\"LAYER_BEHIND\", {behind})")), "{name}: {described}");
+    }
+    assert_eq!(renderer.matches("(\"LAYER_BEHIND\",").count(), 4, "no other pipeline");
+    // the group of each: the prepass's depth for the solid texels, which
+    // must not read the solid depth they are drawn into
+    assert!(
+        renderer.contains("&t.depth_ss,\n                &dummies.depth,\n                contact,"),
+        "frame solid"
+    );
+    assert_eq!(
+        renderer.matches("bind_mesh(&mut pass, &self.groups.solid);").count(),
+        1,
+        "the contact shadows' own solid depth"
+    );
+    assert!(renderer.contains("main.light_sets.mode[3] |= 0x8000;"));
+    assert!(renderer.contains("if crate::rt_shadows::ab_lying_off() {"));
 }
