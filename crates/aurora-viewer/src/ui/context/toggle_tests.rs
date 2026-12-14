@@ -153,7 +153,7 @@ fn scene_disturbance_toggles_keep_submenus_open_and_labels_stable() {
     h.warm();
     h.hover("ui-context-disturbance");
     for blocked in [true, false] {
-        assert!(matches!(&h.click("common-ignore")[..], [CtxAction::ToggleBlock(_)]));
+        assert!(matches!(&h.click("common-block")[..], [CtxAction::ToggleBlock(_)]));
         h.facts.blocked = blocked;
         assert!(matches!(
             &h.click("common-block-particles")[..],
@@ -180,7 +180,7 @@ fn scene_disturbance_toggles_keep_submenus_open_and_labels_stable() {
             assert_eq!(h.check(key), Some(blocked));
         }
         h.warm();
-        assert_eq!(h.check("common-ignore"), Some(blocked));
+        assert_eq!(h.check("common-block"), Some(blocked));
         assert_eq!(h.check("common-block-particles"), Some(blocked));
     }
     h.click_at(egui::pos2(1200.0, 850.0));

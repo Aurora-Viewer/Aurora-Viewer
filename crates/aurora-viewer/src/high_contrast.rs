@@ -70,6 +70,13 @@ pub fn palette() -> Palette {
         danger_dim: hex("#FF7B7B"),
         indigo_light: hex("#D0BCFF"),
         axis_z: hex("#D0BCFF"),
+        marks: crate::theme::Marks {
+            violet: hex("#D0BCFF"),
+            violet_light: hex("#E4D8FF"),
+            violet_pale: hex("#F0EAFF"),
+            indigo_light: hex("#D0BCFF"),
+            navy: hex("#000000"),
+        },
         on_accent: hex("#000000"),
         panel_alpha: 255,
         high_contrast: true,

@@ -27,6 +27,8 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
     };
 
     crate::ui::fonts::FONT_LIST_HELD.set(true);
+    // (the window's first frame measures it, not shown)
+    frame(&mut st);
     let shown = frame(&mut st);
     crate::ui::fonts::FONT_LIST_HELD.set(false);
     assert!(st.system_fonts.is_none(), "the frame took the list itself");
@@ -275,6 +277,7 @@ const BEFORE: &[&str] = &[
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
+    "windows_tear_off",
     "show_perf",
     "show_minimap",
     "show_bug_report",
@@ -368,6 +371,7 @@ const BEFORE: &[&str] = &[
     "chat_bubbles",
     "chat_bubbles_hide_console",
     "typing_bubbles",
+    "object_chat_bubbles",
     "chat_bubble_opacity",
     "window_opacity_active",
     "window_opacity_inactive",
@@ -634,6 +638,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     s.inventory.recent_sort.by_date = false;
     s.inventory.filter_defaults.types = 0;
     s.inventory.tab_filter_defaults[1].hours = 72;
+    s.inventory.tab_filters_saved = [true; 4];
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
@@ -656,6 +661,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert!(!s.inventory.sort.by_date, "other pages keep both inventory orders");
     assert!(s.inventory.received_sort.folders_by_name);
     assert!(!s.inventory.recent_sort.by_date);
+    assert_eq!(s.inventory.tab_filters_saved, [true; 4], "and the saved filters' marks");
     assert_eq!(s.plate_click, crate::settings::PlateClick::Profile);
     assert_eq!(s.plate_shift_click, crate::settings::PlateClick::InstantMessage);
     assert_eq!(s.plate_ctrl_click, crate::settings::PlateClick::Menu);
@@ -672,6 +678,10 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert_eq!(s.inventory.recent_sort, d.inventory.recent_sort);
     assert_eq!(s.inventory.filter_defaults, d.inventory.filter_defaults);
     assert_eq!(s.inventory.tab_filter_defaults, d.inventory.tab_filter_defaults);
+    assert_eq!(
+        s.inventory.tab_filters_saved, d.inventory.tab_filters_saved,
+        "the reset slots are unmarked with them"
+    );
     reset_page_settings(Page::Layout, &mut s);
     assert_eq!(s.ui_scale, d.ui_scale);
 }
@@ -881,20 +891,94 @@ fn the_simulator_version_notice_has_a_switch_off_by_default() {
 
 #[test]
 fn the_pages_are_counted_again_only_when_something_may_have_changed() {
+    use super::Counting::{All, Next, Wait};
     let mut st = OptionsUi::default();
-    assert!(count_due(&st, 10.0, false), "never counted");
+    assert_eq!(counting(&st, 10.0, false, true), Wait, "the opening frame keeps the last counts");
+    assert_eq!(counting(&st, 10.0, true, true), Wait, "even for the click that opened it");
+    assert_eq!(counting(&st, 10.0, false, false), Next, "never counted: the round");
     st.counted = Some((10.0, String::new()));
-    assert!(!count_due(&st, 10.1, false), "nothing happened");
-    assert!(count_due(&st, 10.1, true), "a click or a key this frame");
+    assert_eq!(counting(&st, 10.01, false, false), Wait, "nothing happened");
+    assert_eq!(counting(&st, 10.01, true, false), All, "a click or a key this frame");
     st.count_stale = true;
-    assert!(count_due(&st, 10.1, false), "a click or a change in the last frame");
+    assert_eq!(counting(&st, 10.01, false, false), All, "a click or a change in the last frame");
     st.count_stale = false;
     st.query = "ombre".into();
-    assert!(count_due(&st, 10.1, false), "another search");
+    assert_eq!(counting(&st, 10.01, false, true), All, "another search, even when opening");
     st.query.clear();
-    assert!(count_due(&st, 10.0 + COUNT_REFRESH, false), "the app's state behind the rows");
+    // the app's state behind the rows: a page at a time
+    let page = COUNT_REFRESH / Page::ALL.len() as f64;
+    assert_eq!(counting(&st, 10.0 + page * 1.5, false, false), Next, "the round's first page");
+    st.count_next = 1;
+    assert_eq!(counting(&st, 10.0 + page * 1.5, false, false), Wait, "the next one waits its turn");
+    assert_eq!(counting(&st, 10.0 + COUNT_REFRESH, false, false), Next);
+    assert_eq!(counting(&st, 9.0, false, false), Next, "a clock started again");
     st.reveal = Some((Page::Graphics, 0, "x"));
-    assert!(count_due(&st, 10.1, false), "a row asked by its label");
+    assert_eq!(counting(&st, 10.01, false, true), All, "a row asked by its label");
+}
+
+#[test]
+fn the_first_opening_runs_the_interface_once_per_frame() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let icons = Icons::load(&ctx, None);
+    let mut s = Settings::default();
+    let mut st = OptionsUi::default();
+    let frame = |s: &mut Settings, st: &mut OptionsUi| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let mut open = true;
+            show(ui.ctx(), &p, &icons, s, st, &mut open);
+        });
+        output.textures_delta.clear();
+        output.platform_output.num_completed_passes
+    };
+    let passes: Vec<usize> = (0..4).map(|_| frame(&mut s, &mut st)).collect();
+    // the first frame measures the rows unseen (egui's sizing pass), the
+    // next ones show them measured: no second pass of the whole interface
+    assert_eq!(passes, [1, 1, 1, 1]);
+    // and the round counts every page in the frames after the opening
+    for _ in 0..Page::ALL.len() {
+        if st.counted.is_some() {
+            break;
+        }
+        assert_eq!(frame(&mut s, &mut st), 1, "one pass while the round counts");
+    }
+    assert!(st.counted.is_some(), "a page a frame at least");
+}
+
+#[test]
+fn a_round_of_pages_counts_as_much_as_all_of_them() {
+    let mut s = Settings::default();
+    s.draw_distance = 300.0;
+    s.chat_timestamps_nearby = !s.chat_timestamps_nearby;
+    s.water_effects.caustics = false;
+    s.anti_spam.enabled = true;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    // the counts of an earlier opening, taken again page by page
+    st.counts.modified = vec![(Page::Chat, 7), (Page::Sound, 2)];
+    let mut frames = 0;
+    while st.counted.is_none() {
+        frames += 1;
+        assert!(frames <= Page::ALL.len(), "a page a frame at least");
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            count_round(ui, &p, &mut s, &d, &mut st, &mut r, 10.0)
+        });
+    }
+    assert_eq!(st.count_next, 0, "the next round starts again from the first page");
+    let all = counts(&mut s, "");
+    for page in Page::ALL {
+        assert_eq!(st.counts.modified(page), all.modified(page), "{page:?}");
+    }
+    assert_eq!(st.counts.total_modified(), 4);
 }
 
 #[test]
@@ -1922,6 +2006,36 @@ fn the_graphics_card_group_shows_the_startup_notice() {
     }
 }
 
+/// Graphics › Fluidity › Graphics card (#3740): a software renderer drawing
+/// is said in place of the hybrid PC notice, with the card that could not
+/// be opened and why.
+#[test]
+fn the_graphics_card_group_says_a_software_renderer_draws() {
+    use aurora_render::adapter_choice::{Notice, Software};
+    let fluidity = 5;
+    let failed = Software::Failed {
+        gpu: "Intel(R) HD Graphics 5500 (BDW GT2)".into(),
+        why: "the GPU driver lacks descriptor indexing".into(),
+    };
+    let says = crate::ui::login::software_notice::text(&failed);
+    let why = crate::ui::login::software_notice::reason(&failed).expect("a reason");
+    let no_discrete = aurora_i18n::tr!("ui-options-graphics-card-no-discrete").to_string();
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    st.gpus = vec!["llvmpipe (LLVM 19.1.7, 256 bits)".into()];
+    st.gpu_in_use = "llvmpipe (LLVM 19.1.7, 256 bits)".into();
+    st.gpu_notice = Some(Notice::NoDiscrete);
+    st.gpu_software = Some(failed);
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, fluidity, Vec::new());
+    }
+    let shows = |text: &str| texts.iter().any(|t| t.source == text);
+    assert!(shows(&says), "the software renderer note");
+    assert!(shows(&why), "the reason the card could not be opened");
+    assert!(!shows(&no_discrete), "not the hybrid PC notice as well");
+}
+
 /// Graphics › Light › Ray tracing: the rows are there whatever the graphics
 /// card, and the reason it cannot trace shows under the group's title, only
 /// when there is one.
@@ -2857,4 +2971,59 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
     assert!(!texts.iter().any(|(t, _)| t == &initial_text), "{texts:?}");
     assert!(!texts.iter().any(|(t, _)| t == &switch_label), "{texts:?}");
     assert!(texts.iter().any(|(t, _)| t == default_label), "{texts:?}");
+}
+
+/// #4942: the Chat page leads to the Conversations style of the Aurora page
+/// (Compact: one row per message), which its search finds too, without
+/// changing it.
+#[test]
+fn the_chat_page_leads_to_the_conversations_style() {
+    let mut s = Settings::default();
+    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // The new row itself answers the search (the page already had other
+    // rows naming "compact", so the page's hit count alone proves nothing).
+    let row = format!(
+        "{} {}",
+        aurora_i18n::tr!("ui-options-chat-people-look"),
+        aurora_i18n::tr!("ui-options-chat-people-look-hint")
+    );
+    assert!(cx::found(&row, &cx::words(query)), "{row}");
+    // How many of the page's other rows share the word depends on the
+    // language ("compacts" does not start with "compacte" in French): the
+    // row checked above is the one that matters, the page only has to answer.
+    assert!(counts(&mut s, query).hits(Page::Chat) >= 1, "the Chat page answers the search");
+
+    let mut frames = Frames::new();
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, Vec::new());
+    }
+    let label = texts
+        .iter()
+        .find(|t| t.source == aurora_i18n::tr!("ui-options-chat-people-look"))
+        .expect("the link row")
+        .rect;
+    let button = texts
+        .iter()
+        .filter(|t| t.source == Page::Aurora.name())
+        .min_by(|a, b| {
+            (a.rect.center().y - label.center().y)
+                .abs()
+                .total_cmp(&(b.rect.center().y - label.center().y).abs())
+        })
+        .expect("the link's button")
+        .rect
+        .center();
+    let style = s.chat_style;
+    for events in click(button).into_iter().chain([Vec::new()]) {
+        page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, events);
+    }
+    assert!(
+        matches!(st.go_to, Some((Page::Aurora, 0, Some(RowFlash::Link(_))))),
+        "{:?}",
+        st.go_to.map(|g| (g.0, g.1))
+    );
+    assert_eq!(s.chat_style, style);
+    assert!(!r.changed);
 }

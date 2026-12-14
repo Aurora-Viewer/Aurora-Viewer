@@ -134,6 +134,50 @@ fn environment(cx: &mut Cx) {
                 },
             );
         });
+        // an Aurora difference: the land past the draw distance
+        cx.experimental().toggle(
+            tr!("ui-options-far-terrain"),
+            tr!("ui-options-far-terrain-help"),
+            &field!(far_terrain),
+        );
+        let near = !cx.s.far_terrain;
+        cx.subs(near, |cx| {
+            cx.slider_step(
+                tr!("ui-options-far-terrain-distance"),
+                tr!("ui-options-far-terrain-distance-help"),
+                &field!(far_terrain_km),
+                crate::settings::FAR_TERRAIN_KM,
+                crate::settings::FAR_TERRAIN_KM_STEP,
+                " km",
+            );
+            cx.experimental().toggle(
+                tr!("ui-options-far-objects"),
+                tr!("ui-options-far-objects-help"),
+                &field!(far_objects),
+            );
+        });
+        let p = cx.p;
+        cx.row_with(
+            tr!("ui-options-far-regions"),
+            tr!("ui-options-far-regions-help"),
+            &Nothing,
+            |ui, _, _, r| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                if action_button(
+                    ui,
+                    &p,
+                    "map",
+                    tr!("ui-options-far-regions-open"),
+                    ActionKind::Flat,
+                    egui::Vec2::new(0.0, 24.0),
+                )
+                .clicked()
+                {
+                    r.open_far_regions = true;
+                }
+                false
+            },
+        );
         cx.toggle(
             tr!("ui-options-keep-environment"),
             tr!("ui-options-restore-the-local-environment-selected-sky-water-and-day"),
@@ -349,6 +393,62 @@ fn dlss_blocked(cx: &Cx) -> Option<Option<String>> {
     })
 }
 
+/// Why Apple MetalFX (aurora-render's metalfx.rs) does not draw on this Mac:
+/// `None` when it draws or can be chosen.
+fn metalfx_blocked(cx: &Cx) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::MetalFxSupport as Support;
+    match cx.st.metalfx {
+        Support::Ready | Support::NotMacOs => None,
+        Support::NoDevice => Some(tr!("ui-options-metalfx-no-device").to_string()),
+        Support::Failed => Some(tr!("ui-options-metalfx-failed").to_string()),
+    }
+}
+
+/// MetalFX chosen and able to draw here: the CAS sharpens after it, and
+/// FSR's sharpening is hidden, as under DLSS.
+fn metalfx_draws(cx: &Cx) -> bool {
+    cx.s.antialiasing == 7 && aurora_render::metalfx_wanted(cx.s.metalfx) && cx.st.metalfx == aurora_render::MetalFxSupport::Ready
+}
+
+/// The anti-aliasing list on a Mac: Apple MetalFX is its own choice, kept
+/// in the settings file as FSR (7) with `metalfx` on, as DLSS is elsewhere
+/// (`anti_aliasing`). Greyed on a Mac without it; while it cannot draw at
+/// the window's size, it stays chosen, FSR draws and the note says why.
+fn anti_aliasing_metalfx(cx: &mut Cx, label: &str, hint: &str, base: &[(u8, &str)]) {
+    use aurora_i18n::tr;
+    const METALFX: u8 = 9;
+    let blocked = metalfx_blocked(cx);
+    let greyed = (cx.st.metalfx == aurora_render::MetalFxSupport::NoDevice)
+        .then_some(blocked.as_deref())
+        .flatten();
+    let mut choices: Vec<(u8, &str, Option<&str>)> = base.iter().map(|&(v, l)| (v, l, None)).collect();
+    choices.push((METALFX, tr!("ui-options-metalfx"), greyed));
+    let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
+    cx.keywords(&words.join(" "));
+    cx.row(label, hint, &fields!(antialiasing, dlss, metalfx), |ui, s| {
+        // (`AURORA_METALFX` for a test overrides the setting: the list
+        // shows what draws, aurora_render::metalfx_wanted)
+        let mut v = if s.antialiasing == 7 && aurora_render::metalfx_wanted(s.metalfx) {
+            METALFX
+        } else {
+            s.antialiasing
+        };
+        let changed = crate::ui::options::combo_blocked(ui, &mut v, &choices);
+        if changed {
+            (s.antialiasing, s.metalfx) = if v == METALFX { (7, true) } else { (v, false) };
+            s.dlss = false;
+        }
+        changed
+    });
+    if let Some(why) = &blocked
+        && cx.s.antialiasing == 7
+        && aurora_render::metalfx_wanted(cx.s.metalfx)
+    {
+        cx.note(&tr!("ui-options-metalfx-fallback", why = why.as_str()));
+    }
+}
+
 /// DLSS can be chosen: the device was opened for it. After NVIDIA's
 /// library refused it, it stays chosen while FSR draws, the note says why,
 /// and the button under the note tries again (`anti_aliasing`).
@@ -376,6 +476,10 @@ fn anti_aliasing(cx: &mut Cx) {
         (6, "SMAA"),
         (7, "FSR 3.1"),
     ];
+    if cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs {
+        anti_aliasing_metalfx(cx, label, hint, &base);
+        return;
+    }
     let Some(blocked) = dlss_blocked(cx) else {
         // (a build without DLSS: an anti-aliasing chosen here ends the
         // DLSS a DLSS build saved as FSR with `dlss` on, which that build
@@ -487,12 +591,21 @@ fn graphics_card(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-graphics-card"), |cx| {
         // why the dedicated card may not be the one drawing, the startup
-        // log's notice in words a user can act on
+        // log's notice in words a user can act on; a software renderer
+        // drawing says so first, as the login screen does (#3740)
+        use crate::ui::login::software_notice;
         use aurora_render::adapter_choice::Notice;
-        match cx.st.gpu_notice {
-            Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
-            Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
-            None => {}
+        if let Some(s) = cx.st.gpu_software.clone() {
+            cx.note(&software_notice::text(&s));
+            if let Some(why) = software_notice::reason(&s) {
+                cx.note(&why);
+            }
+        } else {
+            match cx.st.gpu_notice {
+                Some(Notice::NoDiscrete) => cx.note(tr!("ui-options-graphics-card-no-discrete")),
+                Some(Notice::DiscreteCannotPresent) => cx.note(tr!("ui-options-graphics-card-cannot-present")),
+                None => {}
+            }
         }
         let in_use = tr!("ui-options-graphics-card-in-use", name = cx.st.gpu_in_use.clone());
         let hint = format!("{} {in_use}", tr!("ui-options-graphics-card-help"));
@@ -710,6 +823,18 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own (scene/lod_fade.rs): the Second Life viewer, Firestorm
+        // and Alchemy swap an object's level of detail at once
+        cx.keywords("LOD fade transition pop")
+            .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
+        // Aurora's own, apart from the smooth detail changes, on by default
+        // (2026-12-08): the Second Life viewer, Firestorm and Alchemy draw
+        // an object whole or not at all (scene/edge_fade.rs)
+        cx.keywords("draw distance fade in out dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,
@@ -817,6 +942,43 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-world-textures-load-no-larger-more-fit-before-blurring"),
             &field!(max_texture_resolution),
             &choices,
+        );
+    });
+    // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
+    // Alchemy draw every level of a mesh as uploaded. Marked experimental
+    // until it is validated on the grid (the human's request, 2026-12-09)
+    cx.group(tr!("ui-options-mesh-optimization"), |cx| {
+        cx.keywords("LOD mesh decimate simplify collapse optimization")
+            .experimental()
+            .toggle(tr!("ui-options-lod-repair"), tr!("ui-options-lod-repair-hint"), &field!(lod_repair));
+        cx.keywords("LOD mesh decimate simplify triangles performance optimization high")
+            .experimental()
+            .toggle(
+                tr!("ui-options-lod-lighten"),
+                tr!("ui-options-lod-lighten-hint"),
+                &field!(lod_lighten),
+            );
+        let as_uploaded = !cx.s.lod_lighten;
+        cx.subs(as_uploaded, |cx| {
+            cx.keywords("LOD mesh avatar rigged attachment close-up original optimization")
+                .toggle(
+                    tr!("ui-options-lod-worn-original"),
+                    tr!("ui-options-lod-worn-original-hint"),
+                    &field!(lod_worn_original),
+                );
+            cx.keywords("LOD mesh avatar rigged attachment close-up optimization").slider(
+                tr!("ui-options-lod-worn-distance"),
+                tr!("ui-options-lod-worn-distance-hint"),
+                &field!(lod_worn_distance),
+                crate::scene::WORN_NEAR_BOUNDS,
+                " m",
+            );
+        });
+        // app/lod_repair_bar.rs; off by default (the human's request, 2026-12-09)
+        cx.keywords("LOD mesh optimization test bar compare flash highlight").toggle(
+            tr!("ui-options-lod-test-bar"),
+            tr!("ui-options-lod-test-bar-hint"),
+            &field!(lod_test_bar),
         );
     });
     cx.group(tr!("ui-options-avatars"), |cx| {
@@ -1253,7 +1415,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1273,6 +1435,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }
@@ -1313,6 +1480,7 @@ fn image(cx: &mut Cx) {
     // CAS below asks whether DLSS really draws)
     let dlss = cx.s.antialiasing == 7 && aurora_render::dlss_wanted(cx.s.dlss) && dlss_choosable(cx);
     let dlss_draws = dlss && matches!(dlss_blocked(cx), Some(None));
+    let metalfx_drawing = metalfx_draws(cx);
     let title = if dlss { tr!("ui-options-dlss") } else { tr!("ui-options-fsr") };
     cx.group(title, |cx| {
         cx.note(if dlss {
@@ -1572,9 +1740,9 @@ fn image(cx: &mut Cx) {
                 None => {}
             }
         });
-        // FSR's sharpening, hidden under DLSS, which the CAS below
-        // sharpens instead
-        cx.conditional(!dlss, |cx| {
+        // FSR's sharpening, hidden under DLSS and MetalFX, which the CAS
+        // below sharpens instead
+        cx.conditional(!dlss && !metalfx_drawing, |cx| {
             cx.slider(
                 tr!("ui-options-fsr-sharpness"),
                 tr!("ui-options-fsr-sharpness-help"),
@@ -1597,6 +1765,24 @@ fn image(cx: &mut Cx) {
                 .toggle(tr!("ui-options-fsr-fg"), tr!("ui-options-fsr-fg-help"), &field!(fsr_fg));
             if !usable {
                 cx.note(tr!("ui-options-fsr-fg-needs"));
+            }
+        });
+        // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: with MetalFX chosen on a
+        // Mac, greyed before macOS 14.4, which has no reactive mask
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+            && cx.s.antialiasing == 7
+            && aurora_render::metalfx_wanted(cx.s.metalfx);
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_reactive_supported();
+            cx.also_greyed(!usable);
+            cx.experimental().keywords("MetalFX").toggle(
+                tr!("ui-options-metalfx-reactive"),
+                tr!("ui-options-metalfx-reactive-help"),
+                &field!(metalfx_reactive),
+            );
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-reactive-needs"));
             }
         });
     });
@@ -1658,8 +1844,8 @@ fn image(cx: &mut Cx) {
             |ui, s| {
                 // FSR's RCAS takes its place: both on top of each other
                 // turn FSR's faint sub-pixel pattern into a visible one.
-                // DLSS has no sharpening of its own: CAS stays
-                let fsr = s.antialiasing == 7 && !dlss_draws;
+                // DLSS and MetalFX have no sharpening of their own: CAS stays
+                let fsr = s.antialiasing == 7 && !dlss_draws && !metalfx_drawing;
                 let r = ui.add_enabled_ui(hdr && !fsr, |ui| {
                     ui.add(
                         egui::Slider::new(&mut s.sharpen, 0.0..=1.0)

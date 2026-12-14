@@ -292,7 +292,7 @@ pub enum OwnerList {
     /// Not asked yet (or the parcel changed).
     #[default]
     Idle,
-    /// "Search..." until the first reply.
+    /// "Search…" until the first reply.
     Searching,
     Rows(Vec<ObjectOwner>),
 }
@@ -494,7 +494,7 @@ pub struct Selection {
     pub parcel: Option<Arc<ParcelInfo>>,
     /// PARCEL_RESULT_* of the last answer.
     pub result: i32,
-    /// None = "Loading..." (DWELL_NAN).
+    /// None = "Loading…" (DWELL_NAN).
     pub dwell: Option<f32>,
     pub access: Vec<AccessEntry>,
     pub bans: Vec<AccessEntry>,
@@ -1166,7 +1166,7 @@ impl Land {
         }
     }
 
-    /// onClickRefresh: ParcelObjectOwnersRequest, "Search..." meanwhile.
+    /// onClickRefresh: ParcelObjectOwnersRequest, "Search…" meanwhile.
     pub fn refresh_owners(&mut self) {
         if let Some(sel) = self.sel.as_mut() {
             sel.owners = OwnerList::Searching;

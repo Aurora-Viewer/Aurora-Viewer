@@ -251,6 +251,14 @@ impl Counts {
     pub fn total_modified(&self) -> usize {
         self.modified.iter().map(|(_, n)| n).sum()
     }
+
+    /// `page`'s counts taken again (`counted`: that page's alone).
+    pub fn replace(&mut self, page: Page, counted: Counts) {
+        self.modified.retain(|(p, _)| *p != page);
+        self.hits.retain(|(p, _)| *p != page);
+        self.modified.extend(counted.modified);
+        self.hits.extend(counted.hits);
+    }
 }
 
 /// The row whose cog holds the rows being declared.
@@ -821,6 +829,21 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+    }
+
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
@@ -877,6 +900,21 @@ impl<'a> Cx<'a> {
                 .clicked()
             {
                 st.go_to = Some((page, tab, None));
+            }
+            false
+        });
+    }
+
+    /// A row that opens the row of another page holding the setting `path`
+    /// (`OptionsUi::open_setting`: its page and tab, the row lit), for a
+    /// setting that lives elsewhere but is looked for here (#4942).
+    pub fn link_setting(&mut self, label: &str, hint: &str, button: &str, path: &'static str) {
+        let p = self.p;
+        self.row_with(label, hint, &Nothing, |ui, _, st, _| {
+            if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
+                .clicked()
+            {
+                st.open_setting(path.to_owned());
             }
             false
         });
@@ -1159,7 +1197,14 @@ impl<'a> Cx<'a> {
         }
         if (measured - control).abs().max_elem() > 0.5 {
             self.st.control_sizes.insert(size_key, (cell.width(), measured));
-            ctx.request_discard("preferences row measured");
+            // egui's sizing pass (the window's first frame in the session,
+            // not shown) needs no second pass: the frame after it, the
+            // first one shown, has the measures. A second pass there ran
+            // the whole interface again on the frame that first opened
+            // the Preferences.
+            if !self.ui.is_sizing_pass() {
+                ctx.request_discard("preferences row measured");
+            }
         }
 
         // the label

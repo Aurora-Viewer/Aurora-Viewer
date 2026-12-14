@@ -345,6 +345,9 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        // the software renderer's note above the choice (#3740)
+        "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -517,6 +520,12 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// The next page of the round that counts one page at a time
+    /// (`Counting::Next`), an index of `Page::ALL`.
+    count_next: usize,
+    /// The frame that opened the window (`cumulative_frame_nr`): all its
+    /// passes are the opening's.
+    opened_frame: Option<u64>,
     count_stale: bool,
     /// "Go to" (search, crumbs, links): the page, its tab, the row to light.
     go_to: Option<(Page, usize, Option<RowFlash>)>,
@@ -574,12 +583,16 @@ pub struct OptionsUi {
     pub gpus: Vec<String>,
     pub gpu_in_use: String,
     pub gpu_notice: Option<aurora_render::adapter_choice::Notice>,
+    /// A software renderer draws (#3740): said in place of `gpu_notice`.
+    pub gpu_software: Option<aurora_render::adapter_choice::Software>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
     /// Whether DLSS can draw, and the folder it looks in for the user's
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
+    pub metalfx: aurora_render::MetalFxSupport,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
@@ -646,7 +659,7 @@ pub struct OptionsUi {
     /// A Legacy Viewer's folder was picked: whether to share it, asked with
     /// Share and Cancel until answered (set by the app).
     pub chat_log_share_offer: Option<ShareOffer>,
-    /// "Erase this account's history?" confirmation open.
+    /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.
@@ -691,9 +704,13 @@ impl OptionsUi {
             self.gpus.clone_from(&from.gpus);
         }
         self.gpu_notice = from.gpu_notice;
+        if self.gpu_software != from.gpu_software {
+            self.gpu_software.clone_from(&from.gpu_software);
+        }
         // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
+        self.metalfx = from.metalfx;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
@@ -898,6 +915,8 @@ pub struct OptionsResult {
     pub open_chat_logs: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
+    /// Open the far terrain's Saved regions window (Graphics).
+    pub open_far_regions: bool,
     /// Choose another folder for the cache or the transcripts, or go back
     /// to the default one (the app asks for the folder and moves the files).
     pub folder: Option<(Folder, FolderChoice)>,
@@ -1028,6 +1047,23 @@ fn slider_whole(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<
             .custom_parser(aurora_i18n::parse_number)
             .fixed_decimals(0)
             .step_by(1.0)
+            .trailing_fill(true),
+        widgets::TextPolicy::Decimal,
+    ))
+    .changed()
+}
+
+/// Slider moving by `step` (0.25: 0.25, 0.5, 0.75, 1 …), shown with at most
+/// the step's decimals.
+fn slider_step(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = SLIDER_W;
+    let decimals = (0..4).find(|d| (step * 10f64.powi(*d)).fract().abs() < 1e-9).unwrap_or(4) as usize;
+    ui.add(widgets::restricted_number(
+        egui::Slider::new(v, range)
+            .suffix(suffix)
+            .custom_parser(aurora_i18n::parse_number)
+            .max_decimals(decimals)
+            .step_by(step)
             .trailing_fill(true),
         widgets::TextPolicy::Decimal,
     ))
@@ -1329,7 +1365,10 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("ui-options-deluxe-rt-warning-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(tr!("ui-options-deluxe-rt-warning-text")).size(12.5).color(p.muted),
+        );
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);
@@ -1585,6 +1624,33 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     }
 }
 
+/// One page counted again, for the round of `Counting::Next`: its counts
+/// replace its last ones.
+fn count_page(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, page: Page) {
+    let query = st.query.clone();
+    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    run_page(&mut cx, page, None);
+    let counted = std::mem::take(&mut cx.counts);
+    st.counts.replace(page, counted);
+}
+
+/// The pages of the round due this frame, for at most `COUNT_BUDGET`
+/// (one at least).
+fn count_round(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, now: f64) {
+    let started = std::time::Instant::now();
+    loop {
+        count_page(ui, p, s, d, st, r, Page::ALL[st.count_next]);
+        st.count_next += 1;
+        if st.count_next == Page::ALL.len() {
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        if started.elapsed() >= COUNT_BUDGET || !next_due(st, now) {
+            break;
+        }
+    }
+}
+
 /// How long the counts may wait for a change nothing announced (the app's
 /// state behind a row: devices, account, grid).
 const COUNT_REFRESH: f64 = 0.5;
@@ -1609,20 +1675,55 @@ fn interaction(ui: &egui::Ui) -> bool {
     })
 }
 
-/// Whether to count every page again this frame. Running all their rows
-/// costs as much as drawing a page, so it waits for something that can
-/// change the counts: an input (this frame or the last), a change of the
-/// window, another search, or `COUNT_REFRESH` for the rest.
-fn count_due(st: &OptionsUi, now: f64, input: bool) -> bool {
-    input
-        || st.count_stale
-        || st.reveal.is_some()
-        || st.pending_setting.is_some()
-        || st.demo_open_cogs
-        || st
-            .counted
-            .as_ref()
-            .is_none_or(|(at, query)| now - at >= COUNT_REFRESH || now < *at || *query != st.query)
+/// Pages of the round counted in one frame, for at most this long (one at
+/// least).
+const COUNT_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// What the counts do this frame (`counting`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// Every page again: something may have changed them all.
+    All,
+    /// The next pages of the round (`count_round`).
+    Next,
+    /// Nothing.
+    Wait,
+}
+
+/// What to count this frame. Running every page's rows costs as much as
+/// drawing a page (4.8 ms on the frame that first opened the window, at
+/// KB), so all of them wait for something that can change the counts: a
+/// row asked for, another search, an input (this frame or the last) or a
+/// change of the window. The rest (the app's state behind the rows) is a
+/// round of one page at a time, each counted again every
+/// `COUNT_REFRESH`, instead of every page at once twice a second. The
+/// frame that opens the window counts nothing, not even for the click or
+/// the key that opened it: the last counts stay shown, and the round takes
+/// the pages in the frames after it.
+fn counting(st: &OptionsUi, now: f64, input: bool, opening: bool) -> Counting {
+    let searched = st.counted.as_ref().map_or("", |(_, query)| query.as_str());
+    if st.reveal.is_some() || st.pending_setting.is_some() || st.demo_open_cogs || searched != st.query {
+        Counting::All
+    } else if opening {
+        Counting::Wait
+    } else if input || st.count_stale {
+        Counting::All
+    } else if next_due(st, now) {
+        Counting::Next
+    } else {
+        Counting::Wait
+    }
+}
+
+/// Whether the round has a page due: each page is counted again every
+/// `COUNT_REFRESH`, one after the other; never counted, as fast as it
+/// goes.
+fn next_due(st: &OptionsUi, now: f64) -> bool {
+    match &st.counted {
+        None => true,
+        Some((at, _)) if now < *at => true,
+        Some((at, _)) => st.count_next < ((now - at) / COUNT_REFRESH * Page::ALL.len() as f64) as usize,
+    }
 }
 
 /// One frame of `body` outside the window (tests, `describe_settings`), its
@@ -1692,6 +1793,13 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    if *open && !st.was_open {
+        st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+        // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+        if crate::frame_profile::collecting() {
+            log::info!("preferences shown: page {}", st.page.key());
+        }
+    }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
     }
@@ -1718,6 +1826,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     floater.show(ctx, p, open, |ui| {
         body(ui, p, s, &d, st, &mut r, &mut close);
     });
+    let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
     }
@@ -1899,7 +2008,7 @@ fn chat_import_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &m
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
         ui.add_space(8.0);
         match &mut st.chat_import.found {
             None => {
@@ -2026,9 +2135,20 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.reveal = reveal;
     }
     let input = interaction(ui);
-    if count_due(st, now, input) {
-        count(ui, p, s, d, st, r);
-        st.counted = Some((now, st.query.clone()));
+    // (by the frame: a second pass of that frame opens it too)
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    match counting(st, now, input, opening) {
+        Counting::All => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count(ui, p, s, d, st, r);
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        Counting::Next => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count_round(ui, p, s, d, st, r, now);
+        }
+        Counting::Wait => {}
     }
     st.demo_open_cogs = false;
 
@@ -2036,12 +2156,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let side = Rect::from_min_max(full.left_top(), pos2(full.left() + SIDEBAR_W, footer.top()));
     let main = Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), footer.top()));
 
+    let t = std::time::Instant::now();
     sidebar(ui, p, s, d, st, r, side, now);
+    let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, close);
     undo_bar(ui, p, s, st, r, content_rect);
-    st.count_stale = input || r.changed;
+    crate::frame_profile::step("options_footer", t);
+    st.count_stale = (input && !opening) || r.changed;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2295,7 +2419,15 @@ fn page_area(
         ui.vertical(|ui| {
             ui.set_width((head_w - buttons_w - 12.0).max(120.0));
             let font = egui::FontId::new(20.0, super::fonts::semibold(ui.ctx()));
-            ui.label(RichText::new(&title).font(font).color(p.ink));
+            if !searching && !modified_view && page == Page::Graphics {
+                // (its shaders compiling or loading: `shader_notice.rs`)
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).font(font.clone()).color(p.ink));
+                    super::shader_notice::beside_title(ui, p, font);
+                });
+            } else {
+                ui.label(RichText::new(&title).font(font).color(p.ink));
+            }
             if !about.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&about).size(12.5).color(p.muted)).wrap());
             }
@@ -2517,7 +2649,7 @@ fn reset_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool)
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             use super::widgets::{ActionKind, action_button};

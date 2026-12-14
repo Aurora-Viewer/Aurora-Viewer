@@ -22,7 +22,7 @@ grace period: 12 hours unless the policy says otherwise (`grace_hours`).
 It counts from the first time this installation sees that minimum (saved in
 the settings, `update_grace`), so a relaunch or a later release with the
 same minimum does not start it again, and a clock set back does not stretch
-it. During it, the offer shows "Sign in anyway (N h left)" and Update, with
+it. During it, the offer shows "Log in anyway (N h left)" and Update, with
 no "Skip this version"; it comes back at each launch. Once it is over, the
 offer is the required one above. A session already in the world is never
 cut. The Legacy Viewer blocks at once, as a release with `grace_hours: 0`

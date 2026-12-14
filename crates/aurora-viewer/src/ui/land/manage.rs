@@ -752,7 +752,9 @@ fn objects(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut
     // the split of the parcel's capacity
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 14.0), Sense::hover());
-    let colors = [p.violet, p.teal, p.amber, p.bar];
+    // the owner's share in the skin's violet (`Palette::marks`): the
+    // interface accent could be the group's teal or the others' amber (#6124)
+    let colors = [p.marks.violet, p.teal, p.amber, p.bar];
     let widths = split_widths([parcel.owner_prims, parcel.group_prims, parcel.other_prims], capacity, width, 4.0);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, widgets::TRACK_RADIUS, p.bar);
@@ -767,7 +769,7 @@ fn objects(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         for (label, count, color) in [
-            (aurora_i18n::tr!("common-owner"), parcel.owner_prims, p.violet),
+            (aurora_i18n::tr!("common-owner"), parcel.owner_prims, p.marks.violet),
             (aurora_i18n::tr!("common-group"), parcel.group_prims, p.teal),
             (aurora_i18n::tr!("ui-land-manage-others"), parcel.other_prims, p.amber),
         ] {
@@ -1006,7 +1008,7 @@ fn visibility(
     srow(ui, p, aurora_i18n::tr!("ui-land-overview-description"), "", 340.0, |ui| {
         s.desc.sync(&parcel.desc);
         let r = editable(ui, can_identity, |ui| {
-            ui.add(egui::TextEdit::multiline(&mut s.desc.text).desired_rows(3).desired_width(330.0))
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(&mut s.desc.text).desired_rows(3).desired_width(330.0))
         });
         if let Some(desc) = s.desc.after(&r) {
             world.land.update(|u| u.desc = desc);
@@ -1637,7 +1639,6 @@ fn experiences(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
     if !lock && let Some(m) = missing_power(v, powers::LAND_OPTIONS) {
         lock_line(ui, p, &m);
     }
-    let maturity = world.maturity.preferred.unwrap_or(42);
     for (kind, list, name, help) in [
         (
             AL_ALLOW_EXPERIENCE,
@@ -1666,13 +1667,12 @@ fn experiences(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
                 p,
                 "plus",
                 aurora_i18n::tr!("common-add-2"),
-                can && list.len() < PARCEL_MAX_EXPERIENCE_LIST,
+                super::experiences::can_add(can, list.len()),
             )
             .clicked()
             {
                 // LLPanelExperienceListEditor::onAdd: the experience picker
-                world.land.experience_search = None;
-                s.dialog = Some(Dialog::ExperiencePicker(super::dialogs::ExperiencePicker::new(kind, maturity)));
+                super::experiences::open_picker(s, world, kind);
             }
         });
         let mut remove = None;

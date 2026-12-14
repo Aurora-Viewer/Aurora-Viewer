@@ -149,6 +149,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                             | checkbox(ui, &p, &mut s.windows_stop_bottom, tr!("ui-options-edge-bottom")).changed()
                     },
                 );
+                cx.toggle(
+                    tr!("ui-options-windows-tear-off"),
+                    tr!("ui-options-windows-tear-off-help"),
+                    &field!(windows_tear_off),
+                );
                 // not a setting: the windows' layout (ui_layout.ron), which
                 // "Reset everything…" also forgets with every setting
                 cx.row_with(
