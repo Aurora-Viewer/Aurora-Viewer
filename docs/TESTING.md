@@ -8211,7 +8211,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_IMPORT_REGISTRY=<file>` | Isolated persistent library for the import tests |
 | `AURORA_DEMO_LOCAL_APPEARANCES=1\|menu\|reveal\|confirm\|remove\|cancel\|deleted` | Applied-local-appearance warning, highlight toggle, confirmed removal and object deletion |
 | `AURORA_DEMO_REZ=<mode>` | Rez by drag and drop from the inventory |
-| `AURORA_DEMO_LAND=<tab>[:role][:classic]` | "About Land" on a page or a tab, as owner, officer, member or visitor |
+| `AURORA_DEMO_LAND=<tab>[:role][:classic][:as-officer\|as-visitor][:compact][:changed\|review]` | "About Land" on a page or a tab, as owner, group owner, officer, member or visitor, previewing, at a narrower size or with changes waiting |
 | `AURORA_DEMO_LAND_PRIMS=<used>[,<step>]` | Objects of the demo parcel, which increase with each answer |
 | `AURORA_DEMO_REGION=overview\|manage\|people[:role][:preview][:compact][:section][:pending][:ask-…]` | "Region / Estate" as estate owner, manager or resident |
 | `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:sent\|:admin\|:identity\|:bans\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
@@ -12492,13 +12492,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (classic window) does the same; neither menu is on our own profile.
 - **`AURORA_DEMO_FEED=<url>`**: the user name and `/?feed_only=true`
   are appended to the address; a `data:` URL can put them in a comment.
-- **`AURORA_DEMO_LAND=<tab>[:role][:classic]`**: the pages of Aurora's
+- **`AURORA_DEMO_LAND=<tab>[:role][:classic][:as-officer|as-visitor][:compact][:changed|review]`**: the pages of Aurora's
   window `overview`, `manage`, `people`, or the tabs of the classic window
   `general`, `covenant`, `objects`, `options`, `media`, `sound`, `access`,
   `experiences`, `environment` (or their index); Aurora's window opens a
   tab's section of "Manage", scrolled to and unfolded (`options` on "What
   visitors can do", `general` on "Sale and ownership", `covenant` on the
-  overview); `visibility` opens "Visibility and search" with its
+  overview); `people-allowed` opens People on the allowed list (the
+  list a compact window shows first); `visibility` opens "Visibility and search" with its
   advanced rows unfolded and a five-paragraph parcel description (the
   description field taller than its label, #4647; with `:owner`, since a
   member sees the field greyed); `people` asks for the
@@ -12526,8 +12527,21 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   camera over the picture shows, "Edit the land" stays greyed with the
   power it needs, "View as" offers Officer / Visitor); `visitor`
   gives the parcel to another resident and to a group the avatar is not
-  in (no camera, "Buy a pass" follows the parcel); without a role the
-  parcel belongs to the group and the avatar has no powers in it.
+  in (no camera, "Buy a pass" follows the parcel); `groupowner` leaves
+  the parcel to the group and puts the avatar in its Owners role, the
+  only role "View as" offers Officer to (the window then previews with
+  the powers of the group's Officers role, once the roles arrive); without
+  a role the parcel belongs to the group and the avatar has no powers in
+  it. `:as-officer` and `:as-visitor` open Aurora's window already
+  previewing ("View as"; a preview the role cannot have is dropped). It
+  opens at 1000 × 720, the wide layout, or with `:compact` at 500 × 600,
+  the compact one. The parcel's picture is blurred behind the title and
+  the header. `:changed` stages two changes on Manage (the teleports
+  blocked, building open to everyone): their rows say what they were,
+  their choices are violet, the list counts them and the bottom bar offers
+  Discard and Save; `:review` also opens the sheet Save opens, each change
+  with what it was, its risk and Revert (with `:owner`, on `access` or
+  `options`).
   `:classic` shows Firestorm's nine tabs for the session without saving
   the choice of Preferences › Aurora. The demo parcel is residential, with
   a fixed landing point and building and object entry for its group, like

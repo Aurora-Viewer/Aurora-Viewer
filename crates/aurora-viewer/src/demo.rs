@@ -4266,7 +4266,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
             // scenario; the groups joined or left since are in the list
             let mut groups = vec![
                 aurora_net::GroupMembership {
-                    powers: group::my_powers(),
+                    // with the land powers of AURORA_DEMO_LAND's role
+                    powers: group::my_powers() | land::group_powers(DEMO_GROUP1),
                     contribution: group::MY_CONTRIBUTION,
                     ..g(DEMO_GROUP1, "Aurora Builders", true)
                 },
