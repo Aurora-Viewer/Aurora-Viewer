@@ -223,6 +223,35 @@ struct LastPlace {
     hud: bool,
     /// Velocity for the Doppler shift.
     velocity: Vec3,
+    /// The main region's origin the positions above are relative to.
+    /// A border crossing moves the main region: every render-space
+    /// position shifts by the origin change, so a cached placement
+    /// must be rebased or it lands a region away (cut-off and parcel
+    /// checks then judge a place the sound is not at).
+    main_origin: Option<Vec3>,
+}
+
+impl LastPlace {
+    fn cache(world: &World, origin: Vec3, pos: Vec3, hud: bool, velocity: Vec3) -> Self {
+        Self {
+            origin,
+            pos,
+            hud,
+            velocity,
+            main_origin: world.main_origin().map(|(x, y)| Vec3::new(x as f32, y as f32, 0.0)),
+        }
+    }
+
+    /// This placement in the world's current render frame: both
+    /// positions shift by the main origin's move since it was cached,
+    /// so their global places (and distances to the listener) hold.
+    fn rebased(&self, world: &World) -> (Vec3, Vec3) {
+        let shift = match (self.main_origin, world.main_origin()) {
+            (Some(cached), Some((x, y))) => cached - Vec3::new(x as f32, y as f32, 0.0),
+            _ => Vec3::ZERO,
+        };
+        (self.origin + shift, self.pos + shift)
+    }
 }
 
 /// Promote the queued successor (if any) to the waiting sound, with its
@@ -1060,7 +1089,8 @@ impl SoundManager {
                     // candidate like any other: gain changes, occlusion,
                     // its cut-off and the voice budget still apply, and
                     // parcel hearing is checked at its last placement.
-                    if !world.can_hear_sound(last.origin) && !same_seat(world, idx) {
+                    let (placed_origin, placed_pos) = last.rebased(world);
+                    if !world.can_hear_sound(placed_origin) && !same_seat(world, idx) {
                         if let Some(p) = s.playing.take() {
                             if s.flags & FLAG_LOOP != 0 {
                                 s.suspended_voice = Some(p.voice);
@@ -1075,8 +1105,8 @@ impl SoundManager {
                         }
                         continue;
                     }
-                    let within_radius = self.radius.get(id).is_none_or(|radius| last.origin.distance(l.pos) < *radius);
-                    let pos = if last.hud { l.pos } else { last.pos };
+                    let within_radius = self.radius.get(id).is_none_or(|radius| placed_origin.distance(l.pos) < *radius);
+                    let pos = if last.hud { l.pos } else { placed_pos };
                     active.push((pos.distance(l.pos), 0, *id, pos, within_radius, last.hud, last.velocity));
                     continue;
                 }
@@ -1145,12 +1175,7 @@ impl SoundManager {
             // position (getPosGlobal / updateMute, llaudiosourcevo.cpp).
             let within_radius = self.radius.get(id).is_none_or(|radius| origin.distance(l.pos) < *radius);
             let velocity = doppler::source_velocity(&world.objects, idx);
-            s.last_place = Some(LastPlace {
-                origin,
-                pos,
-                hud,
-                velocity,
-            });
+            s.last_place = Some(LastPlace::cache(world, origin, pos, hud, velocity));
             let pos = if hud { l.pos } else { pos };
             active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
         }
@@ -1368,7 +1393,8 @@ impl SoundManager {
                 // an unplaced object's sound playing on, from its last place
                 None => {
                     let last = s.last_place?;
-                    (world.objects.index_of_uuid(id)?, if last.hud { last.origin } else { last.pos })
+                    let (origin, pos) = last.rebased(world);
+                    (world.objects.index_of_uuid(id)?, if last.hud { origin } else { pos })
                 }
             };
             let owner = if s.owner.is_nil() {
@@ -2909,6 +2935,34 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(10));
         let p = sounds.sources[&child].playing.expect("still playing unplaced");
         assert_eq!(p.gain, (0.0, 0.0), "the mute reached the unplaced voice");
+    }
+
+    /// A cached placement made under another main region rebases into
+    /// the current frame: a crossing moves the main origin, and every
+    /// render-space position with it, so the unplaced voice keeps its
+    /// global place (and its distance to the listener) instead of
+    /// landing a region away.
+    #[test]
+    fn a_cached_placement_rebases_when_the_main_origin_moves() {
+        let world = hud_world();
+        let (mx, my) = world.main_origin().expect("the demo world has a main region");
+        // cached one region west of the current main region, as after
+        // an eastward crossing moved the main region east
+        let cached_main = Vec3::new(mx as f32 - 256.0, my as f32, 0.0);
+        let last = LastPlace {
+            origin: Vec3::new(10.0, 20.0, 3.0),
+            pos: Vec3::new(4.0, 5.0, 3.0),
+            hud: false,
+            velocity: Vec3::ZERO,
+            main_origin: Some(cached_main),
+        };
+        let (origin, pos) = last.rebased(&world);
+        assert_eq!(origin, Vec3::new(10.0 - 256.0, 20.0, 3.0));
+        assert_eq!(pos, Vec3::new(4.0 - 256.0, 5.0, 3.0));
+        // the global place is unchanged: cached origin + position
+        let current_main = Vec3::new(mx as f32, my as f32, 0.0);
+        assert_eq!(current_main + origin, cached_main + last.origin);
+        assert_eq!(current_main + pos, cached_main + last.pos);
     }
 
     #[test]
