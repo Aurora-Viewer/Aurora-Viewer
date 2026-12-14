@@ -633,6 +633,9 @@ fn explorer_list(
     // the folder filter's bar, for the folder shown (a search has its own)
     if explore {
         filter::bar(ui, p, st);
+        // what the user just typed there cancels a copied folder waiting,
+        // before its reveal would empty the filter in another folder
+        st.drop_stale_pending();
     }
     // A search or a filter lists its results, from every folder, as rows:
     // the tiles show one folder.
@@ -2195,6 +2198,35 @@ mod tests {
         assert_eq!(h.st.browse, root, "gone into its parent");
         assert_eq!(h.st.folder_filter.as_deref(), Some(""), "the filter emptied there");
         assert_eq!(h.st.selected, Some(folder));
+        // typed into that filter in the very frame the reveal goes into the
+        // parent: the user's change, the folder no longer waits
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: elsewhere,
+            parent: root,
+            name: "Somewhere".into(),
+            ..Default::default()
+        }]);
+        h.st.browse = elsewhere;
+        h.frames(2);
+        filter::open(&mut h.st);
+        h.frames(2);
+        h.run(vec![egui::Event::Text("ne".into())]);
+        h.frames(2);
+        assert_eq!(h.st.folder_filter.as_deref(), Some("ne"), "the field has the keyboard");
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![egui::Event::Text("edle".into())]);
+        h.frames(4);
+        assert!(h.st.pending_select.is_none());
+        assert_eq!(h.st.browse, elsewhere, "the explorer stays where the user typed");
+        assert_eq!(h.st.folder_filter.as_deref(), Some("needle"));
+        assert_ne!(h.st.selected, Some(folder));
     }
 
     /// #5646, once "Copy to inventory"'s folder is selected: each batch of
