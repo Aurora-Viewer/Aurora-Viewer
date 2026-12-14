@@ -168,6 +168,13 @@ struct Playing {
     rate: f32,
 }
 
+/// How long a loop waits for its object to (re)appear before it is given
+/// up: the Second Life viewer's postponed attached sounds wait this long
+/// for their object (`PostponedSoundData::MAXIMUM_PLAY_DELAY`,
+/// indra/newview/llviewermessage.cpp). At a region crossing an object —
+/// or its parent — can be a few packets behind its sound.
+const OBJECT_MISSING_GRACE: Duration = Duration::from_secs(15);
+
 /// Sound of an object (LLAudioSourceVO).
 struct Source {
     owner: Uuid,
@@ -179,6 +186,21 @@ struct Source {
     /// llPlaySound queue (LL_SOUND_FLAG_QUEUE): next sound once this one ends.
     queued: Option<Uuid>,
     playing: Option<Playing>,
+    /// A loop whose object is currently absent or unplaced (since): it
+    /// waits out [`OBJECT_MISSING_GRACE`] instead of being deleted.
+    missing_since: Option<Instant>,
+}
+
+/// Stop a world voice, remembering the stop when the mixer's command queue
+/// is full and drops it: `update` resends it, so no loop keeps sounding
+/// after its source ended or moved out of reach.
+fn stop(engine: Option<&AudioEngine>, retry: &mut Vec<u64>, voice: u64) {
+    if let Some(e) = engine
+        && !e.stop_world(voice)
+        && !retry.contains(&voice)
+    {
+        retry.push(voice);
+    }
 }
 
 /// Sound triggered at a place (LLAudioEngine::triggerSound).
@@ -317,6 +339,9 @@ pub struct SoundManager {
     /// Where the muffled sounds are heard from, from the occlusion
     /// (scene/sound_occlusion.rs).
     pub heard: heard::Heard,
+    /// World voices whose stop the mixer's full command queue dropped:
+    /// resent by `update` until the stop lands.
+    stops_retry: Vec<u64>,
 }
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -366,6 +391,7 @@ impl SoundManager {
             audible: Vec::new(),
             doppler: Default::default(),
             heard: Default::default(),
+            stops_retry: Vec::new(),
         }
     }
 
@@ -453,13 +479,13 @@ impl SoundManager {
             };
             if s.flags & FLAG_LOOP != 0 {
                 // llStopSound: the loop goes away
-                if let (Some(p), Some(e)) = (s.playing, engine) {
-                    e.stop_world(p.voice);
+                if let Some(p) = s.playing {
+                    stop(engine, &mut self.stops_retry, p.voice);
                 }
                 self.sources.remove(&object);
             } else if flags & FLAG_STOP != 0 {
-                if let (Some(p), Some(e)) = (s.playing.take(), engine) {
-                    e.stop_world(p.voice);
+                if let Some(p) = s.playing.take() {
+                    stop(engine, &mut self.stops_retry, p.voice);
                 }
                 s.pending = None;
             }
@@ -484,6 +510,7 @@ impl SoundManager {
             pending: None,
             queued: None,
             playing: None,
+            missing_since: None,
         });
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
@@ -494,8 +521,8 @@ impl SoundManager {
             return;
         }
         // not queued: stop the current sound first (SL-1541)
-        if let (Some(p), Some(e)) = (s.playing.take(), engine) {
-            e.stop_world(p.voice);
+        if let Some(p) = s.playing.take() {
+            stop(engine, &mut self.stops_retry, p.voice);
         }
         s.sound = sound;
         s.flags = flags;
@@ -567,16 +594,14 @@ impl SoundManager {
     pub fn clear(&mut self, engine: Option<&AudioEngine>) {
         self.stop_previews(engine);
         self.history.sync(std::iter::empty(), Instant::now());
-        if let Some(e) = engine {
-            for s in self.sources.values() {
-                if let Some(p) = s.playing {
-                    e.stop_world(p.voice);
-                }
+        for s in self.sources.values() {
+            if let Some(p) = s.playing {
+                stop(engine, &mut self.stops_retry, p.voice);
             }
-            for t in &self.triggered {
-                if let Some(p) = t.playing {
-                    e.stop_world(p.voice);
-                }
+        }
+        for t in &self.triggered {
+            if let Some(p) = t.playing {
+                stop(engine, &mut self.stops_retry, p.voice);
             }
         }
         self.sources.clear();
@@ -788,6 +813,11 @@ impl SoundManager {
 
     /// Start, place and end the sounds (every frame).
     pub fn update(&mut self, engine: Option<&AudioEngine>, world: &World, l: &Listener, now: Instant) {
+        // stops the mixer's full command queue dropped earlier, resent
+        // until they land (a kept voice here would sound on for good)
+        if let Some(e) = engine {
+            self.stops_retry.retain(|&voice| !e.stop_world(voice));
+        }
         self.update_previews(engine, world, now);
         // Blacklist checks cover pending assets and already playing sounds,
         // including AttachedSound packets whose snapshot still contains nil.
@@ -805,17 +835,17 @@ impl SoundManager {
             .collect();
         for id in blocked {
             if let Some(s) = self.sources.remove(&id)
-                && let (Some(p), Some(e)) = (s.playing, engine)
+                && let Some(p) = s.playing
             {
-                e.stop_world(p.voice);
+                stop(engine, &mut self.stops_retry, p.voice);
             }
         }
         self.triggered.retain(|t| {
             if !world.sound_blocked(&t.source, &t.owner) && !world.sound_blacklisted(t.sound, t.source, t.owner) {
                 return true;
             }
-            if let (Some(p), Some(e)) = (t.playing, engine) {
-                e.stop_world(p.voice);
+            if let Some(p) = t.playing {
+                stop(engine, &mut self.stops_retry, p.voice);
             }
             false
         });
@@ -842,15 +872,34 @@ impl SoundManager {
             let (pos, _, hud) = Scene::object_transform(world, idx, now, 0)?;
             Some((idx, pos, hud))
         };
-        let mut gone = Vec::new();
+        let mut gone: Vec<(Uuid, &'static str)> = Vec::new();
         // Candidates: (distance, kind, key, audio position, within cut-off,
         // played at the listener, velocity for the Doppler shift).
         let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3)> = Vec::new();
         for (id, s) in self.sources.iter_mut() {
             let Some((idx, pos, hud)) = pos_of(id) else {
-                gone.push(*id);
+                // No transform: the object is absent, or in the store but
+                // unplaced (its parent or wearer has not arrived yet — at a
+                // region crossing packets arrive split over frames). A
+                // one-shot is over either way; a loop waits out the missing
+                // object (the Second Life viewer's postponed attached
+                // sounds) instead of being deleted for good, then resumes
+                // when the object is placed again.
+                if s.flags & FLAG_LOOP == 0 {
+                    gone.push((*id, "its object is gone"));
+                    continue;
+                }
+                if let Some(p) = s.playing.take() {
+                    stop(engine, &mut self.stops_retry, p.voice);
+                }
+                s.pending = Some(now);
+                let since = *s.missing_since.get_or_insert(now);
+                if now.duration_since(since) >= OBJECT_MISSING_GRACE {
+                    gone.push((*id, "its object stayed missing"));
+                }
                 continue;
             };
+            s.missing_since = None;
             // one-shot ended: the queued one next
             if let Some(p) = s.playing
                 && p.length.is_some_and(|len| now.duration_since(p.started) >= len)
@@ -876,8 +925,8 @@ impl SoundManager {
                 .and_then(|(_, wearer)| Scene::object_transform(world, wearer, now, 0))
                 .map_or(pos, |t| t.0);
             if !world.can_hear_sound(origin) && !same_seat(world, idx) {
-                if let (Some(p), Some(e)) = (s.playing.take(), engine) {
-                    e.stop_world(p.voice);
+                if let Some(p) = s.playing.take() {
+                    stop(engine, &mut self.stops_retry, p.voice);
                 }
                 if s.flags & FLAG_LOOP != 0 {
                     s.pending = Some(now);
@@ -895,11 +944,12 @@ impl SoundManager {
             let velocity = doppler::source_velocity(&world.objects, idx);
             active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
         }
-        for id in gone {
-            if let Some(s) = self.sources.remove(&id)
-                && let (Some(p), Some(e)) = (s.playing, engine)
-            {
-                e.stop_world(p.voice);
+        for (id, why) in gone {
+            if let Some(s) = self.sources.remove(&id) {
+                log::info!("sound: source {id} dropped, {why}");
+                if let Some(p) = s.playing {
+                    stop(engine, &mut self.stops_retry, p.voice);
+                }
             }
         }
         // Recheck delayed and playing triggers as well as their admission:
@@ -913,8 +963,8 @@ impl SoundManager {
             if world.can_hear_sound(t.pos) {
                 return true;
             }
-            if let (Some(p), Some(e)) = (t.playing, engine) {
-                e.stop_world(p.voice);
+            if let Some(p) = t.playing {
+                stop(engine, &mut self.stops_retry, p.voice);
             }
             false
         });
@@ -969,9 +1019,7 @@ impl SoundManager {
                 Some(mut p) => {
                     if !audible && looped {
                         // out of reach: a loop stops and starts again later
-                        if let Some(e) = engine {
-                            e.stop_world(p.voice);
-                        }
+                        stop(engine, &mut self.stops_retry, p.voice);
                         self.set_playing(kind, key, None, true);
                         continue;
                     }
@@ -991,26 +1039,27 @@ impl SoundManager {
                     };
                     let rate = self.doppler.rate(l.pos, pos, velocity, at_listener);
                     if (p.rate - rate).abs() > doppler::RATE_RESEND {
-                        if let Some(e) = engine {
-                            e.world_rate(p.voice, rate);
+                        // a dropped command leaves the old rate in the
+                        // mixer: only a sent one is recorded as sent
+                        if engine.is_none_or(|e| e.world_rate(p.voice, rate)) {
+                            p.rate = rate;
                         }
-                        p.rate = rate;
                         if !resend {
                             self.set_playing(kind, key, Some(p), false);
                         }
                     }
                     if resend {
-                        if let Some(e) = engine {
-                            match place {
-                                Placement::Panned(g) => e.world_gain(p.voice, g),
-                                Placement::Binaural(g, d) => e.world_binaural(p.voice, g, d.to_array()),
-                            }
+                        let sent = engine.is_none_or(|e| match place {
+                            Placement::Panned(g) => e.world_gain(p.voice, g),
+                            Placement::Binaural(g, d) => e.world_binaural(p.voice, g, d.to_array()),
+                        });
+                        if sent {
+                            p.gain = place.gains();
+                            p.direction = match place {
+                                Placement::Binaural(_, d) => Some(d),
+                                Placement::Panned(_) => None,
+                            };
                         }
-                        p.gain = place.gains();
-                        p.direction = match place {
-                            Placement::Binaural(_, d) => Some(d),
-                            Placement::Panned(_) => None,
-                        };
                         self.set_playing(kind, key, Some(p), false);
                     }
                 }
@@ -1021,19 +1070,21 @@ impl SoundManager {
                         }
                         continue;
                     };
-                    voices += 1;
                     let voice = self.next_voice;
-                    self.next_voice += 1;
                     let rate = self.doppler.rate(l.pos, pos, velocity, at_listener);
-                    if let Some(e) = engine {
-                        match place {
-                            Placement::Panned(g) => e.play_world(voice, Channel::Sfx, &clip, looped, g),
-                            Placement::Binaural(g, d) => e.play_world_binaural(voice, Channel::Sfx, &clip, looped, g, d.to_array()),
-                        }
-                        if rate != 1.0 {
-                            e.world_rate(voice, rate);
-                        }
+                    // a play the mixer's full command queue drops never
+                    // started: keep the sound pending and retry next frame
+                    // instead of believing a phantom voice is playing
+                    let sent = engine.is_none_or(|e| match place {
+                        Placement::Panned(g) => e.play_world(voice, Channel::Sfx, &clip, looped, g),
+                        Placement::Binaural(g, d) => e.play_world_binaural(voice, Channel::Sfx, &clip, looped, g, d.to_array()),
+                    });
+                    if !sent {
+                        continue;
                     }
+                    self.next_voice += 1;
+                    voices += 1;
+                    let sent_rate = rate == 1.0 || engine.is_none_or(|e| e.world_rate(voice, rate));
                     if !at_listener {
                         self.audible.push(Audible { voice, pos, emitter });
                     }
@@ -1046,7 +1097,7 @@ impl SoundManager {
                             Placement::Binaural(_, d) => Some(d),
                             Placement::Panned(_) => None,
                         },
-                        rate,
+                        rate: if sent_rate { rate } else { 1.0 },
                     };
                     self.set_playing(kind, key, Some(p), false);
                 }
@@ -1113,9 +1164,7 @@ impl SoundManager {
     pub fn stop_logged(&mut self, engine: Option<&AudioEngine>, ids: &[u64]) {
         for s in self.sources.values_mut() {
             if let Some(p) = s.playing.filter(|p| ids.contains(&p.voice)) {
-                if let Some(e) = engine {
-                    e.stop_world(p.voice);
-                }
+                stop(engine, &mut self.stops_retry, p.voice);
                 s.playing = None;
                 s.pending = None;
                 s.queued = None;
@@ -1123,9 +1172,7 @@ impl SoundManager {
         }
         self.triggered.retain(|t| {
             if let Some(p) = t.playing.filter(|p| ids.contains(&p.voice)) {
-                if let Some(e) = engine {
-                    e.stop_world(p.voice);
-                }
+                stop(engine, &mut self.stops_retry, p.voice);
                 return false;
             }
             true
@@ -1151,17 +1198,20 @@ impl SoundManager {
 
     pub fn stop_previews(&mut self, engine: Option<&AudioEngine>) {
         for (_, (_, p)) in self.previews.drain() {
-            if let (Some(p), Some(e)) = (p, engine) {
-                e.stop_world(p.voice);
+            if let Some(p) = p {
+                stop(engine, &mut self.stops_retry, p.voice);
             }
         }
     }
 
     fn update_previews(&mut self, engine: Option<&AudioEngine>, world: &World, now: Instant) {
+        // previews share the mixer's world voices with what is playing:
+        // past its cap a play is dropped there, so start none past it
+        let mut used = self.voices() + self.previews.values().filter(|(_, p)| p.is_some()).count();
         self.previews.retain(|asset, (asked, playing)| {
             if world.derender.sound_blocked(*asset, Uuid::nil(), 0) {
-                if let (Some(p), Some(e)) = (*playing, engine) {
-                    e.stop_world(p.voice);
+                if let Some(p) = *playing {
+                    stop(engine, &mut self.stops_retry, p.voice);
                 }
                 return false;
             }
@@ -1171,20 +1221,23 @@ impl SoundManager {
             if now.saturating_duration_since(*asked) > ONE_SHOT_PATIENCE {
                 return false;
             }
-            if let Some(c) = self.clips.get(asset).and_then(|c| c.clip.as_ref()) {
+            if used < aurora_audio::MAX_WORLD_VOICES
+                && let Some(c) = self.clips.get(asset).and_then(|c| c.clip.as_ref())
+            {
                 let voice = self.next_voice;
-                self.next_voice += 1;
-                if let Some(e) = engine {
-                    e.play_world(voice, Channel::Ui, c, false, (1.0, 1.0));
+                // kept pending (retried next frame) when the queue drops it
+                if engine.is_none_or(|e| e.play_world(voice, Channel::Ui, c, false, (1.0, 1.0))) {
+                    self.next_voice += 1;
+                    used += 1;
+                    *playing = Some(Playing {
+                        voice,
+                        started: now,
+                        length: Some(c.duration()),
+                        gain: (1.0, 1.0),
+                        direction: None,
+                        rate: 1.0,
+                    });
                 }
-                *playing = Some(Playing {
-                    voice,
-                    started: now,
-                    length: Some(c.duration()),
-                    gain: (1.0, 1.0),
-                    direction: None,
-                    rate: 1.0,
-                });
             }
             true
         });
@@ -1677,9 +1730,132 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(140));
         world.objects.remove_idx(world.objects.index_of_uuid(&root).unwrap());
         sounds.update(None, &world, &listener, now + Duration::from_millis(150));
-        assert_eq!(sounds.voices(), 0);
+        assert_eq!(sounds.voices(), 0, "detaching stops the sound at once");
+        // a loop whose object is gone waits out the missing grace (#3023:
+        // at a crossing the object can be packets behind its sound), then goes
+        assert!(
+            sounds
+                .sources
+                .get(&root)
+                .is_some_and(|s| s.playing.is_none() && s.pending.is_some())
+        );
+        sounds.update(
+            None,
+            &world,
+            &listener,
+            now + Duration::from_millis(150) + OBJECT_MISSING_GRACE + Duration::from_secs(1),
+        );
         assert!(!sounds.sources.contains_key(&root));
         assert!(!sounds.sources.contains_key(&child));
+    }
+
+    /// At a region crossing the `AttachedSound` packet can arrive before
+    /// its object update (#3023): the loop waits for the object instead of
+    /// being deleted by the first update that cannot place it.
+    #[test]
+    fn a_loop_arriving_after_its_packet_waits_for_its_object() {
+        let mut world = hud_world();
+        let (handle, update) = crate::demo::events()
+            .into_iter()
+            .find_map(|e| match e {
+                aurora_net::NetEvent::ObjectUpdates { handle, objects } => {
+                    objects.into_iter().find(|u| u.local_id == 101).map(|u| (handle, u))
+                }
+                _ => None,
+            })
+            .expect("the demo's object 101 update");
+        let object = update.full_id;
+        assert_eq!(object_id(&world, 101), object);
+        world.objects.remove_idx(world.objects.index_of_uuid(&object).unwrap());
+        let asset = Uuid::from_u128(41);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, object, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 0);
+        assert!(
+            sounds.sources.get(&object).is_some_and(|s| s.pending.is_some()),
+            "the loop is kept pending while its object is missing"
+        );
+        world.objects.upsert(handle, update);
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 1, "the loop starts when its object arrives");
+        assert!(sounds.sources[&object].playing.is_some());
+    }
+
+    /// A looped child prim arriving before its parent has no transform for
+    /// a frame or two (#3023): it waits unplaced instead of dying.
+    #[test]
+    fn a_loop_on_a_child_whose_parent_has_not_arrived_waits() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        assert_ne!(parent_id, 0, "the demo child hangs from its root");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let asset = Uuid::from_u128(42);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::splat(100.0),
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert_eq!(sounds.voices(), 0);
+        assert!(
+            sounds.sources.get(&child).is_some_and(|s| s.pending.is_some()),
+            "unplaced is not gone: the loop waits for its parent"
+        );
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 1, "the loop starts once the parent is back");
+    }
+
+    /// The wait is bounded: a loop whose object never arrives is dropped
+    /// after the grace, and a one-shot for a missing object still goes at
+    /// once (issue #3023).
+    #[test]
+    fn a_loop_whose_object_never_arrives_is_dropped_after_the_grace() {
+        let world = hud_world();
+        let missing = Uuid::from_u128(9876);
+        let asset = Uuid::from_u128(43);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, missing, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources.contains_key(&missing));
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE - Duration::from_secs(1));
+        assert!(sounds.sources.contains_key(&missing), "still within the grace");
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(1));
+        assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
+        let oneshot = Uuid::from_u128(9877);
+        sounds.set_attached(None, oneshot, asset, 0.6, 0);
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(2));
+        assert!(!sounds.sources.contains_key(&oneshot), "a one-shot needs no grace");
     }
 
     #[test]

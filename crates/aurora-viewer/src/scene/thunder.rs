@@ -564,16 +564,20 @@ impl Thunder {
                 sent_send: 0.0,
             };
             let (gain, muffle, place) = r.heard(input, open);
-            match place {
+            let sent = match place {
                 Place::Binaural(dir) => engine.play_world_binaural(id, Channel::Ambient, clip, false, gain, dir.to_array()),
                 Place::Panned(pan) => engine.play_world(id, Channel::Ambient, clip, false, panned(gain, pan)),
-            }
+            };
             // (a voice not playing yet takes these at once)
             engine.world_occlusion(id, muffle);
             r.sent_send = (1.0 - open) * SEND_MAX;
             engine.world_reverb_send(id, r.sent_send);
             r.mark(input.binaural, gain, muffle, place);
-            self.ringing.push(r);
+            // a play the full command queue dropped never started: nothing
+            // to track (and nothing sounding) for this strike
+            if sent {
+                self.ringing.push(r);
+            }
         }
         // the thunder still rolling: from the same side of the sky as the
         // listener turns, muffled or not as they walk in or out, rendered as
@@ -584,11 +588,12 @@ impl Thunder {
                 Place::Binaural(dir) => !r.binaural || dir.angle_between(r.dir) > TURN_STEP,
                 Place::Panned(pan) => r.binaural || (pan - r.dir.x).abs() > TURN_STEP,
             } || (gain - r.level).abs() > r.level.max(1e-3) * 0.05;
+            let mut sent = true;
             if moved {
-                match place {
+                sent = match place {
                     Place::Binaural(dir) => engine.world_binaural(r.id, gain, dir.to_array()),
                     Place::Panned(pan) => engine.world_gain(r.id, panned(gain, pan)),
-                }
+                };
             }
             // the reverb follows the room even where the muffle stays put
             // (a far roll's own muffle above the indoor one)
@@ -604,11 +609,13 @@ impl Thunder {
                 engine.world_occlusion(r.id, muffle);
             }
             let sent_muffle = if remuffle { muffle } else { r.sent_muffle };
-            if moved {
+            if moved && sent {
                 r.mark(input.binaural, gain, sent_muffle, place);
-            } else {
+            } else if !moved {
                 r.sent_muffle = sent_muffle;
             }
+            // (moved but the gain command was dropped: the old mark stands,
+            // so the next frame resends)
         }
     }
 
