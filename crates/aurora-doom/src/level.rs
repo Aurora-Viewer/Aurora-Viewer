@@ -7,8 +7,9 @@ use crate::wad::{Reader, Wad};
 
 pub type Point = [f32; 2];
 
-/// Flags of a line (doomdata.h): its textures hang from the ceiling, or
+/// Flags of a line (doomdata.h): one can see past it; its textures hang from the ceiling, or
 /// stand on the floor, instead of following what moves.
+const TWO_SIDED: u16 = 4;
 const UNPEGGED_TOP: u16 = 8;
 const UNPEGGED_BOTTOM: u16 = 16;
 /// A child of a node that is a leaf of the tree.
@@ -21,6 +22,8 @@ const SLACK: f32 = 0.6;
 pub struct Line {
     pub from: Point,
     pub to: Point,
+    /// Without it the line is a wall, even between two sectors.
+    pub two_sided: bool,
     pub unpegged_top: bool,
     pub unpegged_bottom: bool,
     /// The side on the right of the way it goes, then the other one.
@@ -111,6 +114,7 @@ impl Level {
             Some(Line {
                 from,
                 to,
+                two_sided: flags & TWO_SIDED != 0,
                 unpegged_top: flags & UNPEGGED_TOP != 0,
                 unpegged_bottom: flags & UNPEGGED_BOTTOM != 0,
                 sides: [side()?, side()?],
@@ -154,15 +158,18 @@ impl Level {
         let whole = vec![low, [high[0], low[1]], high, [low[0], high[1]]];
         let root = nodes.len().checked_sub(1).map_or(LEAF, |n| n as u16);
         let mut left = vec![(root, whole)];
-        // (a tree broken into a loop ends there)
-        let mut budget = (nodes.len() + leaves.len()) * 2 + 2;
+        // (a tree broken into a loop, or whose leaves are all the same large
+        // one, ends there: a whole one needs a small part of it)
+        let mut budget = (nodes.len() + leaves.len() + segs.len()) * 64 + 1024;
         while let Some((child, shape)) = left.pop() {
-            budget = budget.checked_sub(1)?;
+            budget = budget.checked_sub(shape.len())?;
             if child & LEAF != 0 {
                 let segs = leaves.get(usize::from(child & !LEAF))?;
-                let shape = segs.iter().fold(shape, |shape, (from, to, _)| {
-                    cut(&shape, *from, [to[0] - from[0], to[1] - from[1]], true, SLACK)
-                });
+                let mut shape = shape;
+                for (from, to, _) in *segs {
+                    budget = budget.checked_sub(shape.len() + 1)?;
+                    shape = cut(&shape, *from, [to[0] - from[0], to[1] - from[1]], true, SLACK);
+                }
                 if shape.len() >= 3 && area(&shape) > 0.01 {
                     floors[segs[0].2].push(shape);
                 }

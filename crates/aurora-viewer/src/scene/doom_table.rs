@@ -9,6 +9,7 @@
 //! door or a lift moves it; each picture is loaded the first time something
 //! shows it.
 
+use super::jobs::caught;
 use aurora_doom::art::Art;
 use aurora_doom::level::Level;
 use aurora_doom::model::{self, Cover, Group, Part};
@@ -21,6 +22,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Each texel of the game is drawn as so many, so that the filter of the
 /// world's textures keeps it square.
@@ -44,6 +46,8 @@ const GIVEN: f32 = 1.6;
 const LEAN: f32 = 0.45;
 /// Pictures given to the GPU per frame at most.
 const UPLOADS: usize = 24;
+/// Time before what the GPU refused is given to it again: its memory was full.
+const RETRY: Duration = Duration::from_secs(5);
 /// A thing that moved further than this in a tic was teleported (units).
 const JUMP: f32 = 128.0;
 
@@ -119,8 +123,15 @@ struct Drawn {
 
 enum Picture {
     Loading,
-    Ready { slot: u32, size: Vec2, foot: Vec2 },
+    Ready {
+        slot: u32,
+        size: Vec2,
+        foot: Vec2,
+    },
+    /// It cannot be read.
     Broken,
+    /// The GPU had no room for it then.
+    Refused(Instant),
 }
 
 struct Source {
@@ -171,14 +182,18 @@ struct Built {
     extent: Extent,
     /// The moment its parts show.
     shown: Arc<Moving>,
-    parts: Vec<Part>,
+    parts: Vec<(Part, Vec<Vertex>)>,
 }
 
 fn build(source: &Source, name: &str, moving: &Arc<Moving>) -> Option<Built> {
     let level = Level::read(&source.wad, name).filter(|l| l.around.len() == moving.sectors.len() && l.sides.len() == moving.sides.len())?;
     let extent = Extent::of(&level, moving);
     let parts = (0..level.around.len())
-        .map(|sector| model::part(&level, moving, sector, extent.under, |n| source.art.texture_size(n)))
+        .map(|sector| {
+            let part = model::part(&level, moving, sector, extent.under, |n| source.art.texture_size(n));
+            let vertices = vertices(&part, extent.middle);
+            (part, vertices)
+        })
         .collect();
     Some(Built {
         name: name.to_owned(),
@@ -217,13 +232,12 @@ impl Sector {
     }
 
     /// Shows `part`, in its place when the shape has the same corners.
-    fn show(&mut self, renderer: &mut Renderer, part: &Part, middle: Vec2) {
-        let vertices = vertices(part, middle);
+    fn show(&mut self, renderer: &mut Renderer, part: &Part, vertices: &[Vertex]) {
         let same = self.corners == vertices.len() && self.faces.iter().map(|f| &f.group).eq(&part.groups);
-        if !(same && self.mesh.is_some_and(|mesh| renderer.update_mesh_vertices(mesh, &vertices))) {
+        if !(same && self.mesh.is_some_and(|mesh| renderer.update_mesh_vertices(mesh, vertices))) {
             self.free(renderer);
             if !part.indices.is_empty() {
-                self.mesh = renderer.upload_mesh(&vertices, &part.indices);
+                self.mesh = renderer.upload_mesh(vertices, &part.indices);
             }
             self.corners = vertices.len();
             self.faces = part
@@ -237,7 +251,7 @@ impl Sector {
                 .collect();
         }
         let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-        for v in &vertices {
+        for v in vertices {
             low = low.min(Vec3::from_array(v.pos));
             high = high.max(Vec3::from_array(v.pos));
         }
@@ -261,17 +275,18 @@ struct Model {
     at: Mat4,
     /// Counts the places it stood at.
     places: u32,
+    /// When what is missing was last looked for.
+    checked: Instant,
 }
 
 impl Model {
     fn new(renderer: &mut Renderer, built: Built) -> Self {
-        let middle = built.extent.middle;
         let sectors = built
             .parts
             .iter()
-            .map(|part| {
+            .map(|(part, vertices)| {
                 let mut sector = Sector::default();
-                sector.show(renderer, part, middle);
+                sector.show(renderer, part, vertices);
                 sector
             })
             .collect();
@@ -286,6 +301,31 @@ impl Model {
             slab_record: None,
             at: Mat4::ZERO,
             places: 0,
+            checked: Instant::now(),
+        }
+    }
+
+    /// Makes a sector again, as it is `now`.
+    fn remake(&mut self, renderer: &mut Renderer, source: &Source, now: &Moving, sector: usize) {
+        let part = model::part(&self.level, now, sector, self.extent.under, |n| source.art.texture_size(n));
+        self.sectors[sector].show(renderer, &part, &vertices(&part, self.extent.middle));
+    }
+
+    /// Gives the GPU again, from time to time, what it had no room for.
+    fn complete(&mut self, renderer: &mut Renderer, source: &Source) {
+        if self.checked.elapsed() < RETRY {
+            return;
+        }
+        self.checked = Instant::now();
+        if self.slab.is_none() {
+            let (corners, indices) = slab(&self.extent);
+            self.slab = renderer.upload_mesh(&corners, &indices);
+        }
+        let now = self.shown.clone();
+        for sector in 0..self.sectors.len() {
+            if self.sectors[sector].mesh.is_none() && self.sectors[sector].corners > 0 {
+                self.remake(renderer, source, &now, sector);
+            }
         }
     }
 
@@ -399,7 +439,10 @@ impl<T: Send + 'static> Reading<T> {
     fn start(work: impl FnOnce() -> T + Send + 'static) -> Self {
         let (send, receive) = crossbeam_channel::bounded(1);
         rayon::spawn(move || {
-            let _ = send.send(work());
+            // (a panic would end the viewer: it is a failure of this file)
+            if let Some(done) = caught(work) {
+                let _ = send.send(done);
+            }
         });
         Self::Busy(receive)
     }
@@ -495,10 +538,15 @@ impl DoomTable {
         self.model.as_ref().filter(|m| m.name == level).map(|m| m.extent)
     }
 
-    /// The draws of this frame; `None` frees the table.
-    pub fn update(&mut self, renderer: &mut Renderer, stage: Option<&Stage>) {
+    /// Draws nothing this frame, and keeps what was read.
+    pub fn hide(&mut self) {
         self.solid.clear();
         self.cut_out.clear();
+    }
+
+    /// The draws of this frame; `None` frees the table.
+    pub fn update(&mut self, renderer: &mut Renderer, stage: Option<&Stage>) {
+        self.hide();
         let Some(stage) = stage else {
             if !self.file.as_os_str().is_empty() {
                 self.clear(renderer);
@@ -538,9 +586,11 @@ impl DoomTable {
                     log::info!(
                         "doom: {name} on the table, {} sectors, {} corners",
                         built.parts.len(),
-                        built.parts.iter().map(|p| p.corners.len()).sum::<usize>()
+                        built.parts.iter().map(|p| p.1.len()).sum::<usize>()
                     );
+                    let since = Instant::now();
                     self.model = Some(Model::new(renderer, built));
+                    log::debug!("doom: given to the GPU in {:.1} ms", since.elapsed().as_secs_f32() * 1000.0);
                 }
                 None => {
                     log::warn!("doom: {name} cannot be shown on the table");
@@ -549,14 +599,15 @@ impl DoomTable {
             }
         }
         match &mut self.model {
-            Some(model) if model.name == stage.level => {
+            // (a saved game of the same level may go deeper than its slab)
+            Some(model) if model.name == stage.level && model::underside(stage.now) >= model.extent.under - SLAB => {
+                model.complete(renderer, source);
                 if Arc::ptr_eq(&model.shown, stage.now) {
                     return;
                 }
                 let changed = model::changed(&model.level, &model.shown, stage.now);
                 for sector in changed {
-                    let part = model::part(&model.level, stage.now, sector, model.extent.under, |n| source.art.texture_size(n));
-                    model.sectors[sector].show(renderer, &part, model.extent.middle);
+                    model.remake(renderer, source, stage.now, sector);
                 }
                 model.shown = stage.now.clone();
             }
@@ -574,7 +625,12 @@ impl DoomTable {
 
     fn take_pictures(&mut self, renderer: &mut Renderer) {
         for (image, drawn) in self.arrived.1.try_iter().take(UPLOADS) {
-            let ready = drawn.and_then(|drawn| {
+            let Some(drawn) = drawn else {
+                log::debug!("doom: {image:?} cannot be drawn");
+                self.pictures.insert(image, Picture::Broken);
+                continue;
+            };
+            let ready = {
                 let levels: Vec<MipLevel> = drawn
                     .mips
                     .iter()
@@ -584,30 +640,33 @@ impl DoomTable {
                         data,
                     })
                     .collect();
-                Some(Picture::Ready {
-                    slot: renderer.create_texture(&levels)?,
-                    size: drawn.size,
-                    foot: drawn.foot,
-                })
-            });
-            if ready.is_none() {
-                log::debug!("doom: {image:?} cannot be drawn");
-            }
-            self.pictures.insert(image, ready.unwrap_or(Picture::Broken));
+                renderer.create_texture(&levels).map_or_else(
+                    || Picture::Refused(Instant::now()),
+                    |slot| Picture::Ready {
+                        slot,
+                        size: drawn.size,
+                        foot: drawn.foot,
+                    },
+                )
+            };
+            self.pictures.insert(image, ready);
         }
     }
 
     /// A picture, asked for the first time it is needed.
     fn picture(&mut self, source: &Arc<Source>, image: Image) -> Option<(u32, Vec2, Vec2)> {
+        if matches!(self.pictures.get(&image), Some(Picture::Refused(since)) if since.elapsed() > RETRY) {
+            self.pictures.remove(&image);
+        }
         match self.pictures.entry(image).or_insert_with(|| {
             let (source, send) = (source.clone(), self.arrived.0.clone());
             rayon::spawn(move || {
-                let _ = send.send((image, draw(&source, image)));
+                let _ = send.send((image, caught(|| draw(&source, image)).flatten()));
             });
             Picture::Loading
         }) {
             Picture::Ready { slot, size, foot } => Some((*slot, *size, *foot)),
-            Picture::Loading | Picture::Broken => None,
+            Picture::Loading | Picture::Broken | Picture::Refused(_) => None,
         }
     }
 

@@ -26,6 +26,8 @@ const HINT: Duration = Duration::from_secs(8);
 /// What its menu or its window asks (`app/doom.rs`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Choice {
+    /// Its menu opened for the first time: what there is to show.
+    Look,
     /// The controls to the game, started first if it has to be.
     Play,
     /// Difficulty 0 to 4.
@@ -38,6 +40,7 @@ pub enum Choice {
     /// Another game file.
     PlayFile(String),
     Download,
+    StopDownload,
     ChooseFile,
     /// Played from above the table, or through the marine's eyes.
     View {
@@ -54,6 +57,8 @@ pub enum Choice {
 /// What the button's menu needs of the game, given by the app each frame.
 #[derive(Clone, Debug, Default)]
 pub struct MenuState {
+    /// The game files were looked for.
+    pub awake: bool,
     pub playing: bool,
     pub running: bool,
     pub has_file: bool,
@@ -69,7 +74,11 @@ pub struct MenuState {
 
 impl MenuState {
     pub fn of(doom: &Doom) -> Self {
+        if !doom.awake() {
+            return Self::default();
+        }
         Self {
+            awake: true,
             playing: doom.playing(),
             running: doom.running(),
             has_file: doom.files.chosen().is_some(),
@@ -138,6 +147,10 @@ pub fn picture(ctx: &egui::Context, p: &Palette, doom: &Doom, above: bool) {
 
 /// The rows of the toolbar button's right click.
 pub fn button_menu(ui: &mut egui::Ui, p: &Palette, state: &MenuState) -> Option<Choice> {
+    if !state.awake {
+        ui.ctx().request_repaint();
+        return Some(Choice::Look);
+    }
     let mut choice = None;
     if state.has_file {
         let play = if state.running { tr!("doom-resume") } else { tr!("doom-play") };
@@ -161,11 +174,18 @@ pub fn button_menu(ui: &mut egui::Ui, p: &Palette, state: &MenuState) -> Option<
         if menu::check_keys(ui, p, "eye-filled", tr!("doom-view-above"), state.above, true, "Tab") {
             choice = Some(Choice::View { above: !state.above });
         }
-        menu::submenu(ui, p, "cube", tr!("doom-table"), state.in_level, |ui| {
-            if menu::item(ui, p, "map-pin-filled", tr!("doom-table-here")) {
+        menu::submenu(ui, p, "cube", tr!("doom-table"), state.in_level || state.table.is_some(), |ui| {
+            if menu::item_if(ui, p, "map-pin-filled", tr!("doom-table-here"), state.in_level) {
                 choice = Some(Choice::PutTable);
             }
-            if menu::item_tip(ui, p, "arrows-move", tr!("doom-table-place"), true, tr!("doom-table-place-tip")) {
+            if menu::item_tip(
+                ui,
+                p,
+                "arrows-move",
+                tr!("doom-table-place"),
+                state.in_level,
+                tr!("doom-table-place-tip"),
+            ) {
                 choice = Some(Choice::PlaceTable);
             }
             menu::submenu(ui, p, "ruler-2", tr!("doom-table-size"), state.table.is_some(), |ui| {
@@ -294,6 +314,9 @@ fn add_games(ui: &mut egui::Ui, p: &Palette, files: &Files, choice: &mut Option<
                 };
                 let width = ui.available_width().min(320.0);
                 widgets::progress(ui, p, "doom_freedoom", fraction, width, text, None);
+                if widgets::action_button(ui, p, "x", tr!("common-cancel"), ActionKind::Flat, button).clicked() {
+                    *choice = Some(Choice::StopDownload);
+                }
             }
             Download::Idle | Download::Failed => {
                 if matches!(files.download, Download::Failed) {

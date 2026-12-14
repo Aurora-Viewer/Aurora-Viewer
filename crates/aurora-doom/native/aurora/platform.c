@@ -47,12 +47,21 @@ extern int aurora_doom_sound_playing(int channel);
 void D_DoomMain(void);
 extern int mouseSensitivity;
 extern int showMessages;
+extern int show_endoom;
+extern boolean secretexit;
+void G_DoWorldDone(void);
 void M_ClearMenus(void);
 void G_DoSaveGame(void);
 extern boolean sendsave;
 extern boolean advancedemo;
 extern int numflats;
 extern int numtextures;
+
+// What src/wire.rs takes for granted.
+#define CHECK(name, condition) typedef char check_##name[(condition) ? 1 : -1]
+CHECK(size, SCREENWIDTH == 320 && SCREENHEIGHT == 200);
+CHECK(level, GS_LEVEL == 0);
+CHECK(maps, commercial == 2);
 
 // ---------------------------------------------------------------- messages
 
@@ -80,7 +89,8 @@ int aurora_doom_putchar(int c)
 // ------------------------------------------------------------------ start
 
 // I_Quit returns in doomgeneric; here the process is the game. The first
-// function registered is the last one run, once the settings are saved.
+// function registered is the last one run, once the game and its options are
+// saved.
 static void EndProcess(void)
 {
     exit(0);
@@ -112,6 +122,11 @@ static void LoadOptions(void)
     FILE *file = fopen(OPTIONS, "r");
     char line[80];
 
+    if (file == NULL)
+    {
+        // (stopped between the two last steps of SaveOptions)
+        file = fopen(OPTIONS ".new", "r");
+    }
     if (file == NULL)
     {
         return;
@@ -166,6 +181,8 @@ void aurora_doom_start(int argc, char **argv)
     myargc = argc;
     myargv = argv;
     LoadOptions();
+    // its farewell screen has no place here, and a game file may have none
+    show_endoom = 0;
     I_AtExit(EndProcess, false);
     D_DoomMain();
     I_AtExit(SaveProgress, false);
@@ -184,10 +201,45 @@ void aurora_doom_new_game(int skill, int episode, int map)
     G_DeferedInitNew((skill_t) skill, episode, map);
 }
 
+// The engine ends with an error when it cannot open the file of a saved game,
+// and puts a saved game cut short by a full disk in the place of the last one:
+// there must be room for this one first (the largest are near 300 KB).
+static boolean RoomToSave(void)
+{
+    static const byte nothing[4096];
+    FILE *file = fopen(P_TempSaveGameFile(), "wb");
+    boolean room = true;
+    int i;
+
+    if (file == NULL)
+    {
+        return false;
+    }
+    for (i = 0; i < 256 && room; ++i)
+    {
+        room = fwrite(nothing, sizeof(nothing), 1, file) == 1;
+    }
+    room = fclose(file) == 0 && room;
+    remove(P_TempSaveGameFile());
+    return room;
+}
+
 int aurora_doom_save_game(int slot, char *description)
 {
     if (!usergame || gamestate != GS_LEVEL || players[consoleplayer].playerstate != PST_LIVE)
     {
+        return 0;
+    }
+    // The level is about to end, or another to begin: the engine forgets it
+    // once it has saved, and the switch that ends a level works only once.
+    if (gameaction != ga_nothing)
+    {
+        return 0;
+    }
+    if (!RoomToSave())
+    {
+        fprintf(stderr, "The game cannot be saved: no room, or a folder that cannot be written\n");
+        players[consoleplayer].message = "GAME NOT SAVED: THE DISK IS FULL OR LOCKED";
         return 0;
     }
     G_SaveGame(slot, description);
@@ -199,13 +251,27 @@ int aurora_doom_save_game(int slot, char *description)
 }
 
 // The game saves itself when a level begins after another and when it ends,
-// in a place of its own: the one after the six of its menus.
+// in a place of its own: the one after the six of its menus (AUTOSAVE,
+// src/lib.rs).
 #define AUTOSAVE 6
 
 static void SaveProgress(void)
 {
     char name[24];
 
+    // Ended on the score or the story after a level: the next one begins, so
+    // that the one just finished is not to be played again. (None follows the
+    // last map of DOOM II, nor the story that ends an episode.)
+    if (level_finished && gameaction == ga_nothing
+     && (gamestate == GS_INTERMISSION || (gamestate == GS_FINALE && gamemode == commercial))
+     && !(gamemode == commercial && gamemap == 30))
+    {
+        if (secretexit)
+        {
+            players[consoleplayer].didsecret = true;
+        }
+        G_DoWorldDone();
+    }
     if (gamemode == commercial)
     {
         M_snprintf(name, sizeof(name), "MAP%02d", gamemap);
@@ -226,7 +292,11 @@ void aurora_doom_between_tics(void)
     else if (level_finished && gamestate == GS_LEVEL && leveltime > 0 && gameaction == ga_nothing)
     {
         level_finished = false;
-        SaveProgress();
+        // (the engine's own menu may have loaded another game meanwhile)
+        if (gamemap == wminfo.next + 1 && leveltime < TICRATE)
+        {
+            SaveProgress();
+        }
     }
 }
 
@@ -346,12 +416,6 @@ void I_StartTic(void)
         event.data2 = from[2];
         event.data3 = from[3];
         D_PostEvent(&event);
-        // a key pressed and let go within one tic is still seen by the
-        // game, which looks at the keys held at the end of it
-        if (event.type == ev_keyup)
-        {
-            break;
-        }
     }
 }
 
@@ -441,8 +505,8 @@ void I_BindSoundVariables(void) {}
 // ---------------------------------------------------------------- tabletop
 
 // What moves in the level, as numbers, for the viewer's model of it
-// (src/table.rs reads the level itself from the game file, and names each of
-// these numbers). Nothing is written past `max`; the length is returned.
+// (src/moving.rs names each of these numbers; src/level.rs reads the level
+// itself from the game file). Nothing is written past `max`; the length is returned.
 
 typedef struct
 {

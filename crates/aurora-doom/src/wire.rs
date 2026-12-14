@@ -209,7 +209,10 @@ pub(crate) fn write_sound(out: &mut impl Write, samples: &[i16]) -> io::Result<(
     message(out, SOUND, &[&bytes])
 }
 
+/// A level too large for a message is told as no level: the game goes on
+/// without its model.
 pub(crate) fn write_moving(out: &mut impl Write, numbers: &[i32]) -> io::Result<()> {
+    let numbers = if numbers.len() * 4 > MAX_MESSAGE { &[0] } else { numbers };
     let bytes: Vec<u8> = numbers.iter().flat_map(|n| n.to_le_bytes()).collect();
     message(out, MOVING, &[&bytes])
 }
@@ -347,6 +350,13 @@ mod tests {
         assert!(read_from_game(&mut [SOUND, 255, 255, 255, 255].as_slice()).is_err(), "endless");
         assert!(read_from_game(&mut [SOUND, 4, 0, 0, 0, 1].as_slice()).is_err(), "cut off");
         assert!(Command::read(&mut [9, 0, 0, 0, 0].as_slice()).is_err(), "unknown");
+    }
+
+    #[test]
+    fn a_level_too_large_for_a_message_is_no_level() {
+        let mut pipe = Vec::new();
+        write_moving(&mut pipe, &vec![1; MAX_MESSAGE / 4 + 1]).expect("the game goes on");
+        assert!(matches!(read_from_game(&mut pipe.as_slice()), Ok(FromGame::Moving(None))));
     }
 
     #[test]

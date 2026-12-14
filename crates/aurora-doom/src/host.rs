@@ -12,7 +12,8 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Time the game has to save its settings and end, before it is stopped.
+/// Time the process has to end once it says nothing more, before it is
+/// stopped. (One that hangs ends itself: `LAST_WORDS`, engine.rs.)
 const GOODBYE: Duration = Duration::from_secs(2);
 
 /// How the game ended.
@@ -63,7 +64,7 @@ impl Game {
             .arg(crate::ARGUMENT)
             .arg(file)
             .current_dir(folder)
-            // the only variables the engine reads: folders of game files
+            // the folders of game files the engine would look in
             .env_remove("DOOMWADDIR")
             .env_remove("DOOMWADPATH")
             .stdin(Stdio::piped())
@@ -94,7 +95,9 @@ impl Game {
         })?;
         let messages = std::thread::Builder::new().name("doom-log".into()).spawn(move || {
             let mut last = String::new();
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            // (an error may name a damaged piece of the game file: no UTF-8)
+            for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                let line = String::from_utf8_lossy(&line);
                 let line = line.trim();
                 if !line.is_empty() {
                     log::debug!("doom: {line}");

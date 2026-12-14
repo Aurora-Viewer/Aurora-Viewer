@@ -40,6 +40,10 @@ pub struct Doom {
     held: HashMap<KeyCode, u8>,
     firing: bool,
     opening: bool,
+    /// What is left of the mouse's turns, smaller than a step.
+    turned: f64,
+    /// The Escape that gave the controls back is still held.
+    pub escape_held: bool,
     pub picture: Option<egui::TextureHandle>,
     /// The window of the game files is open.
     pub window: bool,
@@ -58,16 +62,18 @@ pub struct Doom {
 }
 
 impl Doom {
+    /// Reads, starts and keeps nothing: most people never ask for it.
     pub fn new() -> Self {
-        let files = Files::new(crate::settings::doom_dir());
         Self {
-            saved: files.saved_games(),
-            files,
+            files: Files::new(crate::settings::doom_dir()),
+            saved: SavedGames::default(),
             game: None,
             playing: None,
             held: HashMap::new(),
             firing: false,
             opening: false,
+            turned: 0.0,
+            escape_held: false,
             picture: None,
             window: false,
             failure: None,
@@ -77,6 +83,37 @@ impl Doom {
             file: Default::default(),
             told: false,
         }
+    }
+
+    /// The user asked for DOOM: its files are looked for, once.
+    pub fn wake(&mut self) {
+        if self.files.wake() {
+            self.read_saved();
+        }
+    }
+
+    /// DOOM was asked for since the viewer started: until then nothing of it
+    /// runs, not even each frame.
+    pub fn awake(&self) -> bool {
+        self.files.awake()
+    }
+
+    /// The game file that runs, or the one the button would play.
+    fn current(&self) -> Option<&str> {
+        if self.running() {
+            self.file.file_stem()?.to_str()
+        } else {
+            self.files.chosen()
+        }
+    }
+
+    /// `name` is the game file that runs.
+    pub fn runs(&self, name: &str) -> bool {
+        self.running() && self.current() == Some(name)
+    }
+
+    fn read_saved(&mut self) {
+        self.saved = self.current().map(|name| self.files.saved_games(name)).unwrap_or_default();
     }
 
     /// The controls are the game's.
@@ -135,7 +172,7 @@ impl Doom {
                 self.file = folder.join(&file);
                 self.told = false;
                 self.failure = None;
-                self.saved = self.files.saved_games();
+                self.read_saved();
                 true
             }
             Err(e) => {
@@ -173,7 +210,7 @@ impl Doom {
             self.open(false);
         }
         self.send(Command::Pause(true));
-        self.saved = self.files.saved_games();
+        self.read_saved();
     }
 
     /// Ends the game: its process saves its options and the game, then goes.
@@ -210,11 +247,12 @@ impl Doom {
         }
     }
 
-    /// A key of the keyboard, while the controls are the game's.
-    pub fn key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, down: bool) {
+    /// A key of the keyboard, while the controls are the game's; `false` for
+    /// the release of one it was not given.
+    pub fn key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, down: bool) -> bool {
         if down {
             let Some((sent, character)) = keys::key(code, logical) else {
-                return;
+                return true;
             };
             // (a key that repeats is sent again: the game's menus follow it)
             let sent = *self.held.entry(code).or_insert(sent);
@@ -223,37 +261,51 @@ impl Doom {
                 character,
                 down: true,
             });
-        } else if let Some(code) = self.held.remove(&code) {
-            self.send(Command::Key {
-                code,
-                character: 0,
-                down: false,
-            });
+            return true;
         }
+        let Some(code) = self.held.remove(&code) else {
+            return false;
+        };
+        self.send(Command::Key {
+            code,
+            character: 0,
+            down: false,
+        });
+        true
     }
 
-    /// The left button fires.
-    pub fn fire(&mut self, down: bool) {
-        self.firing = down;
+    /// The left button fires; `false` for the release of a press that was not
+    /// the game's (also below).
+    pub fn fire(&mut self, down: bool) -> bool {
+        if !std::mem::replace(&mut self.firing, down) && !down {
+            return false;
+        }
         self.send(Command::Mouse {
             buttons: u8::from(down),
             right: 0,
         });
+        true
     }
 
     /// The right button opens doors, like the space bar.
-    pub fn open(&mut self, down: bool) {
-        self.opening = down;
+    pub fn open(&mut self, down: bool) -> bool {
+        if !std::mem::replace(&mut self.opening, down) && !down {
+            return false;
+        }
         self.send(Command::Key {
             code: aurora_doom::key::USE,
             character: 0,
             down,
         });
+        true
     }
 
     /// The mouse turns the player; it never walks them.
-    pub fn turn(&self, right: f64) {
-        let right = right.round().clamp(-4000.0, 4000.0) as i16;
+    /// (A slow mouse moves by less than a step at a time.)
+    pub fn turn(&mut self, right: f64) {
+        let whole = (self.turned + right).clamp(-4000.0, 4000.0);
+        self.turned = whole.fract();
+        let right = whole.trunc() as i16;
         if right != 0 {
             self.send(Command::Mouse {
                 buttons: u8::from(self.firing),
@@ -264,9 +316,12 @@ impl Doom {
 
     /// Each frame: the last picture, and how the game ended once it has.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<End> {
+        if self.files.poll() {
+            self.read_saved();
+        }
         if self.saved_due.is_some_and(|at| Instant::now() >= at) {
             self.saved_due = None;
-            self.saved = self.files.saved_games();
+            self.read_saved();
         }
         let game = self.game.as_ref()?;
         let wanted = self.table.place.is_some();
@@ -326,8 +381,34 @@ mod tests {
     }
 
     #[test]
+    fn only_what_was_pressed_in_the_game_is_let_go_in_it() {
+        let mut doom = Doom::new();
+        let w = winit::keyboard::Key::Character("w".into());
+        assert!(
+            !doom.fire(false) && !doom.open(false) && !doom.key(KeyCode::KeyW, &w, false),
+            "held before it"
+        );
+        assert!(doom.fire(true) && doom.fire(false) && !doom.fire(false));
+        assert!(doom.open(true) && doom.open(false) && !doom.open(false));
+        assert!(doom.key(KeyCode::KeyW, &w, true) && doom.key(KeyCode::KeyW, &w, true), "it repeats");
+        assert!(doom.key(KeyCode::KeyW, &w, false) && !doom.key(KeyCode::KeyW, &w, false));
+    }
+
+    #[test]
+    fn a_slow_mouse_turns_too() {
+        let mut doom = Doom::new();
+        for _ in 0..3 {
+            doom.turn(0.4);
+        }
+        assert!((doom.turned - 0.2).abs() < 1e-9, "one whole step was sent: {}", doom.turned);
+        doom.turn(-0.4);
+        assert!((doom.turned + 0.2).abs() < 1e-9);
+    }
+
+    #[test]
     fn without_a_game_nothing_takes_the_controls() {
         let mut doom = Doom::new();
+        assert!(!doom.awake(), "nothing is looked for before it is asked for");
         doom.play();
         assert!(!doom.playing() && !doom.running());
         doom.key(KeyCode::KeyW, &winit::keyboard::Key::Character("w".into()), true);

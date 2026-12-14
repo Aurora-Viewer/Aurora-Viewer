@@ -195,7 +195,8 @@ pub fn part(level: &Level, moving: &Moving, sector: usize, under: f32, size: imp
                 out.face(kind, &wall.face(low, high, hung, offset, size));
             }
         };
-        let Some(other) = level.sector(index, 1 - which).and_then(|s| moving.sectors.get(s)) else {
+        let other = level.sector(index, 1 - which).filter(|_| line.two_sided);
+        let Some(other) = other.and_then(|s| moving.sectors.get(s)) else {
             cover(&mut out, side.middle, false, own.floor, own.ceiling, &|height| {
                 if line.unpegged_bottom { own.floor + height } else { own.ceiling }
             });

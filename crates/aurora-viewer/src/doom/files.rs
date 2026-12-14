@@ -5,7 +5,7 @@
 
 use super::SLOTS;
 use aurora_updater::{Cancel, Failure, Progress, freedoom};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 /// The game played last, kept in the folder: no setting, it only means
@@ -39,6 +39,8 @@ enum Event {
 
 pub struct Files {
     root: PathBuf,
+    /// The folder was read: not before the user asks for DOOM.
+    looked: bool,
     /// The names of the games: their folder, and their file without `.wad`.
     games: Vec<String>,
     chosen: Option<String>,
@@ -87,14 +89,53 @@ fn add(root: &Path, path: &Path) -> Result<String, Refused> {
     if file.metadata().map_err(unreadable)?.len() > MAX_FILE || file.read_exact(&mut magic).is_err() || &magic != b"IWAD" {
         return Err(Refused::NotAGame);
     }
-    let name = game_name(path);
+    let name = free_name(root, path).map_err(unreadable)?;
     let folder = root.join(&name);
     std::fs::create_dir_all(&folder).map_err(unreadable)?;
     // a copy cut short never passes for the game
     let (part, whole) = (folder.join("copy.part"), folder.join(format!("{name}.wad")));
     std::fs::copy(path, &part)
         .and_then(|_| std::fs::rename(&part, &whole))
-        .map_err(unreadable)?;
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part);
+            unreadable(e)
+        })?;
+    Ok(name)
+}
+
+/// The two files hold the same bytes.
+fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (BufReader::with_capacity(1 << 18, a), BufReader::with_capacity(1 << 18, b));
+    loop {
+        let (left, right) = (a.fill_buf()?, b.fill_buf()?);
+        let length = left.len().min(right.len());
+        if length == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        a.consume(length);
+        b.consume(length);
+    }
+}
+
+/// The name of its file, numbered when another game has it already: it would
+/// take its place, and its saved games.
+fn free_name(root: &Path, path: &Path) -> std::io::Result<String> {
+    let first = game_name(path);
+    let mut name = first.clone();
+    for number in 2.. {
+        let taken = root.join(&name).join(format!("{name}.wad"));
+        if !taken.is_file() || same(&taken, path)? {
+            break;
+        }
+        name = format!("{first}-{number}");
+    }
     Ok(name)
 }
 
@@ -124,10 +165,12 @@ fn saved_games(folder: &Path) -> SavedGames {
 }
 
 impl Files {
+    /// Reads nothing: `wake` does, the first time DOOM is asked for.
     pub fn new(root: PathBuf) -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let mut this = Self {
-            chosen: std::fs::read_to_string(root.join(LAST)).ok().map(|s| s.trim().to_owned()),
+        Self {
+            chosen: None,
+            looked: false,
             root,
             games: Vec::new(),
             download: Download::Idle,
@@ -136,9 +179,22 @@ impl Files {
             refused: None,
             tx,
             rx,
-        };
-        this.look();
-        this
+        }
+    }
+
+    /// Finds the game files; `false` when that was done already.
+    pub fn wake(&mut self) -> bool {
+        if std::mem::replace(&mut self.looked, true) {
+            return false;
+        }
+        self.chosen = std::fs::read_to_string(self.root.join(LAST)).ok().map(|s| s.trim().to_owned());
+        self.look();
+        true
+    }
+
+    /// DOOM was asked for since the viewer started.
+    pub fn awake(&self) -> bool {
+        self.looked
     }
 
     fn look(&mut self) {
@@ -169,8 +225,9 @@ impl Files {
         self.root.join(name)
     }
 
-    pub fn saved_games(&self) -> SavedGames {
-        self.chosen().map(|name| saved_games(&self.folder(name))).unwrap_or_default()
+    /// The saved games of the game file `name`.
+    pub fn saved_games(&self, name: &str) -> SavedGames {
+        saved_games(&self.folder(name))
     }
 
     /// "Download Freedoom": asked by the user, with its size in the window.
@@ -196,6 +253,11 @@ impl Files {
         });
     }
 
+    /// The user stops the download: nothing of it stays.
+    pub fn stop_download(&mut self) {
+        self.cancel.cancel();
+    }
+
     /// "Choose a game file…": the system's dialog, then the copy, on a thread.
     pub fn choose_file(&mut self) {
         if std::mem::replace(&mut self.adding, true) {
@@ -212,13 +274,17 @@ impl Files {
         });
     }
 
-    /// Each frame.
-    pub fn poll(&mut self) {
+    /// Each frame; `true` when the game files are not the same any more.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
+            changed |= !matches!(event, Event::Progress(_));
             match event {
                 Event::Progress(p) => self.download = Download::Running(p),
                 Event::Downloaded(result) => {
-                    self.download = if result.is_ok() { Download::Idle } else { Download::Failed };
+                    // (stopped by the user: no failure)
+                    let done = result.is_ok() || self.cancel.check().is_err();
+                    self.download = if done { Download::Idle } else { Download::Failed };
                     self.look();
                 }
                 Event::Added(added) => {
@@ -232,6 +298,7 @@ impl Files {
                 }
             }
         }
+        changed
     }
 }
 
@@ -257,6 +324,13 @@ mod tests {
         let own = root.join("DOOM é (1).WAD");
         std::fs::write(&own, b"IWAD the rest").expect("fixture");
         assert_eq!(add(&root, &own), Ok("doom1".to_owned()));
+        assert_eq!(add(&root, &own), Ok("doom1".to_owned()), "the same file again");
+        let (elsewhere, folder) = (root.join("elsewhere"), root.join("doom1"));
+        std::fs::create_dir_all(&elsewhere).expect("fixture");
+        std::fs::write(elsewhere.join("doom1.wad"), b"IWAD another game").expect("fixture");
+        assert_eq!(add(&root, &elsewhere.join("doom1.wad")), Ok("doom1-2".to_owned()));
+        assert_eq!(std::fs::read(folder.join("doom1.wad")).expect("the first one"), b"IWAD the rest");
+        std::fs::remove_dir_all(root.join("doom1-2")).expect("removed");
         let other = root.join("mod.wad");
         std::fs::write(&other, b"PWAD the rest").expect("fixture");
         assert_eq!(add(&root, &other), Err(Refused::NotAGame));
@@ -265,15 +339,22 @@ mod tests {
         assert_eq!(add(&root, &root.join("absent.wad")), Err(Refused::Unreadable));
 
         let mut files = Files::new(root.clone());
+        assert!(files.games().is_empty() && !files.awake(), "nothing is read before it is asked for");
+        assert!(files.wake() && !files.wake(), "once");
         assert_eq!(files.games(), ["doom1"]);
         assert_eq!(files.chosen(), Some("doom1"), "the only one");
         std::fs::create_dir_all(root.join("freedoom1")).expect("fixture");
         std::fs::write(root.join("freedoom1/freedoom1.wad"), b"IWAD").expect("fixture");
         files.look();
         files.choose("freedoom1");
-        assert_eq!(Files::new(root.clone()).chosen(), Some("freedoom1"), "kept for the next session");
+        let again = || {
+            let mut files = Files::new(root.clone());
+            files.wake();
+            files.chosen().map(str::to_owned)
+        };
+        assert_eq!(again().as_deref(), Some("freedoom1"), "kept for the next session");
         std::fs::remove_dir_all(root.join("freedoom1")).expect("removed");
-        assert_eq!(Files::new(root.clone()).chosen(), Some("doom1"), "a game that is gone");
+        assert_eq!(again().as_deref(), Some("doom1"), "a game that is gone");
         let _ = std::fs::remove_dir_all(&root);
     }
 

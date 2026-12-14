@@ -21,7 +21,7 @@ struct Sound {
 struct Voice {
     sound: Arc<Sound>,
     /// In samples of the sound.
-    at: f32,
+    at: f64,
     left: f32,
     right: f32,
 }
@@ -108,12 +108,12 @@ impl Mixer {
         let mut mix = vec![0.0f32; frames * 2];
         for slot in &mut self.voices {
             let Some(voice) = slot else { continue };
-            let step = voice.sound.rate / SAMPLE_RATE as f32;
+            let step = f64::from(voice.sound.rate) / f64::from(SAMPLE_RATE);
             for out in mix.as_chunks_mut::<2>().0 {
                 let i = voice.at as usize;
                 let Some(&a) = voice.sound.samples.get(i) else { break };
                 let b = voice.sound.samples.get(i + 1).copied().unwrap_or(0.0);
-                let s = a + (b - a) * voice.at.fract();
+                let s = a + (b - a) * voice.at.fract() as f32;
                 out[0] += s * voice.left;
                 out[1] += s * voice.right;
                 voice.at += step;

@@ -2,6 +2,8 @@
 //! the user's own, so nothing in it is trusted: every read is checked, and a
 //! level or a picture that does not hold together is left out.
 
+use std::collections::HashMap;
+
 #[derive(Debug)]
 struct Lump {
     /// In capitals, zeros after its end.
@@ -14,6 +16,8 @@ struct Lump {
 pub struct Wad {
     bytes: Vec<u8>,
     lumps: Vec<Lump>,
+    /// The last lump of each name.
+    names: HashMap<[u8; 8], usize>,
 }
 
 /// The name of a lump as the directory writes it.
@@ -47,13 +51,13 @@ impl Wad {
                 length: if fits { length } else { 0 },
             });
         }
-        Some(Self { bytes, lumps })
+        let names = lumps.iter().enumerate().map(|(i, l)| (l.name, i)).collect();
+        Some(Self { bytes, lumps, names })
     }
 
     /// The lump of that name; the last one counts, as for the engine.
     pub fn find(&self, name: &[u8]) -> Option<usize> {
-        let name = lump_name(name);
-        self.lumps.iter().rposition(|l| l.name == name)
+        self.names.get(&lump_name(name)).copied()
     }
 
     /// Empty for a lump that is not there.

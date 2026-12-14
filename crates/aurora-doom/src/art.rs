@@ -9,6 +9,9 @@ use std::collections::HashMap;
 /// No picture of the game is near this wide or high.
 const MAX_SIDE: usize = 2048;
 const FLAT: usize = 64;
+/// The texels and the posts a picture may draw, far more than any of the
+/// game does: a damaged one names the same ones again and again.
+const MAX_WORK: usize = 1 << 25;
 
 /// A picture in RGBA, top row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +140,14 @@ fn textures(wad: &Wad) -> Option<Vec<Texture>> {
             continue;
         };
         let mut head = Reader(lump);
-        for _ in 0..head.i32()? {
+        // (each patch has bytes of its own in a whole file, and a texture's
+        // number is 16 bits)
+        let mut room = lump.len() / 10;
+        let count = head.i32()?;
+        if count > 65_536 {
+            return None;
+        }
+        for _ in 0..count {
             let at = usize::try_from(head.i32()?).ok()?;
             let mut from = Reader(lump.get(at..)?);
             from.bytes(12)?;
@@ -146,6 +156,7 @@ fn textures(wad: &Wad) -> Option<Vec<Texture>> {
             from.bytes(4)?;
             let mut parts = Vec::new();
             for _ in 0..from.i16()? {
+                room = room.checked_sub(1)?;
                 let (x, y, number) = (from.i16()?, from.i16()?, from.i16()?);
                 from.bytes(4)?;
                 parts.push(Patch {
@@ -203,13 +214,16 @@ impl Art {
     }
 
     /// Draws a patch (patch_t: columns of posts) into `to`; `None` once it
-    /// does not hold together.
-    fn draw(&self, patch: &[u8], to: &mut Bitmap, x: i32, y: i32) -> Option<()> {
+    /// does not hold together, or no `work` is left.
+    fn draw(&self, patch: &[u8], to: &mut Bitmap, x: i32, y: i32, work: &mut usize) -> Option<()> {
         let mut head = Reader(patch);
         let width = head.i16()?;
         head.bytes(6)?;
         for column in 0..i32::from(width) {
             let at = usize::try_from(head.i32()?).ok()?;
+            if !usize::try_from(x + column).is_ok_and(|x| x < to.width) {
+                continue;
+            }
             let mut posts = Reader(patch.get(at..)?);
             loop {
                 let top = posts.bytes(1)?[0];
@@ -219,6 +233,7 @@ impl Art {
                 let length = usize::from(posts.bytes(1)?[0]);
                 posts.bytes(1)?;
                 let texels = posts.bytes(length)?;
+                *work = work.checked_sub(length + 1)?;
                 posts.bytes(1)?;
                 for (row, texel) in (0i32..).zip(texels) {
                     to.put(x + column, y + i32::from(top) + row, self.palette[usize::from(*texel)]);
@@ -237,10 +252,11 @@ impl Art {
     pub fn texture(&self, wad: &Wad, number: u16) -> Option<Bitmap> {
         let texture = self.textures.get(usize::from(number))?;
         let mut picture = Bitmap::empty(texture.width, texture.height)?;
+        let mut work = MAX_WORK;
         for patch in &texture.patches {
             if let Some(lump) = patch.lump {
                 // (a broken patch leaves what it drew)
-                let _ = self.draw(wad.lump(lump), &mut picture, patch.x, patch.y);
+                let _ = self.draw(wad.lump(lump), &mut picture, patch.x, patch.y, &mut work);
             }
         }
         picture.bleed();
@@ -274,7 +290,8 @@ impl Art {
         let mut picture = Bitmap::empty(side()?, side()?)?;
         let (left, top) = (head.i16()?, head.i16()?);
         // (as above)
-        let _ = self.draw(patch, &mut picture, 0, 0);
+        let mut work = MAX_WORK;
+        let _ = self.draw(patch, &mut picture, 0, 0, &mut work);
         picture.bleed();
         Some(Sprite {
             picture,
@@ -375,6 +392,23 @@ pub(crate) mod tests {
         assert_eq!(texel(1, 1), [1, 2, 3, 255]);
         assert_eq!(texel(2, 0), [4, 5, 6, 255]);
         assert_eq!((texel(4, 0)[3], texel(0, 2)[3]), (0, 0));
+    }
+
+    #[test]
+    fn textures_that_share_one_list_of_patches_are_refused() {
+        let mut lumps = lumps();
+        // 3000 textures that are all the same one, of 3000 patches
+        let mut texture = 3000i32.to_le_bytes().to_vec();
+        for _ in 0..3000 {
+            texture.extend((4 + 3000 * 4i32).to_le_bytes());
+        }
+        texture.extend([0; 12]);
+        for n in [4i16, 4, 0, 0, 3000] {
+            texture.extend(n.to_le_bytes());
+        }
+        texture.resize(texture.len() + 3000 * 10, 0);
+        lumps[2].1 = texture;
+        assert!(Art::read(&wad(&lumps)).is_none());
     }
 
     #[test]

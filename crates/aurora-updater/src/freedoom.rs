@@ -51,6 +51,7 @@ pub async fn install(
 ) -> std::result::Result<(), Failure> {
     let source = Source::default();
     let sha256 = parse_sha256(SHA256).map_err(|e| failure(Failure::Unsupported, e))?;
+    prune(root);
     let stage = Stage(root.join(format!(".staging-{}", uuid::Uuid::new_v4())));
     fs::create_dir_all(&stage.0).map_err(|e| failure(Failure::Filesystem, e.into()))?;
     let client = source.client().map_err(|e| failure(Failure::Network, e))?;
@@ -70,6 +71,22 @@ pub async fn install(
     .await
     .map_err(|e| failure(Failure::Package, e.into()))?
     .map_err(|e| failure(Failure::Package, e))
+}
+
+/// Removes what a viewer that ended in the middle of a download left. One of
+/// the last hour may be another viewer's, still at work.
+fn prune(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+        if old && entry.file_name().to_string_lossy().starts_with(".staging-") {
+            drop(Stage(path));
+        }
+    }
 }
 
 /// Puts the unpacked games in place. The folder of a game may hold saved

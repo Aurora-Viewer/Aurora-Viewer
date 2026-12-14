@@ -8,7 +8,7 @@ use crate::wire::{self, Command, HEIGHT, SAMPLE_RATE, WIDTH};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{CString, c_char, c_int};
-use std::io::{BufWriter, Stdout, Write};
+use std::io::{BufWriter, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -42,10 +42,62 @@ struct Clock {
     paused: Duration,
 }
 
+/// What waits for the game's tics. The game looks at what is held once per
+/// tic: a key or a button changes once in each at most, so that a tap shorter
+/// than a tic is not lost.
+#[derive(Default)]
+struct Events {
+    waiting: VecDeque<[c_int; 4]>,
+    /// The keys that changed in this tic.
+    keys: Vec<c_int>,
+    /// The mouse buttons held, and those that changed in this tic.
+    buttons: c_int,
+    flipped: c_int,
+    /// How far the mouse moved in this tic: the game keeps its last event.
+    moved: c_int,
+}
+
+impl Events {
+    /// The next one of this tic; `None` ends it.
+    fn next(&mut self) -> Option<[c_int; 4]> {
+        let mut event = self.waiting.front().copied();
+        match &mut event {
+            Some([MOUSE, buttons, moved, _]) => {
+                let flips = *buttons ^ self.buttons;
+                if flips & self.flipped == 0 {
+                    self.flipped |= flips;
+                    self.buttons = *buttons;
+                    self.moved = self.moved.saturating_add(*moved);
+                    *moved = self.moved;
+                } else {
+                    event = None;
+                }
+            }
+            // (a key that repeats goes down again: no change)
+            Some([kind, code, ..]) => {
+                let change = *code * 2 + *kind;
+                if self.keys.contains(&(change ^ 1)) {
+                    event = None;
+                } else {
+                    self.keys.push(change);
+                }
+            }
+            None => {}
+        }
+        if event.is_some() {
+            self.waiting.pop_front();
+        } else {
+            self.keys.clear();
+            (self.flipped, self.moved) = (0, 0);
+        }
+        event
+    }
+}
+
 struct Engine {
     out: BufWriter<Stdout>,
     commands: Receiver<Command>,
-    events: VecDeque<[c_int; 4]>,
+    events: Events,
     /// For between two tics: never in the middle of one.
     waiting: VecDeque<Command>,
     clock: Clock,
@@ -77,7 +129,7 @@ impl Engine {
     fn receive(&mut self) {
         while let Ok(command) = self.commands.try_recv() {
             match command {
-                Command::Key { code, character, down } => self.events.push_back([
+                Command::Key { code, character, down } => self.events.waiting.push_back([
                     if down { KEY_DOWN } else { KEY_UP },
                     c_int::from(code),
                     if down { c_int::from(character) } else { 0 },
@@ -86,12 +138,12 @@ impl Engine {
                 Command::Mouse { buttons, right } => {
                     // moves of one tic add up: the game keeps the last one
                     if right != 0
-                        && let Some([MOUSE, held, sum, _]) = self.events.back_mut()
+                        && let Some([MOUSE, held, sum, _]) = self.events.waiting.back_mut()
                         && *held == c_int::from(buttons)
                     {
                         *sum += c_int::from(right);
                     } else {
-                        self.events.push_back([MOUSE, c_int::from(buttons), c_int::from(right), 0]);
+                        self.events.waiting.push_back([MOUSE, c_int::from(buttons), c_int::from(right), 0]);
                     }
                 }
                 other => self.waiting.push_back(other),
@@ -182,7 +234,7 @@ fn run(file: &str) {
         *e.borrow_mut() = Some(Engine {
             out: BufWriter::with_capacity(128 * 1024, std::io::stdout()),
             commands,
-            events: VecDeque::new(),
+            events: Events::default(),
             waiting: VecDeque::new(),
             clock: Clock {
                 started: Instant::now(),
@@ -258,8 +310,6 @@ fn control(command: Command) {
                 e.table = on;
                 e.numbers[0].clear();
                 e.table();
-                // (paused, no picture follows to push it out)
-                sent(e.out.flush());
             });
         }
         Command::Pause(_) | Command::Key { .. } | Command::Mouse { .. } => {}
@@ -277,7 +327,7 @@ fn wait_for_the_viewer() {
             Command::Pause(false) => break,
             // a key held when the pause began is let go in it
             Command::Key { code, down: false, .. } => {
-                with(|e| e.events.push_back([KEY_UP, c_int::from(code), 0, 0]));
+                with(|e| e.events.waiting.push_back([KEY_UP, c_int::from(code), 0, 0]));
             }
             Command::Key { .. } | Command::Mouse { .. } => {}
             other => control(other),
@@ -315,7 +365,6 @@ unsafe extern "C" fn aurora_doom_frame(pixels: *const u8, palette: *const u8, st
         e.sound();
         sent(wire::write_picture(&mut e.out, status, palette, pixels));
         e.table();
-        sent(e.out.flush());
     });
 }
 
@@ -325,7 +374,7 @@ unsafe extern "C" fn aurora_doom_frame(pixels: *const u8, palette: *const u8, st
 unsafe extern "C" fn aurora_doom_next_event(event: *mut c_int) -> c_int {
     let next = with(|e| {
         e.receive();
-        e.events.pop_front()
+        e.events.next()
     });
     let Some(Some(next)) = next else { return 0 };
     // SAFETY: the caller's contract above.
@@ -370,4 +419,44 @@ extern "C" fn aurora_doom_sound_stop(channel: c_int) {
 #[unsafe(no_mangle)]
 extern "C" fn aurora_doom_sound_playing(channel: c_int) -> c_int {
     with(|e| e.mixer.playing(channel)).unwrap_or(false).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The events of each tic.
+    fn tics(events: &[[c_int; 4]]) -> Vec<Vec<[c_int; 4]>> {
+        let mut waiting = Events {
+            waiting: events.iter().copied().collect(),
+            ..Default::default()
+        };
+        let mut tics = Vec::new();
+        while !waiting.waiting.is_empty() {
+            tics.push(std::iter::from_fn(|| waiting.next()).collect());
+        }
+        tics
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_tic_is_seen() {
+        let (down, up) = ([KEY_DOWN, 162, 0, 0], [KEY_UP, 162, 0, 0]);
+        let other = [KEY_DOWN, 173, 0, 0];
+        assert_eq!(tics(&[down, other, up, down]), [vec![down, other], vec![up], vec![down]]);
+        assert_eq!(tics(&[down, down, down]).len(), 1, "a key that repeats");
+        let (press, free) = ([MOUSE, 1, 0, 0], [MOUSE, 0, 0, 0]);
+        assert_eq!(tics(&[press, free, press]), [vec![press], vec![free], vec![press]]);
+    }
+
+    #[test]
+    fn a_button_does_not_stop_the_mouse() {
+        let tics = tics(&[[MOUSE, 0, 50, 0], [MOUSE, 1, 0, 0], [MOUSE, 1, 7, 0], [MOUSE, 0, 3, 0]]);
+        assert_eq!(
+            tics,
+            [
+                vec![[MOUSE, 0, 50, 0], [MOUSE, 1, 50, 0], [MOUSE, 1, 57, 0]],
+                vec![[MOUSE, 0, 3, 0]]
+            ]
+        );
+    }
 }
