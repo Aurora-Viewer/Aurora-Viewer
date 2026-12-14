@@ -21327,12 +21327,19 @@ impl Backend {
                     }
                     fg_cmds.push(commands);
                 }
-                Err(e) => {
+                Err(failed) => {
                     // (the first of a run of failures, then one in 600:
                     // `runs` does not move while it fails)
                     if let Some(n) = fg.failed() {
-                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
+                        log::error!(
+                            "DLSS frame generation failed after {} runs ({n} in a row): {}",
+                            fg.runs,
+                            failed.error
+                        );
                     }
+                    // (what the evaluate recorded, the feature's creation
+                    // among it: `dlss::FgFailed`)
+                    fg_cmds.extend(failed.commands);
                 }
             }
             prof.mark("fg");
