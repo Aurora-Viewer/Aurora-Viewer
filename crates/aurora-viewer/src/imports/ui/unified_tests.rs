@@ -1064,6 +1064,19 @@ fn quote_download(download: f64, lowest_bytes: f64) -> aurora_net::inventory::me
     }
 }
 
+/// The fixture's scene with each face's triangles repeated `times` more,
+/// as a level of its own file.
+fn heavier_scene(draft: &crate::imports::mesh::Draft, times: usize) -> Arc<aurora_assets::import_mesh::Scene> {
+    let mut scene = (*draft.scene).clone();
+    for face in scene.models.iter_mut().flat_map(|model| model.faces.iter_mut()) {
+        let indices = face.indices.clone();
+        for _ in 0..times {
+            face.indices.extend_from_slice(&indices);
+        }
+    }
+    Arc::new(scene)
+}
+
 #[test]
 fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
     let mut f = Fixture::new();
@@ -1074,15 +1087,8 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
             panic!("mesh fixture");
         };
         // a Lowest level of its own file, with many triangles
-        let mut lowest = (*draft.scene).clone();
-        for face in lowest.models.iter_mut().flat_map(|model| model.faces.iter_mut()) {
-            let indices = face.indices.clone();
-            for _ in 0..40 {
-                face.indices.extend_from_slice(&indices);
-            }
-        }
         draft.lods[0].source = crate::imports::mesh::LodSource::File;
-        draft.lods[0].file = Some(Arc::new(lowest));
+        draft.lods[0].file = Some(heavier_scene(draft, 40));
         draft.quote = Some(quote_download(6.0, 60_000.0));
     }
     f.settle();
@@ -1121,11 +1127,13 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
     let (source, first, baseline) = lowest(&f);
     assert_ne!(source, crate::imports::mesh::LodSource::File, "the Lowest level is generated now");
     assert_eq!(baseline, Some(6.0), "the land impact before the fix");
-    // Second Life answers: lighter, and the Lowest still weighs most
+    // Second Life answers: lighter, and the Lowest still weighs most; the
+    // level kept fewer triangles
     {
         let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
             panic!("mesh fixture");
         };
+        draft.lods[0].file = Some(heavier_scene(draft, 10));
         draft.quote = Some(quote_download(4.0, 30_000.0));
     }
     f.imports.entries[0].preview_not_before = None;
@@ -1243,6 +1251,59 @@ fn a_fix_asks_for_its_price_even_when_a_texture_of_the_queue_has_no_valid_folder
         panic!("mesh fixture");
     };
     assert!(!draft.auto_quote, "no endless Asking");
+}
+
+#[test]
+fn a_press_that_could_not_make_its_level_lighter_is_not_offered_again_and_the_collision_note_says_what_else_changes() {
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.lods[0].source = crate::imports::mesh::LodSource::File;
+        draft.lods[0].file = Some(heavier_scene(draft, 40));
+        // the collision shape is built from the Lowest level
+        draft.options.physics_source = 0;
+        draft.quote = Some(quote_download(6.0, 60_000.0));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let action = aurora_i18n::tr!("import-li-fix-level-action");
+    let level = lod_label(0);
+    let note = aurora_i18n::tr!("import-li-fix-level-collision", level = level);
+    text_position(&output, &note);
+    let pos = text_position(&output, action) + Vec2::new(5.0, 5.0);
+    for pressed in [true, false] {
+        f.frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    // the answer comes, but the level kept as many triangles as before
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_download(5.9, 59_000.0));
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    text_position(&output, aurora_i18n::tr!("import-check-undo"));
+    assert!(
+        !output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == action)),
+        "no press that would change nothing"
+    );
 }
 
 #[test]

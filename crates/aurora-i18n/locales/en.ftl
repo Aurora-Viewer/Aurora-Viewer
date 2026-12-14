@@ -18258,6 +18258,7 @@ import-li-range-never = never seen
 import-li-fix-level = Make the { $level } level lighter
 import-li-fix-level-detail = Generate it with a quarter of its triangles: from that far away, few can tell.
 import-li-fix-level-action = Use 25 %
+import-li-fix-level-collision = Your collision shape is built from the { $level } level: it gets simpler too.
 import-li-fix-physics = Bump with a simpler shape
 import-li-fix-physics-detail = The Lowest level is enough for most objects.
 import-li-fix-physics-action = Use the Lowest

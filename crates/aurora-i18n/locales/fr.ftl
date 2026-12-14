@@ -18264,6 +18264,7 @@ import-li-range-never = jamais vu
 import-li-fix-level = Alléger le niveau { $level }
 import-li-fix-level-detail = Le générer avec un quart de ses triangles : de si loin, la différence se voit à peine.
 import-li-fix-level-action = Utiliser 25 %
+import-li-fix-level-collision = Votre forme de collision est faite à partir du niveau { $level } : elle se simplifie aussi.
 import-li-fix-physics = Se cogner à une forme plus simple
 import-li-fix-physics-detail = Le niveau Très bas suffit pour la plupart des objets.
 import-li-fix-physics-action = Utiliser Très bas

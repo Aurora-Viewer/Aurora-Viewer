@@ -17987,6 +17987,7 @@ import-li-range-never = 表示されない
 import-li-fix-level = 「{ $level }」レベルを軽くする
 import-li-fix-level-detail = 三角形を４分の１にして生成します。その距離からはほとんど違いがわかりません。
 import-li-fix-level-action = ２５％にする
+import-li-fix-level-collision = 衝突形状は{ $level }レベルから作られています。こちらも簡略化されます。
 import-li-fix-physics = より単純な形状で衝突させる
 import-li-fix-physics-detail = ほとんどのオブジェクトでは「最低」レベルで十分です。
 import-li-fix-physics-action = 「最低」を使う
