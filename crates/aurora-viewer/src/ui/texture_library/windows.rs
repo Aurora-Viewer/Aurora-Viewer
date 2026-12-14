@@ -505,20 +505,10 @@ impl LibraryUi {
                     }
                     if let Some(uploader) = window.texture.metadata.uploader {
                         world.social.want_name(uploader);
-                        let name = world.person_name(&uploader).unwrap_or_else(|| uploader.to_string());
-                        if ui
-                            .small_button(aurora_i18n::tr!("resource-preview-uploader", name = name))
-                            .clicked()
-                        {
-                            actions.push(Action::Profile(uploader));
-                        }
                     }
-                    if let Some(date) = &window.texture.metadata.date {
-                        ui.label(
-                            RichText::new(aurora_i18n::tr!("resource-preview-upload-date", date = date.clone()))
-                                .small()
-                                .color(p.muted),
-                        );
+                    let uploader_name = window.texture.metadata.uploader.and_then(|id| world.person_name(&id));
+                    if let Some(uploader) = texture_view::uploader_line(ui, p, &window.texture.metadata, uploader_name) {
+                        actions.push(Action::Profile(uploader));
                     }
                     if window.texture.export.is_some() {
                         ui.label(aurora_i18n::tr!("resource-preview-export-loading"));
