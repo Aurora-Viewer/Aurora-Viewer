@@ -43,6 +43,7 @@ mod blend_tests;
 mod bloom;
 mod clouds;
 pub mod clouds_noise;
+mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
@@ -183,6 +184,7 @@ pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
 mod shutter;
+mod skin_products;
 mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
@@ -467,6 +469,7 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
             }
         }
     }
+    crate::compute_modules::from_the_checkout();
     source.into()
 }
 
@@ -572,6 +575,11 @@ mod shader_tests {
     #[test]
     fn motion_history_shader_is_valid() {
         validate(include_str!("shaders/motion_history.wgsl"));
+    }
+
+    #[test]
+    fn skin_products_shader_is_valid() {
+        validate(include_str!("shaders/skin_products.wgsl"));
     }
 
     #[test]
@@ -1387,7 +1395,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     }
 
     /// The statements of vertex entry point `entry` that lead to its
-    /// position: the model matrix, the placed vertex and the clip position.
+    /// position: model matrix, morph, rest, placed vertex and clip position.
     fn position_steps<'a>(src: &'a str, entry: &str) -> Vec<&'a str> {
         let start = src.find(&format!("fn {entry}(")).unwrap_or_else(|| panic!("{entry} not found"));
         let body = &src[start..];
@@ -1395,7 +1403,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         body[..end]
             .lines()
             .map(str::trim)
-            .filter(|l| l.starts_with("let model =") || l.starts_with("let ep =") || l.starts_with("out.clip ="))
+            .filter(|l| {
+                ["let model =", "let morph =", "let rest =", "let ep =", "out.clip ="]
+                    .iter()
+                    .any(|prefix| l.starts_with(prefix))
+            })
             .collect()
     }
 
@@ -1408,7 +1420,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     fn terrain_position_is_the_depth_prepass_position() {
         let prepass = position_steps(crate::object_wgsl(), "vs_depth");
         let scene = position_steps(crate::env_wgsl(), "vs_terrain");
-        assert_eq!(prepass.len(), 3, "{prepass:?}");
+        assert_eq!(prepass.len(), 5, "{prepass:?}");
         assert_eq!(prepass, scene);
         // the opaque PBR terrain shares that prepass
         assert_eq!(position_steps(crate::env_wgsl(), "vs_terrain_pbr"), scene);
@@ -1424,7 +1436,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let src = crate::object_wgsl();
         let prepass = position_steps(src, "vs_depth");
         let scene = position_steps(src, "vs_main");
-        assert_eq!(prepass.len(), 3, "{prepass:?}");
+        assert_eq!(prepass.len(), 5, "{prepass:?}");
         assert_eq!(prepass, scene);
         // the prepass that draws GTAO's mesh normals as well (#993)
         assert_eq!(position_steps(src, "vs_depth_normal"), scene);

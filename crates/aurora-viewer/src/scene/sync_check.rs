@@ -28,6 +28,9 @@ const SWEEP_MIN: usize = 64;
 /// frame, and the counts of the pass so far.
 #[derive(Default)]
 struct Sweep {
+    /// Full offline sweeps let a level-transition test count consecutive
+    /// frames at a distance boundary. Too costly for frame timings.
+    full: bool,
     next: usize,
     sum: [usize; 4],
     /// The counts of the last full pass.
@@ -83,7 +86,7 @@ impl Kind {
     }
 
     /// The kind of object `idx`, from the store and its scene entry.
-    pub fn of(world: &World, idx: usize, o: &Object, g: Option<&ObjGpu>) -> Kind {
+    pub fn of(world: &World, idx: usize, o: &Object, g: Option<&ObjGpu>, anchor: Option<super::anchors::AnchorRef>) -> Kind {
         if o.is_avatar() {
             return Kind::Avatar;
         }
@@ -96,10 +99,10 @@ impl Kind {
         if o.has_motion() {
             return Kind::Moving;
         }
-        if g.is_some_and(|g| g.moves_with_skeleton()) {
+        if g.is_some_and(|g| g.moves_with_skeleton(anchor)) {
             return Kind::Rigged;
         }
-        if g.is_some_and(|g| g.anchor.is_some()) {
+        if anchor.is_some() {
             return Kind::Anchored;
         }
         // up the parent chain: an avatar (worn), or something that moves
@@ -162,9 +165,10 @@ pub struct SyncCheck {
 impl SyncCheck {
     /// The check, when AURORA_SYNC_CHECK asks for it.
     pub fn from_env() -> Option<SyncCheck> {
-        std::env::var_os("AURORA_SYNC_CHECK")
-            .filter(|v| v != "0")
-            .map(|_| SyncCheck::new(Instant::now()))
+        let value = std::env::var_os("AURORA_SYNC_CHECK").filter(|v| v != "0")?;
+        let mut check = Self::new(Instant::now());
+        check.sweep.full = value == "full" && std::env::var_os("AURORA_DEMO").is_some();
+        Some(check)
     }
 
     /// The check started now (the Dev Toolbox's P5).
@@ -191,7 +195,11 @@ impl SyncCheck {
             self.sweep.sum = [0; 4];
         }
         let from = self.sweep.next;
-        let to = (from + n.div_ceil(SWEEP_FRAMES).max(SWEEP_MIN)).min(n);
+        let to = if self.sweep.full {
+            n
+        } else {
+            (from + n.div_ceil(SWEEP_FRAMES).max(SWEEP_MIN)).min(n)
+        };
         self.sweep.next = to;
         from..to
     }
@@ -314,6 +322,18 @@ mod tests {
         assert!(l.contains(" moving 0.0 / 1.0 / 0.0 / 0.0,"), "{l}");
         assert!(l.ends_with(" still 2.0 / 0.0 / 0.0 / 0.5"), "{l}");
         assert!(!l.contains("hud") && !l.contains("worn"), "{l}");
+    }
+
+    #[test]
+    fn full_demo_sweeps_check_each_frame_even_across_a_log_interval() {
+        let mut c = SyncCheck::new(Instant::now());
+        c.sweep.full = true;
+        for n in [10_000, 10_000, 1, 0, 20_000] {
+            assert_eq!(c.sweep_range(n), 0..n);
+            c.swept([n, 0, 0, 0], true);
+            assert_eq!(c.sweep.last, Some([n, 0, 0, 0]));
+            c.write();
+        }
     }
 
     #[test]

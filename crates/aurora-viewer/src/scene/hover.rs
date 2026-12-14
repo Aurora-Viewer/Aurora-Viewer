@@ -110,7 +110,18 @@ impl PickEntry {
     pub fn of(g: &ObjGpu) -> PickEntry {
         // Fully transparent texture entries have CPU geometry but no draw
         // records. Selection still needs their bounds (pick_transparent).
-        if (g.faces.is_empty() && g.geom.is_none()) || g.hud {
+        if g.faces.is_empty() && g.geom.is_none() {
+            return PickEntry::NEVER;
+        }
+        Self::with_geometry(g)
+    }
+
+    /// The anchor scan already knows this object has geometry. Only a
+    /// placement with a bound geometry gets an anchor, and losing it
+    /// clears the anchor before the scan.
+    pub(super) fn with_geometry(g: &ObjGpu) -> PickEntry {
+        debug_assert!(g.geom.is_some() || !g.faces.is_empty());
+        if g.hud {
             PickEntry::NEVER
         } else if g.is_avatar {
             // (the extent the scene gives a wearer's rigged meshes)
@@ -391,6 +402,7 @@ impl PickIndex {
 
     /// The object's bounds after a sync. A change around the watched
     /// search (where the object was, or where it is now) disturbs it.
+    #[inline]
     pub fn set(&mut self, idx: usize, e: PickEntry) {
         if self.entries.len() <= idx {
             if !e.pickable() {
@@ -404,15 +416,26 @@ impl PickIndex {
         if old.always != e.always || old.pickable() != e.pickable() || old.aside != e.aside {
             self.forget_class(idx);
         }
-        if old != e && !old.about(&e) {
-            if self.left_out(idx, &old) && self.left_out(idx, &e) {
-                if !self.disturbed && self.watch.is_some_and(|probe| old.concerns(&probe) || e.concerns(&probe)) {
-                    self.left_out_moves += 1;
-                }
+        // Most moving attachments are far from the ray. Only those near
+        // it need a class lookup. As in note(), the old bounds go first.
+        if !self.disturbed
+            && let Some(probe) = self.watch
+            && old != e
+            && !old.about(&e)
+        {
+            let by = if old.concerns(&probe) {
+                old.kind()
+            } else if e.concerns(&probe) {
+                e.kind()
+            } else {
                 return;
+            };
+            if self.left_out(idx, &old) && self.left_out(idx, &e) {
+                self.left_out_moves += 1;
+            } else {
+                self.disturbed = true;
+                self.disturbed_by = Some(by);
             }
-            self.note(old, old.kind());
-            self.note(e, e.kind());
         }
     }
 
@@ -1231,6 +1254,7 @@ mod tests {
         assert_eq!(PickEntry::of(&g), PickEntry::NEVER);
         g.geom = Some(super::super::GeomKey::Prim { hash: 0, lod: 0 });
         assert!(PickEntry::of(&g).pickable()); // invisible faces still have geometry
+        assert_eq!(PickEntry::with_geometry(&g), PickEntry::of(&g));
         g.geom = None;
         g.faces.push(face());
         g.center = Vec3::new(1.0, 2.0, 3.0);
@@ -1414,6 +1438,23 @@ mod tests {
         index.watch(PROBE, true);
         index.reset();
         assert!(index.disturbed);
+    }
+
+    #[test]
+    fn a_moving_object_records_the_first_bounds_near_the_ray() {
+        let mut index = PickIndex::default();
+        index.set(0, sphere(3.0, 0.0, 0.4));
+        index.watch(PROBE, false);
+        index.set(0, always(3.0, 0.0));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Bounded));
+        assert_eq!(index.next_unresolved(), Some(0));
+        index.set_class(0, class::KNOWN | class::OFF_POINT);
+        index.set(0, sphere(3.0, 30.0, 0.4));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Bounded));
+        assert_eq!(index.classes[0], 0);
+        index.watch(PROBE, false);
+        index.set(0, always(3.0, 0.0));
+        assert_eq!(index.disturbed_by, Some(Disturbed::Always));
     }
 
     #[test]
