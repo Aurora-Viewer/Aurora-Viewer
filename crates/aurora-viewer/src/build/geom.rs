@@ -387,9 +387,14 @@ pub fn rotation_from_euler(e: Vec3) -> Quat {
 
 /// The rotation of angles typed or pasted in the build floater (degrees,
 /// X Y Z): LLPanelObject::sendRotation rounds each to 0.05°
-/// (`ll_round(…, OBJECT_ROTATION_PRECISION)`) before `setQuat`.
+/// (`ll_round(…, OBJECT_ROTATION_PRECISION)`) before `setQuat`. Each angle is
+/// first held to the fields' -9999..9999 (floater_tools.xml "Rot X/Y/Z"), as
+/// LLSpinCtrl::onEditorCommit holds typed text: a pasted <1e38, 0, 0> would
+/// otherwise round (×20) to infinity and make a NaN rotation, which
+/// Firestorm's onPasteRotClip lets through (LLSpinCtrl::setValue does not
+/// clamp). Stricter than Firestorm, on purpose.
 pub fn rotation_from_typed_degrees(d: Vec3) -> Quat {
-    rotation_from_euler(d.map(|a| ll_round(a, 0.05).to_radians()))
+    rotation_from_euler(d.map(|a| ll_round(a.clamp(-9999.0, 9999.0), 0.05).to_radians()))
 }
 
 /// Distance in pixels from point `m` to segment `a`-`b`, and the parameter.
@@ -463,6 +468,19 @@ mod tests {
             let got = rotation_from_typed_degrees(Vec3::from_array(typed));
             let want = rotation_from_euler(Vec3::from_array(rounded).map(f32::to_radians));
             assert!(got.dot(want).abs() > 1.0 - 1e-6, "{typed:?}");
+        }
+    }
+
+    /// A huge angle pasted from the clipboard parses finite, but its 0.05°
+    /// rounding (×20) would overflow to infinity and the rotation to NaN: it
+    /// is held to the fields' ±9999 first, as a typed one.
+    #[test]
+    fn a_huge_typed_angle_still_makes_a_finite_rotation() {
+        for (d, held) in [(1e38, 9999.0), (-1e38, -9999.0), (f32::MAX, 9999.0), (f32::INFINITY, 9999.0)] {
+            let q = rotation_from_typed_degrees(Vec3::new(d, 0.0, d));
+            assert!(q.is_finite() && q.is_normalized(), "{d}: {q}");
+            let want = rotation_from_typed_degrees(Vec3::new(held, 0.0, held));
+            assert!(q.dot(want).abs() > 1.0 - 1e-6, "{d}");
         }
     }
 

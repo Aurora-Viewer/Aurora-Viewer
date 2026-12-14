@@ -288,11 +288,12 @@ pub fn vector_text(v: Vec3, decimals: usize) -> String {
     format!("<{:.*}, {:.*}, {:.*}>", decimals, v.x, decimals, v.y, decimals, v.z)
 }
 
-/// sscanf("<%f, %f, %f>"): exactly three numbers.
+/// sscanf("<%f, %f, %f>"): exactly three numbers, all finite. sscanf takes
+/// "inf" and "nan" too; refusing them keeps a NaN out of the object.
 pub fn parse_vector(t: &str) -> Option<Vec3> {
     let t = t.trim().trim_start_matches('<').trim_end_matches('>');
     let parts: Vec<f32> = t.split(',').map(|x| x.trim().parse::<f32>()).collect::<Result<_, _>>().ok()?;
-    (parts.len() == 3).then(|| Vec3::new(parts[0], parts[1], parts[2]))
+    (parts.len() == 3 && parts.iter().all(|v| v.is_finite())).then(|| Vec3::new(parts[0], parts[1], parts[2]))
 }
 
 /// System clipboard paste uses the same icon as the other paste menus.
@@ -1525,6 +1526,9 @@ mod tests {
     fn vectors_parse() {
         assert_eq!(parse_vector("<1.5, 2, -3>"), Some(Vec3::new(1.5, 2.0, -3.0)));
         assert_eq!(parse_vector("1, 2"), None);
+        assert_eq!(parse_vector("<inf, 0, 0>"), None);
+        assert_eq!(parse_vector("<0, NaN, 0>"), None);
+        assert_eq!(parse_vector("<0, 0, 1e39>"), None);
         assert_eq!(vector_text(Vec3::new(1.0, 2.0, 3.0), 2), "<1.00, 2.00, 3.00>");
     }
 }
