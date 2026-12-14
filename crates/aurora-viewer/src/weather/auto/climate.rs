@@ -48,9 +48,12 @@ impl Climate {
         // where both places have one (`t` is a frame's small step, so a
         // switch at a threshold of `t` would never come)
         let weight_of = |c: &Climate| if c.snow_line.is_some() { 1.0 - c.snow_line_fade } else { 0.0 };
-        let weight = l(weight_of(self), weight_of(b));
+        let (wa, wb) = (weight_of(self) * (1.0 - t), weight_of(b) * t);
+        let weight = wa + wb;
         let line = match (self.snow_line, b.snow_line) {
-            (Some(x), Some(y)) => Some(l(x, y)),
+            // by their weights: a line all but faded out moves little
+            (Some(x), Some(y)) if weight > 0.0 => Some((x * wa + y * wb) / weight),
+            (Some(_), Some(y)) => Some(y),
             (x, None) => x,
             (None, y) => y,
         };
@@ -384,7 +387,7 @@ mod tests {
         }
         let came = came.expect("the line comes in");
         assert!((90..150).contains(&came), "after about two minutes, not {came} s");
-        assert_eq!(c.snow_line_now(), Some(40.0));
+        assert!(c.snow_line_now().is_some_and(|h| (h - 40.0).abs() < 0.01));
         // and goes again
         for _ in 0..600 {
             c = c.toward(&plain, step);
@@ -396,6 +399,16 @@ mod tests {
             ..Default::default()
         };
         let mid = high.toward(&higher, 0.5);
-        assert_eq!(mid.snow_line_now(), Some(60.0));
+        assert!(mid.snow_line_now().is_some_and(|h| (h - 60.0).abs() < 0.01));
+        // a line all but faded out (left behind long ago) does not hold
+        // back the next place's
+        let faded = Climate {
+            snow_line: Some(200.0),
+            snow_line_fade: 0.95,
+            ..Default::default()
+        };
+        let next = faded.toward(&high, 0.5);
+        let line = next.snow_line_now().expect("the new line, half in");
+        assert!((line - 40.0).abs() < 10.0, "{line}");
     }
 }

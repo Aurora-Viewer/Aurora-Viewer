@@ -8123,8 +8123,9 @@ impl App {
         let (sun_height, mut shadow, mut haze) = self.auto_sky_seen;
         if self.world.eep.has_local() {
             // a personal sky is the user's look, not the place's: the
-            // place's clouds and haze count as a plain sky's
-            (shadow, haze) = (0.0, 0.7);
+            // place's clouds and haze count as the default sky's
+            // (eep.rs's cloud shadow and haze density)
+            (shadow, haze) = (0.27, 0.7);
         }
         let inputs = auto::Inputs {
             unix,
@@ -8135,7 +8136,7 @@ impl App {
             // (EEP haze runs 0..4 or so; 0.7 is the default sky's)
             sky_haze: (haze / 2.0).clamp(0.0, 1.0),
             arrived: std::mem::take(&mut self.auto_weather_arrived),
-            forecast_wanted: self.env_ui.weather_open,
+            forecast_wanted: self.env_ui.weather_page_open(),
         };
         self.auto_weather.update(on, &chosen.auto, chosen, &inputs, dt);
     }
