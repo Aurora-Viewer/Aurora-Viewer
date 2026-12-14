@@ -500,6 +500,23 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
     if tool.ui.link_error.is_some() || tool.ui.contents_delete.is_some() {
         return;
     }
+    // Just answered: the list that asked gets the keyboard back only once
+    // egui no longer holds the closed dialog as the top modal
+    // (`contents_delete::show`). A Delete in those passes is the list's,
+    // never the build tools' object delete.
+    if tool.ui.contents_delete_refocus.is_some() {
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Delete,
+                        ..
+                    }
+                )
+            });
+        });
+    }
     tool.ui.legacy_window = s.legacy_window;
     if tool.ui.layout.organizing || tool.ui.notecards.open.is_some() {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {

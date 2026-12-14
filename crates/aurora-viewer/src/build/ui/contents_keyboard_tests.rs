@@ -409,6 +409,76 @@ fn contents_delete_escape_cancels_the_question_and_keeps_the_build_window() {
     }
 }
 
+/// Right after Cancel the list does not hold the keyboard yet (egui still
+/// holds the closed dialog as the top modal): a Delete in those passes is
+/// swallowed, never the build tools' object delete, which would send the
+/// selected objects to the Trash without asking.
+#[test]
+fn contents_delete_key_right_after_cancel_never_deletes_the_object() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.tool.confirm_contents_delete = true;
+    inspector.contents_delete_dialog = true;
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(inspector.tool.ui.contents_delete.is_some(), "the question is asked");
+    inspector.show(vec![]);
+    key(&mut inspector, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(inspector.tool.ui.contents_delete.is_none(), "Escape is Cancel");
+    // the passes after Cancel, before the list has the keyboard back: the
+    // dialog's own widget still holds it on the first, nothing on the second
+    for pass in 1..=2 {
+        assert_ne!(
+            inspector.ctx.memory(|m| m.focused()),
+            Some(super::super::super::contents_selection::focus_id(object)),
+            "pass {pass}"
+        );
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_no_object_delete(&inspector);
+        assert!(removed(&inspector).is_empty(), "pass {pass}");
+        assert!(inspector.tool.ui.contents_delete.is_none(), "pass {pass}");
+    }
+    // once the list has it, Delete asks again
+    assert_eq!(
+        inspector.ctx.memory(|m| m.focused()),
+        Some(super::super::super::contents_selection::focus_id(object))
+    );
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(
+        inspector.tool.ui.contents_delete.as_ref().map(|d| d.items.clone()),
+        Some(vec![ids[0]])
+    );
+    assert_no_object_delete(&inspector);
+}
+
+/// The Aurora main window shows Edit's sections, and a detached Contents
+/// window with them, while Camera is the tool in use from its own window
+/// (`BuildTool::main_tool`): the list's Delete asks there too, and the
+/// question stays over the shown list.
+#[test]
+fn contents_delete_asks_in_a_detached_contents_window_while_camera_is_in_use() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.tool.confirm_contents_delete = true;
+    inspector.contents_delete_dialog = true;
+    inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+    inspector.tool.tab = 1;
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    click(&mut inspector, 1, egui::Modifiers::NONE);
+    inspector.tool.open_build(Tool::Focus);
+    inspector.show(vec![]);
+    assert_eq!(inspector.tool.tool, Tool::Focus);
+    assert_eq!(inspector.tool.main_tool(), Some(Tool::Edit));
+    assert!(!inspector.tool.ui.detached_shown.is_empty(), "Contents is still in its own window");
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    inspector.show(vec![]);
+    inspector.show(vec![]);
+    let pending = inspector.tool.ui.contents_delete.clone().expect("the question is asked and stays");
+    assert_eq!((pending.object, pending.items), (object, vec![ids[1]]));
+    assert!(removed(&inspector).is_empty());
+    assert_no_object_delete(&inspector);
+}
+
 /// The question goes with its window: closing the build window, or the
 /// tab no longer showing Contents, drops it without deleting anything.
 #[test]

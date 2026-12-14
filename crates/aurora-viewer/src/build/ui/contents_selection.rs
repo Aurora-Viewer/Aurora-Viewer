@@ -94,13 +94,25 @@ pub(super) fn finish_rename(tool: &mut BuildTool, world: &World) {
     }
 }
 
+/// Whether the build window shows a panel that has the Contents section:
+/// the Legacy style's single window on any tool but Land; the Aurora
+/// style's main window, which always shows Edit (`main_tool`), even while
+/// Camera, Move, Create or Land is the tool in use from its own window.
+fn contents_tool_shown(tool: &BuildTool) -> bool {
+    tool.open
+        && if tool.ui.legacy_window {
+            tool.tool != Tool::Land
+        } else {
+            tool.main_tool() == Some(Tool::Edit)
+        }
+}
+
 /// Whether Build › Contents shows `object`'s contents this frame: the build
-/// window open on a tool that has the Contents section, that section on
+/// window open on a panel that has the Contents section, that section on
 /// screen (the build window's own, its second section or a detached
 /// Contents window) and listing that object.
 pub(super) fn contents_shown(tool: &BuildTool, world: &World, object: Uuid) -> bool {
-    tool.open
-        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
+    contents_tool_shown(tool)
         && tool.section_visible(4)
         && tool
             .contents_target(world)
@@ -217,8 +229,7 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
 /// object shortcuts, and consume repeated presses so none reaches ObjectDelete.
 pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World) -> bool {
     finish_if_hidden_or_blurred(ctx, tool, world);
-    if !tool.open
-        || (tool.tool != Tool::Edit && !(tool.ui.legacy_window && tool.tool != Tool::Land))
+    if !contents_tool_shown(tool)
         // The build window's section, its second section or a detached
         // Contents window (#4506): section_visible covers all three.
         || !tool.section_visible(4)
