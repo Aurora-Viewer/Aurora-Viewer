@@ -6218,7 +6218,19 @@ impl App {
     /// the attach on arrival even when the Escape was meant to stop it;
     /// pure travel (Follow, Go-to, the recovery) has no deferred action to
     /// commit, so it alone gets the staged Escape.
+    ///
+    /// A pending friend join is cancelled independently, whatever the
+    /// camera: after the first teleport leg lands, the altitude hop (and
+    /// the deferred flight after it) waits in the world with no pilot
+    /// running, and Escape — like a movement key — is how that hop is
+    /// called off before fresh target data fires it (`finish_friend_join`).
+    /// Before this staging, every camera reset cancelled it through
+    /// `stop_autopilot(true)`; the direct resets above keep it now, the
+    /// Escape key keeps cancelling it.
     fn escape_reset_camera_view(&mut self) {
+        if self.vr_mode.is_none() {
+            self.world.cancel_friend_join();
+        }
         if self.vr_mode.is_none() && (self.autopilot.is_some() || self.follow_recovery.is_some()) {
             if self.camera.on_avatar() {
                 self.stop_autopilot(true);
