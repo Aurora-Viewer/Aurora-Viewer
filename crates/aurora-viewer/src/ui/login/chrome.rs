@@ -75,6 +75,7 @@ fn row_text(ui: &mut egui::Ui, icons: &Icons, icon: Option<&str>, text: &str, co
 
 pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sidebar_visible: bool, form: &mut LoginForm) -> LoginAction {
     let mut action = LoginAction::None;
+    let screen = ctx.content_rect();
     if form.safe_graphics.is_some()
         || form.photo_quality_off
         || form.vr_start_off
