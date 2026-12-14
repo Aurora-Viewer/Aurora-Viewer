@@ -928,6 +928,7 @@ impl Imports {
         let request_id = Uuid::new_v4();
         let generation = entry.preview_generation;
         draft.pending = Some((request_id, generation));
+        log::info!("import fee: preparing {} ({request_id})", entry.name);
         let draft = draft.clone();
         let folder = planned_folder.unwrap_or(entry.folder);
         let textures = if shared_destination { folder } else { textures };
@@ -962,6 +963,11 @@ impl Imports {
             if let Some(Source::Mesh(draft)) = &mut entry.source
                 && draft.pending.is_some_and(|(id, _)| id == request)
             {
+                log::info!(
+                    "import fee: {} answered ({request}): {}",
+                    entry.name,
+                    if result.is_ok() { "ok" } else { "error" }
+                );
                 draft.pending = None;
                 match result {
                     Ok(quote) => {
@@ -981,6 +987,7 @@ impl Imports {
                 return;
             }
         }
+        log::info!("import fee: answer {request} no longer asked for, dropped");
         if let Ok(quote) = result {
             self.discarded_quotes.push(quote.token);
         }

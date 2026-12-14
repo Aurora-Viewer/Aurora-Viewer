@@ -1742,6 +1742,15 @@ impl Imports {
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                         && draft.pending.is_some_and(|(pending, _)| pending == request)
                     {
+                        log::info!(
+                            "import fee: {} prepared ({request}): {}",
+                            entry.name,
+                            match &result {
+                                Ok((_, Some(_))) => "sent to Second Life",
+                                Ok((_, None)) => "degenerate triangles, not sent",
+                                Err(_) => "failed",
+                            }
+                        );
                         match result {
                             Ok((prepared, upload)) => {
                                 draft.inspector.prepared(&prepared);

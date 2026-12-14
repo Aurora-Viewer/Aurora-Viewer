@@ -2295,7 +2295,18 @@ fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut
         }
         return;
     }
-    if !imports.folder_plan_valid(world) {
+    // the meshes' folders only, as Calculate price checks them (a texture
+    // of the queue without a folder kept the card asking for ever: round 14
+    // grid test); with no valid folder, the card says to press Calculate
+    // price, which says why
+    if !imports.with_choice(Choice::Mesh, |imports| imports.folder_plan_valid(world)) {
+        for entry in &mut imports.entries {
+            if let Some(Source::Mesh(draft)) = &mut entry.source
+                && std::mem::take(&mut draft.auto_quote)
+            {
+                log::info!("import fee: {} not asked by itself, its folder plan is not valid", entry.name);
+            }
+        }
         return;
     }
     for entry in &mut imports.entries {
@@ -2309,6 +2320,7 @@ fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut
         }
         draft.auto_quote = false;
         if draft.quote.is_none() && draft.prepared.as_ref().is_none_or(|prepared| prepared.degenerate_triangles == 0) {
+            log::info!("import fee: {} asked by itself after a fix", entry.name);
             actions.push(Action::Quote(id));
         }
     }

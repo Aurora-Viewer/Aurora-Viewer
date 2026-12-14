@@ -1186,6 +1186,66 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
 }
 
 #[test]
+fn a_fix_asks_for_its_price_even_when_a_texture_of_the_queue_has_no_valid_folder() {
+    let mut f = Fixture::new();
+    f.world.inventory.root = Uuid::from_u128(1);
+    f.world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: f.world.inventory.root,
+        name: "Inventory".into(),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    f.imports.demo_started = true;
+    f.prefs.use_default_folders = false;
+    f.prefs.folder_layout = Some(folders::Layout::Mirror);
+    f.settle();
+    let id = f.imports.entries[0].id;
+    // the texture's folder name cannot be made; the mesh's can
+    f.imports.entries[1].upload_path = Some(vec!["invalid/name".into()]);
+    assert!(!f.imports.folder_plan_valid(&f.world), "the whole queue cannot go up");
+    assert!(
+        f.imports.with_choice(Choice::Mesh, |imports| imports.folder_plan_valid(&f.world)),
+        "the mesh can"
+    );
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_with(2.31));
+        draft.one_press_fix();
+        draft.invalidate_quote();
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let mut actions = Vec::new();
+    for _ in 0..3 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::Quote(e) if *e == id)),
+        "the mesh's price is asked for"
+    );
+    // with no valid folder for the mesh either, the card stops asking and
+    // says to press Calculate price, which says why
+    f.imports.entries[0].upload_path = Some(vec!["invalid/name".into()]);
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.pending = None;
+        draft.auto_quote = true;
+    }
+    let mut actions = Vec::new();
+    for _ in 0..3 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert!(!actions.iter().any(|a| matches!(a, Action::Quote(_))));
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert!(!draft.auto_quote, "no endless Asking");
+}
+
+#[test]
 fn a_one_press_fix_signed_out_says_to_calculate_and_asks_nothing() {
     let mut f = Fixture::new();
     let id = f.imports.entries[0].id;
