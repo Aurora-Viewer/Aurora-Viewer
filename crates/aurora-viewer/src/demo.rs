@@ -514,16 +514,20 @@ pub fn floor_at(x: f32, y: f32) -> f32 {
     if let Some(floor) = neon_room::floor_under(x, y) {
         return floor;
     }
-    // AURORA_DEMO_FOOT_TRACES: the sphere platform under the start
-    if let Some(floor) = foot_traces_floor(x, y) {
-        return floor;
-    }
     let (cx, cy) = (140.0, 130.0);
     let terrain = height(x, y);
-    if (x - cx).hypot(y - cy) <= 12.0 {
+    let base = if (x - cx).hypot(y - cy) <= 12.0 {
         terrain.max(height(cx, cy) + 0.35)
     } else {
         terrain
+    };
+    // AURORA_DEMO_FOOT_TRACES: the sphere platform under the start,
+    // where it stands over the base floor (in a gap of the upper
+    // layer the lower spheres sit under the plaza top, and the plaza
+    // floor is the walkable one there, not the sphere under it)
+    match foot_traces_floor(x, y) {
+        Some(floor) => base.max(floor),
+        None => base,
     }
 }
 
