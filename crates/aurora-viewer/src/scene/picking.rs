@@ -1275,7 +1275,9 @@ impl Scene {
                         a.get_or_ask(|| {
                             let geom = geom.clone();
                             let face = f.face;
-                            self.jobs.run(move || {
+                            // skipped at quit if not started: nobody
+                            // is left to use the hierarchy then
+                            self.jobs.run_skipped_at_quit(move || {
                                 if let Some(Some(pf)) = geom.pick_faces.get(face) {
                                     pf.accel.build(&pf.positions, &pf.indices);
                                 }
