@@ -5,7 +5,8 @@
 //     newview/llinventorybridge.cpp, newview/llinventorygallery.cpp,
 //     newview/llinventorygallery.h, newview/llinventorypanel.cpp,
 //     newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
-//     newview/llpanelmaininventory.h
+//     newview/llpanelmaininventory.h, newview/llviewerinventory.cpp,
+//     llcommon/llassettype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
