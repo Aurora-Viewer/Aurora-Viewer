@@ -14190,12 +14190,14 @@ impl App {
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
         let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
         // another environment shown: the reflection probes hold the sky it
-        // replaces (noted even while the Avatar Studio draws instead of the
-        // world: they catch up once the world is drawn again)
-        if let Some(crossfade) = self.world.eep.take_sky_change() {
-            log::info!("reflection probes: the sky changed ({crossfade} s crossfade), drawn again");
-            self.probes.sky_changed(crossfade, Instant::now());
+        // replaces, and the local ones wait out its crossfade (noted even
+        // while the Avatar Studio draws instead of the world: they catch up
+        // once the world is drawn again)
+        if self.world.eep.take_sky_change() {
+            log::info!("reflection probes: the sky changed, drawn again");
+            self.probes.sky_changed();
         }
+        self.probes.set_crossfading(self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,

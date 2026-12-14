@@ -385,6 +385,10 @@ struct Fade {
     water: WaterFrame,
     start: f64,
     duration: f32,
+    /// A crossfade to another environment (`resets_probes`), or one that
+    /// took over from it: the local reflection probes wait it out
+    /// (`crossfading`).
+    to_another: bool,
 }
 
 /// The environment slots and the transition state.
@@ -426,9 +430,8 @@ pub struct EnvSelector {
     next_fade: f32,
     shown: Option<Shown>,
     fade: Option<Fade>,
-    /// Another environment took over since the last `take_sky_change`: the
-    /// length of its crossfade (s, 0 at once).
-    sky_change: Option<f32>,
+    /// Another environment took over since the last `take_sky_change`.
+    sky_change: bool,
     /// ENV_EDIT (setEnvironment(ENV_EDIT, sky or water)): the edited half,
     /// the other one frozen at what was shown when the editor opened.
     edit: Option<(SkyFrame, WaterFrame)>,
@@ -1456,10 +1459,19 @@ impl EnvSelector {
     }
 
     /// Another environment took over since the last call (`resets_probes`):
-    /// the length of its crossfade (s, 0 at once), for the reflection
-    /// probes, whose captures hold the sky it replaces.
-    pub fn take_sky_change(&mut self) -> Option<f32> {
-        self.sky_change.take()
+    /// the reflection probes hold the sky it replaced.
+    pub fn take_sky_change(&mut self) -> bool {
+        std::mem::take(&mut self.sky_change)
+    }
+
+    /// A crossfade to another environment is going: the local reflection
+    /// probes wait it out, lest they keep a sky half way
+    /// (LLReflectionMapManager::pause, which DayTransition::animate calls
+    /// for the transition's length). Asked of the crossfade itself, every
+    /// frame: one cut short by another environment, or over while the
+    /// probes were not drawn, holds them no longer.
+    pub fn crossfading(&self) -> bool {
+        self.fade.is_some_and(|f| f.to_another)
     }
 
     /// Sky and water for this frame, crossfading when the source or the
@@ -1553,15 +1565,18 @@ impl EnvSelector {
                 prev.source,
                 prev.track
             );
-            if resets_probes(closing || prev.source != source, duration, &prev.sky, &sky) {
-                // (its crossfade replaces any before it)
-                self.sky_change = Some(duration);
-            }
+            // (a sky that changed beneath a layer that keeps it with the
+            // track: another environment too)
+            let instance_changed = closing || prev.source != source || prev.sky_source != sky_source;
+            let to_another = resets_probes(instance_changed, duration, &prev.sky, &sky);
+            self.sky_change |= to_another;
             self.fade = (duration > 0.0).then_some(Fade {
                 sky: prev.sky,
                 water: prev.water,
                 start: input.now,
                 duration,
+                // (from a sky still half way to another environment)
+                to_another: to_another || self.fade.is_some_and(|f| f.to_another),
             });
         } else if let Some(prev) = self.shown
             && prev.sky_source != sky_source
@@ -1569,14 +1584,12 @@ impl EnvSelector {
         {
             // another environment beneath a layer that keeps its sky (a
             // water-only push or photo choice): its sky shows at once, the
-            // probes follow it, or wait for the crossfade still going. The
-            // Second Life viewer fades it in (DayInjection::onEnvironmentChanged,
-            // InjectedTransition over TRANSITION_DEFAULT) and leaves the
-            // probes as they are (InjectedTransition::animate neither pauses
-            // nor resets them).
-            let left = self.fade.map_or(0.0, |f| (f.duration - (input.now - f.start) as f32).max(0.0));
+            // probes follow it. The Second Life viewer fades it in
+            // (DayInjection::onEnvironmentChanged, InjectedTransition over
+            // TRANSITION_DEFAULT) and leaves the probes as they are
+            // (InjectedTransition::animate neither pauses nor resets them).
             log::info!("environment: the sky beneath {source:?} changed, {sky_source:?} shown at once");
-            self.sky_change = Some(left);
+            self.sky_change = true;
         }
         let photo_sky = sky;
         let (sky, water) = match self.fade {
@@ -1612,7 +1625,8 @@ impl EnvSelector {
 /// (LLReflectionMapManager::reset, from indra/newview/llenvironment.cpp):
 /// - another environment taking over with a crossfade, always
 ///   (DayTransition::animate, which also pauses the local probes' updates
-///   for its length; DayInjection::animateSkyChange for an experience's);
+///   for its length: `EnvSelector::crossfading`;
+///   DayInjection::animateSkyChange for an experience's);
 /// - one taking over at once, when its sky differs from the one shown
 ///   (setEnvironment of a fixed sky: DayInstance::setSky compares the
 ///   skies' hashes). The Second Life viewer leaves the probes as they are
@@ -2035,11 +2049,11 @@ pub(super) mod tests {
         sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
         // the first environment shown replaces none
         gamma(&mut sel, 0.0);
-        assert_eq!(sel.take_sky_change(), None);
+        assert!(!sel.take_sky_change());
         for (now, unix_secs) in [(1.0, 4600.0), (2.0, 9000.0)] {
             sel.frame(&FrameInput { unix_secs, ..input(now) });
         }
-        assert_eq!(sel.take_sky_change(), None, "the day going by");
+        assert!(!sel.take_sky_change(), "the day going by");
         // night picked at once (no manual transition by default)
         let night = SkyFrame {
             gamma: 2.0,
@@ -2047,19 +2061,93 @@ pub(super) mod tests {
         };
         sel.apply_local_sky(night, SourceRights::Flags(0));
         gamma(&mut sel, 3.0);
-        assert_eq!(sel.take_sky_change(), Some(0.0));
-        assert_eq!(sel.take_sky_change(), None, "once");
+        assert!(sel.take_sky_change() && !sel.crossfading());
+        assert!(!sel.take_sky_change(), "once");
         // the same sky applied again: the probes hold it already
         sel.apply_local_sky(night, SourceRights::Flags(0));
         gamma(&mut sel, 4.0);
         assert!(matches!(sel.shown_source(), Some(Source::Local(_))));
-        assert_eq!(sel.take_sky_change(), None);
-        // back to the shared environment: its crossfade's length, for the
-        // local probes to wait it out
+        assert!(!sel.take_sky_change());
+        // back to the shared environment: the local probes wait out its
+        // crossfade
         sel.clear_local();
         gamma(&mut sel, 5.0);
         assert!(matches!(sel.shown_source(), Some(Source::Region(_))));
-        assert_eq!(sel.take_sky_change(), Some(TRANSITION_DEFAULT));
+        assert!(sel.take_sky_change() && sel.crossfading());
+        gamma(&mut sel, 5.0 + f64::from(TRANSITION_DEFAULT) - 0.1);
+        assert!(sel.crossfading());
+        gamma(&mut sel, 5.0 + f64::from(TRANSITION_DEFAULT) + 0.1);
+        assert!(!sel.crossfading());
+    }
+
+    #[test]
+    fn a_new_day_beneath_a_water_only_push_on_another_track_is_reported_and_the_altitude_alone_not() {
+        let mut sel = EnvSelector::default();
+        let high = |now| FrameInput {
+            altitude: 1500.0,
+            ..input(now)
+        };
+        // a day with its ground track only: the high altitude takes it too
+        sel.on_answer(REGION, -1, answer(-1, Some(1.0)), ctx(None));
+        sel.frame(&high(0.0));
+        sel.push_experience(
+            Uuid::from_u128(9),
+            &llsd_map! {
+                "action" => "PushPartialEnvironment",
+                "action_data" => llsd_map! {
+                    "transition_time" => 0.0,
+                    "settings" => llsd_map! { "water" => llsd_map! { "water_fog_density" => 4.0 } },
+                },
+            },
+        );
+        sel.frame(&high(1.0));
+        assert!(!sel.take_sky_change(), "the same sky");
+        // a new region day whose high track the altitude selects: another
+        // environment beneath the pushed water, on another track
+        let mut b = answer(-1, Some(1.0));
+        if let Some(d) = b.day.as_mut() {
+            let high_sky = SkyFrame {
+                gamma: 2.0,
+                ..Default::default()
+            };
+            d.sky_tracks[1] = vec![(0.0, high_sky)];
+        }
+        sel.on_answer(REGION, -1, b, ctx(None));
+        sel.frame(&high(2.0));
+        assert!(sel.take_sky_change() && sel.crossfading());
+        assert!((sel.frame(&high(8.0)).0.gamma - 2.0).abs() < 1e-6);
+        assert!(!sel.crossfading());
+        // down to the same day's ground track: an altitude switch alone
+        sel.frame(&input(9.0));
+        assert!(!sel.take_sky_change() && !sel.crossfading());
+    }
+
+    #[test]
+    fn a_crossfade_cut_short_by_another_environment_holds_the_probes_no_longer() {
+        let mut sel = EnvSelector::default();
+        sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
+        let region_sky = sel.frame(&input(0.0)).0;
+        // an experience's water over 5 s: a crossfade to another
+        // environment, which the local probes wait out
+        let experience = Uuid::from_u128(9);
+        sel.push_experience(
+            experience,
+            &llsd_map! {
+                "action" => "PushPartialEnvironment",
+                "action_data" => llsd_map! {
+                    "transition_time" => 5.0,
+                    "settings" => llsd_map! { "water" => llsd_map! { "water_fog_density" => 4.0 } },
+                },
+            },
+        );
+        gamma(&mut sel, 1.0);
+        assert!(sel.take_sky_change() && sel.crossfading());
+        gamma(&mut sel, 3.0);
+        assert!(sel.crossfading());
+        // the same sky picked at once: that crossfade is over
+        sel.apply_local_sky(region_sky, SourceRights::Flags(0));
+        gamma(&mut sel, 3.5);
+        assert!(!sel.crossfading());
     }
 
     #[test]
@@ -2081,23 +2169,23 @@ pub(super) mod tests {
         sel.push_experience(experience, &push("water", 0.0));
         gamma(&mut sel, 1.0);
         assert!(matches!(sel.shown_source(), Some(Source::Push(_))));
-        assert_eq!(sel.take_sky_change(), None, "the same sky");
+        assert!(!sel.take_sky_change(), "the same sky");
         // the region's sky changes beneath the pushed water: shown at once
         sel.on_answer(REGION, -1, answer(-1, Some(1.2)), ctx(None));
         assert!((gamma(&mut sel, 2.0) - 1.2).abs() < 1e-6);
-        assert_eq!(sel.take_sky_change(), Some(0.0));
+        assert!(sel.take_sky_change());
         for (now, unix_secs) in [(3.0, 4600.0), (4.0, 9000.0)] {
             sel.frame(&FrameInput { unix_secs, ..input(now) });
         }
-        assert_eq!(sel.take_sky_change(), None, "the day going by");
+        assert!(!sel.take_sky_change(), "the day going by");
         // the pushed gamma over the region's sky: a region sky that differs
         // in its gamma alone leaves the sky shown as it is
         sel.push_experience(experience, &push("sky", 0.0));
         gamma(&mut sel, 5.0);
-        assert_eq!(sel.take_sky_change(), Some(0.0));
+        assert!(sel.take_sky_change());
         sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
         assert_eq!(gamma(&mut sel, 6.0), 3.0);
-        assert_eq!(sel.take_sky_change(), None);
+        assert!(!sel.take_sky_change());
     }
 
     /// The library sky of a time of day preset arrives (here the built-in
