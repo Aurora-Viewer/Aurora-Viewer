@@ -15554,6 +15554,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FG_FLOW_FULL=1` | Frame generation's optical flow also searching its finest level, as AMD's |
 | `AURORA_FG_SWAPCHAIN_LATENCY=<n>` | Swapchain frame latency while frame generation presents on its second queue (4 by default, 2 otherwise) |
 | `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
+| `AURORA_FG_END_APART=1` | Frame generation's second queue (Vulkan) is always ended on a thread of its own, as when the GPU hangs |
 | `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
 | `AURORA_SSIL_INTENSITY=<0-8>` | Strength of GTAO's indirect light for this launch |
@@ -16431,7 +16432,16 @@ What the inventory must show with these scenarios:
   - On Vulkan, `present` opens the device with a second queue and presents
     on it (`frame gen: presents on a second queue` in the log): the real
     frame then shows on time with the GPU busy too.
-    `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare. Two
+    `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare.
+    When frame generation goes off, the second queue's objects are
+    destroyed once it is idle; with a copy still queued after a second (a
+    GPU hung short of a loss) a thread of its own waits for that
+    (`frame gen: a copy is still queued on the second queue` in the log),
+    so that the render thread is not held. `AURORA_FG_END_APART=1` takes
+    that way at every end: turn frame generation off and on, resize and
+    minimise the window, and look for Vulkan validation errors. Frame
+    generation turned on again before the queue is idle presents on wgpu's
+    queue (`the second queue is not through its last presents yet`). Two
     images go to the swapchain for each drawn frame, so it is made with a
     frame latency of 4 instead of 2 (`AURORA_FG_SWAPCHAIN_LATENCY`): with 2
     the pacing thread waited about 5 ms a frame for the compositor to give

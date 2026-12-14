@@ -866,6 +866,13 @@ impl Pacer {
             self.release();
             self.log();
         }
+        // ended: the second queue's objects go once it is idle, waited for
+        // on a thread of its own where a copy is still queued
+        // (`RawPresent::retire`), not here: the render thread joins this one
+        #[cfg(not(target_os = "macos"))]
+        if let Some(raw) = self.raw.take() {
+            raw.retire(self.in_flight.iter().rev().find_map(|&(_, copy)| copy));
+        }
     }
 
     fn run(mut self, jobs: Receiver<Job>) {
@@ -1031,12 +1038,27 @@ mod raw {
         pub(super) acquire_ms: f32,
         /// Time spent waiting for the copies (ms).
         pub(super) copy_wait_ms: f32,
+        /// (the device alive as long as its handles are used: an end waited
+        /// for apart can outlast the renderer, `retire`)
+        _device: wgpu::Device,
     }
 
-    // SAFETY: the Vulkan handles are used by the pacing thread alone, the
-    // queue included (wgpu has the first one); the device's functions are
+    // SAFETY: the Vulkan handles are used by one thread at a time, the
+    // queue included (wgpu has the first one): the pacing thread, then the
+    // one that waits for its end (`retire`); the device's functions are
     // free-threaded.
     unsafe impl Send for RawPresent {}
+
+    /// Ends waited for apart (`RawPresent::retire`): the second queue is
+    /// theirs until it is idle, and a presenter made meanwhile goes
+    /// without it (wgpu's queue).
+    static ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// `AURORA_FG_END_APART=1`: every end is waited for apart (testing).
+    fn end_apart() -> bool {
+        static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *APART.get_or_init(|| std::env::var("AURORA_FG_END_APART").is_ok_and(|v| v == "1"))
+    }
 
     fn raw_image(texture: &wgpu::Texture) -> Option<vk::Image> {
         // SAFETY: the texture is kept alive by `_textures`.
@@ -1052,8 +1074,12 @@ mod raw {
             reals: [wgpu::Texture; super::SLOTS],
             composed: [wgpu::Texture; super::SLOTS],
         ) -> Option<RawPresent> {
-            // SAFETY: the device outlives the presenter (the renderer drops
-            // it first); the second queue was asked at its creation.
+            if ENDING.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                log::info!("frame gen: the second queue is not through its last presents yet, not used");
+                return None;
+            }
+            // SAFETY: the device outlives the presenter (kept by
+            // `_device`); the second queue was asked at its creation.
             let (raw_device, instance, family) = unsafe {
                 let d = device.as_hal::<hal::api::Vulkan>()?;
                 (
@@ -1105,6 +1131,7 @@ mod raw {
                 generation: 0,
                 acquire_ms: 0.0,
                 copy_wait_ms: 0.0,
+                _device: device.clone(),
             };
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
             this.fetch_swapchain().then_some(this)
@@ -1350,6 +1377,40 @@ mod raw {
                 let _ = unsafe { self.device.wait_for_fences(&[p.fence], true, 1_000_000_000) };
             }
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
+        }
+
+        /// The presenter ended: its objects go once the second queue is
+        /// idle (`drop`), at once as a rule. Where the last copy is still
+        /// queued after a second (`wait`: the GPU hung short of a loss), a
+        /// thread of its own waits for the queue, with what the queued
+        /// copies use, which `self` keeps: the frames' textures, the
+        /// surface and the device. The pacing thread ends meanwhile, and
+        /// the render thread, which joins it (`Presenter::drop`), is not
+        /// held until the GPU answers: frame generation goes off with the
+        /// setting, a minimised window or video memory refused, and the
+        /// window is then to show the frames as they are drawn.
+        pub(super) fn retire(mut self, last: Option<Copy>) {
+            use std::sync::atomic::Ordering;
+            let through = last.is_none_or(|copy| {
+                self.wait(&copy);
+                self.finished(&copy)
+            });
+            if through && !end_apart() {
+                return;
+            }
+            if !through {
+                log::warn!("frame gen: a copy is still queued on the second queue, its end is waited for apart");
+            }
+            ENDING.fetch_add(1, Ordering::AcqRel);
+            let ended = std::thread::Builder::new().name("frame gen end".into()).spawn(move || {
+                drop(self);
+                ENDING.fetch_sub(1, Ordering::AcqRel);
+            });
+            if let Err(e) = ended {
+                // (dropped with the closure, here: waited for after all)
+                log::warn!("frame gen: no thread to wait for the second queue ({e})");
+                ENDING.fetch_sub(1, Ordering::AcqRel);
+            }
         }
     }
 
