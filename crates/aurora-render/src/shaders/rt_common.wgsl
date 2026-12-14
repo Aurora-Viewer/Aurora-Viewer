@@ -1569,7 +1569,9 @@ fn attached_world_pos(record: u32, v: u32, flags: vec4<u32>, ident: vec4<u32>) -
     if (ident.x != 0u && (flags.x & FLAG_ANCHORED) != 0u) {
         let skel_base = select(flags.y - flags.y % PALETTE_STRIDE, flags.y, ident.x == 1u);
         let h_base = skel_base + AVATAR_HAIR_PHYSICS;
-        if (palettes[h_base][3][3] == AVATAR_HAIR_MARK) {
+        let header = palettes[h_base][3];
+        let simulated = header.w == AVATAR_HAIR_MARK;
+        if (simulated || (ident.x == 1u && header.y > 0.0)) {
             let h_inv = palettes[h_base + 2u];
             if (ident.x == 1u && (flags.x & FLAG_SKINNED) != 0u) {
                 let s = v * SKIN_WORDS;
@@ -1588,9 +1590,13 @@ fn attached_world_pos(record: u32, v: u32, flags: vec4<u32>, ident: vec4<u32>) -
                     let wi = weights[i];
                     if (wi > 0.0) {
                         let b = skin_binds[flags.z + joints[i]];
-                        let jm = palettes[skel_base + b.joint.x] * b.inverse_bind;
+                        // Match eval_hair_skel's saved BUTT pose and original pelvis group.
+                        let pose_joint = select(b.joint.x, u32(header.y), b.joint.x == u32(header.x));
+                        let jm = palettes[skel_base + pose_joint] * b.inverse_bind;
                         let qi = (jm * vp).xyz;
                         p_orig += qi * wi;
+                        ws += wi;
+                        if (!simulated) { continue; }
                         let grp = rt_hair_joint_group(h_base, b.joint.x);
                         var ph_i: vec3<f32>;
                         if (grp == 0u || grp > 8u) {
@@ -1599,10 +1605,12 @@ fn attached_world_pos(record: u32, v: u32, flags: vec4<u32>, ident: vec4<u32>) -
                             ph_i = (palettes[h_base + 2u + grp] * vec4<f32>(qi, 1.0)).xyz;
                         }
                         p_head_rest += ph_i * wi;
-                        ws += wi;
                     }
                 }
                 let inv_w = 1.0 / max(ws, 1e-4);
+                if (!simulated) {
+                    return palettes[skel_base + SKELETON_ANCHOR] * vec4<f32>(p_orig * inv_w, 1.0);
+                }
                 let p_skel = rt_hair_deform_skel(ident, v, skel_base, p_orig * inv_w, p_head_rest * inv_w);
                 return palettes[skel_base + SKELETON_ANCHOR] * vec4<f32>(p_skel, 1.0);
             } else if (ident.x == 2u) {

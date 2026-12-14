@@ -1335,7 +1335,7 @@ impl EnhancedPhysics {
         }
     }
 
-    /// Write the 32-matrix GPU hair weight-transfer, 6-strand spline, and live body/world
+    /// Write the GPU hair weight-transfer, 6-strand spline, and live body/world
     /// collision guard block into `palette[AVATAR_HAIR_PHYSICS..+AVATAR_HAIR_MATRICES]`.
     #[allow(clippy::too_many_arguments)]
     pub fn write_hair_deform(
@@ -1348,9 +1348,8 @@ impl EnhancedPhysics {
         strength: f32,
         palette: &mut [[[f32; 4]; 4]],
     ) {
-        if let Some(hrig) = &erig.hair
-            && geom.has_any()
-        {
+        // Keep hair on the authored BUTT pose even while guides load or the hair slider is off.
+        if let Some(hrig) = &erig.hair {
             self.hair
                 .write_hair_deform(hrig, Some(erig), full_rig, base, geom, skel_to_world, self.alpha, strength, palette);
         } else {

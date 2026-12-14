@@ -778,7 +778,8 @@ fn has_hair_physics(rec: DrawRecord, use_prev: bool) -> bool {
     }
     let idx = hair_skel_base(rec) + AVATAR_HAIR_PHYSICS;
     let m0 = soft_palette(idx, use_prev);
-    return m0[3][3] == AVATAR_HAIR_MARK;
+    // Rigged hair can still need its saved joint pose with the guides off.
+    return m0[3][3] == AVATAR_HAIR_MARK || (mode == 1u && m0[3].y > 0.0);
 }
 
 fn hair_joint_group(h_base: u32, j: u32, use_prev: bool) -> u32 {
@@ -1459,14 +1460,21 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     var p_orig = vec3<f32>(0.0);
     var p_head_rest = vec3<f32>(0.0);
     if (rec.hair.x == 1u) {
+        let simulated = h0[3].w == AVATAR_HAIR_MARK;
+        let binding = vec2<u32>(h0[3].xy);
         var ws = 0.0;
         for (var i = 0u; i < 4u; i++) {
             let wi = in.weights[i];
             if (wi > 0.0) {
                 let b = skin_binds[rec.flags.z + in.joints[i]];
-                let jm = soft_palette(skel_base + b.joint.x, use_prev) * b.inverse_bind;
+                // Sample BUTT before the bounce. Use the original joint to undo
+                // the pelvis pose, including for partially weighted hair tips.
+                let pose_joint = select(b.joint.x, binding.y, b.joint.x == binding.x);
+                let jm = soft_palette(skel_base + pose_joint, use_prev) * b.inverse_bind;
                 let qi = (jm * vp).xyz;
                 p_orig += qi * wi;
+                ws += wi;
+                if (!simulated) { continue; }
                 let grp = hair_joint_group(h_base, b.joint.x, use_prev);
                 var ph_i: vec3<f32>;
                 if (grp == 0u || grp > 8u) {
@@ -1475,11 +1483,11 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
                     ph_i = (soft_palette(h_base + 2u + grp, use_prev) * vec4<f32>(qi, 1.0)).xyz;
                 }
                 p_head_rest += ph_i * wi;
-                ws += wi;
             }
         }
         let inv_w = 1.0 / max(ws, 1e-4);
         p_orig *= inv_w;
+        if (!simulated) { return HairEval(p_orig, vec3<f32>(0.0)); }
         p_head_rest *= inv_w;
     } else {
         let att_pal = soft_palette(rec.flags.y, use_prev);

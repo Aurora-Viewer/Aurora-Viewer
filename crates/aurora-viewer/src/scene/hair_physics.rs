@@ -154,6 +154,8 @@ pub struct HairRig {
     /// 32 exact 24-bit floats packing 4-bit body-group IDs for joints `0..192`
     /// (`0` = head, `1..=8` = `body_bones[grp - 1]`, `9` = pass-through).
     pub joint_group_words: [f32; 32],
+    /// The fitted BUTT joint and its saved pose before the body springs run.
+    butt_binding: Option<(usize, usize)>,
 }
 
 impl HairRig {
@@ -237,6 +239,7 @@ impl HairRig {
             pec_l: j("LEFT_PEC"),
             pec_r: j("RIGHT_PEC"),
             joint_group_words,
+            butt_binding: j("BUTT").and_then(|joint| super::skin_binds::saved_pelvic_joint(rig, joint).map(|saved| (joint, saved))),
         })
     }
 }
@@ -297,6 +300,7 @@ fn is_hair_trunk_bone(name: &str) -> bool {
             | "UPPER_BACK"
             | "LOWER_BACK"
             | "BELLY"
+            | "BUTT"
             | "PELVIS"
             | "L_CLAVICLE"
             | "R_CLAVICLE"
@@ -2376,9 +2380,16 @@ impl HairPhysics {
         if palette.len() < h_end {
             return;
         }
+        // The pelvis un-skin matrix cancels ordinary animation, but cannot
+        // cancel an extra offset on its BUTT child. Read the saved pose for
+        // that influence before blending. Keep its original group and weight.
+        // H[0][3].xy is zero outside Enhanced mode. A binding can be present
+        // independently of the hair simulation marker in .w.
+        let (joint, saved) = hrig.butt_binding.filter(|&(_, slot)| slot < palette.len()).unwrap_or_default();
         let s = strength.clamp(0.0, 1.0);
         if !geom.has_any() || s <= 1e-4 || !self.strands.iter().any(ChainState::is_initialized) {
             Self::clear_palette(palette);
+            palette[h_base][3] = [joint as f32, saved as f32, 0.0, 1.0];
             return;
         }
         let Some(head_pal) = palette.get(hrig.head).map(Mat4::from_cols_array_2d) else {
@@ -2410,7 +2421,7 @@ impl HairPhysics {
             ),
             Vec4::new(geom.skull_radii.y, geom.skull_radii.z, HAIR_RELEASE_START_M, HAIR_RELEASE_END_M),
             Vec4::new(s, geom.max_length, hrig.head as f32, gpu_glide_side),
-            Vec4::new(head_rest.w_axis.x, head_rest.w_axis.y, head_rest.w_axis.z, AVATAR_HAIR_MARK),
+            Vec4::new(joint as f32, saved as f32, 0.0, AVATAR_HAIR_MARK),
         );
         palette[h_base] = h0.to_cols_array_2d();
         // H[1] = M_head_posed, H[2] = M_head_inv
@@ -2882,12 +2893,19 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
 ) -> (Vec3, f32) {
     let h_base = AVATAR_HAIR_PHYSICS as usize;
     let h0 = Mat4::from_cols_array_2d(&palette[h_base]);
+    let pose_joint = |joint: usize| {
+        if joint == h0.w_axis.x as usize && h0.w_axis.y > 0.0 {
+            h0.w_axis.y as usize
+        } else {
+            joint
+        }
+    };
     if h0.w_axis.w != AVATAR_HAIR_MARK {
         let mut p = Vec3::ZERO;
         let mut ws = 0.0;
         for i in 0..4 {
             if weights[i] > 0.0 {
-                let jm = Mat4::from_cols_array_2d(&palette[joints[i]]) * inv_binds[i];
+                let jm = Mat4::from_cols_array_2d(&palette[pose_joint(joints[i])]) * inv_binds[i];
                 p += jm.transform_point3(vp) * weights[i];
                 ws += weights[i];
             }
@@ -2915,7 +2933,7 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
     for i in 0..4 {
         let wi = weights[i];
         if wi > 0.0 {
-            let jm = Mat4::from_cols_array_2d(&palette[joints[i]]) * inv_binds[i];
+            let jm = Mat4::from_cols_array_2d(&palette[pose_joint(joints[i])]) * inv_binds[i];
             let qi = jm.transform_point3(vp);
             p_orig += qi * wi;
             let grp = joint_group(joints[i]);
@@ -3555,6 +3573,12 @@ mod tests {
             HairKind::None
         );
         assert_eq!(classify_hair_attachment(true, false, None, None, false), HairKind::None);
+        let long = SkinInfo {
+            joint_names: vec!["mHead".into(), "BUTT".into(), "mHipLeft".into()],
+            ..Default::default()
+        };
+        assert_eq!(classify_hair_attachment(true, false, Some(&long), None, false), HairKind::Rigged);
+        assert_eq!(classify_hair_attachment(false, false, Some(&long), None, false), HairKind::None);
         let ears = SkinInfo {
             joint_names: vec!["mHead".into(), "mFaceEar1Left".into()],
             inverse_bind: vec![Mat4::IDENTITY; 2],
@@ -3658,6 +3682,75 @@ mod tests {
         );
         assert_eq!(geom.active_mask, (1 << 3) | (1 << 4));
         assert!(geom.strands[3].root_h.z > center.z && geom.strands[4].root_h.z > center.z);
+    }
+
+    #[test]
+    fn long_hair_keeps_the_authored_fit_without_the_butt_spring() {
+        use crate::scene::{anim::PALETTE_JOINTS, body_physics, skin_binds};
+
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let hrig = HairRig::new(rig).unwrap();
+        let butt = rig.names["BUTT"];
+        let mut base = default_base(rig);
+        base.scale[butt] *= 1.25;
+        let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let (skin, bounds) = make_ponytail_and_bangs_skin(rig, &base);
+        let geom = HairGeometry::measure(
+            &hrig,
+            rig,
+            &base,
+            std::iter::once(HairMeshInput {
+                kind: HairKind::Rigged,
+                skin: Some(&skin),
+                joint_bounds: Some(&bounds),
+                pick_faces: None,
+                unrigged_to_head: None,
+            }),
+        );
+
+        // The head and hips have different poses. The original BUTT inverse
+        // bind still matters, especially on a tip with no other influences.
+        let mut rot = rig.local_rot.clone();
+        rot[hrig.pelvis] = Quat::from_rotation_z(0.34);
+        rot[hrig.head] = Quat::from_rotation_y(-0.21);
+        let posed = rig.world_with(&rot, Vec3::new(0.01, -0.03, 0.02), &base.local_pos, &base.scale);
+        let mut original: Vec<_> = posed.iter().map(Mat4::to_cols_array_2d).collect();
+        original.resize(PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+        skin_binds::save_pelvic_pose(rig, &mut original);
+        let world = Mat4::from_translation(Vec3::Z);
+        let pose = HairPose::from_palette(&hrig, world, &original, Some(0.0));
+        let mut hair = HairPhysics::default();
+        hair.substep(&geom, &pose, &HairContacts::default(), 1.0 / 120.0);
+        let joints = [butt, rig.names["PELVIS"], hrig.head, hrig.pelvis];
+        let inv = joints.map(|j| rest[j].inverse());
+        let tip = rest[hrig.head].transform_point3(Vec3::new(-0.24, 0.04, -0.84));
+        let sample = |palette: &[_], w| eval_hair_rigged_vertex_ref(palette, joints, inv, w, tip).0;
+        for strength in [0.0, 0.45, 1.0] {
+            let mut still = original.clone();
+            let mut moving = original.clone();
+            body_physics::apply(rig, &[(butt, Vec3::new(0.02, -0.045, 0.065))], &mut moving);
+            let live = moving[butt];
+            for pal in [&mut still, &mut moving] {
+                hair.write_hair_deform(&hrig, None, rig, &base, &geom, world, 1.0, strength, pal);
+            }
+            assert_eq!(moving[butt], live);
+            assert_eq!(moving[AVATAR_HAIR_PHYSICS as usize][3][3] == AVATAR_HAIR_MARK, strength > 0.0);
+            for weights in [[1.0, 0.0, 0.0, 0.0], [0.18, 0.67, 0.1, 0.05], [0.0, 0.5, 0.5, 0.0]] {
+                let p = sample(&moving, weights);
+                assert!(
+                    p.distance(sample(&still, weights)) < 1e-5,
+                    "strength {strength}, weights {weights:?}"
+                );
+                if strength == 0.0 {
+                    assert!(p.distance(sample(&original, weights)) < 1e-5);
+                }
+            }
+            // Clearing Enhanced mode restores the ordinary skinning path.
+            HairPhysics::clear_palette(&mut moving);
+            let only_butt = [1.0, 0.0, 0.0, 0.0];
+            assert!(sample(&moving, only_butt).distance(sample(&original, only_butt)) > 0.04);
+        }
     }
 
     #[test]

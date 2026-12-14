@@ -82,6 +82,14 @@ const PELVIC_JOINTS: [&str; aurora_render::AVATAR_PELVIC_MATRICES as usize] = [
 ];
 const PELVIC_BASE: usize = super::anim::AVATAR_PELVIC_POSE;
 
+/// Palette slot for the joint's animated pose before secondary motion.
+pub(super) fn saved_pelvic_joint(rig: &Rig, joint: usize) -> Option<usize> {
+    PELVIC_JOINTS
+        .iter()
+        .position(|name| rig.names.get(*name) == Some(&joint))
+        .map(|slot| PELVIC_BASE + slot)
+}
+
 pub(super) fn save_pelvic_pose(rig: &Rig, palette: &mut [[[f32; 4]; 4]]) {
     if palette.len() >= PELVIC_BASE + PELVIC_JOINTS.len() {
         for (i, name) in PELVIC_JOINTS.iter().enumerate() {
@@ -482,9 +490,9 @@ impl SkinBinds {
         for i in 0..count {
             let mut binding = self.list[(original + i) as usize];
             let joint = binding.joint[0] as usize;
-            if let Some(slot) = PELVIC_JOINTS.iter().position(|name| rig.names.get(*name) == Some(&joint)) {
+            if let Some(saved) = saved_pelvic_joint(rig, joint) {
                 binding.joint[1] = binding.joint[0];
-                binding.joint[0] = (PELVIC_BASE + slot) as u32;
+                binding.joint[0] = saved as u32;
             }
             self.list[(base + i) as usize] = binding;
         }
