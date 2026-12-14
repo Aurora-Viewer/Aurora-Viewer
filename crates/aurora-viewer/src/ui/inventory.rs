@@ -3373,9 +3373,10 @@ fn pin_copied_folder(
     st.copied_row = Some(CopiedRow { key, stamp, index, height });
     let previous = previous.filter(|_| st.copied_pin.is_some())?;
     let (old, new) = (previous.index?, index?);
-    // a list grown shorter in place (a horizontal scroll bar showing up)
-    // could leave the folder cut at its foot: placed again too
-    let shorter = height.zip(previous.height).is_some_and(|(now, then)| now < then - 0.5);
+    // a list grown shorter in place (a horizontal scroll bar showing up,
+    // which egui eases in over several frames, each by as little as it
+    // likes) could leave the folder cut at its foot: placed again too
+    let shorter = height.zip(previous.height).is_some_and(|(now, then)| now < then);
     if previous.key != key || (old == new && !shorter) || st.reveal.is_some() {
         return None;
     }
@@ -4653,6 +4654,37 @@ mod tests {
         assert!((offset - (460.0 - 346.0)).abs() < 0.01, "its foot at the list's: {offset}");
         assert_eq!(pinned(360.0), None, "same height: left alone");
         assert_eq!(pinned(380.0), None, "taller: left alone");
+        // the bar eased in by a fraction of a point a frame, the folder
+        // followed each frame and fully in sight at the end
+        let mut st = InventoryUi {
+            selected: Some(folder),
+            selection: HashSet::from([folder]),
+            ..Default::default()
+        };
+        st.copied_pin = Some(CopiedPin {
+            since: PendingSelect::of(&st, folder),
+            before: None,
+        });
+        st.last_list = Some((1, key));
+        st.list_shown = Some(ListShown {
+            offset: 100.0,
+            max: 2_000.0,
+            rect: egui::Rect::NOTHING,
+        });
+        let mut height = 360.0;
+        st.list_viewport = Some((100.0, height));
+        assert_eq!(pin_copied_folder(&mut st, 7, |_, _| Some(20), (pitch, row)), None);
+        for _ in 0..40 {
+            height -= 0.3;
+            st.list_viewport = Some((100.0, height));
+            if let Some(offset) = pin_copied_folder(&mut st, 7, |_, _| Some(20), (pitch, row))
+                && let Some(shown) = &mut st.list_shown
+            {
+                shown.offset = offset;
+            }
+        }
+        let offset = st.list_shown.expect("the list").offset;
+        assert!(460.0 <= offset + height + 0.01, "fully in sight: {offset} + {height}");
     }
 
     /// getActiveInventoryPanel: the inventory window in front gets the
