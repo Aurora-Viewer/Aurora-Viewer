@@ -562,6 +562,12 @@ pub(crate) fn note_gpu_error() {
     GPU_ERRORS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The errors counted so far: more after a call than before it, and the call
+/// was rejected (a photo frame's submit, renderer.rs).
+pub(crate) fn gpu_errors() -> u64 {
+    GPU_ERRORS.load(Ordering::Relaxed)
+}
+
 /// `queue.submit` noted for the line of a device loss: the submission is
 /// noted before the call, and the GPU's own news of its end marks it
 /// finished. Its entry in the unfinished work is timed from the call's
