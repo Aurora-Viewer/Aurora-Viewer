@@ -147,6 +147,9 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
             egui::ScrollArea::horizontal()
                 .id_salt("login_links_scroll")
                 .max_width(room)
+                // egui's 64-point scroll minimum would otherwise keep the
+                // links wider than the room and under the update row (#4001)
+                .min_scrolled_width(0.0)
                 .max_height(30.0)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
