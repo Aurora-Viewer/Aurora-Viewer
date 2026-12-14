@@ -16299,9 +16299,10 @@ impl Backend {
             self.rain_wet
                 .advance(rain, snow, f.camera_pos.truncate(), f.rain_look.ice, f.rain_look.deep_snow, extent);
         }
-        // footprints while snow lies and they are wanted
+        // footprints while snow lies and they are wanted, and for the ground
+        // cover prototype's trodden grass (ground_cover.rs)
         let snow_about = snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-        let mut trail_on = f.rain_look.footprints && snow_about && !f.cutout;
+        let mut trail_on = (f.rain_look.footprints && snow_about || crate::ground_cover::enabled()) && !f.cutout;
         // the footprints' map and deep snow's base map their size only while
         // they are drawn (32 MB each, and deep snow's grid textures about
         // 55 MB more with its base map), one texel a side otherwise; a size

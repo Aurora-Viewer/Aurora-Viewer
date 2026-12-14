@@ -274,7 +274,21 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     let gust = weather_gust();
     let t = frame.camera_pos.w;
     let wave = sin(t * 1.9 + dot(xy, normalize(wind)) * 0.45 + f32(h & 255u) * 0.02) * 0.5 + 0.5;
-    let sway = normalize(wind) * min(length(wind) / 8.0, 1.0) * (0.25 + 0.35 * gust) * (0.4 + 0.6 * wave);
+    // trodden: the footprints' map (env.wgsl `snow_print_at`, kept on for
+    // the grass and filling in with time without snow: renderer.rs
+    // `trail_on`, the viewer's `GRASS_SPRING`): flattened away from the
+    // print's middle, downhill of how hard it was pressed
+    let pressed = snow_print_at(xy);
+    let flat = smoothstep(0.02, 0.45, pressed);
+    var away = vec2<f32>(0.0);
+    if (flat > 0.0) {
+        let o = 0.12;
+        let g = vec2<f32>(
+            snow_print_at(xy + vec2<f32>(o, 0.0)) - snow_print_at(xy - vec2<f32>(o, 0.0)),
+            snow_print_at(xy + vec2<f32>(0.0, o)) - snow_print_at(xy - vec2<f32>(0.0, o)));
+        if (length(g) > 1e-4) { away = -normalize(g); }
+    }
+    let sway = normalize(wind) * min(length(wind) / 8.0, 1.0) * (0.25 + 0.35 * gust) * (0.4 + 0.6 * wave) * (1.0 - 0.8 * flat);
     var out: GroundCoverOut;
     var s: GcStrip;
     var colour = gc_grass_colour(ground.rgb, k, &h);
@@ -295,16 +309,20 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
         // dry, rocky and snowed ground: short
         height *= mix(1.0, 0.55, k.y + k.w * 0.6 + k.z * 0.4);
         if (kind == GC_FLOWER) { height *= 0.55; }
-        let lean = (facing * height * (0.15 + 0.4 * gc_rand(&ph)) + sway * height) * grow;
+        var lean = (facing * height * (0.15 + 0.4 * gc_rand(&ph)) + sway * height) * grow;
         let width = (0.03 + 0.02 * gc_rand(&ph)) * wide;
-        s = gc_blade(root, q, corner, facing, lean, height * grow, width, 0.8);
+        // trodden: laid down away from the foot (each blade a little its
+        // own way), low, darker where crushed
+        let laid = normalize(select(facing, away * 0.7 + facing * 0.3, length(away) > 0.5) + vec2<f32>(1e-4, 0.0));
+        lean = mix(lean, laid * height * 1.1 * grow, flat);
+        s = gc_blade(root, q, corner, facing, lean, height * grow * (1.0 - 0.7 * flat), width, 0.8);
         part_kind = GC_GRASS;
-        colour *= 0.92 + 0.16 * gc_rand(&ph);
+        colour *= (0.92 + 0.16 * gc_rand(&ph)) * (1.0 - 0.22 * flat);
     } else if (kind == GC_FLOWER) {
         let a = f32(h & 1023u) * 0.0061359;
         let facing = vec2<f32>(cos(a), sin(a));
-        let stem = (0.28 + 0.18 * gc_rand(&h)) * tall;
-        let lean = facing * 0.03 + sway * stem * 0.6;
+        let stem = (0.28 + 0.18 * gc_rand(&h)) * tall * (1.0 - 0.6 * flat);
+        let lean = facing * 0.03 + sway * stem * 0.6 + select(facing, away, length(away) > 0.5) * stem * 0.9 * flat;
         let head = vec3<f32>(xy + lean, root_z + stem * grow);
         if (part == 3u) {
             // the stem
@@ -338,7 +356,8 @@ fn vs_ground_cover(@builtin(vertex_index) vertex: u32, @builtin(instance_index) 
     } else if (kind == GC_BUSH) {
         // a dome of leafy cards, each turned out from the middle
         let radius = (0.25 + 0.25 * gc_rand(&h)) * mix(0.8, 1.2, tall) * grow;
-        let centre = vec3<f32>(xy, root_z + radius * 0.55);
+        // trodden through: pushed aside and down a little
+        let centre = vec3<f32>(xy + away * radius * 0.3 * flat, root_z + radius * 0.55 * (1.0 - 0.35 * flat));
         let a = gc_rand(&ph) * 6.2831853 + f32(q) * 2.0944;
         let el = 0.1 + 1.1 * gc_rand(&ph) * (f32(q) + 1.0) / 3.0;
         let dir = vec3<f32>(cos(a) * cos(el), sin(a) * cos(el), sin(el));

@@ -195,6 +195,11 @@ const MAX_PRINTS: usize = 16384;
 /// A print is gone once this much snow has fallen on it (`fallen` units:
 /// it is pressed exp(-fallen / 240) deep, 3 % at 840).
 const BURIED: f32 = 840.0;
+/// The ground cover prototype's grass, with no snow: the prints fill in
+/// as if this much snow fell a second (`fallen` units), so that trodden
+/// grass springs back, a third of the way up in about 4 s, nearly all in
+/// 30 s, and the print is gone after 35 s (`BURIED`).
+pub const GRASS_SPRING: f32 = 24.0;
 
 /// One foot this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -406,11 +411,13 @@ impl SnowTrails {
     /// footprints' map), as the renderer's stamps.
     /// One frame: the snow falling (`snowing`, 0..1), the prints pressed
     /// now by the feet within `reach` m of `centre` added to the region's.
-    pub fn press(scene: &mut Scene, world: &World, centre: Vec3, reach: f32, time: f32, snowing: f32) {
+    /// `springing`: how fast they fill in besides (`fallen` units a second,
+    /// `GRASS_SPRING`; 0 in snow).
+    pub fn press(scene: &mut Scene, world: &World, centre: Vec3, reach: f32, time: f32, snowing: f32, springing: f32) {
         let trails = &mut scene.snow_trails;
         let dt = trails.last.map_or(0.0, |t| (time - t).clamp(0.0, 1.0));
         trails.last = Some(time);
-        trails.fallen += dt * snowing.clamp(0.0, 1.0);
+        trails.fallen += dt * (snowing.clamp(0.0, 1.0) + springing.max(0.0));
         let region = world.main_region;
         if trails.region != region {
             // the feet too: the ground they found was the last region's (a
