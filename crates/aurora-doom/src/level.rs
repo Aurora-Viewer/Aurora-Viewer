@@ -7,9 +7,10 @@ use crate::wad::{Reader, Wad};
 
 pub type Point = [f32; 2];
 
-/// Flags of a line (doomdata.h): one can see past it; its textures hang from the ceiling, or
-/// stand on the floor, instead of following what moves.
+/// Flags of a line (doomdata.h). One can see past it:
 const TWO_SIDED: u16 = 4;
+/// Its textures hang from the ceiling, or stand on the floor, instead of
+/// following what moves:
 const UNPEGGED_TOP: u16 = 8;
 const UNPEGGED_BOTTOM: u16 = 16;
 /// A child of a node that is a leaf of the tree.

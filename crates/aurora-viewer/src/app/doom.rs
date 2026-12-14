@@ -12,7 +12,7 @@
 use super::App;
 use crate::ui::doom::Choice;
 use glam::Vec3;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -43,9 +43,6 @@ fn scenario() -> Option<Scenario> {
 /// The frames of the demo the scenario begins and pauses at.
 const DEMO_FROM: u64 = 300;
 const DEMO_PAUSE: u64 = 500;
-
-/// Time the viewer's window has to get the focus when the game begins.
-const FOCUS: Duration = Duration::from_secs(1);
 
 /// How far the table can be placed with the mouse (m), and how much a notch
 /// of the wheel turns it (radians).
@@ -281,14 +278,14 @@ impl App {
             self.doom.table.remove();
         }
         self.place_doom_table();
+        // (a demo's window is seldom the one in front)
+        let left = self.doom.left(self.focused) && scenario.is_none();
         let elsewhere = !self.in_world()
             || self.world.teleporting
             || self.exit_prompt.open
             || self.vr_camera.is_some()
             || self.egui_ctx.text_edit_focused()
-            // (a demo's window is seldom the one in front,
-            // nor, for a moment, the one its own window gave the focus back to)
-            || !self.focused && scenario.is_none() && self.doom.playing_for().is_some_and(|t| t > FOCUS);
+            || left;
         if self.doom.playing() && elsewhere {
             self.doom.pause();
         }
@@ -337,7 +334,7 @@ impl App {
                     }
                     down
                 } else {
-                    self.doom.key(code, &key.logical_key, down)
+                    self.doom.key(code, &key.logical_key, down, key.repeat)
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {

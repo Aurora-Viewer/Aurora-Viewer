@@ -27,6 +27,8 @@ use winit::keyboard::KeyCode;
 const SAVED: Duration = Duration::from_millis(400);
 /// The same after the game ended: it saves itself first.
 const ENDED: Duration = Duration::from_millis(1500);
+/// Time the viewer's window has to get the focus when the game begins.
+const FOCUS: Duration = Duration::from_secs(1);
 /// Saved games the game offers.
 pub const SLOTS: usize = 6;
 
@@ -36,6 +38,8 @@ pub struct Doom {
     /// The controls are the game's since then. `None`: it is paused, or there
     /// is no game.
     playing: Option<Instant>,
+    /// The viewer's window had the focus since then.
+    focused: bool,
     /// What each key held was sent as, to let go of the same.
     held: HashMap<KeyCode, u8>,
     firing: bool,
@@ -69,6 +73,7 @@ impl Doom {
             saved: SavedGames::default(),
             game: None,
             playing: None,
+            focused: false,
             held: HashMap::new(),
             firing: false,
             opening: false,
@@ -124,6 +129,13 @@ impl Doom {
     /// For how long the game has had the controls.
     pub fn playing_for(&self) -> Option<Duration> {
         self.playing.map(|since| since.elapsed())
+    }
+
+    /// The user went to another window. The viewer's has a moment to get the
+    /// focus when the game begins: its button may be in a window of its own.
+    pub fn left(&mut self, focused: bool) -> bool {
+        self.focused |= focused;
+        !focused && self.playing.is_some_and(|since| self.focused || since.elapsed() > FOCUS)
     }
 
     pub fn running(&self) -> bool {
@@ -188,6 +200,7 @@ impl Doom {
         if self.game.is_some() && self.playing.is_none() {
             self.send(Command::Pause(false));
             self.playing = Some(Instant::now());
+            self.focused = false;
         }
     }
 
@@ -248,9 +261,13 @@ impl Doom {
     }
 
     /// A key of the keyboard, while the controls are the game's; `false` for
-    /// the release of one it was not given.
-    pub fn key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, down: bool) -> bool {
+    /// the release of one it was not given. One held since before the game
+    /// had them does nothing until it is pressed again.
+    pub fn key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, down: bool, repeat: bool) -> bool {
         if down {
+            if repeat && !self.held.contains_key(&code) {
+                return true;
+            }
             let Some((sent, character)) = keys::key(code, logical) else {
                 return true;
             };
@@ -303,9 +320,7 @@ impl Doom {
     /// The mouse turns the player; it never walks them.
     /// (A slow mouse moves by less than a step at a time.)
     pub fn turn(&mut self, right: f64) {
-        let whole = (self.turned + right).clamp(-4000.0, 4000.0);
-        self.turned = whole.fract();
-        let right = whole.trunc() as i16;
+        let right = steps(&mut self.turned, right);
         if right != 0 {
             self.send(Command::Mouse {
                 buttons: u8::from(self.firing),
@@ -351,6 +366,13 @@ impl Doom {
     }
 }
 
+/// The whole steps of a turn; the rest stays in `left` for the next one.
+fn steps(left: &mut f64, right: f64) -> i16 {
+    let whole = (*left + right).clamp(-4000.0, 4000.0);
+    *left = whole.fract();
+    whole.trunc() as i16
+}
+
 /// "E1M3", "MAP07": the levels' own names, the same in every language.
 fn level_name(status: &Status) -> String {
     if status.maps_only {
@@ -385,24 +407,26 @@ mod tests {
         let mut doom = Doom::new();
         let w = winit::keyboard::Key::Character("w".into());
         assert!(
-            !doom.fire(false) && !doom.open(false) && !doom.key(KeyCode::KeyW, &w, false),
+            !doom.fire(false) && !doom.open(false) && !doom.key(KeyCode::KeyW, &w, false, false),
             "held before it"
         );
         assert!(doom.fire(true) && doom.fire(false) && !doom.fire(false));
         assert!(doom.open(true) && doom.open(false) && !doom.open(false));
-        assert!(doom.key(KeyCode::KeyW, &w, true) && doom.key(KeyCode::KeyW, &w, true), "it repeats");
-        assert!(doom.key(KeyCode::KeyW, &w, false) && !doom.key(KeyCode::KeyW, &w, false));
+        assert!(doom.key(KeyCode::KeyW, &w, true, true), "held before it, it repeats");
+        assert!(!doom.key(KeyCode::KeyW, &w, false, false), "and is let go elsewhere");
+        assert!(
+            doom.key(KeyCode::KeyW, &w, true, false) && doom.key(KeyCode::KeyW, &w, true, true),
+            "it repeats"
+        );
+        assert!(doom.key(KeyCode::KeyW, &w, false, false) && !doom.key(KeyCode::KeyW, &w, false, false));
     }
 
     #[test]
     fn a_slow_mouse_turns_too() {
-        let mut doom = Doom::new();
-        for _ in 0..3 {
-            doom.turn(0.4);
-        }
-        assert!((doom.turned - 0.2).abs() < 1e-9, "one whole step was sent: {}", doom.turned);
-        doom.turn(-0.4);
-        assert!((doom.turned + 0.2).abs() < 1e-9);
+        let mut left = 0.0;
+        assert_eq!([0.4; 3].map(|right| steps(&mut left, right)), [0, 0, 1]);
+        assert_eq!([-0.4; 4].map(|right| steps(&mut left, right)), [0, 0, -1, 0]);
+        assert_eq!(steps(&mut left, 1e9), 4000);
     }
 
     #[test]
@@ -411,7 +435,7 @@ mod tests {
         assert!(!doom.awake(), "nothing is looked for before it is asked for");
         doom.play();
         assert!(!doom.playing() && !doom.running());
-        doom.key(KeyCode::KeyW, &winit::keyboard::Key::Character("w".into()), true);
+        doom.key(KeyCode::KeyW, &winit::keyboard::Key::Character("w".into()), true, false);
         doom.pause();
         assert!(doom.poll(&egui::Context::default()).is_none());
     }

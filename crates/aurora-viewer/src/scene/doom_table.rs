@@ -595,6 +595,9 @@ impl DoomTable {
                 None => {
                     log::warn!("doom: {name} cannot be shown on the table");
                     self.refused = Some(name);
+                    if let Some(mut old) = self.model.take() {
+                        old.free(renderer);
+                    }
                 }
             }
         }
@@ -615,7 +618,7 @@ impl DoomTable {
                 if matches!(self.building, Reading::Wanted) && self.refused.as_deref() != Some(stage.level) {
                     let (source, name, moving) = (source.clone(), stage.level.to_owned(), stage.now.clone());
                     self.building = Reading::start(move || {
-                        let built = build(&source, &name, &moving);
+                        let built = caught(|| build(&source, &name, &moving)).flatten();
                         (name, built)
                     });
                 }
@@ -655,19 +658,18 @@ impl DoomTable {
 
     /// A picture, asked for the first time it is needed.
     fn picture(&mut self, source: &Arc<Source>, image: Image) -> Option<(u32, Vec2, Vec2)> {
-        if matches!(self.pictures.get(&image), Some(Picture::Refused(since)) if since.elapsed() > RETRY) {
-            self.pictures.remove(&image);
+        match self.pictures.get(&image) {
+            Some(Picture::Ready { slot, size, foot }) => return Some((*slot, *size, *foot)),
+            Some(Picture::Refused(since)) if since.elapsed() > RETRY => {}
+            Some(Picture::Loading | Picture::Broken | Picture::Refused(_)) => return None,
+            None => {}
         }
-        match self.pictures.entry(image).or_insert_with(|| {
-            let (source, send) = (source.clone(), self.arrived.0.clone());
-            rayon::spawn(move || {
-                let _ = send.send((image, caught(|| draw(&source, image)).flatten()));
-            });
-            Picture::Loading
-        }) {
-            Picture::Ready { slot, size, foot } => Some((*slot, *size, *foot)),
-            Picture::Loading | Picture::Broken | Picture::Refused(_) => None,
-        }
+        self.pictures.insert(image, Picture::Loading);
+        let (source, send) = (source.clone(), self.arrived.0.clone());
+        rayon::spawn(move || {
+            let _ = send.send((image, caught(|| draw(&source, image)).flatten()));
+        });
+        None
     }
 
     fn draw_level(&mut self, renderer: &mut Renderer, source: &Arc<Source>, stage: &Stage) {

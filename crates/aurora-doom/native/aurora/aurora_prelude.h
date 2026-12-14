@@ -15,4 +15,12 @@ int aurora_doom_putchar(int c);
 #define puts aurora_doom_puts
 #define putchar aurora_doom_putchar
 
+// The engine replaces a saved game without checking that the new one was
+// written, and ends when it cannot be: its tics ask platform.c first. (In
+// g_game.c the definition has "void" between its brackets, the call nothing.)
+void aurora_doom_save(void);
+#define G_DoSaveGame(arguments) AURORA_SAVE_##arguments
+#define AURORA_SAVE_void aurora_doom_engine_save(void)
+#define AURORA_SAVE_ aurora_doom_save()
+
 #endif

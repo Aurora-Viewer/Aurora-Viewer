@@ -51,7 +51,8 @@ extern int show_endoom;
 extern boolean secretexit;
 void G_DoWorldDone(void);
 void M_ClearMenus(void);
-void G_DoSaveGame(void);
+void aurora_doom_engine_save(void);
+void G_DoCompleted(void);
 extern boolean sendsave;
 extern boolean advancedemo;
 extern int numflats;
@@ -224,6 +225,25 @@ static boolean RoomToSave(void)
     return room;
 }
 
+static boolean Save(void)
+{
+    if (!RoomToSave())
+    {
+        fprintf(stderr, "The game cannot be saved: no room, or a folder that cannot be written\n");
+        players[consoleplayer].message = "GAME NOT SAVED: THE DISK IS FULL OR LOCKED";
+        gameaction = ga_nothing;
+        return false;
+    }
+    aurora_doom_engine_save();
+    return true;
+}
+
+// The saves of the game's own menu (F2, F6): aurora_prelude.h.
+void aurora_doom_save(void)
+{
+    Save();
+}
+
 int aurora_doom_save_game(int slot, char *description)
 {
     if (!usergame || gamestate != GS_LEVEL || players[consoleplayer].playerstate != PST_LIVE)
@@ -236,18 +256,11 @@ int aurora_doom_save_game(int slot, char *description)
     {
         return 0;
     }
-    if (!RoomToSave())
-    {
-        fprintf(stderr, "The game cannot be saved: no room, or a folder that cannot be written\n");
-        players[consoleplayer].message = "GAME NOT SAVED: THE DISK IS FULL OR LOCKED";
-        return 0;
-    }
     G_SaveGame(slot, description);
     // It waits for the next tic, which may never come (the game is paused, or
     // about to end): between two tics it can be written at once.
-    G_DoSaveGame();
     sendsave = false;
-    return 1;
+    return Save();
 }
 
 // The game saves itself when a level begins after another and when it ends,
@@ -262,7 +275,14 @@ static void SaveProgress(void)
     // Ended on the score or the story after a level: the next one begins, so
     // that the one just finished is not to be played again. (None follows the
     // last map of DOOM II, nor the story that ends an episode.)
-    if (level_finished && gameaction == ga_nothing
+    if (usergame && gamestate == GS_LEVEL && gameaction == ga_completed
+     && players[consoleplayer].playerstate == PST_LIVE)
+    {
+        // (the tic that would have done it did not come)
+        G_DoCompleted();
+        level_finished = true;
+    }
+    if (level_finished && (gameaction == ga_nothing || gameaction == ga_worlddone)
      && (gamestate == GS_INTERMISSION || (gamestate == GS_FINALE && gamemode == commercial))
      && !(gamemode == commercial && gamemap == 30))
     {

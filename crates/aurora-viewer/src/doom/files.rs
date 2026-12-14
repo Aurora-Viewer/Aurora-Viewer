@@ -89,7 +89,11 @@ fn add(root: &Path, path: &Path) -> Result<String, Refused> {
     if file.metadata().map_err(unreadable)?.len() > MAX_FILE || file.read_exact(&mut magic).is_err() || &magic != b"IWAD" {
         return Err(Refused::NotAGame);
     }
-    let name = free_name(root, path).map_err(unreadable)?;
+    let (name, there) = free_name(root, path).map_err(unreadable)?;
+    if there {
+        // (it may be running: Windows would not replace it)
+        return Ok(name);
+    }
     let folder = root.join(&name);
     std::fs::create_dir_all(&folder).map_err(unreadable)?;
     // a copy cut short never passes for the game
@@ -125,18 +129,21 @@ fn same(a: &Path, b: &Path) -> std::io::Result<bool> {
 }
 
 /// The name of its file, numbered when another game has it already: it would
-/// take its place, and its saved games.
-fn free_name(root: &Path, path: &Path) -> std::io::Result<String> {
+/// take its place, and its saved games. `true` when this very game is there.
+fn free_name(root: &Path, path: &Path) -> std::io::Result<(String, bool)> {
     let first = game_name(path);
     let mut name = first.clone();
     for number in 2.. {
         let taken = root.join(&name).join(format!("{name}.wad"));
-        if !taken.is_file() || same(&taken, path)? {
+        if !taken.is_file() {
             break;
+        }
+        if same(&taken, path)? {
+            return Ok((name, true));
         }
         name = format!("{first}-{number}");
     }
-    Ok(name)
+    Ok((name, false))
 }
 
 /// The names of the saved games of a game file: the user's, and the one the
