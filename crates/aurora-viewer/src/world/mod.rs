@@ -6969,9 +6969,12 @@ impl World {
             |t| folders.iter().find(|(ft, _)| *ft == t).map(|(_, f)| *f).unwrap_or(root),
             calling,
         );
-        self.rlva_shared_offer_answer(id, &mut out.0);
-        // a purchase kept goes to the purchase folder, not its sender's
-        if self.purchase_answer(id, &mut out.0) {
+        // a gift RLVa files under #RLV keeps that destination, even when it
+        // arrived as a purchase while shared gifts were off; any other
+        // purchase kept goes to the purchase folder, not its sender's
+        if self.rlva_shared_offer_answer(id, &mut out.0) {
+            self.purchases.forget(id);
+        } else if self.purchase_answer(id, &mut out.0) {
             self.received_items.forget(id);
         }
         self.received_items.answer(id, &mut out.0);

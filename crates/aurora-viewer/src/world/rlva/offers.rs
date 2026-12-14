@@ -41,6 +41,10 @@ struct Offered {
     name: String,
     task: bool,
     bypassed_filing: bool,
+    /// Whether it was a purchase delivery when it arrived
+    /// (`Purchases::is_purchase`), kept for the ordinary filing it may get
+    /// back: a payment made after it arrived does not make it one.
+    purchase: bool,
 }
 
 struct Delivery {
@@ -161,9 +165,17 @@ impl Offers {
                 name,
                 task,
                 bypassed_filing: allow,
+                purchase: false,
             },
         );
         allow
+    }
+
+    /// Records whether offer `notification` was a purchase when it arrived.
+    pub fn mark_purchase(&mut self, notification: u64, purchase: bool) {
+        if let Some(offer) = self.offered.get_mut(&notification) {
+            offer.purchase = purchase;
+        }
     }
 
     pub fn retain_notifications(&mut self, mut exists: impl FnMut(u64) -> bool) {
@@ -172,16 +184,19 @@ impl Offers {
 
     /// Global disable restores ordinary filing for still-unanswered gifts;
     /// already accepted gifts keep their native server delivery semantics.
-    pub fn ordinary_offers(&mut self) -> Vec<(u64, InstantMessage)> {
+    /// Each comes with whether it was a purchase when it arrived.
+    pub fn ordinary_offers(&mut self) -> Vec<(u64, InstantMessage, bool)> {
         self.offered
             .iter_mut()
-            .filter_map(|(id, offer)| std::mem::take(&mut offer.bypassed_filing).then(|| (*id, offer.im.clone())))
+            .filter_map(|(id, offer)| std::mem::take(&mut offer.bypassed_filing).then(|| (*id, offer.im.clone(), offer.purchase)))
             .collect()
     }
 
-    pub fn answer(&mut self, notification: u64, commands: &mut [NetCommand], allow: bool, root: Option<Uuid>, now: Instant) {
+    /// Returns whether RLVa takes the accepted gift to #RLV, in which case no
+    /// other filing (Received items, the purchase folder) may move it.
+    pub fn answer(&mut self, notification: u64, commands: &mut [NetCommand], allow: bool, root: Option<Uuid>, now: Instant) -> bool {
         let Some(offer) = self.offered.get(&notification) else {
-            return;
+            return false;
         };
         let Some(accepted) = commands.iter().find_map(|command| match command {
             NetCommand::SendImDialog { to, id, dialog, .. } if *to == offer.im.from_agent_id && *id == offer.im.session_id => match *dialog
@@ -192,10 +207,10 @@ impl Offers {
             },
             _ => None,
         }) else {
-            return;
+            return false;
         };
         let Some(offer) = self.offered.remove(&notification) else {
-            return;
+            return false;
         };
         // LLOfferInfo::inventory_task_offer_callback (llviewermessage.cpp)
         // notifies only when the description holds its literal
@@ -208,13 +223,13 @@ impl Offers {
             if let Some(name) = named {
                 self.notices.push(format!("declined inv_offer {name}"));
             }
-            return;
+            return false;
         }
         if !allow {
             if let Some(name) = named {
                 self.notices.push(format!("accepted_in_inv inv_offer {name}"));
             }
-            return;
+            return false;
         }
         if offer.task
             && let Some(root) = root
@@ -245,6 +260,7 @@ impl Offers {
                 asked: None,
             });
         }
+        true
     }
 
     pub fn delivered(&mut self, transaction: Uuid, folders: &[Uuid], inv: &Inventory) {
@@ -490,20 +506,29 @@ impl crate::world::World {
     }
     pub(crate) fn rlva_configure(&mut self, enabled: bool) {
         if !enabled {
-            for (id, im) in self.rlva.offers.ordinary_offers() {
+            for (id, im, purchase) in self.rlva.offers.ordinary_offers() {
                 self.received_items.offer(&im, id);
-                self.purchases.offer(&im, id, Instant::now());
+                if purchase {
+                    self.purchases.keep(id);
+                }
             }
         }
         self.rlva.configure(enabled);
     }
 
     pub(crate) fn rlva_inventory_offer(&mut self, im: &InstantMessage, notification: u64) -> bool {
-        self.rlva.enabled()
+        let bypassed = self.rlva.enabled()
             && self
                 .rlva
                 .offers
-                .observe(im, notification, self.rlva.preferences.allow_shared_offers)
+                .observe(im, notification, self.rlva.preferences.allow_shared_offers);
+        if bypassed {
+            // judged now, for the ordinary filing it gets back if shared
+            // gifts are turned off before the answer
+            let purchase = self.purchases.is_purchase(im, Instant::now());
+            self.rlva.offers.mark_purchase(notification, purchase);
+        }
+        bypassed
     }
 
     /// RlvInventory::isGiveToRLVOffer (rlvinventory.cpp), which keeps an
@@ -519,7 +544,8 @@ impl crate::world::World {
             && name(im, im.dialog == im::TASK_INVENTORY_OFFERED).is_some()
     }
 
-    pub(crate) fn rlva_shared_offer_answer(&mut self, notification: u64, commands: &mut [NetCommand]) {
+    /// Returns whether the accepted gift goes to #RLV.
+    pub(crate) fn rlva_shared_offer_answer(&mut self, notification: u64, commands: &mut [NetCommand]) -> bool {
         let allow = self.rlva.enabled() && self.rlva.preferences.allow_shared_offers;
         self.rlva.offers.answer(
             notification,
@@ -527,7 +553,7 @@ impl crate::world::World {
             allow,
             super::inventory::shared_root(&self.inventory),
             Instant::now(),
-        );
+        )
     }
 
     pub(crate) fn rlva_offer_tick(&mut self, now: Instant) -> Option<NetCommand> {
@@ -538,9 +564,11 @@ impl crate::world::World {
             .offers
             .retain_notifications(|id| self.notifications.list.iter().any(|notification| notification.id == id));
         if !self.rlva.preferences.allow_shared_offers {
-            for (id, im) in self.rlva.offers.ordinary_offers() {
+            for (id, im, purchase) in self.rlva.offers.ordinary_offers() {
                 self.received_items.offer(&im, id);
-                self.purchases.offer(&im, id, Instant::now());
+                if purchase {
+                    self.purchases.keep(id);
+                }
             }
         }
         for notice in std::mem::take(&mut self.rlva.offers.notices) {
@@ -790,6 +818,60 @@ mod tests {
             commands.is_empty(),
             "ordinary Received-items filing resumes its deferred acceptance"
         );
+    }
+
+    /// A world with RLVa on, #RLV, and a purchase folder chosen.
+    fn purchase_world(allow_shared: bool) -> (World, Uuid, Uuid, InstantMessage) {
+        let (mut inv, shared, gift) = fixture();
+        let root = inv.root;
+        let purchases = folder(&mut inv, 6, root, "Purchases");
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory = inv;
+        world.agent_id = Uuid::from_u128(7);
+        world.rlva_configure(true);
+        world.rlva.preferences.allow_shared_offers = allow_shared;
+        world.purchases.folder = purchases;
+        (world, shared, purchases, offer(true, gift))
+    }
+
+    fn accepted_into(world: &mut World) -> Option<Uuid> {
+        let notification = world.notifications.list.last().expect("offer notification").id;
+        let (commands, _) = world.respond_notification(notification, Response::Accept);
+        commands.iter().find_map(|command| match command {
+            NetCommand::SendImDialog {
+                dialog: im::TASK_INVENTORY_ACCEPTED,
+                bucket,
+                ..
+            } => Uuid::from_slice(bucket).ok(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_paid_owners_gift_accepted_once_shared_gifts_are_on_still_goes_to_rlv() {
+        let (mut world, shared, _, message) = purchase_world(false);
+        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+        world.on_task_inventory_offer(&message, "Gift giver");
+        world.rlva.preferences.allow_shared_offers = true;
+        assert_eq!(accepted_into(&mut world), Some(shared));
+    }
+
+    #[test]
+    fn a_shared_gift_turned_ordinary_keeps_its_purchase_judgement_from_arrival() {
+        // received before the payment: not a purchase, even paid since
+        let (mut world, _, purchases, message) = purchase_world(true);
+        world.on_task_inventory_offer(&message, "Gift giver");
+        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+        world.rlva.preferences.allow_shared_offers = false;
+        world.rlva_offer_tick(Instant::now());
+        assert_ne!(accepted_into(&mut world), Some(purchases));
+        // received after the payment: still a purchase
+        let (mut world, _, purchases, message) = purchase_world(true);
+        world.purchases.paid(message.from_agent_id, world.agent_id, Instant::now());
+        world.on_task_inventory_offer(&message, "Gift giver");
+        world.rlva.preferences.allow_shared_offers = false;
+        world.rlva_offer_tick(Instant::now());
+        assert_eq!(accepted_into(&mut world), Some(purchases));
     }
 
     /// LLOfferInfo::inventory_task_offer_callback (llviewermessage.cpp):
