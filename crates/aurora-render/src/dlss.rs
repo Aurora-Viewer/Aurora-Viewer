@@ -1944,7 +1944,8 @@ mod imp {
     static FG_VIEWPORT: AtomicBool = AtomicBool::new(false);
 
     /// Frame generation's feature is not made for want of video memory
-    /// ([`fg_room_for`]): said once as it is held, once as it is made.
+    /// ([`fg_room_for`]): said once as it is held, once as it is made;
+    /// kept through a resize ([`fg_let_go`]).
     static FG_HELD: AtomicBool = AtomicBool::new(false);
 
     /// Frame generation's feature waits for a reading of the video memory
@@ -2065,12 +2066,17 @@ mod imp {
     /// another workspace) and through a DLSS made again at the same size.
     /// Each frame of the window while one holds; nothing to do, nothing
     /// locked, once given back. Never from a renderer on a lost device.
-    /// False when Streamline's lock was busy: nothing was done, and the
-    /// caller asks again next frame (a resize, renderer.rs
-    /// `fg_resize_owed`).
+    /// A hold for video memory goes with it, but for a resize
+    /// ([`super::FG_RESIZED`]). False when Streamline's lock was busy:
+    /// nothing was done, and the caller asks again next frame (a resize,
+    /// renderer.rs `fg_resize_owed`).
     pub(crate) fn fg_let_go(device: &wgpu::Device, queue: &wgpu::Queue, why: &'static str) -> bool {
+        // (a hold for video memory kept through a resize, `fg_hold_kept`)
+        let keep_hold = super::fg_hold_kept(why);
         if !FG_VIEWPORT.load(Ordering::Relaxed) {
-            FG_HELD.store(false, Ordering::Relaxed);
+            if !keep_hold {
+                FG_HELD.store(false, Ordering::Relaxed);
+            }
             FG_DROP.store(false, Ordering::Relaxed);
             return true;
         }
@@ -2091,7 +2097,9 @@ mod imp {
             return true;
         }
         FG_VIEWPORT.store(false, Ordering::Relaxed);
-        FG_HELD.store(false, Ordering::Relaxed);
+        if !keep_hold {
+            FG_HELD.store(false, Ordering::Relaxed);
+        }
         FG_DROP.store(false, Ordering::Relaxed);
         let Some(st) = held.as_mut().filter(|st| !st.lost.get()) else {
             return true;
@@ -8359,6 +8367,22 @@ impl Drop for FgAllocating {
     }
 }
 
+/// Why frame generation's feature is given back as the window resizes
+/// ([`fg_let_go`]): the one reason that keeps a hold for video memory.
+pub(crate) const FG_RESIZED: &str = "the window resized";
+
+/// Whether a hold for video memory stays as frame generation's feature is
+/// given back `why`: through a resize, which makes no feature at any size
+/// (one is made again only once a reading has room, `fg_made_again`, and
+/// the hold is said once, not again at each size); lifted otherwise.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn fg_hold_kept(why: &str) -> bool {
+    why == FG_RESIZED
+}
+
 /// The room for frame generation's feature, as its gate reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FgRoom {
@@ -8697,8 +8721,8 @@ impl DlssExposure {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits, fg_need,
-        fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits,
+        fg_hold_kept, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
 
@@ -8810,6 +8834,24 @@ mod tests {
         // past the budget
         assert!(!fg_fits(Some(-(100 * MB as i64)), need));
         assert!(fg_fits(None, need));
+    }
+
+    /// A resize while frame generation is held for video memory keeps the
+    /// hold: no feature exists at the new size either until a reading has
+    /// room, so Preferences and the crash reports go on saying it is not
+    /// running, and the log says the hold once, not at each size. Every
+    /// other reason the feature goes lifts it.
+    #[test]
+    fn a_resize_keeps_frame_generation_held_for_video_memory() {
+        assert!(fg_hold_kept(FG_RESIZED));
+        for why in [
+            "off",
+            "the render targets short of video memory",
+            "its images refused by the video memory",
+            "the window's DLSS failed",
+        ] {
+            assert!(!fg_hold_kept(why), "{why}");
+        }
     }
 
     /// Windows' Reflex: a frame the main thread slept for and handed over

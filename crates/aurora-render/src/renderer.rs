@@ -11113,7 +11113,7 @@ impl Backend {
             // the upscaler's viewport before it had its own (made again,
             // memory allowing, once the size holds)
             if !self.external && !self.lost.get() {
-                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, "the window resized");
+                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, crate::dlss::FG_RESIZED);
             }
         }
         self.config.width = width;
@@ -14461,7 +14461,7 @@ impl Backend {
             } else if crate::dlss::fg_dropped() {
                 Some("the window's DLSS failed")
             } else if self.fg_resize_owed {
-                Some("the window resized")
+                Some(crate::dlss::FG_RESIZED)
             } else {
                 None
             };
