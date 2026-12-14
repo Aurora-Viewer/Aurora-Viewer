@@ -128,12 +128,19 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
             );
             ui.add_space(4.0);
             // a narrow window scrolls the links instead of running them under
-            // Quit; the wheel moves them without Shift, as the chip rows do.
-            // Quit's own width is measured, so a longer translation keeps
-            // its room (#4001)
+            // the Quit row; the wheel moves them without Shift, as the chip
+            // rows do. The whole row is measured (Check for updates and the
+            // update's download stand left of Quit), so a longer translation
+            // keeps its room (#4001)
             let quit_label = aurora_i18n::tr!("common-quit");
-            let quit = widgets::action_button_fit(ui, "power", quit_label);
-            let room = (screen.width() - 25.0 - quit - 14.0 - 25.0).max(160.0);
+            let mut reserved = widgets::action_button_fit(ui, "power", quit_label);
+            if info.can_check_updates {
+                reserved += 8.0 + widgets::action_button_fit(ui, "refresh", aurora_i18n::tr!("update-check"));
+            }
+            if matches!(&info.version, VersionState::Available { url, .. } if !url.is_empty()) {
+                reserved += 8.0 + widgets::action_button_fit(ui, "download-filled", aurora_i18n::tr!("ui-login-download-update"));
+            }
+            let room = (screen.width() - 25.0 - reserved - 14.0 - 25.0).max(160.0);
             let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
             egui::ScrollArea::horizontal()
                 .id_salt("login_links_scroll")
