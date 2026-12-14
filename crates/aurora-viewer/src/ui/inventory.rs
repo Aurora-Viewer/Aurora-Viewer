@@ -2201,23 +2201,24 @@ fn item_row(
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
         let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
-        let style = rows::label_style(worn.is_some(), it.asset_type);
+        // A link's target type: a link to a gesture is never italic.
+        let target_type = rules::original(inv, *id)
+            .and_then(|target| inv.items.get(&target))
+            .map(|target| target.asset_type);
+        let style = rows::label_style(worn.is_some(), it.asset_type, target_type);
         if let Some(section) = label.sections.first_mut() {
             if style.bold {
                 super::widgets::embolden(ui, &mut section.format);
             }
             section.format.italics = style.italics;
         }
-        // The same worn and link tags as Aurora's rows and Appearance, before
-        // the rights (Firestorm's " (worn)" and " (link)" suffixes).
-        let mut tags = Vec::new();
-        if let Some(worn) = worn {
-            tags.push((p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
-        }
-        if style.link {
-            let link = rows::link_tag(inv, *id);
-            tags.push((p, link, super::widgets::reserve_row_tag(ui, &mut label, link, p), false));
-        }
+        // Firestorm's " (link)" and " (worn)" suffixes, in its order, as the
+        // tags of Aurora's rows, before the rights.
+        let link = style.link.then(|| rows::link_tag(inv, *id));
+        let tags: Vec<_> = rows::row_tags(worn, link)
+            .into_iter()
+            .map(|(text, active)| (p, text, super::widgets::reserve_row_tag(ui, &mut label, text, p), active))
+            .collect();
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2883,11 +2884,15 @@ fn row_width(
         }
     }
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
-    if !folder && let Some(worn) = facts.worn_label(inv, id) {
-        super::widgets::reserve_row_tag(ui, &mut label, worn, p);
-    }
-    if !folder && inv.items.get(&id).is_some_and(|it| rows::label_style(false, it.asset_type).link) {
-        super::widgets::reserve_row_tag(ui, &mut label, rows::link_tag(inv, id), p);
+    if !folder {
+        let link = inv
+            .items
+            .get(&id)
+            .is_some_and(|it| matches!(it.asset_type, 24 | 25))
+            .then(|| rows::link_tag(inv, id));
+        for (text, _) in rows::row_tags(facts.worn_label(inv, id), link) {
+            super::widgets::reserve_row_tag(ui, &mut label, text, p);
+        }
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);

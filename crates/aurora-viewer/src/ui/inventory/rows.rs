@@ -1,11 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
-//   llui/llfolderviewitem.h, newview/llinventorybridge.cpp,
-//   newview/llinventorygallery.cpp,
-//   newview/llinventorygallery.h, newview/llinventorypanel.cpp,
-//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
-//   newview/llpanelmaininventory.h
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfolderview.cpp, llui/llfolderview.h,
+//     llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
+//     newview/llinventorybridge.cpp, newview/llinventorygallery.cpp,
+//     newview/llinventorygallery.h, newview/llinventorypanel.cpp,
+//     newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//     newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -93,13 +93,42 @@ pub struct LabelStyle {
 /// LLItemBridge::getLabelSuffix's link suffix (any link, even worn), shown as
 /// a tag after the name ([`link_tag`]) the way the worn suffix is the "Worn"
 /// tag of Aurora's rows (issue #5102).
-pub fn label_style(worn: bool, asset_type: i32) -> LabelStyle {
+///
+/// `target_type` is the asset type of the item a link points to (`None` for a
+/// folder link or a broken one). Firestorm builds a link's bridge from its
+/// target's type (`LLInventoryPanel::buildViewsTree` passes `item->getType()`,
+/// which LLViewerInventoryItem::getType follows through the link), so a link
+/// to a gesture takes LLGestureBridge::getLabelStyle: bold while the gesture
+/// is active, otherwise plain, never italic. The Second Life viewer and
+/// Alchemy do the same.
+pub fn label_style(worn: bool, asset_type: i32, target_type: Option<i32>) -> LabelStyle {
     let link = matches!(asset_type, 24 | 25);
+    let gesture_link = link && target_type == Some(GESTURE);
     LabelStyle {
         bold: worn,
-        italics: link && !worn,
+        italics: link && !worn && !gesture_link,
         link,
     }
+}
+
+/// AT_GESTURE (indra/llcommon/llassettype.h).
+const GESTURE: i32 = 21;
+
+/// The tags after a Legacy-style row's name, left to right, each with
+/// whether it is drawn active (teal): the link tag first, then the worn or
+/// active-gesture one. LLObjectBridge::getLabelSuffix and
+/// LLWearableBridge::getLabelSuffix return LLItemBridge::getLabelSuffix()
+/// (" (link)" / " (broken_link)") followed by " (worn)" or " (worn on
+/// [ATTACHMENT_POINT])", and LLGestureBridge::getLabelSuffix formats
+/// "[GESLABEL] (active)" with the link suffix as GESLABEL
+/// (indra/newview/llinventorybridge.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy). Aurora's own layout keeps its pills in its own
+/// order (`aurora::rows::pills`).
+pub fn row_tags<'a>(worn: Option<&'a str>, link: Option<&'a str>) -> Vec<(&'a str, bool)> {
+    link.map(|link| (link, false))
+        .into_iter()
+        .chain(worn.map(|worn| (worn, true)))
+        .collect()
 }
 
 /// The tag of a link's row: LLItemBridge::getLabelSuffix answers
@@ -803,11 +832,12 @@ mod tests {
             italics: false,
             link: false,
         };
-        assert_eq!(label_style(false, 6), plain);
-        assert_eq!(label_style(true, 13), LabelStyle { bold: true, ..plain });
-        for link in [24, 25] {
+        assert_eq!(label_style(false, 6, Some(6)), plain);
+        assert_eq!(label_style(true, 13, Some(13)), LabelStyle { bold: true, ..plain });
+        // A link to an item, a folder link and a broken link.
+        for (link, target) in [(24, Some(13)), (25, None), (24, None)] {
             assert_eq!(
-                label_style(false, link),
+                label_style(false, link, target),
                 LabelStyle {
                     italics: true,
                     link: true,
@@ -815,7 +845,7 @@ mod tests {
                 }
             );
             assert_eq!(
-                label_style(true, link),
+                label_style(true, link, target),
                 LabelStyle {
                     bold: true,
                     link: true,
@@ -823,6 +853,37 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// #5102 review: a link to a gesture takes LLGestureBridge::getLabelStyle
+    /// in the reference viewers, bold while active and never italic; it keeps
+    /// its Link tag (LLGestureBridge::getLabelSuffix keeps the link suffix).
+    #[test]
+    fn a_gesture_link_is_never_italic() {
+        let link = LabelStyle {
+            bold: false,
+            italics: false,
+            link: true,
+        };
+        assert_eq!(label_style(false, 24, Some(21)), link);
+        assert_eq!(label_style(true, 24, Some(21)), LabelStyle { bold: true, ..link });
+        // A gesture itself: plain, or bold while active (worn).
+        assert!(!label_style(false, 21, Some(21)).italics);
+    }
+
+    /// #5102 review: the link tag comes before the worn one, as Firestorm's
+    /// "name (link) (worn)", "name (link) (worn on Chest)" and
+    /// "name (link) (active)"; a lone tag keeps its place.
+    #[test]
+    fn the_link_tag_comes_before_the_worn_tag_like_firestorm() {
+        assert_eq!(row_tags(Some("Worn"), Some("Link")), [("Link", false), ("Worn", true)]);
+        assert_eq!(
+            row_tags(Some("Worn on Chest"), Some("Broken link")),
+            [("Broken link", false), ("Worn on Chest", true)]
+        );
+        assert_eq!(row_tags(Some("Active"), None), [("Active", true)]);
+        assert_eq!(row_tags(None, Some("Link")), [("Link", false)]);
+        assert!(row_tags(None, None).is_empty());
     }
 
     /// #5102: a link whose target is gone is tagged as broken, as
