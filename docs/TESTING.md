@@ -15752,7 +15752,10 @@ What the inventory must show with these scenarios:
     the view draws the face (rt_common.wgsl `emissive_color`); then its
     colour alone, as before: a material with a white emissive colour and a
     black map lights what stands around it as a white lamp wherever the
-    view does not show it (the demo of `AURORA_DEMO_DECK=map`).
+    view does not show it (the demo of `AURORA_DEMO_DECK=map`). With HDR
+    off the view draws no emission on opaque PBR faces (common.wgsl
+    `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
+    compare the two with HDR on.
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -16717,8 +16720,10 @@ What the inventory must show with these scenarios:
   is white and whose emissive map is black, as many materials that do not
   glow are exported: the view draws no glow on it. With `AURORA_RT_GI=1`,
   `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40` and a capture at frame
-  2400 (the ray tracer starts after some seconds), the floor in the
-  deck's shade is as dark as under the plain deck of `1`; with
+  2400 (the ray tracer starts after some seconds: the log's `ray tracer
+  made in … ms on a worker` line must come before the capture, so capture
+  later or set `AURORA_FPS_LIMIT=60` where the frames come faster), the
+  floor in the deck's shade is as dark as under the plain deck of `1`; with
   `AURORA_RT_AB=glowmap,off` it is white from beside, the deck's
   underside taken for a lamp by the rays, and not from `map-below`, where
   the view shows the underside.

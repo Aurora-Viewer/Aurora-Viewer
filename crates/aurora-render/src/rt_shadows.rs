@@ -9904,9 +9904,12 @@ mod tests {
         // the map's slot and its own transform, as object.wgsl `vs_main` gives `uv_e`
         assert!(body.contains("record_vec(record, RECORD_TEX).w"), "{body}");
         assert!(
-            body.contains("pbr_uv(uv, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z)"),
+            body.contains("pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z)"),
             "{body}"
         );
+        // an animated PBR face: the animation first, then the map's own
+        // transform, as object.wgsl `vs_main`
+        assert!(body.contains("st = tex_anim_st(uv, anim_record(record), tex_clock.xy);"), "{body}");
         for (name, source) in [
             ("gi_hit.wgsl", include_str!("shaders/gi_hit.wgsl")),
             ("rt_reflect.wgsl", include_str!("shaders/rt_reflect.wgsl")),

@@ -740,7 +740,7 @@ fn masked_out(record: u32, uv: vec2<f32>) -> bool {
 // The light an emissive face gives off at `uv` (rgb, linear): its emissive
 // colour times its emissive map at mip `lod`, as the view draws it
 // (object.wgsl `eval_material`, the map's own transform from `vs_main`'s
-// `uv_e`). Many materials that do not glow are exported with a white
+// `uv_e`, after the face's texture animation). Many materials that do not glow are exported with a white
 // emissive colour and a black map: by the colour alone, such a face lit
 // what stands around it as a white lamp wherever the view did not show it
 // (the ground under a wide deck turned white from beside, and not from
@@ -761,7 +761,11 @@ fn emissive_color(record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32
     }
     var at = diffuse_uv(record, uv);
     if ((flags & FLAG_PBR) != 0u) {
-        at = pbr_uv(uv, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z);
+        var st = uv;
+        if ((flags & FLAG_TEX_ANIM) != 0u) {
+            st = tex_anim_st(uv, anim_record(record), tex_clock.xy);
+        }
+        at = pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z);
     }
     return color * srgb_to_linear(sample_tex_level(map, at, lod).rgb);
 }
