@@ -93,10 +93,6 @@ const MIN_ZOOM_FRACTION: f32 = 0.25;
 const MAX_ZOOM_FRACTION: f32 = 8.0;
 const CAMERA_ZOOM_HALF_LIFE: f32 = 0.07;
 const FOV_ZOOM_HALF_LIFE: f32 = 0.07;
-/// How close an easing camera must be to its goal to count as settled by
-/// `Camera::on_avatar`: metres for distances, a plain factor for the lens
-/// zoom easing (`current_fov_zoom` toward `fov_zoom`).
-const ON_AVATAR_TOLERANCE: f32 = 0.01;
 /// The distance a camera tool's zoom drag asks is reached through two
 /// smoothing stages of this half life each, on the distance's logarithm
 /// (Aurora): applied at once, as LLToolCamera does, each frame took the
@@ -104,6 +100,10 @@ const ON_AVATAR_TOLERANCE: f32 = 0.01;
 /// stage still left its speed uneven (the human's reports of 2026-11-24).
 /// The orbit of the same drag stays direct.
 const DRAG_ZOOM_HALF_LIFE: f32 = 0.035;
+/// How close an easing camera must be to its goal to count as settled by
+/// `Camera::on_avatar`: metres for distances, a plain factor for the lens
+/// zoom easing (`current_fov_zoom` toward `fov_zoom`).
+const ON_AVATAR_TOLERANCE: f32 = 0.01;
 
 /// A camera drag's zoom on its way to the distance asked
 /// (`DRAG_ZOOM_HALF_LIFE`), as logarithms of the focus distance.
