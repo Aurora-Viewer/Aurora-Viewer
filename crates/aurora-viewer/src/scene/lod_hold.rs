@@ -192,6 +192,16 @@ impl Scene {
         let GeomKey::Mesh { id, lod, alt } = wanted else {
             return None;
         };
+        // Generated crowd shirts have no backing asset to fetch again.
+        // Use the nearest complete level after a failed arena upload.
+        if id == crate::demo::CROWD_DENSE_MESH && self.geom_failed(&wanted) {
+            let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+            return (0_u8..4)
+                .rev()
+                .filter(|&level| self.geom_drawn(&key(level)))
+                .min_by_key(|&level| lod.abs_diff(level))
+                .map(key);
+        }
         if !self.meshes.after_load {
             return None;
         }

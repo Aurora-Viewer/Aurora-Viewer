@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec3A, Vec4};
 
 use crate::gpu_alloc::{Backoff, fallback_capacities, grow_upload_buffer, try_buffer};
 use crate::shadow_cull::{SHADOW_PLANES, casts_into, merged_from_finer};
@@ -172,13 +172,15 @@ fn new_clamped_max(logged: &mut u32, count: u32) -> bool {
 
 /// The same bound for a CPU-built indirect draw (`Backend::render_view`'s
 /// lists, drawn with `draw_indexed_indirect` without wgpu's indirect
-/// validation): an out-of-range draw becomes a zero-count draw. True when
-/// it was clamped.
-pub(crate) fn bound_cpu_draw(d: &mut crate::types::DrawIndexedIndirect, index_limit: u32) -> bool {
+/// validation). Keep the slot in every pass even when its record could
+/// not be uploaded. Occlusion can rewrite instance_count, so zero the
+/// index count. True when the draw was clamped.
+pub(crate) fn bound_cpu_draw(d: &mut crate::types::DrawIndexedIndirect, index_limit: u32, record_slots: usize) -> bool {
     let (first, count, clamped) = bound_index_range(d.first_index, d.index_count, index_limit);
+    let missing = d.first_instance as usize >= record_slots;
     d.first_index = first;
-    d.index_count = count;
-    clamped
+    d.index_count = if missing { 0 } else { count };
+    clamped || missing
 }
 
 /// `CullFrame::sizes.w`.
@@ -318,6 +320,32 @@ impl JointBox {
     };
 }
 
+/// Extrema of a transformed joint box. If the result is ambiguous because
+/// of signed zeros or non-finite values, visit all eight corners in the
+/// caller's original order and apply its policy for invalid coordinates.
+///
+/// For one output coordinate the transform is monotone in each of x, y,
+/// z separately. Take the smaller and larger products per coordinate,
+/// then add them in transform_point3's order. Computing a centre and
+/// half-extent first would round differently.
+#[inline]
+pub fn transformed_box(m: Mat4, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+    let inf = Vec3A::splat(f32::INFINITY);
+    if !(Vec3A::from(a).abs().cmplt(inf) & Vec3A::from(b).abs().cmplt(inf)).all() {
+        return None;
+    }
+    let (x0, x1) = (m.x_axis * a.x, m.x_axis * b.x);
+    let (y0, y1) = (m.y_axis * a.y, m.y_axis * b.y);
+    let (z0, z1) = (m.z_axis * a.z, m.z_axis * b.z);
+    let lo = Mat4::from_cols(x0.min(x1), y0.min(y1), z0.min(z1), m.w_axis).transform_point3a(Vec3A::ONE);
+    let hi = Mat4::from_cols(x0.max(x1), y0.max(y1), z0.max(z1), m.w_axis).transform_point3a(Vec3A::ONE);
+    // Compare each absolute value with zero before the maximum: a NaN
+    // can disappear in max. Signed zeros need the original corner order.
+    let (l, h) = (lo.abs(), hi.abs());
+    let valid = l.cmpgt(Vec3A::ZERO) & h.cmpgt(Vec3A::ZERO) & l.max(h).cmplt(inf);
+    valid.all().then_some((lo.into(), hi.into()))
+}
+
 impl CullObject {
     pub const NONE: CullObject = CullObject {
         sphere: [0.0; 4],
@@ -346,23 +374,43 @@ impl CullObject {
         let rest = (anchor.transform_point3(c), self.sphere[3]);
         let Some(base) = (self.anchor - 1)
             .checked_sub(SKELETON_ANCHOR)
-            .filter(|_| self.flags & object_flags::POSED != 0)
+            .filter(|_| self.flags & object_flags::POSED != 0 && self.box_count > 0)
         else {
             return rest;
         };
-        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        let mut sane = self.box_count > 0;
-        for k in 0..self.box_count {
-            let Some(b) = boxes.get((self.boxes + k) as usize) else {
+        let Some(boxes) = boxes
+            .get(self.boxes as usize..)
+            .and_then(|tail| tail.get(..self.box_count as usize))
+        else {
+            return rest;
+        };
+        // Resolve relative indices in the corresponding slices, without
+        // wrapping an invalid u32 offset into a different object's data.
+        let Some(binds) = binds.get(self.binds as usize..) else {
+            return rest;
+        };
+        let joints = &palettes[base as usize..];
+        let (mut min, mut max) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
+        let limit = Vec3::splat(POSED_COORD_MAX);
+        for b in boxes {
+            let Some(bind) = binds.get(b.joint as usize) else {
                 return rest;
             };
-            let Some(bind) = binds.get((self.binds + b.joint) as usize) else {
-                return rest;
-            };
-            let Some(joint) = palettes.get((base + bind.joint[0]) as usize) else {
+            let Some(joint) = joints.get(bind.joint[0] as usize) else {
                 return rest;
             };
             let m = anchor * Mat4::from_cols_array_2d(joint) * Mat4::from_cols_array_2d(&bind.inverse_bind);
+            if let Some((lo, hi)) = transformed_box(m, Vec3::from_array(b.min), Vec3::from_array(b.max)) {
+                let (lo, hi) = (Vec3A::from(lo), Vec3A::from(hi));
+                if !lo.abs().max(hi.abs()).cmplt(limit.into()).all() {
+                    return rest;
+                }
+                min = min.min(lo);
+                max = max.max(hi);
+                continue;
+            }
+            // Keep the original order for signed zeros. Unlike posed_bounds,
+            // one invalid corner rejects the entire pose.
             for corner in 0..8u32 {
                 let pick = |bit: u32, lo: f32, hi: f32| if corner & bit != 0 { hi } else { lo };
                 let p = m.transform_point3(Vec3::new(
@@ -370,15 +418,14 @@ impl CullObject {
                     pick(2, b.min[1], b.max[1]),
                     pick(4, b.min[2], b.max[2]),
                 ));
-                // (a NaN fails the comparison)
-                sane &= p.abs().cmplt(Vec3::splat(POSED_COORD_MAX)).all();
-                min = min.min(p);
-                max = max.max(p);
+                if !p.abs().cmplt(limit).all() {
+                    return rest;
+                }
+                min = Vec3::from(min).min(p).into();
+                max = Vec3::from(max).max(p).into();
             }
         }
-        if !sane {
-            return rest;
-        }
+        let (min, max) = (Vec3::from(min), Vec3::from(max));
         let center = (min + max) * 0.5;
         let radius = ((max - min) * 0.5).length().max(0.05);
         if radius < POSED_RADIUS_MAX && center.distance(rest.0) < POSED_RADIUS_MAX {
@@ -617,7 +664,7 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
         return 0;
     };
     let shown = o.flags & object_flags::ACTIVE != 0 && o.flags & (object_flags::HUD | object_flags::HIDDEN) == 0;
-    let world = o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar >= frame.sizes[1];
+    let world = o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar == NO_OBJECT;
     if !shown || !world || frame.edge[0] <= 0.0 {
         return 0;
     }
@@ -661,7 +708,10 @@ pub fn face_bins_from(
     if own_first_person && frame.sizes[3] & frame_flags::SHOW_SELF == 0 {
         return (0, false);
     }
-    if o.avatar < n {
+    if o.avatar != NO_OBJECT {
+        if o.avatar >= n {
+            return (0, false);
+        }
         let st = objects[o.avatar as usize].state;
         if st & avatar_state::FULL == 0 || (st & avatar_state::TOO_COMPLEX != 0 && !is_avatar) || st & avatar_state::LOADING != 0 {
             return (0, false);
@@ -836,6 +886,22 @@ pub(crate) struct DirtyChunks {
 }
 
 impl DirtyChunks {
+    /// Mark all changed entries of a range, including the two partial edge chunks.
+    fn mark_range(&mut self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.mark(range.start);
+        self.mark(range.end - 1);
+        let first = range.start / CHUNK;
+        let last = (range.end - 1) / CHUNK;
+        if first < last {
+            self.spans[first].1 = CHUNK as u8;
+            self.spans[last].0 = 0;
+            self.spans[first + 1..last].fill((0, CHUNK as u8));
+        }
+    }
+
     pub(crate) fn mark(&mut self, i: usize) {
         let (c, at) = (i / CHUNK, (i % CHUNK) as u8);
         if self.spans.len() <= c {
@@ -1009,6 +1075,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.len()
     }
 
+    /// Prefix available to shaders after flush, even if growth failed.
+    pub(crate) fn gpu_len(&self) -> usize {
+        self.len().min(self.buffer.size() as usize / std::mem::size_of::<T>())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.mirror.is_empty()
     }
@@ -1043,14 +1114,28 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         }
     }
 
+    /// Replace every entry of an unwatched range. Used for whole job
+    /// allocations whose entries all change together. Watched tables
+    /// need the per-entry checks of set instead.
+    pub(crate) fn rewrite_unwatched(&mut self, range: std::ops::Range<usize>) -> &mut [T] {
+        assert!(self.differs.is_none());
+        if range.is_empty() {
+            return &mut [];
+        }
+        let start = range.start.min(self.mirror.len());
+        if range.end > self.mirror.len() {
+            self.mirror.resize(range.end, self.fill);
+        }
+        self.dirty.mark_range(start..range.end);
+        &mut self.mirror[range]
+    }
+
     /// At least `len` entries (new ones hold the fill value).
     pub fn ensure_len(&mut self, len: usize) {
         let from = self.mirror.len();
         if len > from {
             self.mirror.resize(len, self.fill);
-            for k in from..len {
-                self.dirty.mark(k);
-            }
+            self.dirty.mark_range(from..len);
         }
     }
 
@@ -1068,10 +1153,17 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         }
     }
 
+    /// Drop unused trailing entries from a table whose consumer has a
+    /// separate length. A later extension through set marks the gap dirty.
+    pub(crate) fn trim_fill(&mut self) {
+        while self.mirror.last() == Some(&self.fill) {
+            self.mirror.pop();
+        }
+    }
+
     /// Record the upload of the changed chunks in the frame's journal.
     pub fn flush(&mut self, device: &wgpu::Device, writes: &mut GpuWrites) {
         let size = std::mem::size_of::<T>();
-        self.uploaded = 0;
         let needed = (self.mirror.len() * size) as u64;
         if needed > self.buffer.size() && grow_upload_buffer(device, &mut self.buffer, &mut self.backoff, self.label, needed) {
             self.generation += 1;
@@ -1080,6 +1172,13 @@ impl<T: Pod + PartialEq> GpuTable<T> {
             self.dirty.clear();
             return;
         }
+        self.flush_existing(writes);
+    }
+
+    /// Upload only the part that already fits, without allocating.
+    pub(crate) fn flush_existing(&mut self, writes: &mut GpuWrites) {
+        let size = std::mem::size_of::<T>();
+        self.uploaded = 0;
         // (while the buffer could not grow, what it has no room for waits:
         // the growth writes the whole table)
         let fits = self.buffer.size() as usize / size;
@@ -1730,15 +1829,18 @@ mod tests {
             base_vertex: 0,
             first_instance: 7,
         };
-        assert!(!bound_cpu_draw(&mut ok, 10));
+        assert!(!bound_cpu_draw(&mut ok, 10, 8));
         assert_eq!((ok.first_index, ok.index_count, ok.first_instance), (4, 6, 7));
         let mut bad = crate::types::DrawIndexedIndirect {
             index_count: 2,
             first_index: 9,
             ..ok
         };
-        assert!(bound_cpu_draw(&mut bad, 10));
+        assert!(bound_cpu_draw(&mut bad, 10, 8));
         assert_eq!((bad.first_index, bad.index_count, bad.first_instance), (9, 0, 7));
+        let mut missing = ok;
+        assert!(bound_cpu_draw(&mut missing, 10, 7));
+        assert_eq!((missing.first_index, missing.index_count, missing.first_instance), (4, 0, 7));
     }
 
     #[test]
@@ -2034,6 +2136,28 @@ mod tests {
         t.mark(9);
         t.take(&mut ids);
         assert_eq!(ids, [9]);
+    }
+
+    #[test]
+    fn dirty_range_marks_match_single_marks() {
+        for whole in [false, true] {
+            for start in [0, 1, 63, 64, 65, 191] {
+                for len in [0, 1, 2, 63, 64, 65, 128, 255, 256] {
+                    let mut a = DirtyChunks::default();
+                    let mut b = DirtyChunks::default();
+                    for i in [3, 65, 127, 253, 590] {
+                        a.mark(i);
+                        b.mark(i);
+                    }
+                    for i in start..start + len {
+                        a.mark(i);
+                    }
+                    b.mark_range(start..start + len);
+                    assert_eq!(a.spans, b.spans);
+                    assert_eq!(a.take_ranges_as(400, whole), b.take_ranges_as(400, whole));
+                }
+            }
+        }
     }
 
     #[test]
@@ -2513,6 +2637,15 @@ mod tests {
         objects[3].state = avatar_state::FULL | avatar_state::LOADING;
         assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 4).0, 0);
         assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 5), (0, true));
+
+        // A missing wearer must not turn a worn prim into a world object.
+        let mut short = frame;
+        short.sizes[1] = 3;
+        assert_ne!(face_bins(&short, &faces, &objects[..3], &spheres[..3], 0).0, 0);
+        objects[0].avatar = 3;
+        assert_eq!(face_bins(&short, &faces, &objects[..3], &spheres[..3], 0), (0, false));
+        objects[3].state = avatar_state::FULL;
+        assert_ne!(face_bins(&frame, &faces, &objects, &spheres, 0).0, 0);
     }
 
     /// A worn object is tested where its anchor puts it: the sphere of the
@@ -2617,6 +2750,119 @@ mod tests {
         assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
     }
 
+    #[test]
+    fn posed_spheres_match_the_eight_corners_bit_for_bit() {
+        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); SKELETON_ANCHOR as usize + 1];
+        let binds = [SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [0; 4],
+        }];
+        let mesh = CullObject {
+            sphere: [0.0, 0.0, 0.0, 2.5],
+            flags: object_flags::POSED,
+            anchor: SKELETON_ANCHOR + 1,
+            box_count: 2,
+            ..CullObject::NONE
+        };
+        let a = JointBox {
+            min: [-1.25, 0.1, 0.5],
+            max: [0.25, 1.0, 2.0],
+            ..JointBox::NONE
+        };
+        let b = JointBox {
+            min: [-0.0, 0.0, -0.5],
+            max: [0.75, -0.0, 0.0],
+            ..JointBox::NONE
+        };
+        let reflected = Mat4::from_scale_rotation_translation(
+            Vec3::new(-1.3, 0.6, 2.0),
+            glam::Quat::from_rotation_y(0.7),
+            Vec3::new(4.0, 2.0, -1.0),
+        );
+        assert!(transformed_box(reflected, Vec3::from_array(a.min), Vec3::from_array(a.max)).is_some());
+        assert!(transformed_box(Mat4::IDENTITY, Vec3::from_array(b.min), Vec3::from_array(b.max)).is_none());
+        for transform in [reflected, Mat4::IDENTITY, Mat4::from_scale(Vec3::new(0.0, -2.0, 0.0))] {
+            palettes[0] = transform.to_cols_array_2d();
+            let m = Mat4::IDENTITY * transform * Mat4::IDENTITY;
+            for boxes in [[a, b], [b, a], [b, b]] {
+                let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for bounds in boxes {
+                    for z in [bounds.min[2], bounds.max[2]] {
+                        for y in [bounds.min[1], bounds.max[1]] {
+                            for x in [bounds.min[0], bounds.max[0]] {
+                                let p = m.transform_point3(Vec3::new(x, y, z));
+                                min = min.min(p);
+                                max = max.max(p);
+                            }
+                        }
+                    }
+                }
+                let (center, radius) = mesh.world_sphere(&palettes, &binds, &boxes);
+                let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+                assert_eq!(bits(center), bits((min + max) * 0.5));
+                assert_eq!(radius.to_bits(), ((max - min) * 0.5).length().max(0.05).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn posed_spheres_reject_invalid_corners_offsets_and_strict_limits() {
+        let anchor = SKELETON_ANCHOR + 1;
+        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); anchor as usize + 1];
+        let mut binds = [SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [0; 4],
+        }; 2];
+        let mut boxes = [JointBox {
+            min: [0.25; 3],
+            max: [1.0; 3],
+            ..JointBox::NONE
+        }; 2];
+        let mesh = CullObject {
+            sphere: [0.0, 0.0, 0.0, 2.5],
+            flags: object_flags::POSED,
+            anchor: anchor + 1,
+            box_count: 2,
+            binds: 1,
+            ..CullObject::NONE
+        };
+        let rest = (Vec3::ZERO, 2.5);
+        assert_ne!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        for bad in [
+            CullObject {
+                boxes: 1,
+                box_count: u32::MAX,
+                ..mesh
+            },
+            CullObject { boxes: u32::MAX, ..mesh },
+            CullObject { binds: u32::MAX, ..mesh },
+            CullObject { box_count: 0, ..mesh },
+        ] {
+            assert_eq!(bad.world_sphere(&palettes, &binds, &boxes), rest);
+        }
+        boxes[1].joint = u32::MAX;
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        boxes[1].joint = 0;
+        binds[1].joint[0] = u32::MAX;
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        binds[1].joint[0] = 0;
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            boxes[1].max[0] = invalid;
+            assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        }
+        boxes[1] = boxes[0];
+        let edge = Vec3::new(POSED_COORD_MAX - 1.0, 0.0, 0.0);
+        palettes[anchor as usize] = Mat4::from_translation(edge).to_cols_array_2d();
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), (edge, 2.5));
+        palettes[anchor as usize] = Mat4::IDENTITY.to_cols_array_2d();
+        boxes.fill(JointBox {
+            min: [-POSED_RADIUS_MAX, 0.0, 0.0],
+            max: [POSED_RADIUS_MAX, 0.0, 0.0],
+            ..JointBox::NONE
+        });
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+    }
+
     /// A buffer may be valid to allocate but too large to bind in full.
     /// Keep the table usable when its rounded growth crosses that limit.
     #[test]
@@ -2683,8 +2929,11 @@ mod tests {
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("Vulkan adapter");
         let mut limits = adapter.limits();
-        limits.max_buffer_size = 2 << 20;
-        limits.max_storage_buffer_binding_size = 2 << 20;
+        // Keep 4352 slots available even when the pass count changes.
+        // The next power of two (8192) must still exceed both limits.
+        let bytes = GpuCull::args_desc(4352).size;
+        limits.max_buffer_size = bytes;
+        limits.max_storage_buffer_binding_size = bytes;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: limits,
             ..Default::default()
@@ -2692,6 +2941,7 @@ mod tests {
         .expect("GPU device");
         let mut cull = GpuCull::new(&device);
         assert!(GpuCull::fits(&device, 4097, 0));
+        assert!(GpuCull::fits(&device, 4352, 0));
         assert!(!GpuCull::fits(&device, 4353, 0), "larger scenes must select the CPU lists");
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         cull.prepare(&device, &queue, 4097, 0, u32::MAX, CullFrame::zeroed());
@@ -2727,6 +2977,20 @@ mod tests {
         assert_eq!(cull.args().size(), size);
         assert_eq!((cull.faces, cull.objects), (4096, 4096));
         assert!(cull.face_backoff.waiting() && cull.sphere_backoff.waiting());
+        // The source tables can also be the ones whose growth failed.
+        let mut writes = GpuWrites::default();
+        let mut sources = CullTables::new(&device);
+        sources.objects.ensure_len(4097);
+        sources.objects.flush(&device, &mut writes);
+        assert!(sources.objects.backoff.waiting());
+        assert_eq!((sources.objects.len(), sources.objects.gpu_len()), (4097, 4096));
+        let mut faces = GpuTable::new(&device, "test faces", 2, CullFace::NONE);
+        faces.ensure_len(3);
+        faces.flush(&device, &mut writes);
+        assert!(faces.backoff.waiting());
+        assert_eq!((faces.len(), faces.gpu_len()), (3, 2));
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        queue.submit([]);
         // Existing scene entries remain usable while the excess waits.
         cull.prepare(&device, &queue, 1024, 1024, u32::MAX, CullFrame::zeroed());
         assert_eq!((cull.faces, cull.objects), (1024, 1024));

@@ -721,12 +721,14 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     // coordinates here, the depth differed by a rounding and patches of
     // terrain were rejected, showing the sky.
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: TerrainOut;
     out.clip = eye_clip(rec, ep);
     // (lighting, shadows and fog keep region coordinates)
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = vertex_normal(rec, in);
+    out.normal = vertex_normal(rec, in, morph[1]);
     // region metres; the composition in uv.x (world/terrain.rs build_chunk)
     out.uv = in.pos.xy;
     out.comp = in.uv.x;
@@ -739,11 +741,13 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     let rec = records[in.instance];
     // the position of vs_terrain, operation for operation (same prepass)
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
     var out: TerrainPbrOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = vertex_normal(rec, in);
+    out.normal = vertex_normal(rec, in, morph[1]);
     let raw = vec4<f32>(terrain_tangent(in.weights), in.normal.w);
     out.tangent0 = terrain_transform_tangent(records[rec.tex.x], out.normal, raw);
     out.tangent1 = terrain_transform_tangent(records[rec.tex.y], out.normal, raw);
@@ -1161,12 +1165,13 @@ struct TerrainShadowOut {
 @vertex
 fn vs_shadow_terrain(in: VsIn) -> TerrainShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let morph = lip_delta(rec, in);
+    let wp = skinned_model(rec, in) * vec4<f32>(in.pos + morph[0], 1.0);
     var out: TerrainShadowOut;
     out.clip = shadow_params.vp * wp;
     out.record = in.instance;
     out.world_pos = wp.xyz;
-    out.normal = vertex_normal(rec, in);
+    out.normal = vertex_normal(rec, in, morph[1]);
     out.region_pos = in.pos;
     out.comp = in.uv.x;
     out.blend_noise = in.uv.y;
