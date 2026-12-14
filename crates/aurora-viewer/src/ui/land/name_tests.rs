@@ -27,6 +27,11 @@ impl Harness {
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
         crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        // the icon table is the process's: another test filling it between
+        // two frames would move the controls under a click. Filled before
+        // the first frame, the layout stays the same (the other tests only
+        // put the same icons back)
+        let _icons = crate::ui::icons::Icons::load(&ctx, None);
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
         world.main_region = Some(10);
