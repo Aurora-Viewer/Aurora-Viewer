@@ -218,20 +218,25 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
     compact_widths[6] = 0.0;
     compact_widths[7..=13].fill(0.0);
     if !settings.top.iter().any(|button| button.command == "bar_system") {
-        let first = if st.system_island.clock {
-            7
-        } else if st.system_island.ping {
-            8
-        } else if st.system_island.fps {
-            9
-        } else if st.net_stats {
-            10
-        } else if st.system_island.media {
-            11
-        } else {
-            7
-        };
-        compact_widths[first] = widths[first];
+        // the first readout the row really draws: one that is enabled and
+        // still in the top toolbar; the clock `islands::items` falls back to
+        // when every readout is off (#4001)
+        let top_has = |command: &str| settings.top.iter().any(|button| button.command == command);
+        let reads = [
+            ("bar_clock", 7, st.system_island.clock),
+            ("bar_ping", 8, st.system_island.ping),
+            ("bar_fps", 9, st.system_island.fps),
+            ("bar_network", 10, st.net_stats),
+            ("bar_media", 11, st.system_island.media),
+        ];
+        let first = reads
+            .iter()
+            .find(|(command, _, on)| *on && top_has(command))
+            .map(|(_, index, _)| *index)
+            .or_else(|| (reads.iter().all(|(_, _, on)| !*on) && top_has("bar_clock")).then_some(7));
+        if let Some(first) = first {
+            compact_widths[first] = widths[first];
+        }
     }
     ui.ctx().data_mut(|data| {
         data.insert_temp(

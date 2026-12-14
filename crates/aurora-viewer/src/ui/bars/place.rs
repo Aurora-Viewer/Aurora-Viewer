@@ -724,7 +724,10 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     // them (an empty band at the right of About Land and the two fields)
     // the menu opens under the island, and a short window scrolls it instead
     // of letting its last rows run off the bottom (#4001)
-    let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 8.0).max(120.0);
+    // the screen in the bars' own points (`bar_scale::screen`), not the
+    // windows' unscaled content rectangle, or at a bar scale of 2 the menu
+    // can end below the screen (#4001)
+    let room = (crate::ui::bar_scale::screen(ui.ctx()).bottom() - ui.cursor().top() - 8.0).max(120.0);
     menu::fixed_width(ui, MENU_WIDTH, |ui| {
         egui::ScrollArea::vertical()
             .id_salt("bars_place_menu_scroll")
