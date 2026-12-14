@@ -2225,17 +2225,31 @@ fn safe_texture_page_index(loc: u32, page_count: u32) -> u32 {
 /// grass bed stayed the colour of its blades and came out much brighter
 /// than in the Legacy Viewer.
 pub fn build_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, false)
+    box_mips(width, height, data, max_levels, plain_mip)
 }
 
 /// The same chain with each colour averaged by the alpha of its texels (the
 /// empty ones leave no trace): what Aurora did before, kept to compare
 /// (`AURORA_MIP_FILTER=weighted`).
 pub fn build_mips_alpha_weighted(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, true)
+    box_mips(width, height, data, max_levels, |w, h, prev, next| {
+        scalar_mip(w, h, prev, next, true)
+    })
 }
 
-fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weighted: bool) -> Vec<(u32, u32, Vec<u8>)> {
+fn box_mips(
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    max_levels: u32,
+    filter: impl Fn(u32, u32, &[u8], &mut [u8]),
+) -> Vec<(u32, u32, Vec<u8>)> {
+    // A short final row would be silently skipped by the packed filter.
+    assert_eq!(
+        (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)),
+        Some(data.len()),
+        "mip source must contain exactly width * height RGBA texels"
+    );
     let mut out = Vec::new();
     let (mut w, mut h) = (width, height);
     out.push((w, h, data));
@@ -2246,42 +2260,77 @@ fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weigh
             break;
         };
         let mut next = vec![0u8; (nw * nh * 4) as usize];
-        for y in 0..nh {
-            for x in 0..nw {
-                let x0 = (x * 2).min(w - 1);
-                let x1 = (x * 2 + 1).min(w - 1);
-                let y0 = (y * 2).min(h - 1);
-                let y1 = (y * 2 + 1).min(h - 1);
-                let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
-                let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
-                let wa = prev[a + 3] as u32;
-                let wb = prev[b + 3] as u32;
-                let wc = prev[c + 3] as u32;
-                let wd = prev[d + 3] as u32;
-                let wsum = wa + wb + wc + wd;
-                let o = ((y * nw + x) * 4) as usize;
-                for ch in 0..3 {
-                    let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
-                    let v = if alpha_weighted {
-                        let weighted = prev[a + ch] as u32 * wa
-                            + prev[b + ch] as u32 * wb
-                            + prev[c + ch] as u32 * wc
-                            + prev[d + ch] as u32 * wd
-                            + wsum / 2;
-                        weighted.checked_div(wsum).unwrap_or(plain)
-                    } else {
-                        plain
-                    };
-                    next[o + ch] = v as u8;
-                }
-                next[o + 3] = ((wsum + 2) / 4) as u8;
-            }
-        }
+        filter(w, h, prev, &mut next);
         out.push((nw, nh, next));
         w = nw;
         h = nh;
     }
     out
+}
+
+/// Average R and B together, then G and A by shifting the two rows one
+/// byte. Each sum has a 16-bit lane to itself (at most 4 × 255 + 2).
+/// Add the two columns before rounding, exactly as in the scalar filter.
+fn average_pair(top: u64, bottom: u64) -> u32 {
+    const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
+    let columns = (top & EVEN) + (bottom & EVEN);
+    let rounded = (columns + (columns >> 32) + 0x0002_0002) >> 2;
+    rounded as u32 & 0x00ff_00ff
+}
+
+fn plain_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8]) {
+    if w < 2 || h < 2 {
+        // A single row or column is sampled twice.
+        scalar_mip(w, h, prev, next, false);
+        return;
+    }
+    // Like the floor division that sizes the level, ignore a trailing
+    // unpaired row or column. Never pair texels across a row boundary.
+    let stride = w as usize * 4;
+    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut((w / 2) as usize * 4)) {
+        let (top, bottom) = rows.split_at(stride);
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
+            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+            *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+        }
+    }
+}
+
+fn scalar_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8], alpha_weighted: bool) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    for y in 0..nh {
+        for x in 0..nw {
+            let x0 = (x * 2).min(w - 1);
+            let x1 = (x * 2 + 1).min(w - 1);
+            let y0 = (y * 2).min(h - 1);
+            let y1 = (y * 2 + 1).min(h - 1);
+            let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
+            let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
+            let wa = prev[a + 3] as u32;
+            let wb = prev[b + 3] as u32;
+            let wc = prev[c + 3] as u32;
+            let wd = prev[d + 3] as u32;
+            let wsum = wa + wb + wc + wd;
+            let o = ((y * nw + x) * 4) as usize;
+            for ch in 0..3 {
+                let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
+                let v = if alpha_weighted {
+                    let weighted = prev[a + ch] as u32 * wa
+                        + prev[b + ch] as u32 * wb
+                        + prev[c + ch] as u32 * wc
+                        + prev[d + ch] as u32 * wd
+                        + wsum / 2;
+                    weighted.checked_div(wsum).unwrap_or(plain)
+                } else {
+                    plain
+                };
+                next[o + ch] = v as u8;
+            }
+            next[o + 3] = ((wsum + 2) / 4) as u8;
+        }
+    }
 }
 
 /// Alpha of the cutoff an alpha-tested face draws with when nothing else
@@ -2410,6 +2459,87 @@ mod tests {
         assert_eq!(plain[1].2, vec![120, 132, 60, 128]);
         let weighted = build_mips_alpha_weighted(2, 2, px, 16);
         assert_eq!(weighted[1].2, vec![200, 220, 100, 128]);
+    }
+
+    fn scalar_plain_mips(w: u32, h: u32, pixels: Vec<u8>, levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
+        box_mips(w, h, pixels, levels, |w, h, prev, next| scalar_mip(w, h, prev, next, false))
+    }
+
+    fn varied_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut state = 17u32;
+        (0..w * h * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "mip source must contain exactly width * height RGBA texels")]
+    fn truncated_rgba_cannot_silently_leave_a_black_mip_row() {
+        let _ = build_mips(4, 4, vec![255; 4 * 4 * 4 - 1], 2);
+    }
+
+    #[test]
+    fn plain_mips_match_the_scalar_filter_byte_for_byte() {
+        for (w, h) in [(1, 1), (1, 23), (36, 1), (2, 2), (3, 5), (17, 16), (12, 31), (65, 33), (512, 256)] {
+            let pixels = varied_rgba(w, h);
+            for levels in [0, 1, 2, 16] {
+                let expected = scalar_plain_mips(w, h, pixels.clone(), levels);
+                assert_eq!(build_mips(w, h, pixels.clone(), levels), expected, "{w}x{h}, {levels} levels");
+            }
+        }
+        // Maximum sums, empty channels between them, and a half rounded up.
+        for pixel in [[255; 4], [255, 0, 255, 0], [0, 255, 0, 255]] {
+            let mips = build_mips(2, 2, pixel.repeat(4), 2);
+            assert_eq!(mips[1].2, pixel);
+        }
+        let mips = build_mips(2, 2, vec![0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2);
+        assert_eq!(mips[1].2, [0, 0, 1, 1]);
+    }
+
+    /// Alternate the two filters on the same input. Exclude preparing level
+    /// zero and freeing the chain from both measurements.
+    #[test]
+    #[ignore = "manual timing of texture preparation"]
+    fn benchmark_plain_texture_mips() {
+        for side in [256, 1024, 2048] {
+            let pixels = varied_rgba(side, side);
+            assert_eq!(
+                build_mips(side, side, pixels.clone(), 16),
+                scalar_plain_mips(side, side, pixels.clone(), 16)
+            );
+            let measure = |packed| {
+                let input = pixels.clone();
+                let start = Instant::now();
+                let chain = if packed {
+                    build_mips(side, side, input, 16)
+                } else {
+                    scalar_plain_mips(side, side, input, 16)
+                };
+                std::hint::black_box(&chain);
+                start.elapsed().as_secs_f64() * 1000.0
+            };
+            let mut scalar = [0.0; 21];
+            let mut packed = [0.0; 21];
+            for (i, (s, p)) in scalar.iter_mut().zip(&mut packed).enumerate() {
+                if i.is_multiple_of(2) {
+                    *s = measure(false);
+                    *p = measure(true);
+                } else {
+                    *p = measure(true);
+                    *s = measure(false);
+                }
+            }
+            scalar.sort_unstable_by(f64::total_cmp);
+            packed.sort_unstable_by(f64::total_cmp);
+            let (before, after) = (scalar[scalar.len() / 2], packed[packed.len() / 2]);
+            println!(
+                "{side}x{side} median of 21 chains: scalar {before:.3} ms, packed {after:.3} ms ({:.2}x)",
+                before / after
+            );
+        }
     }
 
     #[test]

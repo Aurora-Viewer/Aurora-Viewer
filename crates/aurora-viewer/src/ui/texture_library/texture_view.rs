@@ -612,6 +612,7 @@ mod tests {
                 blocks: Default::default(),
                 decoded: Some(level),
                 size: None, // Cache-only entries can lack the original J2K dimensions.
+                cache_pending: false,
                 procedural: false,
             };
             let (_, image, complete) = decode_source(&ctx, Uuid::from_u128(799), source).image.expect("decoded pixels");

@@ -47,6 +47,117 @@ pub fn write(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
     publish(path.as_ref(), &key().seal(data)?)
 }
 
+/// Avoid a second allocation as large as a high-resolution texture on
+/// each worker. Keep small writes in a single system call.
+pub(crate) fn write_queued(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if data.len() >= 1 << 20 {
+        write_streamed(path, data)
+    } else {
+        write(path, data)
+    }
+}
+
+/// A separate thread for each queue of derived files. Producers never
+/// wait for disk space or I/O. If the queue is full the next visit will
+/// regenerate the file. The byte limit includes the file being written.
+#[derive(Clone)]
+pub(crate) struct Writer {
+    tx: crossbeam_channel::Sender<Publication>,
+    queued: Arc<AtomicU64>,
+    limit: u64,
+}
+
+enum Publication {
+    Save(PathBuf, Vec<u8>, Reservation),
+    Remove(PathBuf, crossbeam_channel::Sender<std::io::Result<()>>),
+}
+
+/// A producer may reserve space before building a large file. The charge
+/// follows the file until the worker has finished with it, including on
+/// errors or when the producer abandons an incomplete result.
+pub(crate) struct Reservation {
+    queued: Arc<AtomicU64>,
+    pub size: usize,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(self.size as u64, Ordering::Relaxed);
+    }
+}
+
+impl Reservation {
+    /// Reserve in the same operation that checks the limit. The producer
+    /// and worker can then release their last references independently.
+    pub(crate) fn claim(queued: &Arc<AtomicU64>, size: usize, limit: u64) -> Option<Self> {
+        let reserved = queued.try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+            bytes.checked_add(size as u64).filter(|&total| total <= limit)
+        });
+        reserved.ok().map(|_| Self {
+            queued: queued.clone(),
+            size,
+        })
+    }
+}
+
+impl Writer {
+    pub fn start(name: &'static str, limit: u64) -> Option<Self> {
+        // Bound path and channel storage even for tiny texture markers.
+        let (tx, rx) = crossbeam_channel::bounded::<Publication>(4096);
+        let queued = Arc::new(AtomicU64::new(0));
+        let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+            crate::scene::jobs::background_pool_thread();
+            for command in rx {
+                match command {
+                    Publication::Save(path, file, _charge) => {
+                        let _ = write_queued(&path, &file);
+                    }
+                    Publication::Remove(path, result) => {
+                        let _ = result.send(remove(path));
+                    }
+                }
+            }
+        });
+        match spawned {
+            Ok(_) => Some(Self { tx, queued, limit }),
+            Err(e) => {
+                log::warn!("{name}: cache writer thread: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn reserve(&self, size: usize) -> Option<Reservation> {
+        Reservation::claim(&self.queued, size, self.limit)
+    }
+
+    pub fn write_reserved(&self, path: PathBuf, file: Vec<u8>, charge: Reservation) {
+        debug_assert!(Arc::ptr_eq(&charge.queued, &self.queued));
+        if file.capacity() <= charge.size {
+            let _ = self.tx.try_send(Publication::Save(path, file, charge));
+        }
+    }
+
+    /// Only on a background worker during a refresh. A decode may have
+    /// finished while its publication is still sitting in this FIFO.
+    pub fn remove_after_writes(&self, path: &Path) -> std::io::Result<()> {
+        let (done, reply) = crossbeam_channel::bounded(1);
+        if self.tx.send(Publication::Remove(path.to_owned(), done)).is_ok()
+            && let Ok(result) = reply.recv()
+        {
+            return result;
+        }
+        // The writer is gone, so there is no publication left to race.
+        remove(path)
+    }
+
+    pub fn write(&self, path: PathBuf, file: Vec<u8>) {
+        if let Some(charge) = self.reserve(file.capacity()) {
+            self.write_reserved(path, file, charge);
+        }
+    }
+}
+
 /// Write a cache file as it is: for what leaves the viewer as a file (the
 /// pictures copied from the chat, pasted as files elsewhere).
 pub fn write_plain(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
@@ -158,20 +269,51 @@ pub fn remove(path: impl AsRef<Path>) -> std::io::Result<()> {
     }
 }
 
+/// Open once for both the read and, after validation, the LRU timestamp.
+/// A concurrent replacement must not mark the new file as used.
+fn open_recent(path: &Path) -> std::io::Result<std::fs::File> {
+    let open = || {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES};
+            // Only metadata access in addition to the usual read rights.
+            // A read-only cache must still be usable. Avoid a second open
+            // on a miss, the common case during the first visit.
+            match std::fs::File::options()
+                .read(true)
+                .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+                .open(path)
+            {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::fs::File::open(path),
+                result => result,
+            }
+        }
+        #[cfg(not(windows))]
+        std::fs::File::open(path)
+    };
+    match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => open(),
+        result => result,
+    }
+}
+
 /// Read a cache file and mark it as used.
 pub fn read_touch(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
-    let d = read(path.as_ref())?;
-    touch(path.as_ref());
-    Ok(d)
+    use std::io::Read;
+    let path = path.as_ref();
+    let mut file = open_recent(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    crate::disk_io::read(origin_of(path), bytes.len());
+    let data = open(bytes, plain_files_read())?;
+    let _ = file.set_modified(SystemTime::now());
+    Ok(data)
 }
 
 /// A cache file for reads at given places (only those chunks are decrypted).
 pub fn reader(path: impl AsRef<Path>) -> std::io::Result<aurora_assets::sealed::Reader<std::fs::File>> {
-    let path = path.as_ref();
-    let file = match std::fs::File::open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => std::fs::File::open(path)?,
-        file => file?,
-    };
+    let file = open_recent(path.as_ref())?;
     if plain_files_read() {
         aurora_assets::sealed::Reader::new_or_plain(file, key())
     } else {
@@ -314,11 +456,9 @@ pub fn origin_of(path: &Path) -> crate::disk_io::Origin {
     Origin::Other
 }
 
-/// Mark a cache file as recently used (LRU eviction works on mtime).
-pub fn touch(path: &Path) {
-    if let Ok(f) = std::fs::File::options().append(true).open(path) {
-        let _ = f.set_modified(SystemTime::now());
-    }
+/// Mark a validated partial read as recently used (LRU eviction uses mtime).
+pub fn touch_reader(file: aurora_assets::sealed::Reader<std::fs::File>) {
+    let _ = file.into_inner().set_modified(SystemTime::now());
 }
 
 enum Cmd {
@@ -566,6 +706,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_refresh_removes_even_the_last_queued_publication() {
+        let writer = Writer::start("test-cache-refresh", 2 << 20).unwrap();
+        let path = std::env::temp_dir().join(format!("aurora-{}.bc7", uuid::Uuid::new_v4()));
+        writer.write(path.clone(), vec![3; 1 << 20]);
+        writer.write(path.clone(), vec![4; 4]);
+        writer.remove_after_writes(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cache_writers_share_one_byte_limit_and_refund_failed_sends() {
+        // Keep the receiver idle so no bytes can leave during the test.
+        let (tx, rx) = crossbeam_channel::bounded(3);
+        let writer = Writer {
+            tx,
+            queued: Arc::default(),
+            limit: 10,
+        };
+        // Spare capacity counts too, including a file supplied directly
+        // by another cache using this writer.
+        writer.write(PathBuf::new(), Vec::with_capacity(11));
+        assert!(rx.is_empty());
+        let charge = writer.reserve(9).unwrap();
+        assert!(writer.reserve(2).is_none());
+        drop(charge);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let sender = writer.clone();
+                scope.spawn(move || sender.write(PathBuf::new(), vec![0; 3]));
+            }
+        });
+        assert_eq!(rx.len(), 3);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
+        writer.write(PathBuf::new(), vec![0]);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 9);
+        for file in rx.try_iter() {
+            drop(file);
+        }
+        drop(rx);
+        writer.write(PathBuf::new(), vec![0]);
+        assert_eq!(writer.queued.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn files_count_under_their_folder() {
         use crate::disk_io::Origin;
         let root = Path::new("cache");
@@ -654,6 +839,39 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_read_marks_only_the_file_actually_read() {
+        use std::io::Read;
+        let root = std::env::temp_dir().join(format!("aurora-touch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let (file, previous) = (root.join("level.tg"), root.join("old.tg"));
+        let past = SystemTime::now() - Duration::from_secs(300);
+        let put = |bytes: &[u8]| {
+            write(&file, bytes).unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(past)
+                .unwrap();
+        };
+        put(&[1, 2, 3]);
+        let mut reading = reader(&file).unwrap();
+        let mut head = [0; 2];
+        reading.read_exact(&mut head).unwrap();
+        assert_eq!(head, [1, 2]);
+        std::fs::rename(&file, &previous).unwrap();
+        put(&[4, 5, 6]);
+        let modified = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let initial = modified(&file);
+        touch_reader(reading);
+        assert_eq!(modified(&file), initial);
+        assert!(modified(&previous) > initial);
+        assert_eq!(read_touch(&file).unwrap(), [4, 5, 6]);
+        assert!(modified(&file) > initial);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn evicts_least_recently_used() {
         let root = std::env::temp_dir().join(format!("aurora-cache-test-{}", uuid::Uuid::new_v4()));
         let cache = DiskCache::new(root.clone(), 1);
@@ -665,7 +883,7 @@ mod tests {
             std::fs::File::options().append(true).open(&p).unwrap().set_modified(t).unwrap();
         }
         // "a" is the oldest but was just used
-        touch(&root.join("tex").join("a"));
+        read_touch(root.join("tex").join("a")).unwrap();
         cache.trim();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while root.join("tex").join("b").exists() && std::time::Instant::now() < deadline {

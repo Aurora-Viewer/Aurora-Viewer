@@ -30,9 +30,9 @@ use super::jobs::AlphaKind;
 use aurora_assets::J2kInfo;
 use aurora_render::TexelFormat;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+
+pub(crate) use crate::cache::Writer;
 
 const MAGIC: &[u8; 4] = b"AUTX";
 /// Bumped when the layout, the encoder profile or its quality check change:
@@ -64,51 +64,14 @@ pub(super) fn pick_mask_bytes(width: u32, height: u32) -> Option<usize> {
     Some((width.div_ceil(2) as usize * height.div_ceil(2) as usize).div_ceil(8) + (width as usize * height as usize).div_ceil(8))
 }
 
-/// Files waiting to be written may hold this much; past it, new ones are
-/// dropped (their texture is decoded again next time).
+/// Files being built or waiting to be written may hold this much. Past
+/// it the texture is decoded again next time.
 const WRITE_QUEUE_BYTES: u64 = 256 << 20;
 
-/// Writes the files on a thread of its own. Creating a file takes
-/// milliseconds (15 ms each when thirty decode jobs did it at once, more
-/// than the decodes themselves): a decode job only hands its file over.
-#[derive(Clone)]
-pub struct Writer {
-    tx: crossbeam_channel::Sender<(PathBuf, Vec<u8>)>,
-    queued: Arc<AtomicU64>,
-}
-
-impl Writer {
-    /// None when the thread cannot start: nothing is cached.
-    pub fn start() -> Option<Self> {
-        let (tx, rx) = crossbeam_channel::unbounded::<(PathBuf, Vec<u8>)>();
-        let queued = Arc::new(AtomicU64::new(0));
-        let left = queued.clone();
-        let spawned = std::thread::Builder::new().name("aurora-texcache".into()).spawn(move || {
-            for (path, file) in rx {
-                // (written apart then renamed: a reader never sees a part of it)
-                let _ = crate::cache::write(&path, &file);
-                left.fetch_sub(file.len() as u64, Ordering::Relaxed);
-            }
-        });
-        match spawned {
-            Ok(_) => Some(Writer { tx, queued }),
-            Err(e) => {
-                log::warn!("transcoded texture cache: writer thread: {e}");
-                None
-            }
-        }
-    }
-
-    pub fn write(&self, path: PathBuf, file: Vec<u8>) {
-        let len = file.len() as u64;
-        if self.queued.load(Ordering::Relaxed) + len > WRITE_QUEUE_BYTES {
-            return;
-        }
-        self.queued.fetch_add(len, Ordering::Relaxed);
-        if self.tx.send((path, file)).is_err() {
-            self.queued.fetch_sub(len, Ordering::Relaxed);
-        }
-    }
+/// Creating a file takes milliseconds (15 ms each with thirty concurrent
+/// decodes). Hand the bytes to the writer so decode jobs can move on.
+pub fn start_writer() -> Option<Writer> {
+    Writer::start("aurora-texcache", WRITE_QUEUE_BYTES)
 }
 
 /// A pick mask: full texel dimensions, then legacy and exact bit planes.
@@ -160,8 +123,11 @@ fn alpha_code(a: AlphaKind) -> u8 {
     }
 }
 
-fn header(kind: u8, meta: &Meta, levels: usize, mask: Option<(u32, u32, usize)>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(HEADER + levels * 8);
+fn header(kind: u8, meta: &Meta, levels: usize, mask: Option<(u32, u32, usize)>, size: usize) -> Vec<u8> {
+    let (mw, mh, mlen) = mask.unwrap_or((0, 0, 0));
+    // Allocate the whole file once. The queued writer budgets its length,
+    // so growing geometrically would retain spare capacity for every job.
+    let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[
         VERSION,
@@ -175,7 +141,6 @@ fn header(kind: u8, meta: &Meta, levels: usize, mask: Option<(u32, u32, usize)>)
     ]);
     out.extend_from_slice(&meta.info.width.to_le_bytes());
     out.extend_from_slice(&meta.info.height.to_le_bytes());
-    let (mw, mh, mlen) = mask.unwrap_or((0, 0, 0));
     out.extend_from_slice(&mw.to_le_bytes());
     out.extend_from_slice(&mh.to_le_bytes());
     out.extend_from_slice(&(mlen as u32).to_le_bytes());
@@ -183,15 +148,23 @@ fn header(kind: u8, meta: &Meta, levels: usize, mask: Option<(u32, u32, usize)>)
     out
 }
 
-/// The file of a BC7 chain (level 0 first, as `bc7::encode_chain` gives it).
-/// None for a chain that cannot be stored (too many levels, a short level).
-pub fn encode(meta: &Meta, pick_mask: Option<(u32, u32, &[u8])>, chain: &[(u32, u32, Vec<u8>)]) -> Option<Vec<u8>> {
+/// Reserve the whole file before copying a BC7 chain. If the file would
+/// exceed the byte budget, stage the blocks without a second copy.
+pub(super) fn encode_reserved<T>(
+    meta: &Meta,
+    pick_mask: Option<(u32, u32, &[u8])>,
+    chain: &[(u32, u32, Vec<u8>)],
+    reserve: impl FnOnce(usize) -> Option<T>,
+) -> Option<(Vec<u8>, T)> {
     let complete = chain.iter().all(|(w, h, d)| d.len() as u64 == TexelFormat::Bc7.level_bytes(*w, *h));
     if chain.is_empty() || chain.len() > MAX_LEVELS || !complete {
         return None;
     }
     let mask = pick_mask.filter(|m| m.2.len() <= MAX_MASK_BYTES);
-    let mut out = header(KIND_BC7, meta, chain.len(), mask.map(|m| (m.0, m.1, m.2.len())));
+    let blocks = chain.iter().map(|(_, _, data)| data.len()).sum::<usize>();
+    let size = HEADER + chain.len() * 8 + mask.map_or(0, |m| m.2.len()) + blocks;
+    let charge = reserve(size)?;
+    let mut out = header(KIND_BC7, meta, chain.len(), mask.map(|m| (m.0, m.1, m.2.len())), size);
     for (w, h, _) in chain {
         out.extend_from_slice(&w.to_le_bytes());
         out.extend_from_slice(&h.to_le_bytes());
@@ -202,12 +175,18 @@ pub fn encode(meta: &Meta, pick_mask: Option<(u32, u32, &[u8])>, chain: &[(u32, 
     for (_, _, data) in chain {
         out.extend_from_slice(data);
     }
-    Some(out)
+    debug_assert_eq!(out.len(), size);
+    Some((out, charge))
+}
+
+#[cfg(test)]
+pub fn encode(meta: &Meta, pick_mask: Option<(u32, u32, &[u8])>, chain: &[(u32, u32, Vec<u8>)]) -> Option<Vec<u8>> {
+    encode_reserved(meta, pick_mask, chain, Some).map(|(bytes, _)| bytes)
 }
 
 /// The file of a texture that stays RGBA8.
 pub fn encode_keep_rgba(meta: &Meta) -> Vec<u8> {
-    header(KIND_KEEP_RGBA, meta, 0, None)
+    header(KIND_KEEP_RGBA, meta, 0, None, HEADER)
 }
 
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
@@ -260,7 +239,11 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8) -> Option<Transcoded> {
     file.read_exact(&mut head).ok()?;
     let parsed = parse(&head, file_len, want(&head))?;
     match parsed {
-        Parsed::KeepRgba => Some(Transcoded::KeepRgba),
+        Parsed::KeepRgba => {
+            // This small file also saves an encode on the next visit.
+            crate::cache::touch_reader(file);
+            Some(Transcoded::KeepRgba)
+        }
         Parsed::Bc7 {
             mut cached,
             mask,
@@ -283,7 +266,7 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8) -> Option<Transcoded> {
                 }
             }
             // (least recently used files go first when the cache is full)
-            crate::cache::touch(path);
+            crate::cache::touch_reader(file);
             Some(Transcoded::Bc7(cached))
         }
     }
@@ -306,7 +289,7 @@ enum Parsed {
 /// The header checked against the length of the file, and where to read
 /// the levels from `want` on.
 fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
-    if head.get(..4)? != MAGIC || !matches!(*head.get(4)?, 3..=VERSION) {
+    if head.len() < HEADER || &head[..4] != MAGIC || !matches!(head[4], 3..=VERSION) {
         return None;
     }
     let kind = head[5];
@@ -420,6 +403,25 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, bytes).expect("test file");
         path
+    }
+
+    #[test]
+    fn bc7_reservation_includes_the_level_table_and_pick_mask() {
+        let levels = chain();
+        let bits = [0x55; 5];
+        let mask = Some((8, 4, bits.as_slice()));
+        let size = HEADER + 8 * levels.len() + bits.len() + levels.iter().map(|level| level.2.len()).sum::<usize>();
+        let writer = Writer::start("test-bc7-reservation", size as u64).unwrap();
+        let encode_file = || encode_reserved(&meta(2), mask, &levels, |n| writer.reserve(n));
+        let held = writer.reserve(1).unwrap();
+        assert!(encode_file().is_none());
+        drop(held);
+        let (bytes, charge) = encode_file().expect("fits exactly");
+        assert_eq!(charge.size, bytes.len());
+        assert_eq!(bytes.len(), size);
+        assert!(writer.reserve(1).is_none());
+        drop(charge);
+        assert!(writer.reserve(size).is_some());
     }
 
     #[test]
@@ -545,7 +547,10 @@ mod tests {
     #[test]
     fn a_harmed_texture_leaves_a_file_without_levels() {
         let path = file("keep.bc7", &encode_keep_rgba(&meta(0)));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
         assert_eq!(read(&path, 0), Some(Transcoded::KeepRgba));
+        assert!(std::fs::metadata(path).unwrap().modified().unwrap() > old + std::time::Duration::from_secs(60));
     }
 
     #[test]
@@ -572,6 +577,9 @@ mod tests {
     #[test]
     fn damaged_files_are_ignored() {
         let good = encode(&meta(0), Some((8, 4, &[0u8; 5])), &chain()).expect("file");
+        for n in 0..HEADER {
+            assert!(parse(&good[..n], n as u64, 0).is_none());
+        }
         let check = |name: &str, change: &dyn Fn(&mut Vec<u8>)| {
             let mut bytes = good.clone();
             change(&mut bytes);
