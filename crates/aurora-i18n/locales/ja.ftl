@@ -8927,6 +8927,7 @@ ui-options-world-look-choose-help = 「ワールドのフィルタ」ウィン�
 ui-options-world-look-open = 選択…
 photo-lut-mine = 自分のＬＵＴ
 photo-lut-failed = ＬＵＴを読み込めません：{ $error }
+photo-lut-import-stopped = ＬＵＴのインポートが途中で止まりました
 photo-look-a-fine-grain = 細かい粒子
 photo-look-a-fine-grain-tip = 中間調で最もよく見える、軽いフィルムの粒子
 photo-look-a-silver-grain = シルバーモノクロ

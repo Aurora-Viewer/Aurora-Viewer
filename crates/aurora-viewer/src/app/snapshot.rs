@@ -2556,7 +2556,20 @@ impl App {
             self.snapshots.world_ui.looks.note = None;
         }
         let Some(rx) = &self.snapshots.lut_import else { return };
-        let Ok(result) = rx.try_recv() else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            // the dialog's thread ended without an answer (a panic): the
+            // import is over, or every photo file dialog would stay refused
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                log::warn!("photo LUT import: the dialog's thread ended without an answer");
+                self.snapshots.lut_import = None;
+                let text = aurora_i18n::tr!("photo-lut-import-stopped");
+                self.snapshots.message = Some((text.to_owned(), true));
+                self.photo_vf_error(text);
+                return;
+            }
+        };
         self.snapshots.lut_import = None;
         let to_world = self.snapshots.lut_import_for == Asker::World;
         let Some(results) = result else { return };
