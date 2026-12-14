@@ -405,13 +405,14 @@ impl App {
             }
             // the menu a right click on their backpack opens (world_menu):
             // a scripted click would depend on where the camera finds them.
-            // Held open until 1000: a native move or resize of the window
-            // closes every menu (menu::dismiss_on_window_change), which some
-            // Linux window managers send as the demo starts
+            // The target is set again on every frame up to 999 that finds the
+            // menu closed: on some Linux desktops the scripted menu does not
+            // stay open (it closes on every frame there, also with the base's
+            // AURORA_DEMO_WORN=freeze), and the pause reads the target alone
             700..1000 if self.context_menu.is_none() => {
-                if self.frame_count > 700 {
+                if self.frame_count == 701 {
                     log::info!(
-                        "demo worn freeze-other: frame {} menu closed by the UI, opened again",
+                        "demo worn freeze-other: frame {} menu closed by the UI, its target set on every frame to 999",
                         self.frame_count
                     );
                 }
