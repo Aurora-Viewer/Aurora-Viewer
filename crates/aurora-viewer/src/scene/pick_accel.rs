@@ -1,5 +1,5 @@
 //! The triangles of a picking face in a bounding volume hierarchy, for the
-//! hover search (hover.rs).
+//! hover search and foot placement.
 //!
 //! `pick::ray_faces` tests every triangle of an object once the ray meets
 //! its box: 20,000 to 100,000 for a mesh body, a building or a landscape,
@@ -12,15 +12,16 @@
 //! same arithmetic on the triangles it does not rule out, and it only
 //! rules out those whose box the ray misses or meets farther than the
 //! nearest hit), a few dozen triangles tested instead of all. It is built
-//! by a background job the first time the hover search tests a large face
-//! of a mesh or a sculpt ([`PickAccel::get_or_ask`]): until it is there,
+//! by a background job when a ray meets a large face and the pool has
+//! room ([`PickAccel::for_ray`]). Until it is there,
 //! every triangle is tested as before. Indexed left-click queries reuse
 //! ready hierarchies; AURORA_HOVER_CHECK independently tests every triangle.
 
+use super::{GpuGeom, jobs::Jobs};
 use crate::media::pick::{TriangleHit, ray_triangle};
 use glam::Vec3;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Faces with fewer triangles are tested one by one: the hierarchy would
 /// save less than it costs to build and keep.
@@ -352,6 +353,33 @@ impl Accel {
     }
 }
 
+/// Holds a slot from admission until the job finishes or is discarded
+/// (including a queued job skipped at quit). Only admitted jobs retain a mesh.
+struct Build {
+    slots: Arc<AtomicUsize>,
+    geom: Arc<GpuGeom>,
+    face: usize,
+}
+
+impl Build {
+    fn run(self) {
+        if let Some(Some(f)) = self.geom.pick_faces.get(self.face) {
+            f.accel.build(&f.positions, &f.indices);
+        }
+    }
+}
+
+impl Drop for Build {
+    fn drop(&mut self) {
+        if let Some(Some(f)) = self.geom.pick_faces.get(self.face)
+            && f.accel.built.get().is_none()
+        {
+            f.accel.asked.store(false, Ordering::Relaxed);
+        }
+        self.slots.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// The hierarchy of a picking face, built on demand off the main thread.
 #[derive(Default)]
 pub struct PickAccel {
@@ -360,19 +388,48 @@ pub struct PickAccel {
 }
 
 impl PickAccel {
-    /// The hierarchy when it is there. Otherwise `ask` is called, once, to
-    /// have it built (it calls [`PickAccel::build`] from a job).
-    pub fn get_or_ask(&self, ask: impl FnOnce()) -> Option<&Accel> {
-        let built = self.built.get();
-        if built.is_none() && !self.asked.swap(true, Ordering::Relaxed) {
-            ask();
+    pub(super) fn ready(&self) -> Option<&Accel> {
+        self.built.get()
+    }
+
+    /// A frame never waits for a slot. Both ray paths keep their exact
+    /// linear fallback and the next ray can ask again if the pool was full.
+    pub(super) fn for_ray(&self, jobs: &Jobs, geom: &Arc<GpuGeom>, face: usize) -> Option<&Accel> {
+        let built = self.ready();
+        if built.is_none()
+            && let Some(build) = self.reserve(&jobs.pick_slots, geom, face)
+        {
+            jobs.run_skipped_at_quit(move || build.run());
         }
         built
     }
 
+    fn reserve(&self, slots: &Arc<AtomicUsize>, geom: &Arc<GpuGeom>, face: usize) -> Option<Build> {
+        // Check the budget before claiming the face. A refusal must never
+        // leave it marked as requested. OnceLock publishes the actual data.
+        if self.asked.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(free) = slots.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)) else {
+            log::trace!("pick hierarchy deferred: no slot");
+            return None;
+        };
+        if self.asked.swap(true, Ordering::Relaxed) {
+            slots.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        log::trace!("pick hierarchy admitted: {} slots left", free - 1);
+        Some(Build {
+            slots: slots.clone(),
+            geom: geom.clone(),
+            face,
+        })
+    }
+
     /// Build the hierarchy of the face (from a background job).
     pub fn build(&self, positions: &[[f32; 3]], indices: &[u16]) {
-        let _ = self.built.set(Accel::build(positions, indices));
+        // Sound occlusion can have started the same build on another worker.
+        self.get_or_build(positions, indices);
     }
 
     /// The hierarchy, built here if it is not there yet: for a caller that
@@ -647,7 +704,7 @@ mod tests {
         // built on demand by the caller's own job, and kept
         let face = PickAccel::default();
         let built = face.get_or_build(&positions, &indices) as *const Accel;
-        assert!(std::ptr::eq(face.get_or_ask(|| panic!("already built")).unwrap(), built));
+        assert!(std::ptr::eq(face.ready().unwrap(), built));
     }
 
     #[test]
@@ -671,15 +728,82 @@ mod tests {
         );
     }
 
+    fn mesh(count: usize) -> Arc<GpuGeom> {
+        let pick_faces = (0..count)
+            .map(|_| {
+                let points = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+                Some(crate::scene::picking::PickFace::new(
+                    points,
+                    vec![[0.0; 2]; 3],
+                    [0, 1, 2].repeat(MIN_TRIANGLES),
+                ))
+            })
+            .collect();
+        Arc::new(GpuGeom {
+            faces: (0..count).map(|_| None).collect(),
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+            joint_bounds: Vec::new(),
+            pick_faces,
+        })
+    }
+
     #[test]
-    fn asked_once_and_used_when_built() {
-        let accel = PickAccel::default();
-        let mut asked = 0;
-        assert!(accel.get_or_ask(|| asked += 1).is_none());
-        assert!(accel.get_or_ask(|| asked += 1).is_none());
-        assert_eq!(asked, 1);
-        accel.build(&[[0.0; 3]; 3], &[0, 1, 2]);
-        assert!(accel.get_or_ask(|| asked += 1).is_some());
-        assert_eq!(asked, 1);
+    fn concurrent_rays_bound_the_queue_and_retry_deferred_faces() {
+        use rayon::prelude::*;
+        let geom = mesh(48);
+        let slots = Arc::new(AtomicUsize::new(3));
+        // Even when several slots are free, a face only gets one.
+        let first = &geom.pick_faces[0].as_ref().unwrap().accel;
+        let same: Vec<_> = (0..128).into_par_iter().filter_map(|_| first.reserve(&slots, &geom, 0)).collect();
+        assert_eq!(same.len(), 1);
+        assert_eq!(slots.load(Ordering::Relaxed), 2);
+        drop(same);
+        // Hold all admitted builds while 48 different faces compete.
+        let mut queued: Vec<_> = geom
+            .pick_faces
+            .par_iter()
+            .enumerate()
+            .filter_map(|(face, f)| f.as_ref().unwrap().accel.reserve(&slots, &geom, face))
+            .collect();
+        assert_eq!(queued.len(), 3);
+        assert_eq!(slots.load(Ordering::Relaxed), 0);
+        assert_eq!(Arc::strong_count(&geom), 4, "only admitted jobs hold the geometry");
+        // Finish one and discard the others before they run.
+        queued.pop().unwrap().run();
+        drop(queued);
+        assert_eq!(slots.load(Ordering::Relaxed), 3);
+        let mut retried = 0;
+        for (face, f) in geom.pick_faces.iter().enumerate() {
+            let accel = &f.as_ref().unwrap().accel;
+            if let Some(job) = accel.reserve(&slots, &geom, face) {
+                retried += 1;
+                job.run();
+            }
+            assert!(accel.ready().is_some());
+        }
+        assert_eq!(retried, 47);
+        assert_eq!(slots.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn skipped_pick_build_releases_its_slot_and_sound_can_supply_the_same_face() {
+        let (jobs, _rx) = Jobs::new();
+        let other = jobs.clone();
+        let slots = &other.pick_slots;
+        let initial = slots.load(Ordering::Relaxed);
+        assert!(initial >= 1);
+        let geom = mesh(1);
+        let f = geom.pick_faces[0].as_ref().unwrap();
+        jobs.no_more_frames();
+        assert!(f.accel.for_ray(&jobs, &geom, 0).is_none());
+        assert_eq!(slots.load(Ordering::Relaxed), initial);
+        let build = f.accel.reserve(slots, &geom, 0).expect("discarded request can retry");
+        assert!(f.accel.reserve(slots, &geom, 0).is_none());
+        assert_eq!(jobs.pick_slots.load(Ordering::Relaxed), initial - 1);
+        let sound = f.accel.get_or_build(&f.positions, &f.indices);
+        build.run();
+        assert!(std::ptr::eq(f.accel.for_ray(&other, &geom, 0).unwrap(), sound));
+        assert_eq!(slots.load(Ordering::Relaxed), initial);
     }
 }
