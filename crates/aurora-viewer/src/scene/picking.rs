@@ -1184,6 +1184,10 @@ impl Scene {
         // The ray in object space, as `pick::ray_faces_filtered` takes it
         // there; `build_hit` is its FaceHit built from a triangle hit.
         let (origin, dir) = (inv.transform_point3(ray.0), inv.transform_vector3(ray.1));
+        // a legacy hover keeps its linear baseline for the hover/click
+        // modes; the Geometry support traces used hierarchies in both
+        // hover modes before #6478 and keep doing so (`face_accel_for`)
+        let legacy_linear = self.hover.legacy() && mode != FacePick::Geometry;
         let build_hit = |f: &FaceTris, tri: [u16; 3], hit: &pick::TriangleHit| -> pick::FaceHit {
             let uv_of = |i: u16| f.uvs.get(i as usize).map(|a| Vec2::from_array(*a)).unwrap_or(Vec2::ZERO);
             let uv = uv_of(tri[0]) * (1.0 - hit.u - hit.v) + uv_of(tri[1]) * hit.u + uv_of(tri[2]) * hit.v;
@@ -1226,6 +1230,7 @@ impl Scene {
                     dir,
                     self.face_double_sided(world, o, f.face),
                     bound,
+                    legacy_linear,
                     |tri, hit| {
                         let hit = build_hit(&f, tri, hit);
                         if !self.blend_face_mode(world, o, g, hit.face, true) {
@@ -1250,9 +1255,16 @@ impl Scene {
             // face below; the nearest kept hit wins, as before.
             let mut best: Option<pick::FaceHit> = None;
             for f in faces {
-                let Some((thit, tri)) =
-                    self.face_nearest_in(&geom, idx, &f, origin, dir, self.face_double_sided(world, o, f.face), f32::INFINITY)
-                else {
+                let Some((thit, tri)) = self.face_nearest_in(
+                    &geom,
+                    idx,
+                    &f,
+                    origin,
+                    dir,
+                    self.face_double_sided(world, o, f.face),
+                    f32::INFINITY,
+                    legacy_linear,
+                ) else {
                     continue;
                 };
                 let hit = build_hit(&f, tri, &thit);
@@ -1318,7 +1330,7 @@ impl Scene {
         for f in faces {
             let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
             let two_sided = mode == FacePick::Geometry || self.face_double_sided(world, o, f.face);
-            if let Some((hit, tri)) = self.face_nearest_in(&geom, idx, &f, origin, dir, two_sided, bound) {
+            if let Some((hit, tri)) = self.face_nearest_in(&geom, idx, &f, origin, dir, two_sided, bound, legacy_linear) {
                 best = Some(build_hit(&f, tri, &hit));
             }
         }
@@ -1330,10 +1342,11 @@ impl Scene {
     /// yet; `None` until built, and for a flexible prim (its triangles
     /// change each frame, so a hierarchy would never be ready and asking
     /// for one would only spam jobs), and under a legacy hover
-    /// (`AURORA_HOVER_LEGACY`): its old phase measures the search without
-    /// hierarchies, clicks included, so the baseline stays honest.
-    fn face_accel_for<'a>(&self, geom: &Arc<GpuGeom>, idx: usize, f: &FaceTris<'a>) -> Option<&'a pick_accel::Accel> {
-        if f.indices.len() < pick_accel::MIN_TRIANGLES * 3 || self.flexibles.contains_key(&idx) || self.hover.legacy() {
+    /// (`AURORA_HOVER_LEGACY`, the `Geometry` support traces excepted):
+    /// its old phase measures the hover and click searches without
+    /// hierarchies, so the baseline stays honest.
+    fn face_accel_for<'a>(&self, geom: &Arc<GpuGeom>, idx: usize, f: &FaceTris<'a>, legacy_linear: bool) -> Option<&'a pick_accel::Accel> {
+        if f.indices.len() < pick_accel::MIN_TRIANGLES * 3 || self.flexibles.contains_key(&idx) || legacy_linear {
             return None;
         }
         f.accel.and_then(|a| a.for_ray(&self.jobs, geom, f.face))
@@ -1352,8 +1365,9 @@ impl Scene {
         dir: Vec3,
         two_sided: bool,
         bound: f32,
+        legacy_linear: bool,
     ) -> Option<(pick::TriangleHit, [u16; 3])> {
-        if let Some(accel) = self.face_accel_for(geom, idx, f) {
+        if let Some(accel) = self.face_accel_for(geom, idx, f, legacy_linear) {
             self.exact_tests.hierarchies.fetch_add(1, Relaxed);
             return accel.nearest_hit(f.positions, f.indices, origin, dir, two_sided, bound);
         }
@@ -1372,9 +1386,10 @@ impl Scene {
         dir: Vec3,
         two_sided: bool,
         bound: f32,
+        legacy_linear: bool,
         accepts: A,
     ) -> Option<(pick::TriangleHit, [u16; 3])> {
-        if let Some(accel) = self.face_accel_for(geom, idx, f) {
+        if let Some(accel) = self.face_accel_for(geom, idx, f, legacy_linear) {
             self.exact_tests.hierarchies.fetch_add(1, Relaxed);
             return accel.nearest_hit_filtered(f.positions, f.indices, origin, dir, two_sided, bound, accepts);
         }

@@ -1926,16 +1926,15 @@ mod tests {
         scene.gpu[front].geom = Some(key);
         let ray = (Vec3::new(0.0, 0.13, 50.21), Vec3::X);
         let depth = Some(Vec3::new(2.5, 0.13, 50.21));
-        // The reference click search asks for the hierarchy too (#6478:
-        // face_hit_in goes through it once built), so the cold hover
-        // below may race that build: every triangle if it has not
-        // arrived yet, the hierarchy if it has. Same answer either way.
-        let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
-        assert_eq!(full, Some(front));
-        // No slots left: the same support ray must stay exact and a later
-        // hover ray must still be able to request this face.
+        // No build slots until the cold support probe has run: the
+        // reference search (#6478: face_hit_in goes through hierarchies
+        // once built) must not queue a build that then publishes before
+        // the probe, and the probe itself must stay exact. A later hover
+        // ray can still request the face once slots are back.
         let jobs = scene.jobs.clone();
         let available = jobs.pick_slots.swap(0, std::sync::atomic::Ordering::Relaxed);
+        let full = scene.selection_pick(&world, Some(ray), depth, false, false, 100.0).1;
+        assert_eq!(full, Some(front));
         scene.exact_tests.take();
         let cold = scene.support_hit(&world, front, ray, Instant::now()).unwrap();
         let [_, _, triangles, hierarchies] = scene.exact_tests.take();
