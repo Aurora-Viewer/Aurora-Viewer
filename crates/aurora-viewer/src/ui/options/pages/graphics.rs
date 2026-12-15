@@ -1741,7 +1741,11 @@ fn image(cx: &mut Cx) {
         // On (`reflex_pick`)
         cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
             let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
-            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready();
+            // (turned off after failures in a row, Linux: Reflex runs
+            // without it, as with its setting off)
+            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg)
+                && aurora_render::dlss_fg_ready()
+                && aurora_render::dlss_fg_status().shown != aurora_render::DlssFgShown::GaveUp;
             let choices = [
                 (0u8, tr!("ui-options-dlss-reflex-off")),
                 (1, tr!("ui-options-dlss-reflex-on")),
@@ -2327,6 +2331,8 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
         // (Linux: its feature not made for want of video memory)
         DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
+        // (Linux: the viewer turned it off after failures in a row)
+        DlssFgShown::GaveUp => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2569,6 +2575,21 @@ mod fg_status_tests {
         let en = text_in("en", "ui-options-dlss-fg-status-held-room");
         assert!(
             en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn frame_generation_turned_off_after_failures_says_how_it_comes_back() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::GaveUp,
+            ..DlssFgStatus::default()
+        });
+        // (the line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-gave-up"));
+        let en = text_in("en", "ui-options-dlss-fg-status-gave-up");
+        assert!(
+            en.contains("Not running") && en.contains("in a row") && en.contains("off and on"),
             "{en}"
         );
     }

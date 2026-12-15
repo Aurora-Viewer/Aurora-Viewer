@@ -5605,6 +5605,18 @@ mod imp {
         .contains(&evaluate)
     }
 
+    /// Debug: `AURORA_DLSS_FG_FAIL` ([`super::fg_fail_range`]) fails this
+    /// frame generation, counted from the program's first, to see it turned
+    /// off after failures in a row and tried again (dlss_fg.rs `GaveUp`).
+    fn fg_fails() -> bool {
+        static AT: std::sync::OnceLock<Option<std::ops::RangeInclusive<u64>>> = std::sync::OnceLock::new();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let Some(at) = AT.get_or_init(|| super::fg_fail_range(&std::env::var("AURORA_DLSS_FG_FAIL").ok()?)) else {
+            return false;
+        };
+        at.contains(&(COUNT.fetch_add(1, Ordering::Relaxed) + 1))
+    }
+
     /// Debug: `AURORA_DLSS_RR_TRANSPOSED=1` hands Ray Reconstruction its
     /// matrices transposed ([`Dlss::evaluate`]), read once.
     fn rr_transposed() -> bool {
@@ -7714,6 +7726,10 @@ mod imp {
             if !self.on() || self.lost.get() {
                 return Err("DLSS is off".into());
             }
+            // (before NGX, whose feature stays as it was)
+            if fg_fails() {
+                return Err("AURORA_DLSS_FG_FAIL".into());
+            }
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
             let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
@@ -8475,6 +8491,20 @@ fn fg_made_after<S: Copy>(code: Option<i32>, shape: S, before: Option<S>) -> Opt
     }
 }
 
+/// `AURORA_DLSS_FG_FAIL`'s generations to fail: `<from>` every one from
+/// that one on, `<from>-<to>` those two and what is between.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn fg_fail_range(value: &str) -> Option<std::ops::RangeInclusive<u64>> {
+    let (from, to) = match value.split_once('-') {
+        Some((from, to)) => (from, to.trim().parse().ok()?),
+        None => (value, u64::MAX),
+    };
+    Some(from.trim().parse().ok()?..=to)
+}
+
 /// The room for frame generation's feature, as its gate reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FgRoom {
@@ -8827,10 +8857,22 @@ impl DlssExposure {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits,
-        fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
+        fg_fail_range, fg_fits, fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused,
+        render_size, unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
+
+    /// One number fails every generation from it on, two what is between
+    /// them, anything else none.
+    #[test]
+    fn fg_fail_range_read() {
+        assert_eq!(fg_fail_range("300"), Some(300..=u64::MAX));
+        assert_eq!(fg_fail_range(" 300 - 309 "), Some(300..=309));
+        for none in ["", "x", "300-", "-300"] {
+            assert_eq!(fg_fail_range(none), None, "{none}");
+        }
+    }
 
     /// After frame generation's evaluate, sl-ngx holds this shape's
     /// feature on `eOk` and `eErrorComputeFailed` (22, the frame refused),

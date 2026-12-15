@@ -41,6 +41,7 @@
 use crate::pipeline_cache::CachedPipelines;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Frame generation ran on the last frame drawn for the window.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -82,6 +83,9 @@ pub enum FgShown {
     /// Linux: frame generation's feature not made for want of video
     /// memory, the frames as drawn shown alone until there is room
     HeldForMemory,
+    /// Linux: turned off by the viewer after failures in a row
+    /// ([`GaveUp`]), the frames as drawn shown alone
+    GaveUp,
 }
 
 /// Why the viewer asks Streamline's frame generation off (Windows) while
@@ -946,9 +950,187 @@ impl Failures {
 /// seconds of frames.
 const FAILURES_LOGGED_EVERY: u64 = 600;
 
+/// Frame generation turned off after failures in a row (Linux; the
+/// renderer's, as [`FrameGen`] is made again at each size). A failure that
+/// does not clear (#6254) kept the presenter, Fifo and the window-size
+/// images running with nothing generated, and tried again at every frame.
+///
+/// [`GIVE_UP_AFTER`] failures in a row turn it off: the window presents as
+/// with the setting off. As Windows' (dlss.rs `FG_RETRY`) and a stalled
+/// presenter, it is tried again once, [`GIVE_UP_RETRY`] later, so that a
+/// short trouble does not keep it off; failing again, it stays off until
+/// the setting is off or the window takes another size.
+/// [`GIVE_UP_OK_RUN`] generations without a failure give it that try anew.
+#[derive(Default)]
+pub(crate) struct GaveUp {
+    /// failures in a row, and generations since the last one
+    failures: u32,
+    ran: u32,
+    /// turned off, since when
+    off: Option<Instant>,
+    /// its one try again is used
+    retried: bool,
+    /// the window's size all this is for
+    size: (u32, u32),
+}
+
+/// Failures in a row that turn frame generation off.
+const GIVE_UP_AFTER: u32 = 10;
+/// How long after that it is tried again, once.
+const GIVE_UP_RETRY: Duration = Duration::from_secs(5);
+/// Generations without a failure that give that try anew: about ten
+/// seconds of frames.
+const GIVE_UP_OK_RUN: u32 = 600;
+
+impl GaveUp {
+    /// A window frame starts, `size` the window's and `wanted` the setting:
+    /// forgotten when it is off or the window took another size. True when
+    /// frame generation is tried again from this frame.
+    pub fn frame(&mut self, wanted: bool, size: (u32, u32), now: Instant) -> bool {
+        if !wanted || size != self.size {
+            *self = Self { size, ..Self::default() };
+            return false;
+        }
+        let due = !self.retried && self.off.is_some_and(|off| now.saturating_duration_since(off) >= GIVE_UP_RETRY);
+        if due {
+            (self.off, self.failures, self.retried) = (None, 0, true);
+        }
+        due
+    }
+
+    /// Turned off: the window's frames are presented as drawn.
+    pub fn is_off(&self) -> bool {
+        self.off.is_some()
+    }
+
+    /// A generation ran.
+    pub fn ran(&mut self) {
+        self.failures = 0;
+        self.ran = self.ran.saturating_add(1);
+        if self.ran >= GIVE_UP_OK_RUN {
+            self.retried = false;
+        }
+    }
+
+    /// A generation failed: true when this one turns frame generation off.
+    pub fn failed(&mut self, now: Instant) -> bool {
+        self.ran = 0;
+        self.failures = self.failures.saturating_add(1);
+        let gives_up = self.off.is_none() && self.failures >= GIVE_UP_AFTER;
+        if gives_up {
+            self.off = Some(now);
+        }
+        gives_up
+    }
+
+    /// It will be tried again by itself (the log's line as it turns off).
+    pub fn will_retry(&self) -> bool {
+        self.off.is_some() && !self.retried
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FAILURES_LOGGED_EVERY, Failures, runs_on_frame};
+    use super::{FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, runs_on_frame};
+    use std::time::{Duration, Instant};
+
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    /// At [`SIZE`] with the setting on, failed until it turned off.
+    fn gave_up(now: Instant) -> GaveUp {
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, now);
+        fail_until_off(&mut state, now);
+        state
+    }
+
+    /// Only the last of [`GIVE_UP_AFTER`] failures in a row turns it off.
+    fn fail_until_off(state: &mut GaveUp, now: Instant) {
+        for _ in 1..GIVE_UP_AFTER {
+            assert!(!state.failed(now));
+            assert!(!state.is_off());
+        }
+        assert!(state.failed(now));
+        assert!(state.is_off());
+    }
+
+    /// Failures with a generation between them never turn it off, however
+    /// many there are.
+    #[test]
+    fn gives_up_only_on_failures_in_a_row() {
+        let now = Instant::now();
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, now);
+        for _ in 0..100 {
+            for _ in 1..GIVE_UP_AFTER {
+                assert!(!state.failed(now));
+            }
+            state.ran();
+        }
+        assert!(!state.is_off());
+        fail_until_off(&mut state, now);
+    }
+
+    /// Off, it is tried again once, 5 seconds later; failing again, it
+    /// stays off however long it waits.
+    #[test]
+    fn gave_up_tried_again_once() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        assert!(state.will_retry());
+        assert!(!state.frame(true, SIZE, now + GIVE_UP_RETRY - Duration::from_millis(1)));
+        assert!(state.is_off());
+        let again = now + GIVE_UP_RETRY;
+        assert!(state.frame(true, SIZE, again));
+        assert!(!state.is_off());
+        // (the whole run of failures again, not the first)
+        fail_until_off(&mut state, again);
+        assert!(!state.will_retry());
+        assert!(!state.frame(true, SIZE, again + GIVE_UP_RETRY * 100));
+        assert!(state.is_off());
+    }
+
+    /// The setting off, or another window size, forgets it all: on again,
+    /// with its try again.
+    #[test]
+    fn gave_up_forgotten_with_the_setting_off_or_at_another_size() {
+        let now = Instant::now();
+        for (wanted, size) in [(false, SIZE), (true, (1920, 1081))] {
+            let mut state = gave_up(now);
+            assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
+            fail_until_off(&mut state, now);
+            // (nothing is "tried again": it starts afresh)
+            assert!(!state.frame(wanted, size, now));
+            assert!(!state.is_off());
+            state.frame(true, size, now);
+            fail_until_off(&mut state, now);
+            assert!(state.will_retry());
+        }
+    }
+
+    /// A run of 600 generations after the try again gives it anew; a
+    /// failure among them starts the run over.
+    #[test]
+    fn gave_up_try_given_anew_by_a_run_without_failure() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
+        for _ in 1..GIVE_UP_OK_RUN {
+            state.ran();
+        }
+        state.failed(now);
+        state.ran();
+        fail_until_off(&mut state, now);
+        assert!(!state.will_retry());
+
+        let mut state = gave_up(now);
+        assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
+        for _ in 0..GIVE_UP_OK_RUN {
+            state.ran();
+        }
+        fail_until_off(&mut state, now);
+        assert!(state.will_retry());
+    }
 
     /// A frame held for video memory, or owed a resize's release, does not
     /// count frame generation running (the crash report's `dlss-fg`).

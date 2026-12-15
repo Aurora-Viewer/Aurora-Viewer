@@ -3242,6 +3242,12 @@ pub(crate) struct Backend {
     /// refused frame generation's images at: off at that size, the frame
     /// presented as drawn, until the window's size changes (`make_fg`)
     fg_refused: Option<((u32, u32), bool)>,
+    /// Frame generation turned off after failures in a row
+    /// (`dlss_fg::GaveUp`), and whether Preferences was last told so; None
+    /// before this renderer's first frame, which clears what the one
+    /// before it left (GPU recovery)
+    fg_gave_up: crate::dlss_fg::GaveUp,
+    fg_gave_up_shown: Option<bool>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -7524,6 +7530,8 @@ impl Backend {
             dlss_aside: None,
             fg: None,
             fg_refused: None,
+            fg_gave_up: Default::default(),
+            fg_gave_up_shown: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_presenter: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -12293,13 +12301,19 @@ impl Backend {
         self.set_presentation(vsync, self.fg_paced);
     }
 
+    /// DLSS frame generation is wanted (`RenderSettings::frame_generation`)
+    /// and was not turned off after failures in a row (`dlss_fg::GaveUp`).
+    fn fg_wanted(&self) -> bool {
+        self.settings.frame_generation() && !self.fg_gave_up.is_off()
+    }
+
     /// DLSS frame generation runs on this frame's window image
-    /// (`RenderSettings::frame_generation`, and a DLSS to draw it with),
+    /// ([`Self::fg_wanted`], and a DLSS to draw it with),
     /// while the main thread allows it (`fg_allowed`: the window in front).
     /// Left running behind another workspace, the window's first images
     /// once it was in front again waited up to 1 s each, for up to 11 s.
     fn fg_on(&self) -> bool {
-        self.fg_allowed && self.settings.frame_generation() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+        self.fg_allowed && self.fg_wanted() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
     }
 
     /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
@@ -12720,10 +12734,22 @@ impl Backend {
 
     /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
     /// published once a second while it runs on the window (`on`), and
-    /// taken back once it stops.
+    /// taken back once it stops; turned off after failures in a row, said
+    /// as it turns off.
     fn publish_fg_status(&mut self, on: bool) {
-        use crate::dlss_fg::{FgStatus, Meter};
-        if !on || self.external {
+        use crate::dlss_fg::{FgShown, FgStatus, Meter};
+        let gave_up = self.fg_gave_up.is_off();
+        if !self.external && self.fg_gave_up_shown != Some(gave_up) {
+            self.fg_gave_up_shown = Some(gave_up);
+            self.fg_meter = None;
+            crate::dlss_fg::set_status(gave_up.then(|| FgStatus {
+                shown: FgShown::GaveUp,
+                ..FgStatus::default()
+            }));
+        }
+        // (the frame it turned off on still counts as `on`: a meter made
+        // there would take the status back at the next one)
+        if !on || self.external || gave_up {
             if self.fg_meter.take().is_some() {
                 crate::dlss_fg::set_status(None);
             }
@@ -12751,7 +12777,6 @@ impl Backend {
         };
         #[cfg(target_os = "linux")]
         {
-            use crate::dlss_fg::FgShown;
             status.shown = FgShown::TwoPresents(None);
             #[cfg(feature = "dlss")]
             match &self.fg_presenter {
@@ -12774,7 +12799,7 @@ impl Backend {
         // the viewer holds it.)
         #[cfg(windows)]
         {
-            use crate::dlss_fg::{FgHeld, FgShown};
+            use crate::dlss_fg::FgHeld;
             let size = wgpu::Extent3d {
                 width: self.config.width,
                 height: self.config.height,
@@ -14300,7 +14325,13 @@ impl Backend {
             // from the last present; the window's alone, not a second
             // camera's or an outside frame's renderer)
             if !self.external {
-                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.settings.frame_generation()));
+                // (before it: failures in a row forgotten, or its one try
+                // again, so that the presenter and Reflex follow)
+                let size = (self.config.width, self.config.height);
+                if self.fg_gave_up.frame(self.settings.frame_generation(), size, Instant::now()) {
+                    log::info!("DLSS frame generation: tried once more after its failures");
+                }
+                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
             }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
             // its frame's token and first markers (Reflex's sleep is the
@@ -14499,6 +14530,8 @@ impl Backend {
         if window_frame && !self.lost.get() {
             let why = if !self.settings.frame_generation() {
                 Some("off")
+            } else if self.fg_gave_up.is_off() {
+                Some("it failed again and again")
             } else if self.oom.targets || self.targets_shrunk {
                 Some("the render targets short of video memory")
             } else if self
@@ -21413,6 +21446,7 @@ impl Backend {
                 Ok(Some((commands, generated))) => {
                     fg_ran = true;
                     fg.ran();
+                    self.fg_gave_up.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -21454,6 +21488,18 @@ impl Backend {
                             "DLSS frame generation failed after {} runs ({n} in a row): {}",
                             fg.runs,
                             failed.error
+                        );
+                    }
+                    // (off from the next frame: `fg_on`)
+                    if self.fg_gave_up.failed(Instant::now()) {
+                        log::error!(
+                            "DLSS frame generation: turned off after failures in a row ({}): {}",
+                            failed.error,
+                            if self.fg_gave_up.will_retry() {
+                                "tried once more in a few seconds"
+                            } else {
+                                "back at another window size, or once its setting is turned off and on"
+                            }
                         );
                     }
                     // (what the evaluate recorded, the feature's creation

@@ -2483,6 +2483,7 @@ ui-options-dlss-fg-status-held-small = 動作していません：ウィンド�
 ui-options-dlss-fg-status-held-memory = 動作していません：フレーム生成用の深度とモーションのコピーを置く空きがビデオメモリになかったためです。
 ui-options-dlss-fg-status-held-no-copy = 動作していません：ＤＬＳＳが読む深度またはモーションをフレーム生成用にコピーできないためです。
 ui-options-dlss-fg-status-held-room = 現在は動作していません：ビデオメモリにフレーム生成のための空きがありません。十分な空きができると自動で動作を始めます。テクスチャメモリを下げる、ウィンドウを小さくする、ビデオカードを使う他のプログラムを閉じると空きができます。
+ui-options-dlss-fg-status-gave-up = 動作していません：フレーム生成が何度も続けて失敗したため（理由はログに出ます）、ビューアーがオフにしました。別のウィンドウサイズにするか、ここでオフにしてからオンにすると再開します。
 ui-options-dlss-fg-status-present-mode = 代替方式で動作中：AURORA_PRESENT_MODEがプレゼンターのFifo以外の表示モードを指定しているため、ビューアーが２つのフレームをそのモードで自分で表示し、Ｒｅｆｌｅｘはオフです。
 ui-options-dlss-fg-status-reflex-failed = Ｒｅｆｌｅｘ：オフ。呼び出しの１つが失敗したため（どれかはログに出ます）、入力遅延が少し増えます。
 ui-options-dlss-reflex = Ｒｅｆｌｅｘ
