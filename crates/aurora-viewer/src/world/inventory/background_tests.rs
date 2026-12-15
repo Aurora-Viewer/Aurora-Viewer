@@ -2,6 +2,32 @@ use super::*;
 use aurora_net::inventory::{FolderContents, InvFolder, InvItem};
 
 #[test]
+fn retry_loading_recovers_an_unread_child_after_the_watchdog_budget_runs_out() {
+    let child = id(10);
+    let mut inv = skeleton(&[(10, 1, -1)]);
+    let root = inv.root;
+    let library = inv.lib_root;
+    let root_folder = inv.folders.get_mut(&root).unwrap();
+    root_folder.state = FetchState::Fetched;
+    root_folder.children = vec![child];
+    inv.folders.get_mut(&library).unwrap().state = FetchState::Fetched;
+    let mut fetch = BackgroundFetch {
+        started: true,
+        orphans_requested: true,
+        ..Default::default()
+    };
+    fetch.unread_asks.insert(root, UNREAD_ROUNDS);
+    let now = Instant::now();
+    assert!(fetch.pump_at(&mut inv, AGENT, now).is_empty());
+    assert!(inv.unread_recovery.contains(&child));
+
+    fetch.retry_loading(&mut inv, root, now);
+    let reads = fetch.pump_at(&mut inv, AGENT, now);
+    assert!(matches!(reads.as_slice(), [NetCommand::FetchInventoryTree { parent, depth: 0, .. }] if *parent == child));
+    assert_eq!(inv.folders[&root].state, FetchState::Fetched);
+}
+
+#[test]
 fn retry_loading_prefers_the_visible_failure_and_keeps_the_existing_backoff() {
     let mut inv = skeleton(&[(10, 1, -1), (11, 1, -1), (12, 1, -1), (13, 1, -1), (14, 1, -1)]);
     let now = Instant::now();

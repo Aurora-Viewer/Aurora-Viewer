@@ -104,6 +104,8 @@ pub struct Inventory {
     pub(crate) readbacks: HashMap<Uuid, Readback>,
     /// Explicit refusals that retrying the same read cannot resolve.
     pub(crate) retry_refused: HashSet<Uuid>,
+    /// Unread folders left by the watchdog after their parent's last sweep.
+    pub(crate) unread_recovery: HashSet<Uuid>,
     pub(crate) loading_stalled: bool,
     pub(crate) loading_retry_at: Option<std::time::Instant>,
     /// Failed item reads (network, server error), by attempt.
@@ -522,6 +524,7 @@ impl Inventory {
             }
             self.retrying_folders.remove(&c.folder_id);
             self.failed_at.remove(&c.folder_id);
+            self.unread_recovery.remove(&c.folder_id);
             if let Some(readback) = self.readbacks.get_mut(&c.folder_id) {
                 if readback.prior_read {
                     readback.prior_read = false;
@@ -1029,6 +1032,7 @@ impl Inventory {
             self.failed_at.retain(|id, _| !removed.contains(id));
             self.readbacks.retain(|id, _| !removed.contains(id));
             self.retry_refused.retain(|id| !removed.contains(id));
+            self.unread_recovery.retain(|id| !removed.contains(id));
         }
         self.deferred_parents.retain(|id, _| self.items.contains_key(id));
         self.repaired_folder_parents

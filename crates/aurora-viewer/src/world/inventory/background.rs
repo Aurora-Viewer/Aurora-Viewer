@@ -193,6 +193,7 @@ impl BackgroundFetch {
             .filter(|id| inv.folders.get(id).is_some_and(|folder| folder.state == FetchState::Failed))
             .collect();
         targets.extend(inv.readbacks.keys().copied());
+        targets.extend(inv.unread_recovery.iter().copied());
         targets.retain(|id| *id != preferred);
         targets.sort_unstable();
         targets.dedup();
@@ -472,6 +473,7 @@ impl BackgroundFetch {
         let mut parents: HashSet<Uuid> = HashSet::new();
         let user_queued: HashSet<Uuid> = inv.queue.iter().map(|(q, _)| *q).collect();
         let mut failed: Vec<Uuid> = Vec::new();
+        let mut unread = Vec::new();
         let mut lost: Vec<Uuid> = Vec::new();
         // (a folder still on its way, the user's read included: the sweep
         // is not clean until it has arrived or been timed out)
@@ -490,6 +492,7 @@ impl BackgroundFetch {
                 FetchState::Fetched => stack.extend(f.children.iter().copied()),
                 FetchState::Unknown => {
                     parents.insert(f.info.parent);
+                    unread.push((id, f.info.parent));
                 }
                 FetchState::Failed => failed.push(id),
                 // (a read neither this walk holds nor the user's own queue:
@@ -534,6 +537,10 @@ impl BackgroundFetch {
                 *asks += 1;
                 *asks <= UNREAD_ROUNDS
             })
+            .collect();
+        inv.unread_recovery = unread
+            .into_iter()
+            .filter_map(|(id, parent)| (self.unread_asks.get(&parent).copied().unwrap_or(0) > UNREAD_ROUNDS).then_some(id))
             .collect();
         parents.sort_unstable();
         if !parents.is_empty() {
@@ -946,8 +953,12 @@ impl BackgroundFetch {
                 self.queue.push_back((folder, Kind::ContentRecursive));
                 return;
             }
-            if depth == 0 && matches!(error.status, Some(401 | 404 | 410)) {
-                inv.retry_refused.extend(targets.iter().copied());
+            if single
+                && depth == 0
+                && matches!(error.status, Some(401 | 404 | 410))
+                && inv.folders.get(&folder).is_some_and(|f| !self.legacy[usize::from(f.library)])
+            {
+                inv.retry_refused.insert(folder);
             }
         }
         for id in targets {

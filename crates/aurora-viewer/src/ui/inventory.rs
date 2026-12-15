@@ -3104,7 +3104,11 @@ fn recovery_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, preferred: Uuid
     let failed = inv
         .failed_at
         .keys()
-        .any(|id| inv.can_retry_loading(*id) && inv.folders[id].state == FetchState::Failed && !inv.retrying_folders.contains(id));
+        .any(|id| inv.can_retry_loading(*id) && inv.folders[id].state == FetchState::Failed && !inv.retrying_folders.contains(id))
+        || inv
+            .unread_recovery
+            .iter()
+            .any(|id| inv.can_retry_loading(*id) && inv.folders[id].state == FetchState::Unknown && !inv.retrying_folders.contains(id));
     let mut checking = false;
     let mut stalled = inv.loading_stalled;
     for (&id, readback) in &inv.readbacks {
