@@ -407,8 +407,9 @@ impl MediaPlugin {
         // a profile folder of its own, gone with this process, not at the
         // next start as in the Second Life viewer (cef_profile.rs)
         let profile = (plugin == "media_plugin_cef")
-            .then(|| crate::cef_profile::Profile::create(&browser.cache_path))
-            .flatten();
+            .then(|| process.pid())
+            .flatten()
+            .and_then(|pid| crate::cef_profile::Profile::create(&browser.cache_path, pid));
         let cache_path = profile
             .as_ref()
             .map_or_else(|| browser.cache_path.clone(), crate::cef_profile::Profile::cache_path);

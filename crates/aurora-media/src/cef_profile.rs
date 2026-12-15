@@ -38,10 +38,13 @@
 //!   folder whose lock is held is in use, whatever viewer holds it. A name
 //!   already taken is never reused: an earlier viewer of the same pid may
 //!   have left it, the sweep removes it;
-//! - the lock file holds the plugin's pid: a viewer that exits or crashes
-//!   lets its locks go while its plugins may still run for a moment, and
-//!   the sweep leaves the folder of a plugin whose pid still runs, as the
-//!   start-up purge of the shared folder does (`media/cef_cache.rs`);
+//! - the lock file holds the plugin's pid, written before the folder is
+//!   made (no folder of its own when it cannot be written): a viewer that
+//!   exits or crashes lets its locks go while its plugins may still run for
+//!   a moment, and the sweep leaves the folder of a plugin whose pid still
+//!   runs, as the start-up purge of the shared folder does
+//!   (`media/cef_cache.rs`), and a folder whose lock holds no pid it can
+//!   read;
 //! - once the end of the process is seen (the process reaped), the folder is
 //!   deleted off the UI thread, tried again while Chromium's helper
 //!   processes still hold files in it, then its lock let go for the next
@@ -49,9 +52,12 @@
 //! - a process let go without its end seen (its exit thread could not start,
 //!   the wait failed) may still run: its folder stays locked until the
 //!   viewer exits;
-//! - at start, [`sweep`] takes the lock of each folder and removes those no
-//!   running viewer or plugin holds: what an exit, a crash or a removal cut
-//!   short left.
+//! - at start, [`sweep`] takes the lock of each folder, checked like the
+//!   viewer's own, and removes those no running viewer or plugin holds: what
+//!   an exit, a crash or a removal cut short left. A folder without a lock
+//!   (made by no viewer this way) gets one from the sweep while it is
+//!   removed, so no viewer of the same pid makes a folder of that name
+//!   meanwhile.
 //!
 //! The cache path must be absolute: the plugin runs in its own folder, and
 //! a relative path would not name the same folder for both.
@@ -87,16 +93,17 @@ fn lock_path(root: &Path, name: &str) -> PathBuf {
 }
 
 impl Profile {
-    /// A new empty folder under the browsers' shared `cache_path`. None
-    /// without an absolute cache path or when it cannot be made: the plugin
-    /// then gets the shared path, emptied at the next start.
-    pub(crate) fn create(cache_path: &str) -> Option<Profile> {
+    /// A new empty folder under the browsers' shared `cache_path`, for the
+    /// plugin process `plugin`. None without an absolute cache path or when
+    /// it cannot be made: the plugin then gets the shared path, emptied at
+    /// the next start.
+    pub(crate) fn create(cache_path: &str, plugin: u32) -> Option<Profile> {
         let root = Path::new(cache_path);
         if cache_path.is_empty() || !root.is_absolute() {
             return None;
         }
         let next_name = || format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        match Profile::make(root, next_name) {
+        match Profile::make(root, plugin, next_name) {
             Ok(profile) => Some(profile),
             Err(e) => {
                 log::warn!("media: no browser profile folder of its own ({e}), the shared one is emptied at the next start");
@@ -106,7 +113,7 @@ impl Profile {
     }
 
     /// In the first free name `next_name` gives.
-    fn make(root: &Path, mut next_name: impl FnMut() -> String) -> std::io::Result<Profile> {
+    fn make(root: &Path, plugin: u32, mut next_name: impl FnMut() -> String) -> std::io::Result<Profile> {
         std::fs::create_dir_all(root)?;
         let mut last = std::io::Error::other("no free name");
         for _ in 0..NAME_TRIES {
@@ -121,10 +128,17 @@ impl Profile {
                     continue;
                 }
             };
-            let Some(lock) = hold(lock, &lock_path) else {
+            let Some(mut lock) = hold(lock, &lock_path) else {
                 last = std::io::Error::other("its lock was taken by a sweep");
                 continue;
             };
+            // for the sweep, once this viewer has let it go: without it, a
+            // folder could be removed under a plugin still running
+            if let Err(e) = lock.write_all(plugin.to_string().as_bytes()) {
+                // still held: no one else takes it meanwhile
+                let _ = std::fs::remove_file(&lock_path);
+                return Err(e);
+            }
             let dir = root.join(&name);
             match std::fs::create_dir(&dir) {
                 Ok(()) => {
@@ -157,15 +171,6 @@ impl Profile {
     #[cfg(test)]
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// Note the plugin's pid in the lock file, for the sweep.
-    pub(crate) fn set_plugin(&mut self, pid: u32) {
-        if let Some(lock) = self.lock.as_mut()
-            && let Err(e) = lock.write_all(pid.to_string().as_bytes())
-        {
-            log::warn!("media: the browser plugin's pid could not be noted beside its profile ({e})");
-        }
     }
 
     /// The process was reaped.
@@ -237,49 +242,77 @@ fn new_lock(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
-/// `lock`, made at `path` by [`new_lock`], now locked and still the file of
-/// that name. None when a sweep took it first, or took it and removed it
-/// before we locked it: a lock on a removed file holds nothing, and a folder
-/// made after it would have no lock for the next sweep to find.
+/// `lock`, opened or made at `path`, now locked and still the file of that
+/// name. None when someone else holds it, or when it was removed before we
+/// locked it (and perhaps made again): a lock on a removed file holds
+/// nothing, and a folder made or removed behind it would be no one's. A lock
+/// is removed only by whoever holds it, so once this returns it stays named.
 fn hold(lock: File, path: &Path) -> Option<File> {
     lock.try_lock().ok()?;
-    // a sweep removes a lock only while holding it: once ours, it stays
     is_file_at(&lock, path).then_some(lock)
 }
 
-/// Whether `file` is the file at `path` (a removed one is no longer).
+/// Whether `file` is the file at `path` (a removed one is no longer, and a
+/// new one of the same name is another).
+#[cfg(unix)]
 fn is_file_at(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
     let (Ok(open), Ok(named)) = (file.metadata(), std::fs::metadata(path)) else {
         return false;
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        open.dev() == named.dev() && open.ino() == named.ino()
-    }
-    #[cfg(windows)]
-    {
-        // no file index in the stable library: only this viewer makes a
-        // file of this name (its pid and a counter of its own), so another
-        // file there would be a later one, made after ours was removed
-        use std::os::windows::fs::MetadataExt;
-        open.creation_time() == named.creation_time()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (open, named);
-        true
-    }
+    open.dev() == named.dev() && open.ino() == named.ino()
 }
 
-/// The lock at `path`, taken: None when it is missing or held.
+/// Whether `file` is the file at `path` (a removed one is no longer, and a
+/// new one of the same name is another): the same volume and file index.
+#[cfg(windows)]
+fn is_file_at(file: &File, path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // no access asked: only its identity is read; a file being removed
+    // refuses to open
+    let Ok(named) = OpenOptions::new().access_mode(0).open(path) else {
+        return false;
+    };
+    matches!((file_id(file), file_id(&named)), (Some(a), Some(b)) if a == b)
+}
+
+/// The volume and file index of an open file (the stable library keeps them
+/// to itself).
+#[cfg(windows)]
+fn file_id(file: &File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    // SAFETY: a plain data structure, filled in below.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle of an open file, and an output structure of the
+    // type the call fills.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
+    read.then_some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_file_at(_file: &File, path: &Path) -> bool {
+    path.exists()
+}
+
+/// The lock at `path`, held and still named: None when it is missing or
+/// held.
 fn take(path: &Path) -> Option<File> {
     let lock = OpenOptions::new().read(true).write(true).open(path).ok()?;
-    lock.try_lock().ok()?;
-    Some(lock)
+    hold(lock, path)
 }
 
-/// The plugin pid noted in a taken lock, if any.
+/// The lock at `path`, held and still named, made when it is missing (then
+/// with `true`). None when someone else holds it.
+fn claim(path: &Path) -> Option<(File, bool)> {
+    match OpenOptions::new().read(true).write(true).open(path) {
+        Ok(lock) => hold(lock, path).map(|lock| (lock, false)),
+        Err(e) if e.kind() == ErrorKind::NotFound => new_lock(path).ok().and_then(|lock| hold(lock, path)).map(|lock| (lock, true)),
+        Err(_) => None,
+    }
+}
+
+/// The plugin pid noted in a held lock. None when it cannot be read.
 fn plugin_of(lock: &mut File) -> Option<u32> {
     let mut text = String::new();
     lock.read_to_string(&mut text).ok()?;
@@ -350,7 +383,8 @@ pub fn sweep(root: &Path) {
         let dir = root.join(name);
         let lock_path = lock_path(root, name);
         if is_lock {
-            // a lock beside no folder: a viewer stopped while making one
+            // a lock beside no folder: a viewer stopped while making one (a
+            // folder is made only behind its held lock)
             if !dir.exists()
                 && let Some(lock) = take(&lock_path)
             {
@@ -364,27 +398,24 @@ pub fn sweep(root: &Path) {
         if !dir.is_dir() {
             continue;
         }
-        // a folder is made after its lock: without one it is no one's
-        let mut lock = if lock_path.exists() {
-            match take(&lock_path) {
-                Some(lock) => Some(lock),
-                // held by a running viewer
-                None => continue,
-            }
-        } else {
-            None
+        // held by a running viewer: left alone
+        let Some((mut lock, made)) = claim(&lock_path) else {
+            continue;
         };
+        // a folder without a lock was made by no viewer this way; otherwise
         // its viewer has let it go, but its plugin may still run for a
-        // moment: left for the next start
-        if lock.as_mut().and_then(plugin_of).is_some_and(process_runs) {
+        // moment: left for the next start, as when its pid cannot be read
+        let free = made || plugin_of(&mut lock).is_some_and(|pid| !process_runs(pid));
+        if !free {
             continue;
         }
         if removed(&dir) {
             count += 1;
-            if lock.is_some() {
+            let _ = std::fs::remove_file(&lock_path);
+        } else {
+            if made {
                 let _ = std::fs::remove_file(&lock_path);
             }
-        } else {
             log::warn!("browser cache: a profile folder of an earlier run could not be removed, it is tried again at the next start");
         }
         drop(lock);
@@ -417,6 +448,9 @@ mod tests {
         dir
     }
 
+    /// The pid of no process.
+    const NO_PROCESS: u32 = 2_147_483_000;
+
     fn held(p: &Profile) -> bool {
         p.lock_path.is_file() && take(&p.lock_path).is_none()
     }
@@ -432,8 +466,8 @@ mod tests {
     #[test]
     fn each_plugin_gets_a_folder_of_its_own_held_while_it_runs() {
         let root = root("create");
-        let mut a = Profile::create(&cache_path(&root)).expect("profile");
-        let mut b = Profile::create(&cache_path(&root)).expect("profile");
+        let mut a = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        let mut b = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
         assert_ne!(a.dir, b.dir);
         let name = a.dir.file_name().and_then(|n| n.to_str()).expect("name").to_string();
         assert!(a.dir.starts_with(&root) && is_profile_name(&name));
@@ -444,8 +478,8 @@ mod tests {
         );
         assert!(held(&a) && held(&b));
         // no folder the plugin would not find the same
-        assert!(Profile::create("").is_none());
-        assert!(Profile::create("cache/cef/").is_none(), "a relative cache path");
+        assert!(Profile::create("", NO_PROCESS).is_none());
+        assert!(Profile::create("cache/cef/", NO_PROCESS).is_none(), "a relative cache path");
         a.ended();
         b.ended();
         drop((a, b));
@@ -464,7 +498,7 @@ mod tests {
         std::fs::create_dir_all(&left).expect("left");
         std::fs::write(left.join("Cookies"), b"db").expect("file");
         let mut n = 0;
-        let mut p = Profile::make(&root, || {
+        let mut p = Profile::make(&root, NO_PROCESS, || {
             n += 1;
             format!("7-{}", n - 1)
         })
@@ -478,14 +512,14 @@ mod tests {
         p.ended();
         drop(p);
         // every name taken: no folder, the shared one is used
-        assert!(Profile::make(&root, || "7-0".into()).is_err());
+        assert!(Profile::make(&root, NO_PROCESS, || "7-0".into()).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_folder_goes_once_the_end_of_its_plugin_is_seen() {
         let root = root("ended");
-        let mut p = Profile::create(&cache_path(&root)).expect("profile");
+        let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
         let profile = write_profile(&p);
         let (dir, lock) = (p.dir.clone(), p.lock_path.clone());
         p.ended();
@@ -501,7 +535,7 @@ mod tests {
     #[test]
     fn a_plugin_let_go_before_its_end_keeps_its_folder() {
         let root = root("let-go");
-        let p = Profile::create(&cache_path(&root)).expect("profile");
+        let p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
         let profile = write_profile(&p);
         let (dir, lock) = (p.dir.clone(), p.lock_path.clone());
         drop(p);
@@ -519,12 +553,16 @@ mod tests {
         // lock without its folder
         let crashed = root.join("999999-0");
         std::fs::create_dir_all(crashed.join("cef_cache").join("1234")).expect("crashed");
-        std::fs::write(root.join("999999-0.lock"), b"").expect("lock");
+        std::fs::write(root.join("999999-0.lock"), NO_PROCESS.to_string()).expect("lock");
         let bare = root.join("999999-1");
         std::fs::create_dir_all(&bare).expect("bare");
         std::fs::write(root.join("999999-2.lock"), b"").expect("lone lock");
+        // a lock whose plugin cannot be told: kept
+        let unknown = root.join("999999-3");
+        std::fs::create_dir_all(&unknown).expect("unknown");
+        std::fs::write(root.join("999999-3.lock"), b"").expect("empty lock");
         // a running plugin's folder, of this viewer or of another one
-        let mut live = Profile::create(&cache_path(&root)).expect("live");
+        let mut live = Profile::create(&cache_path(&root), NO_PROCESS).expect("live");
         write_profile(&live);
         // what the sweep must not touch: the shared folder of the plugins
         // without a folder of their own (cef_cache.rs empties it), other
@@ -536,7 +574,12 @@ mod tests {
         std::fs::write(root.join("12-34"), b"file").expect("file");
         sweep(&root);
         assert!(!crashed.exists() && !root.join("999999-0.lock").exists());
-        assert!(!bare.exists() && !root.join("999999-2.lock").exists());
+        assert!(
+            !bare.exists() && !root.join("999999-1.lock").exists(),
+            "the lock it made while removing it is gone"
+        );
+        assert!(!root.join("999999-2.lock").exists());
+        assert!(unknown.is_dir() && root.join("999999-3.lock").is_file());
         assert!(live.dir.join("cef_cache").is_dir() && held(&live), "a folder in use is left alone");
         assert!(shared.is_dir() && other.is_dir() && root.join("12-34").is_file());
         live.ended();
@@ -572,17 +615,95 @@ mod tests {
         sweep(&root);
         assert!(kept.is_file());
         drop(lock);
-        // through the maker: the next name
-        let names = ["7-3", "7-4"];
+        // removed and made again under the same name before it was locked:
+        // the old one, locked, is not the lock of that name (where the
+        // system frees a name at once, as Linux, macOS and Windows 10 and
+        // later on NTFS do)
+        let again = root.join("7-5.lock");
+        let first = new_lock(&again).expect("lock");
+        std::fs::remove_file(&again).expect("removed");
+        if let Ok(second) = new_lock(&again) {
+            let second = hold(second, &again).expect("the new one is the named one");
+            assert!(hold(first, &again).is_none());
+            drop(second);
+        }
+        // a folder without a lock, being removed by a sweep: no viewer of
+        // the same pid makes a folder of that name meanwhile
+        let retiring = root.join("7-6");
+        std::fs::create_dir_all(retiring.join("cef_cache")).expect("folder");
+        let (sweeping, made) = claim(&lock_path(&root, "7-6")).expect("claimed");
+        assert!(made);
+        let names = ["7-6", "7-7"];
         let mut n = 0;
-        let mut p = Profile::make(&root, || {
+        let mut p = Profile::make(&root, NO_PROCESS, || {
             n += 1;
             names[n - 1].to_string()
         })
         .expect("profile");
-        assert_eq!(p.dir, root.join("7-3"));
+        assert_eq!(p.dir, root.join("7-7"));
+        assert!(retiring.join("cef_cache").is_dir());
         p.ended();
-        drop(p);
+        drop((p, sweeping));
+        // through the maker: the next name
+        let names = ["7-3", "7-4"];
+        let mut n = 0;
+        let mut q = Profile::make(&root, NO_PROCESS, || {
+            n += 1;
+            names[n - 1].to_string()
+        })
+        .expect("profile");
+        assert_eq!(q.dir, root.join("7-3"));
+        q.ended();
+        drop(q);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two sweeps and a new launch of the same name (a viewer that got the
+    /// pid of a crashed one): the slower sweep touches neither the new
+    /// folder nor its lock.
+    #[test]
+    fn two_sweeps_and_a_new_launch_keep_the_new_folder() {
+        let root = root("two-sweeps");
+        let name = "7-0";
+        let dir = root.join(name);
+        let lock = lock_path(&root, name);
+        // left by a crash, its plugin gone: a folder and its free lock
+        std::fs::create_dir_all(dir.join("cef_cache")).expect("folder");
+        std::fs::write(&lock, NO_PROCESS.to_string()).expect("lock");
+        // the slower sweep opens the lock; the other one removes the folder
+        // and the lock
+        let slower = OpenOptions::new().read(true).write(true).open(&lock).expect("opened");
+        sweep(&root);
+        assert!(!dir.exists() && !lock.exists());
+        // where the system frees a name at once (Linux, macOS, Windows 10
+        // and later on NTFS), a new launch makes the same name again
+        match Profile::make(&root, NO_PROCESS, || name.into()) {
+            Ok(mut launched) => {
+                // the slower sweep locks what it opened: no longer the lock of
+                // that name, so it neither removes the folder nor the lock
+                assert!(hold(slower, &lock).is_none());
+                // a sweep that comes later finds the new lock held
+                sweep(&root);
+                assert!(launched.dir.is_dir() && held(&launched));
+                launched.ended();
+                drop(launched);
+                assert!(gone(&dir) && gone(&lock));
+            }
+            // the name is still taken while the slower sweep holds it open
+            Err(_) => drop(slower),
+        }
+        // a folder without a lock: one sweep removes it, a new launch makes
+        // it again, and the slower sweep, which found it without a lock,
+        // finds the new lock held
+        std::fs::create_dir_all(dir.join("cef_cache")).expect("folder");
+        sweep(&root);
+        assert!(!dir.exists() && !lock.exists(), "the lock it made while removing it is gone");
+        let mut launched = Profile::make(&root, NO_PROCESS, || name.into()).expect("launched");
+        assert!(claim(&lock).is_none());
+        sweep(&root);
+        assert!(launched.dir.is_dir() && held(&launched));
+        launched.ended();
+        drop(launched);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -594,8 +715,7 @@ mod tests {
         // its viewer gone (its lock let go), its plugin running: this test
         // process stands in for it
         let left = |pid: u32| {
-            let mut p = Profile::create(&cache_path(&root)).expect("profile");
-            p.set_plugin(pid);
+            let mut p = Profile::create(&cache_path(&root), pid).expect("profile");
             write_profile(&p);
             let paths = (p.dir.clone(), p.lock_path.clone());
             drop(p.lock.take());
@@ -603,8 +723,7 @@ mod tests {
             paths
         };
         let (running, running_lock) = left(std::process::id());
-        // no process has this id
-        let (ended, ended_lock) = left(2_147_483_000);
+        let (ended, ended_lock) = left(NO_PROCESS);
         sweep(&root);
         assert!(
             running.join("cef_cache").is_dir() && running_lock.is_file(),

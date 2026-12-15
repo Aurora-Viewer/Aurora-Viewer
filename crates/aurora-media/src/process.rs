@@ -225,10 +225,7 @@ impl PluginProcess {
 
     /// Remove `profile`, the folder of this process's browser profile, once
     /// the process has ended (`cef_profile.rs`).
-    pub(crate) fn remove_profile_after_exit(&mut self, mut profile: Profile) {
-        if let Some(pid) = self.pid() {
-            profile.set_plugin(pid);
-        }
+    pub(crate) fn remove_profile_after_exit(&mut self, profile: Profile) {
         self.profile = Some(profile);
     }
 
@@ -855,7 +852,7 @@ mod tests {
         let launched = |state: ProcState| {
             let (mut process, plugin) = running(Instant::now() + Duration::from_secs(60));
             let child = quick().spawn().expect("spawn");
-            let profile = Profile::create(&cache_path).expect("profile");
+            let profile = Profile::create(&cache_path, child.id()).expect("profile");
             let dir = profile.dir().to_path_buf();
             let made = dir.join("cef_cache").join(child.id().to_string()).join("Default");
             std::fs::create_dir_all(&made).expect("profile");
