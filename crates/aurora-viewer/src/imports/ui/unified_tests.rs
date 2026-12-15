@@ -135,6 +135,13 @@ impl Fixture {
     }
 }
 
+fn has_text(output: &egui::FullOutput, label: &str) -> bool {
+    output
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+}
+
 fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
     output
         .shapes
@@ -1831,6 +1838,28 @@ fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line()
     f.settle();
     assert_eq!(rows[0].top(), f.rect("import_preview_column").top(), "on the preview panel's top");
     assert_eq!(rows[1].height(), rows[0].height(), "and is as tall");
+}
+
+/// Options open from the button at the queue's foot, which goes back to
+/// the list from the options page; the title bar has no gear for them any
+/// more (human request, round 14 grid test).
+#[test]
+fn the_options_button_at_the_queue_foot_opens_the_options_and_goes_back() {
+    let mut f = Fixture::new();
+    let id = f.imports.entries[0].id;
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    assert!(has_text(&output, aurora_i18n::tr!("import-options")));
+    let button = f.rect("import_options_button");
+    let queue = f.rect("import_queue_top_row");
+    assert!((button.left() - queue.left()).abs() < 1.0, "at the queue's left edge");
+    f.click_at(button.center());
+    f.settle();
+    assert_eq!(f.imports.tab, Tab::Permissions);
+    f.click_at(f.rect("import_options_button").center());
+    f.settle();
+    assert_ne!(f.imports.tab, Tab::Permissions, "and back to the list");
 }
 
 #[test]

@@ -110,13 +110,11 @@ pub(super) fn show(
     imports.sync_image_limits(prefs);
     let mut open = imports.open;
     let busy = imports.busy() || imports.confirm;
-    let mut defaults = false;
-    let defaults_tip = aurora_i18n::tr!("import-defaults-open");
     // no balance in the title bar (human request, 2026-12-05): the footer
     // gives the balance after the upload beside its price
-    let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("import-window-title").to_owned(), IMPORT_POSITION, SIZE)
-        .flush_body()
-        .action("settings-filled", defaults_tip, &mut defaults);
+    // Options open from the footer's button under the queue, no longer from
+    // a gear in the title bar (human request, round 14 grid test)
+    let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("import-window-title").to_owned(), IMPORT_POSITION, SIZE).flush_body();
     // the preview column shown or hidden on the Settings page (human
     // request, 2026-12-05): the window gives its room back, or takes it
     // (`AURORA_DEMO_IMPORT_PREVIEW=0` hides it for a demo capture, the
@@ -279,13 +277,6 @@ pub(super) fn show(
         }
         queue_edge(ui, p, full, left, queue_target, preview_w);
     });
-    if defaults {
-        imports.tab = if imports.tab == Tab::Permissions {
-            Tab::Batch
-        } else {
-            Tab::Permissions
-        };
-    }
     if imports.open && !open {
         imports.cancel_file_picker(Choice::Bulk);
     }
@@ -1179,6 +1170,56 @@ fn right_tile(
         paint_icon(ui, "lock-filled", badge.shrink(4.0), p.muted);
     }
     response
+}
+
+/// Options, at the foot of the queue (human request, round 14 grid test:
+/// moved from the title bar's gear, kept plain): the gear and its name, the
+/// face on hover; lit while the options are open, and a press goes back to
+/// the list.
+fn options_button(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, width: f32) {
+    let open = imports.tab == Tab::Permissions;
+    let height = 34.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_options_button"), rect));
+    let response = response.on_hover_text(if open {
+        aurora_i18n::tr!("import-defaults-back")
+    } else {
+        aurora_i18n::tr!("import-defaults-open")
+    });
+    let hovered = response.hovered();
+    let radius = ui.visuals().window_corner_radius;
+    // nothing at rest, the gear and the word alone (human request, round 14
+    // grid test: a face, then an outline, were too much); the face on
+    // hover, the violet tint while the options are open
+    let face = match (open, hovered) {
+        (true, false) => Some(p.bar.lerp_to_gamma(p.violet, 0.16)),
+        (true, true) => Some(p.bar.lerp_to_gamma(p.violet, 0.24)),
+        (false, true) => Some(ui.visuals().widgets.hovered.weak_bg_fill),
+        (false, false) => None,
+    };
+    if let Some(face) = face {
+        ui.painter().rect_filled(rect, radius, face);
+    }
+    let gear = egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(15.0));
+    let gear_color = match (open, hovered) {
+        (true, _) => p.violet_light,
+        (false, true) => p.ink,
+        (false, false) => p.muted,
+    };
+    paint_icon(ui, "settings-filled", gear, gear_color);
+    let left = gear.right() + 9.0;
+    widgets::paint_elided(
+        ui,
+        aurora_i18n::tr!("import-options"),
+        egui::pos2(left, rect.center().y),
+        (rect.right() - 10.0 - left).max(0.0),
+        egui::FontId::proportional(13.0),
+        p.ink,
+    );
+    if response.clicked() {
+        imports.tab = if open { Tab::Batch } else { Tab::Permissions };
+    }
 }
 
 /// Whose rights the tiles change: the type's, for every upload of it.
@@ -2508,6 +2549,8 @@ fn footer_bar(
             });
             return;
         }
+        // Options, at the queue's foot whatever it holds
+        options_button(ui, p, imports, summary_width);
         // an empty queue: no L$ 0 nor a grey Upload all under the window's
         // one message (human request, 2026-12-14)
         if imports.message.is_empty()
@@ -2524,10 +2567,6 @@ fn footer_bar(
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
             paint_icon(ui, "circle-check-filled", mark, p.success);
             ui.label(RichText::new(aurora_i18n::tr!("import-done-line", cost = imports.spent)).strong());
-        } else {
-            // no count of the items: the queue says it (human request,
-            // 2026-12-07); its place stays, for the figures beside it
-            ui.add_space(summary_width);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if !unquoted.is_empty() {

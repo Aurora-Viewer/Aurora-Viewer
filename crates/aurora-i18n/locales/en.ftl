@@ -17819,6 +17819,7 @@ world-ban-wall-pass = Pass available
 import-defaults-open = Upload defaults: next-owner rights per type
 import-defaults-title = Upload defaults
 import-defaults-back = Back to the list
+import-options = Options
 import-settings-rights-title = Next owner permissions
 import-settings-rights-help = What the next owner may do with each type you upload. Saved at once.
 import-settings-next-owner = Next owner

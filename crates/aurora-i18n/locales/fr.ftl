@@ -17825,6 +17825,7 @@ world-ban-wall-pass = Pass disponible
 import-defaults-open = Réglages d'envoi par défaut : droits du prochain propriétaire par type
 import-defaults-title = Réglages d'envoi par défaut
 import-defaults-back = Retour à la liste
+import-options = Options
 import-settings-rights-title = Permissions du prochain propriétaire
 import-settings-rights-help = Ce que le prochain propriétaire peut faire de chaque type importé. Enregistré aussitôt.
 import-settings-next-owner = Prochain propriétaire

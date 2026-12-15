@@ -17578,6 +17578,7 @@ world-ban-wall-pass = 入場許可を販売中
 import-defaults-open = アップロードの既定値：種類ごとの次の所有者の権限
 import-defaults-title = アップロードの既定値
 import-defaults-back = 一覧に戻る
+import-options = オプション
 import-settings-rights-title = 次の所有者の権限
 import-settings-rights-help = アップロードする種類ごとに、次の所有者ができることです。すぐに保存されます。
 import-settings-next-owner = 次の所有者
