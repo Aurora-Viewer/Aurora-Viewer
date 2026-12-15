@@ -644,6 +644,9 @@ impl Editor {
         self.gizmo.cancel();
         self.pole = None;
         self.pole_orbit = None;
+        // the FK choice names a joint of the rig both people share: it was
+        // made on the person set aside, never on this one (#5358)
+        self.chosen_fk = None;
         self.refresh = true;
     }
 }
@@ -776,6 +779,24 @@ mod tests {
         assert_eq!(editor.selected, Some(elbow));
         assert!(editor.clip.selected_keys.contains(&(elbow, document::Channel::Both, 0)));
         assert_eq!(editor.clip.undo.len(), 1);
+    }
+
+    #[test]
+    fn an_fk_choice_stays_with_the_person_it_was_made_on() {
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let frame = rest_frame(&lib, 0.0);
+        let wrist = rig.names["mWristLeft"];
+        let mut editor = couple_editor(&lib);
+        editor.select(wrist, rig, &frame);
+        assert_eq!(editor.mode, Mode::Ik, "a limb end starts in its chain");
+        editor.set_chain_ik(false, rig, &frame);
+        assert_eq!(editor.mode, Mode::Direct, "FK chosen on A's wrist");
+        editor.swap_person();
+        assert!(editor.clip.couple.as_ref().expect("couple").editing_b);
+        // B's wrist is the same joint of the rig, with no goal (#5358)
+        editor.select(wrist, rig, &frame);
+        assert_eq!(editor.mode, Mode::Ik, "A's FK choice does not carry over to B");
     }
 
     #[test]

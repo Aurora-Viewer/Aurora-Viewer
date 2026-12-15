@@ -10,6 +10,12 @@ impl Editor {
     }
 
     pub(super) fn enable_limb(&mut self, bone: usize, enabled: bool, rig: &Rig, frame: &Frame) {
+        // IK turned on for the limb ends an FK choice made on its joint, as
+        // choosing IK does (`set_chain_ik`): picked again after a key, it
+        // stays in its chain (#5358)
+        if enabled && self.chosen_fk == Some(bone) {
+            self.chosen_fk = None;
+        }
         self.enable(bone, enabled, rig, frame);
         if !enabled {
             return;

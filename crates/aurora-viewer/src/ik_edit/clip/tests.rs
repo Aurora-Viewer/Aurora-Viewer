@@ -2831,6 +2831,33 @@ fn a_joint_switched_to_fk_stays_fk_after_it_is_keyed() {
 }
 
 #[test]
+fn ik_turned_on_by_the_limb_checkbox_ends_the_fk_choice() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let wrist = rig.names["mWristLeft"];
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    editor.select(wrist, &rig, &original);
+    editor.set_chain_ik(false, &rig, &original);
+    editor.orient = true;
+    editor.degrees.z += 30.0;
+    editor.commit_manipulation(&rig, &original, true);
+    assert_eq!(editor.mode, Mode::Direct, "FK chosen and posed");
+
+    // the limb's checkbox turns IK on for the wrist (#5358)
+    editor.enable_limb(wrist, true, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the checkbox puts the wrist in its chain");
+    // a key bakes the goal into the clip; the wrist picked again stays IK
+    editor.goals.retain(|g| g.bone != wrist);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the FK choice ended with the checkbox");
+}
+
+#[test]
 fn recorded_ik_chains_release_only_their_pose_goals_after_the_new_sample_and_leaving_restores_contacts() {
     let lib = Arc::new(AvatarLibrary::load());
     let rig = lib.rig.clone();
