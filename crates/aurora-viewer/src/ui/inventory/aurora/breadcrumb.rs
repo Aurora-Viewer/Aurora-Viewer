@@ -254,8 +254,8 @@ pub(crate) fn several(inv: &Inventory, base: Uuid, text: &str) -> Option<(Uuid, 
     let mut same = subfolders_with(inv, parent, |inv, id| rules::name(inv, id))
         .into_iter()
         .filter(|(_, name)| name.to_lowercase() == tail);
-    let (first, _) = same.next()?;
-    same.next().map(|_| (parent, folder_name(inv, first)))
+    let (_, name) = same.next()?;
+    same.next().map(|_| (parent, name))
 }
 
 /// The folders a typed path could go on with: the subfolders of its
@@ -694,7 +694,10 @@ mod tests {
         ] {
             assert_eq!(resolve_with(&inv, root, text, french_name), Some(folder));
         }
+        folder(&mut inv, 8, 1, "Clothing");
+        assert_eq!(several(&inv, root, "~/Clothing"), Some((root, "Clothing".into())));
     }
+
     #[test]
     fn a_top_name_can_also_be_the_first_relative_component() {
         let (mut inv, _) = tree();
