@@ -216,7 +216,8 @@ fn preset_tiles(ui: &mut egui::Ui, p: &Palette, presets: &[(&str, &str)], column
     responses
 }
 /// A slot's right-click menu (`None`: the add tile's): what was chosen.
-fn expression_menu(ui: &mut egui::Ui, p: &Palette, slot: Option<usize>) -> Option<expressions::Action> {
+/// Restore is greyed out while the list is `full`, and says why.
+fn expression_menu(ui: &mut egui::Ui, p: &Palette, slot: Option<usize>, full: bool) -> Option<expressions::Action> {
     use expressions::Action;
     let mut chosen = None;
     if let Some(index) = slot {
@@ -231,7 +232,12 @@ fn expression_menu(ui: &mut egui::Ui, p: &Palette, slot: Option<usize>) -> Optio
         }
         menu::separator(ui, p);
     }
-    if menu::item(ui, p, "restore", aurora_i18n::text("poser-expression-restore")) {
+    let tip = if full {
+        aurora_i18n::text("poser-expression-restore-full")
+    } else {
+        ""
+    };
+    if menu::item_tip(ui, p, "restore", aurora_i18n::text("poser-expression-restore"), !full, tip) {
         chosen = Some(Action::Restore);
     }
     chosen
@@ -494,7 +500,7 @@ impl Editor {
                     });
                 }
                 menu::context_menu(&response, p, |ui| {
-                    action = expression_menu(ui, p, slot.then_some(index)).or(action);
+                    action = expression_menu(ui, p, slot.then_some(index), full).or(action);
                 });
             }
         }

@@ -14776,6 +14776,7 @@ poser-expression-rename = Rename
 poser-expression-replace = Replace with this face
 poser-expression-delete = Delete
 poser-expression-restore = Restore the built-in expressions
+poser-expression-restore-full = The list is full. Delete an expression first.
 poser-section-body = Torso and head
 poser-section-arms = Arms
 poser-section-legs = Legs

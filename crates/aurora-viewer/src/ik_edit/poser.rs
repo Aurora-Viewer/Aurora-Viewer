@@ -606,6 +606,9 @@ impl Editor {
         }
         self.leave_clip();
         let clip = std::mem::take(&mut self.clip);
+        // the account's slots outlive the window: dropping them here would
+        // wait for their file on the frame thread
+        let expressions = std::mem::take(&mut self.poser.expressions);
         *self = Self {
             clip,
             open: true,
@@ -614,6 +617,7 @@ impl Editor {
                 open_frame_pending: true,
                 name: aurora_i18n::tr!("poser-new-name").to_string(),
                 priority: 4,
+                expressions,
                 ..Default::default()
             },
             ..Default::default()
@@ -688,7 +692,10 @@ impl Editor {
             return;
         }
         self.poser.expressions.open(world.agent_id);
-        self.poser.expressions.poll();
+        // the file's slots took the list: a rename begun on it names another
+        if self.poser.expressions.poll() {
+            self.poser.expression_rename = None;
+        }
         let loaded = self.poser.storage.tick(
             jobs,
             ctx,

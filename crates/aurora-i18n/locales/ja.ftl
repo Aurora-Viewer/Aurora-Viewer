@@ -14580,6 +14580,7 @@ poser-expression-rename = 名前を変更
 poser-expression-replace = この顔で置き換え
 poser-expression-delete = 削除
 poser-expression-restore = 既定の表情を復元
+poser-expression-restore-full = リストがいっぱいです。先に表情を削除してください。
 poser-section-body = 胴体と頭
 poser-section-arms = 腕
 poser-section-legs = 脚

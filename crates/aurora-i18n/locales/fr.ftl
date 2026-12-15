@@ -14781,6 +14781,7 @@ poser-expression-rename = Renommer
 poser-expression-replace = Remplacer par ce visage
 poser-expression-delete = Supprimer
 poser-expression-restore = Rétablir les expressions d'origine
+poser-expression-restore-full = La liste est pleine. Supprimez d'abord une expression.
 poser-section-body = Tronc et tête
 poser-section-arms = Bras
 poser-section-legs = Jambes
