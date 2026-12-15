@@ -129,16 +129,24 @@ impl Library {
     }
 
     /// Take the file's slots once read, unless the user changed them first.
-    pub fn poll(&mut self) {
+    /// True when they replaced the list: an index into it is another slot's.
+    pub fn poll(&mut self) -> bool {
         let Some(storage) = &self.storage else {
-            return;
+            return false;
         };
         let Ok(slots) = storage.loaded.try_recv() else {
-            return;
+            return false;
         };
-        if !self.edited {
-            self.slots = slots;
+        if self.edited {
+            return false;
         }
+        self.slots = slots;
+        true
+    }
+
+    /// No room for another slot.
+    pub fn full(&self) -> bool {
+        self.slots.len() >= MAX_SLOTS
     }
 
     pub fn slots(&self) -> &[Slot] {
@@ -147,7 +155,7 @@ impl Library {
 
     /// A new slot at the end; its index, or `None` when full.
     pub fn add(&mut self, slot: Slot) -> Option<usize> {
-        if self.slots.len() >= MAX_SLOTS {
+        if self.full() {
             return None;
         }
         self.slots.push(slot);
@@ -187,18 +195,19 @@ impl Library {
         self.save();
     }
 
-    /// The built-ins that were deleted, back at the end; the others and the
-    /// user's slots stay as they are.
+    /// The built-ins that were deleted, back at the end, as many as there
+    /// is room for; the others and the user's slots stay as they are.
     pub fn restore(&mut self) {
+        let room = MAX_SLOTS.saturating_sub(self.slots.len());
         let missing: Vec<_> = defaults()
             .into_iter()
             .filter(|d| !self.slots.iter().any(|s| s.builtin == d.builtin))
+            .take(room)
             .collect();
         if missing.is_empty() {
             return;
         }
         self.slots.extend(missing);
-        self.slots.truncate(MAX_SLOTS);
         self.save();
     }
 
@@ -282,8 +291,17 @@ mod tests {
         assert_eq!(library.slots()[wink - 2].joints, vec![joint("mFaceLipUpperCenter")], "edits stay");
 
         // full
+        assert!(!library.full());
         while library.add(user("more")).is_some() {}
         assert_eq!(library.slots().len(), MAX_SLOTS);
+        assert!(library.full());
+
+        // no room: a deleted built-in waits, and nothing is dropped for it
+        library.remove(0);
+        library.add(user("last"));
+        library.restore();
+        assert_eq!(library.slots().len(), MAX_SLOTS);
+        assert_eq!(library.slots().last().unwrap().name, "last");
     }
 
     #[test]
@@ -299,7 +317,7 @@ mod tests {
         };
         library.add(user("mine"));
         tx.send(vec![user("from disk")]).unwrap();
-        library.poll();
+        assert!(!library.poll(), "the list stays");
         assert_eq!(library.slots().last().unwrap().name, "mine");
 
         let (tx, loaded) = mpsc::unbounded();
@@ -312,7 +330,7 @@ mod tests {
             ..Library::default()
         };
         tx.send(vec![user("from disk")]).unwrap();
-        library.poll();
+        assert!(library.poll(), "a replaced list says so");
         assert_eq!(library.slots(), &[user("from disk")]);
     }
 }

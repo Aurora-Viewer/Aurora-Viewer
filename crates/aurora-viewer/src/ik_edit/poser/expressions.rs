@@ -329,13 +329,16 @@ impl Editor {
 
     /// The subject's face as a slot's joints: each face joint changed from
     /// the captured pose (a turn or a move; not a scale). `None` while
-    /// posing is stopped.
+    /// posing is stopped. The turn is the one on screen, counted from the
+    /// joint's origin (Also .bvh moves it to the rest), and written from the
+    /// captured pose's, where `face_expression` replays it.
     pub(super) fn captured_face(&self, rig: &Rig) -> Option<Vec<Joint>> {
         let session = self.poser.sessions.get(&self.poser.subject).filter(|s| s.enabled)?;
         let joints = (0..rig.len())
             .filter(|&b| group(&rig.canonical_names[b]) == FACE_GROUP && session.edited(b))
             .map(|bone| {
-                let change = (session.base.rotations[bone].inverse() * session.pose.rotations[bone]).normalize();
+                let shown = session.pose.origin[bone].inverse() * session.pose.rotations[bone];
+                let change = (session.base.rotations[bone].inverse() * session.base.origin[bone] * shown).normalize();
                 let (x, y, z) = change.to_euler(EulerRot::XYZ);
                 Joint {
                     joint: rig.canonical_names[bone].to_string(),
