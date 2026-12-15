@@ -254,6 +254,7 @@ fn append_podium(lists: &mut DrawLists, cmd: DrawCmd, floor: Vec3) {
         center,
         radius,
         alpha: false,
+        two_sided: false,
     });
 }
 
@@ -468,6 +469,7 @@ mod tests {
             center: Vec3::ZERO,
             radius: 1.0,
             alpha: false,
+            two_sided: false,
         };
         let mut lists = DrawLists {
             terrain: vec![land],

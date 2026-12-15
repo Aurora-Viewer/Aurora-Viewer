@@ -955,11 +955,13 @@ mod tests {
         use aurora_net::inventory::InvItem;
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
+        world.inventory.owner = world.agent_id;
         let full = perm::UNRESTRICTED | perm::MOVE | perm::EXPORT;
         let upload = |id: u128, asset: u128| InvItem {
             id: Uuid::from_u128(id),
             asset_id: Uuid::from_u128(asset),
             creator: Uuid::from_u128(1),
+            owner: Uuid::from_u128(1),
             base_mask: full,
             owner_mask: full,
             ..Default::default()
@@ -986,6 +988,7 @@ mod tests {
         assert!(!standard_texture(Uuid::from_u128(77)));
         let upload = InvItem {
             creator: me,
+            owner: me,
             base_mask: full,
             owner_mask: full,
             everyone_mask: 0,

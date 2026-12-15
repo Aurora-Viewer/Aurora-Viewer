@@ -26,7 +26,9 @@
 //
 // The colour is egui-wgpu's (egui.wgsl of egui-wgpu 0.36, MIT OR
 // Apache-2.0): vertex colour times texture in gamma space, dithered. Added
-// here: the depth each mesh stands at, and its comparison with the scene's.
+// here: the depth each mesh stands at, its comparison with the scene's, and
+// under temporal anti-aliasing that comparison steadied over the frames
+// (`steady`).
 
 struct Locals {
     // the surface in points, then in pixels
@@ -36,13 +38,22 @@ struct Locals {
     // jitter of temporal anti-aliasing), in pixels
     jitter: vec2<f32>,
     dithering: u32,
-    pad: u32,
+    // 1: `history_tex` holds the last frame's parts (read by the steady
+    // entry points only)
+    history: u32,
+    // this frame's clip space, without the jitter, to the last frame's
+    // (renderer.rs `camera_reproj`)
+    reproj: mat4x4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> locals: Locals;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 @group(1) @binding(0) var tex_color: texture_2d<f32>;
 @group(1) @binding(1) var tex_sampler: sampler;
+// The part of each pixel the labels showed in the last frame, at the
+// surface's size (label_depth.rs `History`): 0 where none was drawn, else
+// `encode_part`'s.
+@group(2) @binding(0) var history_tex: texture_2d<f32>;
 
 struct VertexOutput {
     @location(0) tex_coord: vec2<f32>,
@@ -105,29 +116,123 @@ fn vs_main(
     return out;
 }
 
-// Part of the pixel at `frag` where nothing of the scene is in front of
-// `depth` (0 to 1): the four texels of the scene's depth around it, weighted
-// like a bilinear lookup, so that a wall cuts a label along a smooth edge.
-fn shown(frag: vec2<f32>, depth: f32) -> f32 {
-    // a label that stands nowhere in the world is never hidden
-    if depth > 1.5 {
-        return 1.0;
+// The scene's depth around a pixel, compared with a label's.
+struct Cover {
+    // part of the pixel where nothing of the scene is in front (0 to 1)
+    part: f32,
+    // the least and the most of the answers of the texels that weigh in
+    // the part (0 or 1 each)
+    lo: f32,
+    hi: f32,
+    // the nearest of the four texels' depths (reverse-Z: the largest)
+    near: f32,
+}
+
+// A label that stands nowhere in the world (the highlighted text, what is
+// painted for the tracking beacon): never hidden.
+fn stands_nowhere(depth: f32) -> bool {
+    return depth > 1.5;
+}
+
+// Below this weight a texel changes the part by less than a step of an
+// 8-bit colour: it does not bound the history either. With no jitter on an
+// axis (the first phase of the Halton sequence, at the window's own size)
+// two of the four texels weigh nothing, and a wall's edge between them would
+// otherwise let the last frames' part through where this frame's is 0.
+const TAP_WEIGHT_MIN: f32 = 1.0 / 256.0;
+
+// The four texels of the scene's depth around the pixel at `frag`, against
+// `depth`: their answers weighted like a bilinear lookup, so that a wall
+// cuts a label along a smooth edge.
+fn cover(frag: vec2<f32>, depth: f32) -> Cover {
+    if stands_nowhere(depth) {
+        return Cover(1.0, 1.0, 1.0, 0.0);
     }
     let size = vec2<f32>(textureDimensions(scene_depth));
     let at = (frag + locals.jitter) / locals.screen_px * size - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
     let last = vec2<i32>(size) - 1;
-    var part = 0.0;
+    var c = Cover(0.0, 1.0, 0.0, 0.0);
     for (var k = 0; k < 4; k++) {
         let o = vec2<i32>(k & 1, k >> 1u);
         let weight = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        let scene = textureLoad(scene_depth, clamp(base + o, vec2<i32>(0), last), 0);
         // reverse-Z: a surface in front of the label has a larger depth
-        if textureLoad(scene_depth, clamp(base + o, vec2<i32>(0), last), 0) <= depth {
-            part += weight;
+        let behind = select(0.0, 1.0, scene <= depth);
+        c.part += weight * behind;
+        if weight >= TAP_WEIGHT_MIN {
+            c.lo = min(c.lo, behind);
+            c.hi = max(c.hi, behind);
+        }
+        c.near = max(c.near, scene);
+    }
+    return c;
+}
+
+// Part of the pixel at `frag` where nothing of the scene is in front of
+// `depth` (0 to 1), from this frame's depth alone: without temporal
+// anti-aliasing its depth does not move, nor does this answer.
+fn shown(frag: vec2<f32>, depth: f32) -> f32 {
+    return cover(frag, depth).part;
+}
+
+// How much this frame's answer weighs against the last frames' (the TAA
+// pass's current weight, renderer.rs `taa_uniform`).
+const STEADY_WEIGHT: f32 = 0.1;
+
+// A part as `history_tex` keeps it: 0 stays for "nothing drawn here".
+fn encode_part(part: f32) -> f32 {
+    return (1.0 + round(clamp(part, 0.0, 1.0) * 254.0)) / 255.0;
+}
+
+// `shown`, steadied over the last frames. The jitter of temporal
+// anti-aliasing samples the scene's depth at another place in each pixel at
+// each frame: behind foliage, where most pixels hold the edge of a leaf,
+// the four texels' answer changed from one frame to the next and the label
+// shimmered (a wall has one edge, which moved by a fraction of a pixel).
+// As for the scene's own colour, the answer is accumulated over the frames:
+// the last frames' part at this point, moved with the camera through the
+// nearest of the four texels, kept between the least and the most of this
+// frame's answers, then mixed with this frame's. Where the four texels
+// agree (inside a wall, the open sky, a label passing in front of a tree)
+// their answer counts at once, so nothing trails behind.
+fn steady(frag: vec2<f32>, depth: f32) -> f32 {
+    let c = cover(frag, depth);
+    if locals.history == 0u || c.lo == c.hi {
+        return c.part;
+    }
+    // where the pixel's nearest surface was in the last frame (as taa.wgsl's
+    // static path, without the jitter: the labels are drawn without it)
+    let uv = frag / locals.screen_px;
+    let was = locals.reproj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, max(c.near, 1e-7), 1.0);
+    if was.w <= 0.0 {
+        return c.part;
+    }
+    let at = vec2<f32>(was.x / was.w * 0.5 + 0.5, 0.5 - was.y / was.w * 0.5) * locals.screen_px - 0.5;
+    let base = vec2<i32>(floor(at));
+    let f = fract(at);
+    let size = vec2<i32>(textureDimensions(history_tex));
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<i32>(k & 1, k >> 1u);
+        let q = base + o;
+        let w = mix(1.0 - f.x, f.x, f32(o.x)) * mix(1.0 - f.y, f.y, f32(o.y));
+        if all(q >= vec2<i32>(0)) && all(q < size) {
+            let kept = textureLoad(history_tex, q, 0).r * 255.0;
+            // (0: no label was drawn there)
+            if kept > 0.5 {
+                sum += w * (kept - 1.0) / 254.0;
+                weight += w;
+            }
         }
     }
-    return part;
+    // mostly no label there in the last frame: this frame's answer alone
+    if weight < 0.5 {
+        return c.part;
+    }
+    return mix(clamp(sum / weight, c.lo, c.hi), c.part, STEADY_WEIGHT);
 }
 
 fn color_gamma(in: VertexOutput) -> vec4<f32> {
@@ -157,4 +262,35 @@ fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     return gamma * part;
+}
+
+// Under temporal anti-aliasing: the colour, and the part shown for the next
+// frame. Nothing is discarded: the history keeps where a label is hidden too.
+struct SteadyOut {
+    @location(0) color: vec4<f32>,
+    // the part in red; the history target blends with the alpha
+    // (label_depth.rs `HISTORY_BLEND`)
+    @location(1) part: vec4<f32>,
+}
+
+// What a label leaves in the history: its part, over what is there. A label
+// that stands nowhere is drawn after the others, over them (the highlighted
+// text): its alpha 0 leaves the part of the label under it as it was, which
+// would otherwise take the text's 1 into its next frames.
+fn history_out(part: f32, depth: f32) -> vec4<f32> {
+    return vec4<f32>(encode_part(part), 0.0, 0.0, select(1.0, 0.0, stands_nowhere(depth)));
+}
+
+@fragment
+fn fs_steady_linear_framebuffer(in: VertexOutput) -> SteadyOut {
+    let gamma = color_gamma(in);
+    let part = steady(in.position.xy, in.depth);
+    return SteadyOut(vec4<f32>(linear_from_gamma_rgb(gamma.rgb), gamma.a) * part, history_out(part, in.depth));
+}
+
+@fragment
+fn fs_steady_gamma_framebuffer(in: VertexOutput) -> SteadyOut {
+    let gamma = color_gamma(in);
+    let part = steady(in.position.xy, in.depth);
+    return SteadyOut(gamma * part, history_out(part, in.depth));
 }

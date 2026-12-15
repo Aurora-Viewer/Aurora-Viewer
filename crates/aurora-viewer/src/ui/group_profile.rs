@@ -370,6 +370,15 @@ impl GroupProfileUi {
         }
     }
 
+    /// Open the Administration tab on Banned residents (the demo's
+    /// captures).
+    pub fn show_bans(&mut self) {
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Admin);
+            w.admin.section = administration::Section::Bans;
+        }
+    }
+
     /// Open the Experiences tab (the demo's captures).
     pub fn show_experiences(&mut self) {
         if let Some(w) = self.current() {
@@ -808,7 +817,7 @@ impl GroupProfileUi {
             ui.set_width(360.0);
             ui.label(egui::RichText::new(title).size(15.0).strong().color(p.ink));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&text).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.muted));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, 26.0);

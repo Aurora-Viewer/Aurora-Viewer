@@ -254,6 +254,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.part_pick = None;
     // focused for the window's camera
     params.dof = None;
+    // (the window's alone: another copy of its pictures is not worth it)
+    params.far_terrain = None;
     // the probes are the window's (`Probes::share_cubes`): its renderer
     // captures them
     params.probes.capture = None;
@@ -272,6 +274,9 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             height,
             vsync: main.surface.vsync,
             fg_allowed: main.surface.fg_allowed,
+            // a texture shown in the interface, never a swapchain: never
+            // minimised (and never 0 x 0 here, `second_view_packet`)
+            minimised: false,
         },
         settings: picture_settings(main.settings),
         hover: None,
@@ -369,6 +374,7 @@ mod tests {
                 cmd(5, -2.0, 1.0),
             ],
             blend_depth: 2,
+            blend_coverage: vec![crate::RiggedCoverage::Half, crate::RiggedCoverage::Fringe],
             blend_glow: vec![false, false, true, false, false],
             blend_double_sided: vec![false, true, false, false, true],
             ..Default::default()
@@ -377,6 +383,7 @@ mod tests {
         resort_blend(&mut lists, Vec3::new(10.0, 0.0, 0.0));
         let records: Vec<u32> = lists.blend.iter().map(|c| c.record).collect();
         assert_eq!(records, [1, 2, 5, 4, 3]);
+        assert_eq!(lists.blend_coverage, [crate::RiggedCoverage::Half, crate::RiggedCoverage::Fringe]);
         // the flags follow their faces
         assert_eq!(lists.blend_glow, [false, false, false, false, true]);
         assert_eq!(lists.blend_double_sided, [false, true, true, false, false]);
