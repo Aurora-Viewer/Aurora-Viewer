@@ -2030,7 +2030,11 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_category_strip"), bar));
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    ui.painter().rect_filled(bar, radius, p.field);
+    // a recess of the glass (`type_cards::recess`), no longer the
+    // near-black field (human request, round 14 grid test), the chosen type
+    // on the theme's button face, as Add files
+    ui.painter()
+        .rect_filled(bar, radius, super::type_cards::recess(p, p.panel));
     let inner = bar.shrink(2.0);
     let width = inner.width() / options.len() as f32;
     let selected = options.iter().position(|(c, ..)| *c == current).unwrap_or(0);
@@ -2040,7 +2044,7 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
     let pill = egui::Rect::from_min_size(egui::pos2(inner.left() + x * width, inner.top()), Vec2::new(width, inner.height()));
     // the chosen one raised, as the AO window's All slots | Essentials
     // (coherence mockup, board 3)
-    ui.painter().rect_filled(pill, radius, p.raised);
+    ui.painter().rect_filled(pill, radius, ui.visuals().widgets.inactive.weak_bg_fill);
     for (index, (value, icon, label, count)) in options.into_iter().enumerate() {
         let rect = egui::Rect::from_min_size(
             egui::pos2(inner.left() + index as f32 * width, inner.top()),
