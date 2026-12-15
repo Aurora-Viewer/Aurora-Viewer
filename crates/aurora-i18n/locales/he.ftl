@@ -1138,7 +1138,7 @@ import-explode-hulls = התפוצצויות.
 import-local-free = תצוגה מקומית חופשית
 import-local-apply = יישום לבחירה
 import-local-images-only = בחר טקסטורה או חומר עבור התצוגה המקדימה המקומית.
-import-local-staging-busy = הכנת המעבד הגרפי עסוקה; ננסה שוב בקרוב.
+
 import-base-standing = עומד
 import-base-walking = הליכה.
 import-base-sitting = ישיבה
@@ -2027,7 +2027,7 @@ keybinds-numpad-2 = + (נמוך)
 keybinds-numpad-3 = - (נושף)
 ui-land-dialogs-select = בחר...
 cli-fps-limit-requires-a-value-between-1-and-500 = -- fps-limit דורש ערך בין 1 ל-500
-cli-login-requires-three-values = --login דורש שם ראשי, שם משפחה וסיסמה
+
 cli-unknown-grid = רשת לא ידועה עבור --grid: { $grid } (אגני, אדיטי, שם רשת נשמר או URI של הרשמה)
 keybinds-numpad-4 = (נושף)
 keybinds-numpad-5 = -לא, לא, לא.
@@ -2042,7 +2042,7 @@ build-ui-general-63-characters-maximum-printable-ascii-excluding = מקסימו�
 demo-game-table-current-game-category-8-players-select-a = { "==== Game table ====\u000A\u000ACurrent game category: \"8 Players\"\u000A\u000ASelect a game" }
 world-inventory-demo-a-personal-folder = תיקייה אישית
 ui-land-dialogs-warning-all-sales-are-final = אזהרה: כל המכירות סופיות.
-ui-land-dialogs-warning-clicking-sell-to-anyone-makes-your-land-available = { "WARNING: Clicking Sell to anyone makes your land available to the entire Second Life community, including people outside this region.\u000A\u000AThe selected " }{ $value0 }{ " מ\"ר של קרקע מוצע למכירה, המחיר שאתה מבקש יהיה $L " }{ $price }{ " והקונה יהיה " }{ $name }.
+
 build-land-lower = נמוך
 build-ui-floaters-abandon = בטל.
 build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region = אם ננטוש את החבילה, היא תשוב לבעל האזור.
@@ -3504,8 +3504,8 @@ common-debug = תיקון בעיות
 world-mod-requesting-teleport = מבקשת טלפורטציה...
 common-request-teleport = בקשה לטלפורט.
 ui-contacts-ask-to-teleport-you = { "שאל " }{ $value0 }{ " להעביר אותך?" }
-ui-contacts-message-hint = הודעה (בחירה)
-ui-contacts-enter-to-confirm = לחץ על Enter כדי לאשר
+
+
 ui-contacts-offer-teleport-to = { "כלים " }{ $value0 }{ " טלפורט למיקומך עם ההודעה הבאה?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3520,7 +3520,7 @@ ui-environment-blue-density = צפיפות כחולה
 ui-environment-haze-density = צפיפות ערפל
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = מאז היציאה האחרונה
-ui-login-latest = אחרון
+
 ui-land-covenant-last-modified = שונה לאחרונה: { $when }
 ui-login-last-location = המיקום האחרון
 ui-login-favorites = אהובים
@@ -4816,7 +4816,7 @@ inspect-creator-profile-tip = פרופיל של היוצר המקורי של ה�
 inspect-totals-visible = פרצופים נראים
 inspect-totals-complexity = מורכבות
 inspect-totals-textures = טקסטורות
-ui-login-installed = מותקנת
+
 world-inventory-demo-instructions = הוראות
 build-ui-features-intensity = עוצמה
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = העוצמה של אפקטים של תאורה כמו שמיים בהירים ריאליסטיים וחשיפה דינמית. ברירת המחדל היא 1. 0; 0 מונע אותה; ערכים בין 0 ל- 1 מערבבים תאורת אווירה ותאורה HDR.
@@ -4922,7 +4922,7 @@ ui-options-logs = רשומות
 world-appearance-skirt = חצאית.
 ui-options-khronos-pbr-neutral = כרונוס PBR נייטרלי
 ui-options-tone-mapping-help = ACES היא ברירת המחדל של הצגת המורשת
-ui-sound-l-spent = הוצאת $L
+
 ui-sound-l-received = קיבלתי את L$
 build-ui-texture-the-selected-media-url-if-any-goes-here = הכתובת של המדיה הנבחרת, אם יש, הולכת לכאן
 link-trust-the-address-hides-its-real-destination-behind-an = הכתובת מסתירה את היעד האמיתי שלה מאחורי "@".
@@ -5037,7 +5037,7 @@ ui-bars-show-latency = משך זמן
 ui-bars-show-fps = תמונות לשנייה
 ui-bars-show-balance = הצג את שווי ה- L$
 ui-bars-balance-received = קיבלתי את L$
-ui-bars-balance-spent = הוצאת $L
+
 ui-bars-show-media = צלילים ומדיה
 ui-bars-network-graph = גרף רשת
 ui-bars-hide-interface = הסתר את הממשק
@@ -5264,7 +5264,7 @@ ui-options-stream-title-announce = שלח את הכותרת לתערוכה
 ui-options-stream-title-announce-help = גם ללעוס את הכותרת על הערוץ הזה, עבור התסריטאים להקשיב לו
 ui-options-stream-title-channel = ערוץ
 ui-options-mute-when-minimized = שיתוק כאשר ממוזער
-ui-options-mute-when-minimized-help = אין צליל בכלל בזמן שהצופה מופחת לסרגל המטלות (לא מספיק לאבד את ההתמקדות). לא על Wayland, שלא אומרת לחלון שהוא מופח
+
 ui-options-camera-smoothing = מלחמה
 build-land-smooth = חלקה
 ui-bars-block-list = רשימת חסמים
@@ -6986,7 +6986,7 @@ ui-options-mouse = עכבר
 keybinds-mouse-back = עכבר אחורה
 keybinds-mouse-forward = העכבר קדימה
 keybinds-mouse = { "עכבר " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = מתחת לשם בתגיות שמות, ליד השם בצ' אט
+
 ui-options-below-the-name-from-green-to-red-based-on = מתחת לשם, מירוקד לאדום בהתבסס על גבול המורכבות (כמו הצג הישן)
 ui-options-below-the-name-from-green-to-red-based-on-2 = מתחת לשם, מירוקד לאדום בהתבסס על גבול המורכבות (כמו במראה הישן); אפור עבור עצמך
 common-subdivide = חלוקה
@@ -7704,7 +7704,7 @@ build-ui-features-glass = זכוכית.
 build-ui-object-locked = נעול
 ui-options-commands-to-an-avatar = לאוטאר.
 ui-options-commands-to-a-region = לאזור
-ui-login-version = גרסה
+
 ui-perf-compact-version = גרסה קטנה
 ui-login-development-version = גרסת פיתוח
 ui-minimap-green = ירוק.
@@ -8074,7 +8074,7 @@ photo-quality-warning-title = לדחוף את הגרפיקה למקסימום?
 photo-quality-warning-text = איכות תמונה מעלה את כל ההגדרות הגרפיות למקסימום כאשר חלון התמונה פתוח: מרחק ציור, רמת פרטים (LOD), צללים, השתקפות, טקסטורות ברזולוציה מלאה, MSAA 8x ותמונה שצולמה בגודל כפול. על מחשב או כרטיסי גרפיקה צנועים, הצג יכול להאט מאוד, לקפא או להתרסק. ההגדרה שלך חוזרת כשאתה מכבה אותה או סגור את חלון הצילום.
 photo-quality-warning-ok = תדליק בכל מקרה
 photo-quality-loading = קרא את הפרטים...{ $count } טקסטורות)
-photo-quality-reduced = איכות נמוכה: זיכרון הוידאו כמעט מלא
+
 photo-quality-off-after-crash = כבה את איכות התמונות לאחר קריסה
 photo-quality-off-after-crash-help = כאשר אורורה מתרסקת או נעצרת בעוד איכות התמונה פעילה, ההתחלה הבאה מכבה אותה ואומרת כך על מסך ההרשמה.
 photo-freeze-hint = נלקח עכשיו ונשאר על המסך עד לשמור
@@ -9065,8 +9065,8 @@ common-scale = קנה מידה
 demo-scale-scale-alpha-mask = קנה מידה (SCALE), מסכה אלפא
 ui-environment-hdr-scale = קנה מידה HDR
 ui-land-media-automatic-scaling = הגדלה אוטומטית
-ui-options-interface-scale = קנה מידה של ממשק
-ui-options-interface-scale-help = סובב כדי לשנות את גודל הממשק בזמן אמת. המרכז הוא הגודל ברירת המחדל (100%). אתה יכול גם להקליד אחוז וללחוץ על Enter.
+
+
 ui-environment-personal-lighting = אור אישי
 common-personal-lighting = תאורה אישית...
 ui-options-listen = תקשיב.
@@ -9332,7 +9332,7 @@ hud-move-locked = נעול תנועה מהירה
 hud-local-scale-reset = אפס ל- 100%
 hud-local-scale-forget = שכח את הגודל שנשמר
 hud-local-scale-help = החזק את מקש HUD: סובב שמאלה כדי להזיז, גלגל כדי לשנות גודל, Shift לצעדים מדויקים יותר. הגודל נשמר על המחשב הזה לפי השם והיוצר, עבור החשבון הזה. בעת עריכה של HUD, הגלגלים ללא המקש הזה מגדילים את התצוגה של כל HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9938,13 +9938,10 @@ update-title = עדכון זמין
 update-downloading-title = הורדת העדכון
 update-ready-title = מוכן לעדכון
 update-intro = גרסה חדשה של אורורה מחכה לך.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = מה חדש
-update-demo-notes =
-    • ממשק יותר מקסים, באנגלית ובצרפתית.
-    שיפורי יציבות וביצועים.
-    התקנה מאושרת עם החזרה לאחור אם ההתחלה נכשלה.
+
 update-downloading = הורדה בתהליך
 update-transfer = { $downloaded } / { $total } MB
 update-ready = ההורדה הושלמה.
@@ -11378,19 +11375,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = סקירה
 ui-land-overview-manage-tab = ניהול
-ui-land-overview-people-tab = אנשים וחפצים
+
 ui-land-overview-change-picture = שינוי תמונה
 ui-land-overview-public-land = אדמה ציבורית.
-ui-land-overview-group-owner = בבעלות הקבוצה.
-ui-land-overview-group-word = קבוצה
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } חופשי
-       *[other] { $count } חופשי
-    }
-ui-land-overview-access = גישה
-ui-land-overview-arrival = הגענו.
-ui-land-overview-open-to-all = פתוח לכולם
+
+
 ui-land-overview-group-and-list = קבוצה ורשימה
 ui-land-overview-list-only = רק רשימה
 ui-land-overview-arrival-blocked = חסום
@@ -11398,11 +11387,8 @@ ui-land-overview-arrival-fixed = נקודת נחיתה
 ui-land-overview-arrival-fixed-at = נקודת נחיתה ({ $position })
 ui-land-overview-arrival-anywhere = בכל מקום.
 ui-land-overview-build = בנה
-ui-land-overview-build-group = קבוצה
-ui-land-overview-no-build = אין בניין.
-ui-land-overview-scripts = תסריטים
-ui-land-overview-scripts-group = קבוצה
-ui-land-overview-no-scripts = אין תסריטים
+
+
 ui-land-overview-fly = תעוף.
 ui-land-overview-no-fly = אין טיסה.
 ui-land-overview-push = דוחף.
@@ -11412,21 +11398,20 @@ ui-land-overview-damage = נזק.
 ui-land-overview-damage-tip = נזק מותר: אתה יכול להיפגע כאן
 ui-land-overview-voice = קול
 ui-land-overview-no-voice = אין קול.
-ui-land-overview-object-entry = כניסת אובייקט
-ui-land-overview-object-entry-group = קבוצה
-ui-land-overview-no-object-entry = אין קובץ אובייקט
+
+
 ui-land-overview-no-object-entry-tip = עצמים מחבילות אחרות לא יכולים להיכנס לזו.
 ui-land-overview-go-to-landing-point = לכו לנקודת הנחתת.
 ui-land-overview-go-to-parcel = לך לחבילה.
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = לעמוד על החבילה הזו כדי ליצור את נקודת המוצא שלה.
-ui-land-overview-buy = קנה...
+
 ui-land-overview-report = דו"ח.
 ui-land-overview-more = עוד פעולות
 ui-land-overview-copy-land-id = העתק את זיהוי הארץ.
 ui-land-overview-description = תיאור
 ui-land-overview-no-description = אין תיאור.
-ui-land-overview-covenant = הסכמי מקרקעין.
+
 ui-land-overview-read-all = לקרוא את כל
 ui-land-overview-read-less = הראה פחות
 ui-land-overview-resell =
@@ -11444,22 +11429,20 @@ ui-land-overview-never-modified = מעולם לא שונה
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = מידע
 ui-land-overview-estate = נכסים
-ui-land-overview-region = אזור
-ui-land-overview-in-search = בחיפוש
+
+
 ui-land-overview-traffic = תנועה.
-ui-land-overview-acquired = נרכש ב
-ui-land-overview-sale = מכירה
-ui-land-overview-for-sale-price = למכירה: L$ { $price }
+
+
 ui-land-overview-land-id = זיהוי מדינה
-ui-land-overview-click-to-copy = לחץ כדי להעתיק
-ui-land-overview-media-and-sound = מדיה וקול
-ui-land-overview-media = מדיה
+
+
 ui-land-overview-none = אף אחד
-ui-land-overview-no-page = אין דף
+
 ui-land-overview-visitor = מבקר
 ui-land-overview-officer = קצין.
 ui-land-overview-view-as = תצוגה כ
-ui-land-overview-view-as-tip = תראה את החבילה כפי שמבקרים רואים אותה: שום דבר לא יכול להשתנות בזמן שזה פועל.
+
 region-title = אזור/ מדינה
 region-help = האזור שאתה נמצא בו והרכוש שלו: חוקים, בריאות סימולטורית, ברית
 region-people-tab = אנשים.
@@ -11945,24 +11928,20 @@ region-grid-position = מיקום
 region-server = שרת
 region-experiences-value = { $trusted } אמינה · { $allowed } מותר
 ui-land-manage-access = מי יכול לבוא?
-ui-land-manage-rules = מה המבקרים יכולים לעשות
-ui-land-manage-objects = אובייקטים ופרימטים
-ui-land-manage-visibility = נראות וחיפוש
-ui-land-manage-media = מדיה וקול
-ui-land-manage-environment = סביבה
+
+
 ui-land-manage-experiences = ניסיון
-ui-land-manage-sale = מכירה ובעלות
+
 ui-land-manage-build = בנה
 ui-land-manage-group = קבוצה
 ui-land-manage-apparent-time = שעה ביום
-ui-land-manage-home-page = דף הבית
+
 ui-land-manage-replace-texture = טקסטורה מוחלפת
 ui-land-manage-avatar-sounds = צלילים של אווטאר
 ui-land-manage-size = גודל
 ui-land-manage-type = סוג
-ui-land-manage-xp-allowed = חוויות מותר
-ui-land-manage-xp-blocked = חוויות חסומות
-ui-land-manage-sold-to = שתי { $who }
+
+
 ui-land-scripts-parcel-tab = האדמה הזאת
 ui-land-scripts-mine-tab = ציטוט
 ui-land-scripts-waiting = מבקשים את המידע...
@@ -11989,7 +11968,7 @@ ui-land-scripts-attachments-search = שם האובייקט...
 ui-land-scripts-results = עצמים: { $shown } / { $total }
 ui-land-scripts-sort-tip = לחץ כדי למיין, ואז לחץ שוב כדי להפוך את הסדר.
 ui-land-manage-choose = בחר...
-ui-land-manage-env-custom-tip = "ממזומן" פותח את בחר ההגדרות, "מותאם אישית" העורך של מחזור היום על יום החבילה.
+
 ui-land-picker-experience-title = בחר חוויה
 ui-land-picker-experience-hint = שם הניסיון
 ui-land-picker-experience-rating = עד
@@ -12017,62 +11996,50 @@ ui-land-manage-lock-public = אתה רואה את ההגדרות מבלי להי
 ui-land-manage-lock-group = אתה רואה את ההגדרות מבלי להיות מסוגל לשנות אותן: רק הקצינים של { $group } עם הכוחות המתאימים יכול.
 ui-land-manage-lock-owner = אתה רואה את ההגדרות מבלי להיות מסוגל לשנות אותן: רק בעל החבילה יכול.
 ui-land-manage-missing-power = רק לקרוא: זה צריך את כוח הקבוצה"{ $power }".
-ui-land-manage-access-why = בחר מי יכול להיכנס, בלי "כולם", קו אדום מופיע סביב החבילה עבור האחרים.
+
 ui-land-manage-access-estate = האחוזה לא נותנת לחבילות להגביל את הגישה שלהם.
 ui-land-manage-set-by-estate = נדרש על ידי האחוזה.
 ui-land-manage-see-in-region = ראו באתר העירייה
 ui-land-manage-age = צריך להיות מעל גיל 18.
 ui-land-manage-age-desc = גם הגדרת רכוש: בעל הרכוש יכול לדרוש זאת.
 ui-land-manage-payment = מידע תשלום בקובץ
-ui-land-manage-group-enters = הקבוצה { $group } נכנס ללא הגבלה
-ui-land-manage-passes = למכור כרטיס.
-ui-land-manage-passes-desc = כרטיס מאפשר גישה זמנית לאלה שלא נמצאים ברשימה.
+
+
 ui-land-manage-routing = הנחיה טלפורט.
-ui-land-manage-routing-desc = היכן שאלה שמתקשרים כאן מגיעים.
+
 ui-land-manage-landing-point = נקודת נחיתה
-ui-land-manage-landing-point-at = ({ $position }) מול { $heading }אתה חייב להיות על החבילה כדי להגדיר אותה.
-ui-land-manage-landing-point-none = אתה חייב להיות על החבילה כדי להגדיר אותה.
+
+
 ui-land-manage-clear = נקי.
-ui-land-manage-set-here = שים כאן.
-ui-land-manage-lists-elsewhere = רשימות גישה והגבלות: ב"אנשים וחפצים".
-ui-land-manage-rules-why = "כולם" כוללים את הקבוצה, המקרקעין יכולים להטיל כמה הגדרות (נזק, דחיפה).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = להביא עצמים פנימה
 ui-land-manage-run-scripts = הפעל תסריטים
-ui-land-manage-use-with-care = השתמשו בזהירות
+
 ui-land-manage-safe = אין נזק (בטוח)
-ui-land-manage-safe-desc = קרב לא לוקח בריאות כאן.
+
 ui-land-manage-push-desc = תסריטים של אנשים אחרים לא יכולים לדחוף אותך.
 ui-land-manage-push-region = החוקים של האזור מקבלים עדיפות.
 ui-land-manage-see-avatars = רואה ודיברנו מהחבילות השכנות.
-ui-land-manage-others = אחרים
-ui-land-manage-impact = פגיעה. { $impact } / { $capacity } על החבילה { $used } / { $max }
-ui-land-manage-selected-sat = נבחר או ישב על: { $count }
+
+
 ui-land-manage-auto-return = חזרה אוטומטית של חפצים של תושבים אחרים
-ui-land-manage-auto-return-desc = לאחר זמן זה, עצמים שנשארו על ידי לא חברים חוזרים לבעלים שלהם. 0 = לעולם לא.
-ui-land-manage-return = חזרה עצמים
-ui-land-manage-return-desc = לפי קטגוריה; בעל אחד בכל פעם ב"אנשים וחפצים".
-ui-land-manage-return-others = אחרים.
-ui-land-manage-return-group = הקבוצה
-ui-land-manage-return-owner = של הבעלים.
+
+
 ui-land-manage-show-tip = הצב את האובייקטים הבאים בעולם
 ui-land-people-show-tip = סמן את העצמים של בעל זה בעולם
 ui-land-manage-search-desc = L$ { $fee } קטגוריה, דירוג, תמונה ותיאור משמשים לתוצאות.
-ui-land-manage-category-rating = קטגוריה ודירוג
-ui-land-manage-visibility-advanced = מתקדם: שם, תיאור, תמונה (שם ותמונה גם בכותרת)
-ui-land-manage-name = שם:
+
+
 ui-land-manage-picture-desc = מופיע בחיפוש ובכותרת.
-ui-land-manage-show = הראה
-ui-land-manage-hide = להסתיר
-ui-land-manage-media-why = מוזיקה (URL, אהובים), המדיה של החבילה (סוג, דף, טקסטורה מוחלפת, גודל, לולאה), מחווה וצלילים עצמיים, קולות אווטאר (כל אחד / קבוצה), קול (על, מוגבל לחבילה), להסתיר MOAP.
-ui-land-manage-parcel-media = מדיה בוויקישיתוף
+
+
 ui-land-manage-env-region = האזור
 ui-land-manage-env-inventory = ממחסן.
 ui-land-manage-env-custom = מותאם אישית
-ui-land-manage-environment-why = השמיים, המים ומחזור היום נראים על החבילה.
+
 ui-land-manage-environment-advanced = מתקדם: אורך היום והזזה, גובה השמיים
-ui-land-manage-ground-water = אדמה ומים.
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } מותר
@@ -12081,12 +12048,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } חסום
        *[other] { $blocked } חסום
     }
-ui-land-manage-sale-why = למכור (מחיר, למי, עם העצמים), לבטל מכירה, לבחור את הקבוצה, להעביר לקבוצה ולתרומה, לוותר, להחזיר, מידע על התסריט.
-ui-land-manage-ownership = בעלות
-ui-land-manage-acquired-on = נרכש ב { $date }
+
+
 ui-land-people-allowed = תמיד מותר
 ui-land-people-banned = אסור
-ui-land-people-ban = אסור.
+
 ui-land-people-left = { $left } שמאל
 ui-land-people-allowed-hint = הם נכנסים אפילו כאשר הגישה מוגבלת.
 ui-land-people-banned-hint = תושבים אסורים לא יכולים להיכנס או לטוס מעל.
@@ -12096,7 +12062,7 @@ ui-land-people-selected =
        *[other] { $count } נבחר
     }
 ui-land-people-remove = הסר
-ui-land-people-duration = משך זמן...
+
 ui-land-people-owners = אובייקטים לפי בעל
 ui-land-people-owners-count =
     { $objects ->
@@ -12195,7 +12161,7 @@ ui-group-profile-see-in-people = ראה באנשים
 ui-group-profile-home = בית
 ui-group-profile-members-tab = חברים
 ui-group-profile-notices = הודעות
-ui-group-profile-land = אדמה ו$L
+
 ui-group-profile-members-only = רק חברי הקבוצה
 ui-group-land-in-use = בשימוש
 ui-group-land-available = זמין
@@ -13434,7 +13400,7 @@ water-effects-title = מים.
 water-effects-enabled = אפקטים של מים משופרים
 water-effects-help = אפקטים של מים מקומיים למים באזור עצמים ואוטארים שומרים על פיזיקת הסימולטור שלהם.
 water-effects-quality = איכות אפקטים
-water-effects-quality-help = שולט במרחק האינטראקציה, פרטים של הדמיה ומספר טיפות ובועות. בחירות אישיות נשמרו.
+
 water-effects-waves = גלים גאומטריים
 water-effects-shore = קצף חוף.
 water-effects-contact = קצף סביב עצמים
@@ -13674,7 +13640,7 @@ poser-bone-toe = אצבעות.
 poser-mode-rotation = סיבוב
 poser-mode-position = מיקום
 poser-mode-scale = קנה מידה
-poser-delta = המצביעים מראות רק את השינוי שלי (לא נגוע קורא 0)
+
 poser-mirror = מראה לצד השני.
 poser-flip = הפוך
 poser-symmetry-lr = שמאלה → ימינה
@@ -13794,8 +13760,8 @@ poser-options-overwrite = שאל לפני החלפת תנוחה
 poser-show-gizmo = הראה את הידיות על המפרק הנבחר
 poser-handles = הידיות
 poser-values-total = סך הכל
-poser-tip-values-total = כל מקלדת מראה את הזווית המלאה של המפרק, כולל פניית ההתחלה.
-poser-tip-values-change = כל מקלדת מראה רק את מה ששינית מאז שהתחלת להציג. לא נגוע קורא 0.
+
+
 poser-values-change = שינוי
 poser-handles-show = הראה
 poser-handles-hide = להסתיר
@@ -14618,7 +14584,7 @@ wearable-not-worn = לובשים את הפריט הזה לפני שעורכים 
 wearable-changed = פריט המראה הזה השתנה או כבר לא לובשים אותו. פתחו אותו שוב כדי לשנות אותו.
 wearable-error = לא ניתן לקרוא או לשמור את הנכס של המראה הזה.
 wearable-readonly = לא ניתן לשנות את הפריט הזה.
-wearable-texture-inventory = בחר טקסטורה מהאריזה שלך.
+
 wearable-local-preview = שמור משאיר את ההתייחסות למרקם המקומי ללא העלאת התמונות.
 wearable-loading = טוען את רכיב המראה...
 wearable-saving = שומרת...
@@ -14824,7 +14790,7 @@ about-commit = בנה את הקישורים
 about-build = בנה פרופיל
 about-language = שפה
 about-window-size = גודל החלון
-about-ui-scale = הגדלת גודל ממשק משתמש
+
 about-rlva = API של RestrainedLove
 about-off = כבוי
 about-os = גרסת מערכת הפעלה
@@ -15141,7 +15107,7 @@ ui-weather-northern-lights-direction-tip = היכן שאורות הערב עומ
 ui-weather-northern-lights-height = גובה
 ui-weather-northern-lights-height-tip = כמה גבוהה נראית כף הרגל שלו: נמוך מעל האופק, או גבוה מעל הראש
 ui-weather-northern-lights-colours = צבעים
-ui-weather-northern-lights-colours-tip = ירוק בכל מקום, או ירוק מתחת לסגול, או מתחת לאדום כמו בסופה חזקה.
+
 ui-weather-northern-lights-green = ירוק.
 ui-weather-northern-lights-violet = ויולט.
 ui-weather-northern-lights-red = אדום.
@@ -16492,7 +16458,7 @@ teleport-hint-hypergrid-visitors-refused = הרשת הזו מאפשרת רק ל�
 teleport-hint-hypergrid-destination-gone = אזור היעד כבר לא קיים או נעלם. סימני דרך וקישוריות לרשתות אחרות עשויים להיות מיושנים.
 toolbar-edit = התאמה אישית של כפתורים ותפריטים...
 toolbar-title = כפתורים ותפריטים
-toolbar-interface-locked = ממשק נעול
+
 toolbar-help = גורר כפתורים או פריטים של תפריט לסרגל העליון, התחתון או הצידי. הנח כפתור כאן כדי להסיר אותו. לחץ ימינה על כל כפתור כדי לשנות את מראהו.
 toolbar-help-classic = גורר כפתורים או פריטים של תפריט לסרגל העליון, התחתון או הצידי. הנח כפתור כאן כדי להסיר אותו. לחץ ימינה על כל כפתור כדי לשנות את מראהו.
 toolbar-help-modes = בחר אייקונים, תגיות, שניהם, או סרגל ברירת המחדל עבור כל כפתור. גרר את הקישורים לתוך התפריט של Aurora כדי לסדר אותו מחדש.
@@ -16583,7 +16549,7 @@ toolbar-edit-bottom = תחתון
 toolbar-edit-left = שמאלה
 toolbar-edit-right = נכון.
 toolbar-edit-help = לחץ על פריט כדי לבחור אותו, סובב כדי להזיז אותו, או לחץ ימינה כדי לקבל אפשרויות עריכה. סגרו את החלון כדי לסיים.
-toolbar-edit-locked = הקווים נעולים, פתח אותם מתחת כדי לשנות את הממשק.
+
 toolbar-edit-move = הזז ל
 toolbar-edit-split-before = חלוקה לפני
 toolbar-edit-split-after = פיצול אחרי
@@ -16700,7 +16666,7 @@ toolbar-notecard-help = תכנון ומראה של סרגל הכלים, הכפת
 toolbar-notecard-saved = תכנון הממשק נשמר במחסן שלך.
 toolbar-notecard-invalid = הכרטיס הזה אינו מכיל תכנון ממשק תואם.
 toolbar-notecard-unavailable = הכרטיס הזה כבר אינו זמין או לא ניתן להעתיק אותו.
-toolbar-notecard-layout-changed = הממשק השתנה בזמן הטענת הכרטיס. הטעינו אותו מחדש כדי ליישם את התכנון שלו.
+
 toolbar-notecard-demo-valid = ממשק צלםName
 toolbar-notecard-demo-invalid = כרטיס הודעה אחר
 toolbar-notecard-too-large = הגדרות הממשק הן גדולות מדי עבור כרטיסיות.
@@ -16716,8 +16682,7 @@ toolbar-preset-save-name = שם הממשק
 toolbar-preset-save-new = ממשק אישי חדשName
 toolbar-preset-save-replace = תחליף את הממשק האישי הזה
 toolbar-preset-save-unavailable = לא ניתן לשמור את הממשק הזה כאן. בחר שם אחר או ממשק אישי זמין וניתן לעריכה.
-toolbar-interface-delete-unavailable = לא ניתן למחוק את הממשק האישי הזה.
-toolbar-interface-delete-confirm = להעביר את הממשק האישי ״{ $name }״ לאשפה?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17210,3 +17175,36 @@ ao-cycle-off = כבוי
 ao-switches-every = מתחלף כל { $time }
 ao-tile-swimming = שחייה.
 ao-tile-water-walk = הליכה על מים
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = הודעה (בחירה)
+login-vr-start-off-back-on = הגדרת VR בהתחלה
+hover-height-crouching = קופצת.
+update-notes-maintenance = תחזוקה
+ui-land-overview-covenant = ברית.
+ui-land-covenant-none = לאחוזה הזאת אין ברית.
+ui-land-facts-rating = דירוג
+ui-land-facts-category = קטגוריה
+ui-land-foot-create-landmark = הוסף נקודה מבט
+ui-land-m-category = קטגוריה
+ui-land-m-empty = ריק
+ui-land-m-media-url = כתובת מדיה
+ui-land-m-selected = נבחר
+ui-land-m-pass-price = מחיר.
+ui-land-m-put-back = תחזיר את זה.
+ui-land-m-rating = דירוג
+ui-land-m-sec-rules = חוקים.
+ui-land-m-env-source = השתמש
+ui-land-m-sec-ownership = בעלות
+ui-land-m-sell-passes = למכור כרטיס.
+ui-land-p-nearby = בסביבה
+ui-sea-tab-weather = מזג אוויר
+ui-sea-source-mine = שים כאן.
+ui-sea-preset = הגדרות מראש
+ui-sea-preset-breeze = בריזה.
+ui-sea-limits = גבולות
+ui-sea-wet-darken = כהה יותר
+ui-weather-fall-opacity = שקיפות
+ui-weather-thickness = צפיפות ערפל
+vehicle-drift = תנועה עם הרוח
+world-ban-wall-group = רק חברי הקבוצה

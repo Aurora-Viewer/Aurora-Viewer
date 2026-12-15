@@ -1138,7 +1138,7 @@ import-explode-hulls = . بدنه ها رو منفجر کن
 import-local-free = پیش‌نمایش محلی آزاد
 import-local-apply = اعمال به گزینش
 import-local-images-only = انتخاب یک بافت یا ماده برای پیش‌نمایش محلی.
-import-local-staging-busy = آماده‌سازی GPU مشغول است؛ به زودی دوباره سعی کنید.
+
 import-base-standing = ایستادن
 import-base-walking = راه رفتن
 import-base-sitting = نشسته
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (نوم)
 keybinds-numpad-3 = - ! اوه ، خداي من
 ui-land-dialogs-select = - انتخاب کنید -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit نیازمند مقداری بین ۱ و ۵۰۰ است
-cli-login-requires-three-values = --login نیازمند یک نام اول ، نام خانوادگی و گذرواژه است
+
 cli-unknown-grid = شبکه ناشناخته برای --grid: { $grid } (agni، aditi ، یک نام شبکه ذخیره‌شده یا یک URI ورود)
 keybinds-numpad-4 = . (تصویر)
 keybinds-numpad-5 = / (نوم)
@@ -3520,8 +3520,8 @@ common-debug = اشکال‌زدایی
 world-mod-requesting-teleport = درخواست انتقال...
 common-request-teleport = درخواست انتقال
 ui-contacts-ask-to-teleport-you = { "بپرس " }{ $value0 }{ " تا تو رو به دوربين منتقل کنم؟" }
-ui-contacts-message-hint = پیام) اختیاری (
-ui-contacts-enter-to-confirm = برای تأیید فشار دهید Enter
+
+
 ui-contacts-offer-teleport-to = { "ابزارها " }{ $value0 }{ " يه انتقال به موقعيت شما با پيغام زير؟" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3536,7 +3536,7 @@ ui-environment-blue-density = تراکم آبی
 ui-environment-haze-density = چگالی مه
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = از آخرین خروج
-ui-login-latest = آخرین
+
 ui-land-covenant-last-modified = آخرین تغییر یافته: { $when }
 ui-login-last-location = آخرین مکان
 ui-login-favorites = مورد علاقه
@@ -4832,7 +4832,7 @@ inspect-creator-profile-tip = پروفایل خالق اصلی شیء برجست
 inspect-totals-visible = چهره‌های قابل مشاهده
 inspect-totals-complexity = پیچیدگی
 inspect-totals-textures = بافتها
-ui-login-installed = نصب شده
+
 world-inventory-demo-instructions = دستورالعملها
 build-ui-features-intensity = شدت
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = شدت جلوه‌های نور مانند آسمان روشن واقعی و در معرض پویا. پیش‌فرض ۱٫۰ است؛ ۰ آن را غیرفعال می‌کند؛ مقادیر بین صفر و یک نور محیطی و HDR را ترکیب می‌کنند.
@@ -5280,7 +5280,7 @@ ui-options-stream-title-announce = ارسال عنوان به یک کانال
 ui-options-stream-title-announce-help = همچنين عنوان رو روي اين کانال زمزمه کن براي فيلمنامه هايي که بهش گوش ميدن
 ui-options-stream-title-channel = کانال
 ui-options-mute-when-minimized = خاموش کردن هنگام کوچک‌سازی
-ui-options-mute-when-minimized-help = هنگامی که نمایشگر به میله تکلیف کوچک‌شده است ، هیچ صدایی نیست) از دست دادن تمرکز کافی نیست (. در Wayland نه ، که به پنجره اطلاع نمی‌دهد که کوچک‌شده‌است
+
 ui-options-camera-smoothing = صاف کردن
 build-land-smooth = صاف
 ui-bars-block-list = فهرست بلوک
@@ -7002,7 +7002,7 @@ ui-options-mouse = موشی
 keybinds-mouse-back = موشی به عقب
 keybinds-mouse-forward = موشی به جلو
 keybinds-mouse = { "موشی " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = زیر نام در برچسبهای نام ، کنار آن در گپ
+
 ui-options-below-the-name-from-green-to-red-based-on = زیر نام ، از سبز تا قرمز بر اساس حد پیچیدگی) مانند نمایشگر قدیمی (
 ui-options-below-the-name-from-green-to-red-based-on-2 = زیر نام ، از سبز تا قرمز بر اساس حد پیچیدگی (مانند بازنگری قدیمی) ، خاکستری برای خودتان
 common-subdivide = تقسیم
@@ -7720,7 +7720,7 @@ build-ui-features-glass = شیشه
 build-ui-object-locked = قفل شده
 ui-options-commands-to-an-avatar = به آواتار
 ui-options-commands-to-a-region = به یک منطقه
-ui-login-version = نسخه
+
 ui-perf-compact-version = نسخه فشرده
 ui-login-development-version = نسخه توسعه
 ui-minimap-green = سبز
@@ -8090,7 +8090,7 @@ photo-quality-warning-title = گرافیک رو تا حداکثر بالا بب�
 photo-quality-warning-text = کیفیت عکس هر تنظیم گرافیکی را تا حداکثر زمانی که پنجره عکس باز است بالا می‌برد: فاصله ترسیم ، سطح جزئیات (LOD)، سایه‌ها ، انعکاس ، بافت‌های دقت کامل ، MSAA ۸x و تصویری که در اندازه دو برابر ترسیم می‌شود. در یک کامپیوتر یا کارت گرافیک معمولی ، بیننده می‌تواند بسیار کند، یخ بزند یا سقوط کند. هنگامی که آن را خاموش می‌کنید یا پنجره تصویر را ببندید ، تنظیمات شما به حالت قبلی برمی‌گردد.
 photo-quality-warning-ok = به هر حال روشن کن
 photo-quality-loading = در حال بارگذاری جزئیات...{ $count } بافتها)
-photo-quality-reduced = کیفیت کاهش یافته: حافظه ویدئو تقریباً پر است
+
 photo-quality-off-after-crash = خاموش کردن کیفیت عکس پس از یک خرابی
 photo-quality-off-after-crash-help = وقتی نوری از یک منبع به سمت دیگر می‌تابد یا در حال حرکت است، این نور به صورت فشرده و در جهت مخالف به آن می‌تابند.
 photo-freeze-hint = حالا گرفته شده و تا زمان ذخیره شدن روی صفحه نمایش نگه داشته می شود
@@ -9081,8 +9081,8 @@ common-scale = مقیاس
 demo-scale-scale-alpha-mask = مقیاس (SCALE)، ماسک آلفا
 ui-environment-hdr-scale = مقیاس HDR
 ui-land-media-automatic-scaling = مقیاس‌بندی خودکار
-ui-options-interface-scale = مقیاس واسط
-ui-options-interface-scale-help = برای تغییر اندازه واسط زنده ، کشیدن. مرکز اندازه پیش‌فرض است) ۱۰۰٪ (. همچنین می‌توانید درصد را تایپ کرده و Enter را فشار دهید.
+
+
 ui-environment-personal-lighting = نورپردازی شخصی
 common-personal-lighting = نور شخصي
 ui-options-listen = گوش کن
@@ -9348,7 +9348,7 @@ hud-move-locked = قفل کردن حرکت سریع
 hud-local-scale-reset = بازنشانی به ۱۰۰٪
 hud-local-scale-forget = اندازه ذخیره‌شده را فراموش کنید
 hud-local-scale-help = کلید HUD را نگه دارید: برای حرکت کشیدن چپ ، چرخ برای تغییر اندازه ، Shift برای مراحل دقیق تر. اندازه بر روی این کامپیوتر با نام و خالق ذخیره می‌شود ، برای این حساب. هنگام ویرایش یک HUD ، چرخ بدون این کلید نمای همه HUDها را بزرگنمایی می‌کند.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9954,10 +9954,10 @@ update-title = یک به‌روزرسانی موجود است
 update-downloading-title = بارگیری به‌روزرسانی
 update-ready-title = آماده به روزرسانی
 update-intro = نسخه جديد "آورورا" منتظر شماست
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = چه خبر جدیدی؟
-update-demo-notes = A new version of the .NET Framework 4.5.1, with support for the latest versions of Windows 7 and Windows 8.•••·•• ••• 2013-09-16••\t•\ta••–•• Added support for multi-user installations••
+
 update-downloading = بارگیری در حال انجام است...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = دانلود کامل شد.
@@ -11385,19 +11385,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = نمای کلی
 ui-land-overview-manage-tab = مدیریت
-ui-land-overview-people-tab = مردم و اشياء
+
 ui-land-overview-change-picture = تغییر تصویر
 ui-land-overview-public-land = زمین عمومی
-ui-land-overview-group-owner = مال گروهه
-ui-land-overview-group-word = گروه
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } آزاد
-       *[other] { $count } آزاد
-    }
-ui-land-overview-access = دسترسی
-ui-land-overview-arrival = ورود
-ui-land-overview-open-to-all = باز برای همه
+
+
 ui-land-overview-group-and-list = گروه و فهرست
 ui-land-overview-list-only = فقط فهرست
 ui-land-overview-arrival-blocked = مسدود شده
@@ -11405,11 +11397,8 @@ ui-land-overview-arrival-fixed = نقطه فرود
 ui-land-overview-arrival-fixed-at = نقطه فرود{ $position })
 ui-land-overview-arrival-anywhere = هرجا
 ui-land-overview-build = ساختن
-ui-land-overview-build-group = ساخت: گروه
-ui-land-overview-no-build = ساختماني نيست
-ui-land-overview-scripts = دست‌نوشته‌ها
-ui-land-overview-scripts-group = دست‌نوشته‌ها: گروه
-ui-land-overview-no-scripts = بدون دست‌نوشته‌ها
+
+
 ui-land-overview-fly = پرواز کن
 ui-land-overview-no-fly = پرواز نکن
 ui-land-overview-push = فشار دادن
@@ -11419,21 +11408,20 @@ ui-land-overview-damage = آسیب
 ui-land-overview-damage-tip = آسیب پذیری: شما می توانید در اینجا آسیب ببینید
 ui-land-overview-voice = صدا
 ui-land-overview-no-voice = صدایی نیست
-ui-land-overview-object-entry = ورودی شیء
-ui-land-overview-object-entry-group = ورودی شیء: گروه
-ui-land-overview-no-object-entry = هیچ مدخل شیء وجود ندارد
+
+
 ui-land-overview-no-object-entry-tip = اشياي از بسته هاي ديگه نميتونن وارد اين بشن
 ui-land-overview-go-to-landing-point = برو به نقطه فرود
 ui-land-overview-go-to-parcel = برو به سمت بسته
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = در این قسمت از کتاب به معرفی این حیوان می‌پردازد.
-ui-land-overview-buy = خرید
+
 ui-land-overview-report = گزارش
 ui-land-overview-more = کنشهای بیشتر
 ui-land-overview-copy-land-id = شناسه کشور را کپی کنید
 ui-land-overview-description = توصیف
 ui-land-overview-no-description = شرحی وجود ندارد.
-ui-land-overview-covenant = عهدنامه املاک
+
 ui-land-overview-read-all = همه را بخوان
 ui-land-overview-read-less = نمایش کمتر
 ui-land-overview-resell =
@@ -11451,22 +11439,20 @@ ui-land-overview-never-modified = تغییریافته نیست
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = اطلاعات
 ui-land-overview-estate = املاک
-ui-land-overview-region = منطقه
-ui-land-overview-in-search = در حال جستجو
+
+
 ui-land-overview-traffic = ترافیک
-ui-land-overview-acquired = دریافت شده در
-ui-land-overview-sale = فروش
-ui-land-overview-for-sale-price = فروش: { $price }
+
+
 ui-land-overview-land-id = شناسۀ کشور
-ui-land-overview-click-to-copy = برای رونوشت کلیک کنید
-ui-land-overview-media-and-sound = رسانه و صدا
-ui-land-overview-media = رسانه
+
+
 ui-land-overview-none = هیچ‌کدام
-ui-land-overview-no-page = صفحه
+
 ui-land-overview-visitor = بازدیدکننده
 ui-land-overview-officer = افسر
 ui-land-overview-view-as = نمایش به عنوان
-ui-land-overview-view-as-tip = بسته را همان‌طور که بازدیدکننده آن را می‌بیند ببینید: تا زمانی که این فعال است، نمی‌توان چیزی را تغییر داد
+
 region-title = منطقه
 region-help = منطقه اي که توش هستي و زمين هاي اون: قوانین، سلامت شبيه ساز، قرارداد
 region-people-tab = مردم
@@ -11952,24 +11938,20 @@ region-grid-position = موقعیت
 region-server = کارساز
 region-experiences-value = { $trusted } مورد اعتماد · { $allowed } مجاز
 ui-land-manage-access = کي ميتونه بياد
-ui-land-manage-rules = چه کاری بازدیدکنندگان می توانند انجام دهند
-ui-land-manage-objects = شیءها و اعداد اول
-ui-land-manage-visibility = دید و جستجو
-ui-land-manage-media = رسانه و صدا
-ui-land-manage-environment = محیط
+
+
 ui-land-manage-experiences = تجربه
-ui-land-manage-sale = فروش و مالکیت
+
 ui-land-manage-build = ساختن
 ui-land-manage-group = گروه
 ui-land-manage-apparent-time = زمان ظاهری روز
-ui-land-manage-home-page = صفحه اصلی
+
 ui-land-manage-replace-texture = بافت جایگزین
 ui-land-manage-avatar-sounds = صداهای آواتار
 ui-land-manage-size = اندازه
 ui-land-manage-type = نوع
-ui-land-manage-xp-allowed = تجربه‌های مجاز
-ui-land-manage-xp-blocked = تجربه‌های مسدود شده
-ui-land-manage-sold-to = به { $who }
+
+
 ui-land-scripts-parcel-tab = اين سرزمين
 ui-land-scripts-mine-tab = پیوستهای من
 ui-land-scripts-waiting = درخواست اطلاعات...
@@ -11996,7 +11978,7 @@ ui-land-scripts-attachments-search = نام شیء...
 ui-land-scripts-results = شیءها: { $shown } / { $total }
 ui-land-scripts-sort-tip = برای مرتب‌سازی کلیک کنید، سپس دوباره برای معکوس کردن ترتیب کلیک نمایید.
 ui-land-manage-choose = انتخاب...
-ui-land-manage-env-custom-tip = «از انبار» گزینشگر تنظیمات را باز می‌کند، «شخصی» ویرایشگر چرخه روز در روز بسته‌بندی.
+
 ui-land-picker-experience-title = تجربه انتخاب کنید
 ui-land-picker-experience-hint = جستجوی جدید
 ui-land-picker-experience-rating = تا
@@ -12024,62 +12006,50 @@ ui-land-manage-lock-public = شما تنظیمات را می‌بینید بدو
 ui-land-manage-lock-group = شما تنظیمات را می‌بینید اما نمی‌توانید آنها را تغییر دهید: فقط افسران { $group } با قدرت هايي که مي تونن
 ui-land-manage-lock-owner = شما تنظیمات را می‌بینید بدون اینکه قادر به تغییر آن‌ها باشید: فقط صاحب بسته می‌تواند.
 ui-land-manage-missing-power = فقط براي خواندن: اين به قدرت گروه نياز داره{ $power }".
-ui-land-manage-access-why = انتخاب کنيد که چه کسي مي تونه وارد بشه بدون "همه"، خطوط قرمز اطراف بسته براي بقيه ظاهر ميشن
+
 ui-land-manage-access-estate = این تابع اجازه نمی‌دهد که داده‌ها به صورت محدود در دسترس باشند.
 ui-land-manage-set-by-estate = به خاطر يه جور وظيفه
 ui-land-manage-see-in-region = منطقه/ ایالت
 ui-land-manage-age = بايد 18 يا بيشتر باشه
 ui-land-manage-age-desc = همچنین یک تنظیم املاک: مالک املاک می‌تواند آن را بخواهد.
 ui-land-manage-payment = اطلاعات پرداخت در پرونده
-ui-land-manage-group-enters = گروه { $group } وارد شدن بدون محدودیت
-ui-land-manage-passes = فروش بليط
-ui-land-manage-passes-desc = این تابع به کاربران اجازه می‌دهد که در لیست‌هایی که در آن قرار ندارند، جستجو کنند.
+
+
 ui-land-manage-routing = مسیریابی انتقال دور
-ui-land-manage-routing-desc = جايي که کسانی که به اینجا انتقال پیدا می کنن
+
 ui-land-manage-landing-point = نقطه فرود
-ui-land-manage-landing-point-at = ({ $position }رو به روی هم‌اند. { $heading }بايد توي بسته باشي تا بتوني اون رو بذاري
-ui-land-manage-landing-point-none = هيچ کدوم، بايد تو بسته باشي تا بتوني يه چيزي رو درست کني
+
+
 ui-land-manage-clear = پاک کردن
-ui-land-manage-set-here = اينجا بگذار
-ui-land-manage-lists-elsewhere = فهرست دسترسی و ممنوعیت: در "مردم و اشیا"
-ui-land-manage-rules-why = «همه» شامل گروه است. این ملک می‌تواند تنظیمات خاصی را اعمال کند (آسیب، فشار).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = اشیاء را وارد کنید
 ui-land-manage-run-scripts = اجرای دست‌نوشته‌ها
-ui-land-manage-use-with-care = با دقت استفاده کنيد
+
 ui-land-manage-safe = هیچ آسیبی ندیده است (مأمون)
-ui-land-manage-safe-desc = مبارزه ها اينجا هيچ سلامتي ايجاد نميکنن
+
 ui-land-manage-push-desc = فیلمنامه های دیگران نمیتونن تو رو فشار بدن
 ui-land-manage-push-region = قوانین منطقه اولویت داره
 ui-land-manage-see-avatars = از يه بسته ي همسايه ببين و صحبت کن
-ui-land-manage-others = دیگر
-ui-land-manage-impact = اثر { $impact } / { $capacity } در بسته · منطقه { $used } / { $max }
-ui-land-manage-selected-sat = برگزیده یا نشسته بر روی: { $count }
+
+
 ui-land-manage-auto-return = بازگشت خودکار اشیا ساکنین دیگر
-ui-land-manage-auto-return-desc = پس از این تأخیر، اشیا که توسط غیر اعضای باقی مانده به صاحبشان برمی‌گردند.
-ui-land-manage-return = اشیا بازگشتی
-ui-land-manage-return-desc = در این کتاب، «یک انسان و یک جهان» به عنوان موضوع اصلی قرار گرفته‌است.
-ui-land-manage-return-others = ديگران
-ui-land-manage-return-group = گروه
-ui-land-manage-return-owner = مال صاحبه
+
+
 ui-land-manage-show-tip = روشن کردن این اشیا در جهان
 ui-land-people-show-tip = مشخص کردن شیءهای این مالک در جهان
 ui-land-manage-search-desc = L$ { $fee } دسته، رتبه، تصویر و شرح برای نتایج استفاده می‌شود.
-ui-land-manage-category-rating = دسته و امتیاز
-ui-land-manage-visibility-advanced = پیشرفته: نام ، توصیف ، تصویر) نام و تصویر هم در سرآیند است (
-ui-land-manage-name = نام
+
+
 ui-land-manage-picture-desc = در جستجو و سرآیند نمایش داده می‌شود.
-ui-land-manage-show = نمایش
-ui-land-manage-hide = مخفی کردن
-ui-land-manage-media-why = موسیقی (URL، مورد علاقه)، رسانه بسته (نوع، صفحه، بافت جایگزین شده، اندازه، حلقه)، صداهای حرکت و شیء، صداهای آواتار (همه / گروه)، صدا (فعال، محدود به بسته)، MOAP را پنهان کنید.
-ui-land-manage-parcel-media = رسانه بسته
+
+
 ui-land-manage-env-region = منطقه
 ui-land-manage-env-inventory = از فهرست
 ui-land-manage-env-custom = سفارشی
-ui-land-manage-environment-why = آسمان، آب و چرخه روز در بسته دیده ميشه.
+
 ui-land-manage-environment-advanced = پیشرفته: طول و انحراف روز ، ارتفاع آسمان
-ui-land-manage-ground-water = زمين و آب
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } مجاز
@@ -12088,12 +12058,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } مسدود شده
        *[other] { $blocked } مسدود شده
     }
-ui-land-manage-sale-why = فروش (قیمت، به چه کسی، با اشیا)، لغو یک فروش، انتخاب گروه، عمل به گروه و مشارکت، رها کردن، بازپس‌گیری، اطلاعات اسکریپت.
-ui-land-manage-ownership = مالکیت
-ui-land-manage-acquired-on = دریافت شده در { $date }
+
+
 ui-land-people-allowed = همیشه اجازه داده شد
 ui-land-people-banned = ممنوع
-ui-land-people-ban = ممنوع
+
 ui-land-people-left = { $left } چپ
 ui-land-people-allowed-hint = حتی وقتی که دسترسی محدود است هم وارد می شوند.
 ui-land-people-banned-hint = کسانی که در این منطقه زندگی می‌کنند نمی‌توانند به داخل بیایند و یا از آن خارج شوند.
@@ -12103,7 +12072,7 @@ ui-land-people-selected =
        *[other] { $count } برگزیده
     }
 ui-land-people-remove = حذف
-ui-land-people-duration = مدت...
+
 ui-land-people-owners = شیءها بر اساس مالک
 ui-land-people-owners-count =
     { $objects ->
@@ -13438,7 +13407,7 @@ water-effects-title = آب
 water-effects-enabled = جلوه‌های آب بهبودیافته
 water-effects-help = اثرهای محلی آب برای آب منطقه. اشیا و آواتارها فیزیک شبیه‌سازشان را حفظ می‌کنند.
 water-effects-quality = کیفیت جلوه‌ها
-water-effects-quality-help = کنترل فاصله تعامل ، جزئیات شبیه‌سازی و تعداد قطره‌ها و حبابها. انتخاب‌های فردی نگه داشته می‌شوند.
+
 water-effects-waves = موج هندسی
 water-effects-shore = . کف ساحل
 water-effects-contact = کف اطراف شیء
@@ -13678,7 +13647,7 @@ poser-bone-toe = انگشتان پا
 poser-mode-rotation = چرخش
 poser-mode-position = موقعیت
 poser-mode-scale = مقیاس
-poser-delta = لغزانه‌ها فقط تغییر من را نشان می‌دهند) دست نخورده ، خواندن صفر (
+
 poser-mirror = آينه به طرف ديگه
 poser-flip = برگرداندن
 poser-symmetry-lr = چپ → راست
@@ -13797,8 +13766,8 @@ poser-options-overwrite = قبل از جایگزینی یک حالت بپرسی�
 poser-show-gizmo = نمایش اهرم‌ها در پیوند برگزیده
 poser-handles = گردانندهها
 poser-values-total = مجموع
-poser-tip-values-total = هر گراف همبند، یک گراف کامل است که تمام رأس‌های آن همبند هستند.
-poser-tip-values-change = هر لغزنده فقط آنچه را که از زمان شروع حالت تغییر داده‌اید نشان می‌دهد. دست نخورده صفر است.
+
+
 poser-values-change = تغییر
 poser-handles-show = نمایش
 poser-handles-hide = مخفی کردن
@@ -14621,7 +14590,7 @@ wearable-not-worn = این نوشتار به بررسی این موضوع می�
 wearable-changed = این مورد ظاهری تغییر کرده یا دیگر پوشیده نمی‌شود. برای ویرایش دوباره بازش کنید.
 wearable-error = این دارایی ظاهری را نمی‌توان خواند یا ذخیره کرد.
 wearable-readonly = این مورد را نمی‌توان تغییر داد.
-wearable-texture-inventory = از فهرست خودتان يک بافت انتخاب کنيد.
+
 wearable-local-preview = این روش، تصاویر را بدون نیاز به فشردن دکمه ذخیره می‌کند.
 wearable-loading = بارگذاری عنصر ظاهر...
 wearable-saving = در حال ذخیره...
@@ -14827,7 +14796,7 @@ about-commit = ساخت commit
 about-build = ساخت پروفایل
 about-language = زبان
 about-window-size = اندازه پنجره
-about-ui-scale = مقیاس‌بندی رابط کاربری
+
 about-rlva = API RestrainedLove
 about-off = خاموش
 about-os = نسخه سیستم‌عامل
@@ -15144,7 +15113,7 @@ ui-weather-northern-lights-direction-tip = جایی که شفق قطبی قرا�
 ui-weather-northern-lights-height = ارتفاع
 ui-weather-northern-lights-height-tip = پاهاش رو ميبيني؟ پاهايش رو مي بيني؟
 ui-weather-northern-lights-colours = رنگها
-ui-weather-northern-lights-colours-tip = سبز در همه جا، يا سبز زير بنفش، يا قرمز زير قرمز مثل طوفان
+
 ui-weather-northern-lights-green = سبز
 ui-weather-northern-lights-violet = . بيضي
 ui-weather-northern-lights-red = قرمز
@@ -16498,7 +16467,7 @@ teleport-hint-hypergrid-visitors-refused = این شبکه فقط به ساکن�
 teleport-hint-hypergrid-destination-gone = ناحیۀ مقصد دیگر وجود ندارد یا منتقل شده است. ممکن است نشانه‌های جغرافیایی و پیوندها به شبکه‌های دیگر منسوخ شوند.
 toolbar-edit = سفارشی‌سازی دکمه‌ها و گزینگان...
 toolbar-title = دکمه‌ها و گزینگان
-toolbar-interface-locked = واسط قفل شده
+
 toolbar-help = دکمه‌ها یا مدخلهای گزینگان را به نوارهای بالایی ، پایینی یا جانبی بکشید. برای حذف یک دکمۀ خاص ، آن را در اینجا بگذارید. برای تغییر ظاهر هر دکمه‌ای ، دکمه راست را فشار دهید.
 toolbar-help-classic = دکمه‌ها یا مدخلهای گزینگان را به نوارهای بالایی ، پایینی یا جانبی بکشید. برای حذف یک دکمۀ خاص ، آن را در اینجا بگذارید. برای تغییر ظاهر هر دکمه‌ای ، دکمه راست را فشار دهید.
 toolbar-help-modes = برگزیدن شمایلها ، برچسبها ، هر دو ، یا میله پیش‌فرض برای هر دکمه‌ای. مدخلها را درون Aurora منو براي ترتيب دوباره اش
@@ -16589,7 +16558,7 @@ toolbar-edit-bottom = پایین
 toolbar-edit-left = چپ
 toolbar-edit-right = راست
 toolbar-edit-help = برای برگزیدن یک مورد ، روی آن کلیک کنید ، برای جابه‌جایی آن بکشید ، یا برای گزینه‌های ویرایش ، کلیک راست کنید. برای پایان دادن ، این پنجره را ببندید.
-toolbar-edit-locked = میله ها قفل شده اند. برای تغییر واسط ، آنها را در زیر باز کنید.
+
 toolbar-edit-move = حرکت به
 toolbar-edit-split-before = تقسیم قبل از
 toolbar-edit-split-after = تقسیم پس از
@@ -16706,7 +16675,7 @@ toolbar-notecard-help = طراحی و ظاهر نوار ابزار، دکمه ه
 toolbar-notecard-saved = طرح رابط کاربری که در فهرست شما ذخیره شده است.
 toolbar-notecard-invalid = این نوت‌کارد حاوی یک طرح‌بندی واسط سازگار نیست.
 toolbar-notecard-unavailable = این کارت یادداشت دیگر در دسترس نیست یا نمی‌توان آن را رونوشت کرد.
-toolbar-notecard-layout-changed = میان‌افزار در حین بارگذاری نوت‌کارد تغییر کرد. برای اعمال طرح‌بندی آن، دوباره بارگیری کنید.
+
 toolbar-notecard-demo-valid = واسط عکاس
 toolbar-notecard-demo-invalid = کارت یادداشت دیگر
 toolbar-notecard-too-large = این پیکربندی واسط برای یک کارت یادداشت خیلی بزرگ است.
@@ -16722,8 +16691,7 @@ toolbar-preset-save-name = نام واسط
 toolbar-preset-save-new = میان‌افزار شخصی جدیدName
 toolbar-preset-save-replace = جایگزینی این واسط شخصی
 toolbar-preset-save-unavailable = این واسط را نمی‌توان در اینجا ذخیره کرد. لطفاً ، نام دیگری یا یک واسط شخصی ویرایش‌پذیر موجود را انتخاب کنید.
-toolbar-interface-delete-unavailable = این واسط شخصی را نمی‌توان حذف کرد.
-toolbar-interface-delete-confirm = رابط شخصی «{ $name }» به سطل زباله منتقل شود؟
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17216,3 +17184,36 @@ ao-cycle-off = خاموش
 ao-switches-every = هر { $time } سوئیچ میشه
 ao-tile-swimming = شنا
 ao-tile-water-walk = روي آب راه برو
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = پیام) اختیاری (
+login-vr-start-off-back-on = تنظیم VR در هنگام راه‌اندازی
+hover-height-crouching = خم شدن
+update-notes-maintenance = نگهداری
+ui-land-overview-covenant = پیمان
+ui-land-covenant-none = اين ملک هيچ عهدي نداره
+ui-land-facts-rating = رتبه
+ui-land-facts-category = دسته
+ui-land-foot-create-landmark = افزودن نقطه عطف
+ui-land-m-category = دسته
+ui-land-m-empty = خالی
+ui-land-m-media-url = نشانی وب رسانه
+ui-land-m-selected = برگزیده
+ui-land-m-pass-price = قیمت
+ui-land-m-put-back = برگردونش
+ui-land-m-rating = رتبه
+ui-land-m-sec-rules = قوانین
+ui-land-m-env-source = استفاده
+ui-land-m-sec-ownership = مالکیت
+ui-land-m-sell-passes = فروش بليط
+ui-land-p-nearby = نزدیک
+ui-sea-tab-weather = هوا
+ui-sea-source-mine = اينجا بگذار
+ui-sea-preset = پیش‌فرض
+ui-sea-preset-breeze = باد
+ui-sea-limits = محدودیتها
+ui-sea-wet-darken = تاریک شدن
+ui-weather-fall-opacity = شفافیت
+ui-weather-thickness = چگالی مه
+vehicle-drift = حرکت با باد
+world-ban-wall-group = فقط اعضای گروه

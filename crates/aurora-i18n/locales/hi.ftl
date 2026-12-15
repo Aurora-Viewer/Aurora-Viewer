@@ -1138,7 +1138,7 @@ import-explode-hulls = ढेर विस्फोट करें
 import-local-free = मुफ्त स्थानीय पूर्वावलोकन
 import-local-apply = चयन में लागू करें
 import-local-images-only = स्थानीय पूर्वावलोकन के लिए एक बनावट या सामग्री चुनें.
-import-local-staging-busy = जीपीयू तैयारी व्यस्त है; जल्द ही फिर कोशिश करें.
+
 import-base-standing = खड़ा
 import-base-walking = चल रहा है
 import-base-sitting = बैठा हुआ
@@ -1594,8 +1594,8 @@ ao-invalid-note = इस नोटकार्ड में कोई पहच�
 ao-fetch-failed = एनिमेशन फ़ोल्डर लोड नहीं कर सका. फिर से कोशिश करने के लिए एओ को पुनः लोड करें.
 ao-protected = यह सूचीपत्र फ़ोल्डर परिवर्तनों से सुरक्षित है.
 ao-command-on = एओ सक्षम किया गया.
-ao-command-off = AO अक्षम.
-ao-command-help = एओ सक्षम/ अक्षम करें; सीट टॉगल सीट ओवरराइड
+ao-command-off = AO बंद है।
+ao-command-help = AO चालू या बंद करें। “sit” से बैठने के ऐनिमेशन ओवरराइड चालू या बंद होते हैं।
 ao-demo-folder = डेमो एओ एनिमेशन
 ao-standing = खड़ा
 ao-walking = चल रहा है
@@ -2021,7 +2021,7 @@ keybinds-numpad-2 = + (न्यूमपेड)
 keybinds-numpad-3 = - (हंसते हुए)
 ui-land-dialogs-select = चुनें
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit को 1 और 500 के बीच का मान चाहिए
-cli-login-requires-three-values = --login को प्रथम नाम, अंतिम नाम तथा पासवर्ड की आवश्यकता होती है
+
 cli-unknown-grid = --grid के लिए अज्ञात ग्रिड: { $grid } (agni, aditi, एक सहेजा गया ग्रिड नाम या लॉगइन URI)
 keybinds-numpad-4 = . (मुट्ठी)
 keybinds-numpad-5 = / (नम्ब्ड)
@@ -2128,7 +2128,7 @@ ui-login-aditi-beta = एडिट (बीटा)
 common-adult = वयस्क
 ui-worldmap-adult = वयस्क
 ui-land-options-business = व्यवसाय
-common-display = प्रदर्शक
+common-display = डिस्प्ले
 ui-context-display-according-to-your-preferences = अपनी प्राथमिकताओं के अनुसार प्रदर्शित करें
 ui-contacts-show-their-picture-groups-and-other-useful-information = उनकी छवि, समूह तथा अन्य उपयोगी जानकारी दिखाएँName
 common-show = दिखाएँ
@@ -2527,7 +2527,7 @@ demo-aurora-viewer-rust-metal = { "Aurora Viewer\u000ARust · Metal" }
 ui-login-aurora-viewer-v = ऑरोरा प्रदर्शक{ $value0 }
 cli-aurora-viewer = { "ऑरोरा प्रदर्शक " }{ $version }
 cli-aurora-viewer-2 = { "ऑरोरा प्रदर्शक " }{ $version }{ " - " }{ $t }
-common-aurora-viewer = { "ऑरोरा प्रदर्शक " }{ $value0 }
+common-aurora-viewer = { "Aurora Viewer " }{ $value0 }
 app-aurora-viewer-unable-to-initialize-vulkan = { "ऑरोरा प्रदर्शक: Vulkan को प्रारंभ करने में अक्षम: " }{ $e }
 splash-starting = प्रारंभ कर रहा है...
 splash-settings = विन्यास पढ़ रहा है...
@@ -3498,8 +3498,8 @@ common-debug = डिबग
 world-mod-requesting-teleport = टेलीपोर्ट निवेदन...
 common-request-teleport = टेलीपोर्ट अनुरोध
 ui-contacts-ask-to-teleport-you = { "पूछें " }{ $value0 }{ " तुम्हें दूर भेजने के लिए?" }
-ui-contacts-message-hint = संदेश (वैकल्पिक)
-ui-contacts-enter-to-confirm = पुष्टि करने के लिए एंटर दबाएँ
+
+
 ui-contacts-offer-teleport-to = { "औज़ार " }{ $value0 }{ " निम्न संदेश के साथ अपने स्थान पर एक टेलिपोर्ट करें?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3514,7 +3514,7 @@ ui-environment-blue-density = नीला घनत्व
 ui-environment-haze-density = कोहरा घनत्व
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = अंतिम लॉगआउट के बाद से
-ui-login-latest = नवीनतम
+
 ui-land-covenant-last-modified = अंतिम परिवर्धित: { $when }
 ui-login-last-location = पिछला स्थान
 ui-login-favorites = पसंदीदा
@@ -4002,7 +4002,7 @@ ui-options-commands-set-and-play-parcel-media = पैकेट मीडिय�
 ui-land-access-set-the-group-on-the-general-tab = सामान्य टैब पर समूह सेट करें.
 build-ui-general-set-group = समूह नियत करें...
 ui-profile-set-location = स्थान नियत करें
-common-set-display-name = प्रदर्शक नाम नियत करें
+common-set-display-name = दिखने वाला नाम सेट करें
 ui-land-options-sets-the-landing-point-for-visitors-to-your-avatar = इस भूमि पर आपके अवतार की स्थिति के लिए आगंतुकों के लिए लैंडिंग बिंदु सेट करता है.
 ui-inventory-dialogs-ungroup = समूह हटाएँ
 ui-inventory-dialogs-ungroup-folder = फ़ोल्डर अनग्रुप करें
@@ -4806,7 +4806,7 @@ inspect-creator-profile-tip = उभारी गई वस्तु के म�
 inspect-totals-visible = दृश्यमय चेहरे
 inspect-totals-complexity = जटिलता
 inspect-totals-textures = टेक्सचर
-ui-login-installed = संस्थापित
+
 world-inventory-demo-instructions = निर्देश
 build-ui-features-intensity = तीव्रता
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = प्रकाश प्रभावों की तीव्रता जैसे कि यथार्थवादी चमकीले आकाश और गतिशील एक्सपोज़र. डिफ़ॉल्ट 1.0है;0इसको अक्षम करता है;0और 1 के बीच के मान एम्बिएंट और HDR प्रकाश को मिलाते हैं.
@@ -5254,7 +5254,7 @@ ui-options-stream-title-announce = चैनल में शीर्षक भ
 ui-options-stream-title-announce-help = इस चैनल के शीर्षक को भी फुसफुसाएँ, इसे सुनने वाले स्क्रिप्ट के लिए
 ui-options-stream-title-channel = चैनल
 ui-options-mute-when-minimized = जब न्यूनतम किया जाए तो मौन करें
-ui-options-mute-when-minimized-help = जब प्रदर्शक को कार्यपट्टी में न्यूनतम किया जाता है तो कोई ध्वनि नहीं (फ़ोकस खोना पर्याप्त नहीं है). वेलैंड पर नहीं, जो विंडो को बताता है कि यह न्यूनतम् है
+
 ui-options-camera-smoothing = स्मूथिंग
 build-land-smooth = चिकना
 ui-bars-block-list = ब्लॉक सूची
@@ -5597,7 +5597,7 @@ ui-appearance-name-a-z = नाम: A से Z
 ui-appearance-name-z-a = नाम: Z से A
 ui-people-name = नाम [{ $value0 }]
 ui-display-name-current-name = { "मौज़ूदा नाम: " }{ $value0 }{ "  (" }{ $value1 })
-common-display-name = प्रदर्शक नाम
+common-display-name = दिखने वाला नाम
 app-display-name-changed = प्रदर्शक नाम बदल गया
 ui-context-display-name = प्रदर्शक नाम...
 ui-options-commands-avatar-name = अवतार नाम
@@ -6976,7 +6976,7 @@ ui-options-mouse = माउस
 keybinds-mouse-back = माउस पीछे
 keybinds-mouse-forward = माउस आगे
 keybinds-mouse = { "माउस " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = नाम टैग में नाम के नीचे, गपशप में इसके बगल में
+
 ui-options-below-the-name-from-green-to-red-based-on = नाम के नीचे, जटिलता सीमा पर आधारित हरे से लाल (जैसे कि लीजेसी प्रदर्शक)
 ui-options-below-the-name-from-green-to-red-based-on-2 = नाम के नीचे, जटिलता सीमा के आधार पर हरे से लाल (जैसे कि लेगेसी प्रदर्शक); अपने लिए धूसर
 common-subdivide = उप- विभाजित करें
@@ -7694,7 +7694,7 @@ build-ui-features-glass = ग्लास
 build-ui-object-locked = तालाबंद
 ui-options-commands-to-an-avatar = अवतार के लिए
 ui-options-commands-to-a-region = क्षेत्र में
-ui-login-version = संस्करण
+
 ui-perf-compact-version = कॉम्पैक्ट संस्करण
 ui-login-development-version = विकास संस्करण
 ui-minimap-green = हरा
@@ -8064,7 +8064,7 @@ photo-quality-warning-title = ग्राफिक्स को अधिकत
 photo-quality-warning-text = फोटो गुणवत्ता प्रत्येक ग्राफिक्स सेटिंग को अधिकतम तक बढ़ाता है जब फोटो विंडो खुला होता है: ड्राइंग दूरी, विवरण का स्तर (LOD), छाया, प्रतिबिंब, पूर्ण-रिज़ोल्यूशन बनावट, MSAA 8x और एक छवि आकार के दोगुने आकार में खींची गई. एक साधारण कम्प्यूटर या ग्राफिक कार्ड पर, प्रदर्शक बहुत धीमी हो सकती है, ठंडा हो सकता है या क्रैश हो सकता हैं. आपके सेटिंग वापस आते हैं जब आप इसे बंद कर देते हैं या फोटो विन्डो बंद करते हैं.
 photo-quality-warning-ok = जैसे भी हो चालू करें
 photo-quality-loading = विवरण लोड कर रहा है... ({ $count } बनावट)
-photo-quality-reduced = गुणवत्ता कम: वीडियो मेमोरी लगभग भरी हुई है
+
 photo-quality-off-after-crash = क्रैश के बाद फोटो गुणवत्ता बंद करें
 photo-quality-off-after-crash-help = जब ऑरोरा क्रैश होता है या फोटो गुणवत्ता चालू होने के दौरान बंद हो जाता है, तो अगला प्रारंभ इसे बंद कर देता है और लॉगइन स्क्रीन पर ऐसा कहता है।
 photo-freeze-hint = अब लिया गया और सहेजे जाने तक स्क्रीन पर रखा गया
@@ -9055,8 +9055,8 @@ common-scale = स्केल
 demo-scale-scale-alpha-mask = स्केल (SCALE), अल्फा मास्क
 ui-environment-hdr-scale = एचडीआर स्केल
 ui-land-media-automatic-scaling = स्वचालित स्केलिंग
-ui-options-interface-scale = इंटरफेस स्केल
-ui-options-interface-scale-help = इंटरफ़ेस लाइव को नया आकार देने के लिए खींचें. केंद्र डिफ़ॉल्ट आकार है (100%) आप प्रतिशत भी टाइप कर सकते हैं और एंटर दबा सकते हैं.
+
+
 ui-environment-personal-lighting = व्यक्तिगत प्रकाश
 common-personal-lighting = व्यक्तिगत प्रकाश...
 ui-options-listen = सुनो
@@ -9322,7 +9322,7 @@ hud-move-locked = त्वरित चाल तालाबंद करे�
 hud-local-scale-reset = 100% पर रीसेट करें
 hud-local-scale-forget = सहेजा गया आकार भूल जाएँ
 hud-local-scale-help = HUD कुंजी को दबाये रखें: बायाँ खींचें खिसकाने के लिए, पहिया आकार बदलने के लिये, शिफ्ट अच्छे चरणों के लिए. आकार इस पीसी पर नाम और निर्माता के द्वारा सहेजा जाता है, इस खाता के लिए. जब एक HUD संपादन करते हैं, बिना इस कुंजी के पहिया सभी HUD का दृश्य ज़ूम करता है.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9928,13 +9928,10 @@ update-title = एक अद्यतन उपलब्ध है
 update-downloading-title = अद्यतन डाउनलोड कर रहा है
 update-ready-title = अद्यतन के लिए तैयार
 update-intro = ऑरोरा का एक नया संस्करण तुम्हारे लिए इंतजार कर रहा है.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = क्या नया है
-update-demo-notes =
-    • अंग्रेजी और फ्रेंच में अधिक स्वागत योग्य इंटरफेस।
-    • स्थिरता और प्रदर्शन में सुधार
-    • यदि प्रारंभ असफल हो तो रोलबैक के साथ सत्यापित संस्थापना.
+
 update-downloading = डाउनलोड जारी है...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = डाउनलोड पूर्ण.
@@ -11366,19 +11363,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = ओवरव्यू
 ui-land-overview-manage-tab = प्रबंधित करें
-ui-land-overview-people-tab = लोग तथा वस्तुएँ
+
 ui-land-overview-change-picture = छवि बदलें
 ui-land-overview-public-land = सार्वजनिक भूमि
-ui-land-overview-group-owner = समूह द्वारा स्वामित्व
-ui-land-overview-group-word = समूह
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } मुक्त
-       *[other] { $count } मुक्त
-    }
-ui-land-overview-access = एक्सेस
-ui-land-overview-arrival = आगमन
-ui-land-overview-open-to-all = सभी के लिए खुला
+
+
 ui-land-overview-group-and-list = समूह व सूची
 ui-land-overview-list-only = सिर्फ सूची
 ui-land-overview-arrival-blocked = ब्लॉक किया गया
@@ -11386,11 +11375,8 @@ ui-land-overview-arrival-fixed = लैंडिंग पॉइंट
 ui-land-overview-arrival-fixed-at = लैंडिंग पॉइंट ({ $position })
 ui-land-overview-arrival-anywhere = कहीं भी
 ui-land-overview-build = बिल्ड
-ui-land-overview-build-group = बिल्ड:
-ui-land-overview-no-build = कोई इमारत नहीं
-ui-land-overview-scripts = स्क्रिप्ट
-ui-land-overview-scripts-group = स्क्रिप्ट: समूह
-ui-land-overview-no-scripts = कोई स्क्रिप्ट नहीं
+
+
 ui-land-overview-fly = उड़ान भरें
 ui-land-overview-no-fly = कोई उड़ान नहीं
 ui-land-overview-push = धक्का
@@ -11400,21 +11386,20 @@ ui-land-overview-damage = क्षति
 ui-land-overview-damage-tip = क्षति स्वीकार्य: आप यहाँ घायल हो सकते हैं
 ui-land-overview-voice = आवाज़
 ui-land-overview-no-voice = कोई आवाज़ नहीं
-ui-land-overview-object-entry = वस्तु प्रविष्टि
-ui-land-overview-object-entry-group = वस्तु प्रविष्टि: समूह
-ui-land-overview-no-object-entry = कोई वस्तु प्रविष्टि नहीं
+
+
 ui-land-overview-no-object-entry-tip = अन्य पैकेजों से वस्तुएँ इस एक में प्रवेश नहीं कर सकती हैं
 ui-land-overview-go-to-landing-point = लैंडिंग बिंदु पर जाएँ
 ui-land-overview-go-to-parcel = पैकेज पर जाएँ
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = इस प्रकार की रचनाओं को अपने स्थान पर रखने के लिये यह आवश्यक है।
-ui-land-overview-buy = खरीदें...
+
 ui-land-overview-report = रिपोर्ट
 ui-land-overview-more = अधिक क्रिया
 ui-land-overview-copy-land-id = लैंड आईडी की नक़ल करें
 ui-land-overview-description = वर्णन
 ui-land-overview-no-description = कोई वर्णन नहीं.
-ui-land-overview-covenant = संपत्ति का अधिकार
+
 ui-land-overview-read-all = सभी पढ़ें
 ui-land-overview-read-less = कम दिखाएँ ‹
 ui-land-overview-resell =
@@ -11432,22 +11417,20 @@ ui-land-overview-never-modified = कभी परिवर्धित नह�
 ui-land-overview-date = { $day } { $month } { $year }
 ui-land-overview-info = जानकारी
 ui-land-overview-estate = इस्टेट
-ui-land-overview-region = क्षेत्र
-ui-land-overview-in-search = खोज में
+
+
 ui-land-overview-traffic = ट्रैफ़िक
-ui-land-overview-acquired = पर अधिग्रहित
-ui-land-overview-sale = सेलेस्टियाfrance. kgm
-ui-land-overview-for-sale-price = बिक्री के लिए: L$ { $price }
+
+
 ui-land-overview-land-id = देश आईडी
-ui-land-overview-click-to-copy = नक़ल करने के लिए क्लिक करें
-ui-land-overview-media-and-sound = मीडिया तथा ध्वनि
-ui-land-overview-media = मीडिया
+
+
 ui-land-overview-none = कोई नहीं
-ui-land-overview-no-page = कोई पृष्ठ नहीं
+
 ui-land-overview-visitor = आगंतुक
 ui-land-overview-officer = अधिकारी
 ui-land-overview-view-as = इस रूप में देखें
-ui-land-overview-view-as-tip = पैकेज को देखें जैसा कि एक आगंतुक इसे देखता है: जब यह चालू हो तो कुछ भी बदल नहीं सकता
+
 region-title = क्षेत्र / राज्य
 region-help = क्षेत्र जो आप में हैं और इसकी संपत्ति: नियम, सिमुलेटर स्वास्थ्य, करार
 region-people-tab = लोग
@@ -11933,24 +11916,20 @@ region-grid-position = स्थिति
 region-server = सर्वर
 region-experiences-value = { $trusted } विश्वसनीय · { $allowed } स्वीकार्य
 ui-land-manage-access = कौन आ सकता है
-ui-land-manage-rules = आगंतुक क्या कर सकते हैं
-ui-land-manage-objects = वस्तुएँ तथा प्राइम
-ui-land-manage-visibility = दृश्यता तथा खोज
-ui-land-manage-media = मीडिया तथा ध्वनि
-ui-land-manage-environment = वातावरण
+
+
 ui-land-manage-experiences = अनुभव
-ui-land-manage-sale = बिक्री और स्वामित्व
+
 ui-land-manage-build = बिल्ड
 ui-land-manage-group = समूह
 ui-land-manage-apparent-time = दिन का समय
-ui-land-manage-home-page = होम पेज
+
 ui-land-manage-replace-texture = बदली गई बनावट
 ui-land-manage-avatar-sounds = अवतार ध्वनि
 ui-land-manage-size = आकार (S)
 ui-land-manage-type = क़िस्म
-ui-land-manage-xp-allowed = स्वीकार्य अनुभव
-ui-land-manage-xp-blocked = अवरोधित अनुभव
-ui-land-manage-sold-to = दो { $who }
+
+
 ui-land-scripts-parcel-tab = इस भूमि
 ui-land-scripts-mine-tab = मेरे संलग्नक
 ui-land-scripts-waiting = सूचना मांग रहा है...
@@ -11977,7 +11956,7 @@ ui-land-scripts-attachments-search = वस्तु नाम...
 ui-land-scripts-results = वस्तुएँ: { $shown } / { $total }
 ui-land-scripts-sort-tip = छाँटने के लिए क्लिक करें, फिर अनुक्रम उलटने के लिये फिर क्लिक करे.
 ui-land-manage-choose = चुनें...
-ui-land-manage-env-custom-tip = "इनवेंट्री से" सेटिंग्स चयनकर्ता खोलता है, "कस्टम" पैकेट के दिन पर दिन चक्र संपादक।
+
 ui-land-picker-experience-title = अनुभव चुनें
 ui-land-picker-experience-hint = अनुभव नाम
 ui-land-picker-experience-rating = तक
@@ -12005,62 +11984,50 @@ ui-land-manage-lock-public = इसका अर्थ यह है कि व�
 ui-land-manage-lock-group = आप विन्यासों को बदलने में सक्षम होने के बिना देख सकते हैं: सिर्फ अधिकारी { $group } मिलान शक्तियों के साथ कर सकते हैं.
 ui-land-manage-lock-owner = आप सेटिंग्स को देख सकते हैं लेकिन उन्हें बदल नहीं सकते: केवल पैकेज का मालिक कर सकता है.
 ui-land-manage-missing-power = सिर्फ पढ़ने के लिए: इसे समूह शक्ति की आवश्यकता है "{ $power }".
-ui-land-manage-access-why = चुनें कि कौन प्रवेश कर सकता है. बिना "सबके" के, लाल रेखाएँ अन्य लोगों के लिए पैकेट के चारों ओर दिखाई देती हैं.
+
 ui-land-manage-access-estate = इसका अर्थ यह नहीं है कि वे अपने अधिकारों को सीमित कर देते हैं।
 ui-land-manage-set-by-estate = इस्टेट द्वारा आवश्यक है.
 ui-land-manage-see-in-region = क्षेत्र में देखें
 ui-land-manage-age = 18 या उससे अधिक होना चाहिए
 ui-land-manage-age-desc = एक संपत्ति सेटअप भी: संपत्ति मालिक इसे आवश्यक कर सकता है।
 ui-land-manage-payment = फ़ाइल पर भुगतान जानकारी
-ui-land-manage-group-enters = समूह { $group } बिना प्रतिबंध के प्रवेश करता है
-ui-land-manage-passes = बिक्री पास
-ui-land-manage-passes-desc = एक पास उन लोगों के लिए अस्थायी पहुंच प्रदान करता है जो सूची में नहीं हैं।
+
+
 ui-land-manage-routing = टेलिपोर्ट रूटिंग
-ui-land-manage-routing-desc = जहाँ यहाँ टेलीपोर्ट करने वाले लोग आते हैं.
+
 ui-land-manage-landing-point = लैंडिंग पॉइंट
-ui-land-manage-landing-point-at = ({ $position }), सामने { $heading }°. आप इसे सेट करने के लिए पैकेज पर होना चाहिए.
-ui-land-manage-landing-point-none = कोई नहीं. आप इसे सेट करने के लिए पैकेज पर होना चाहिए.
+
+
 ui-land-manage-clear = साफ करें
-ui-land-manage-set-here = यहाँ सेट करें
-ui-land-manage-lists-elsewhere = पहुँच तथा प्रतिबंध सूची: "लोग तथा वस्तुएँ" में
-ui-land-manage-rules-why = "हर कोई" समूह को शामिल करता है. राज्य कुछ सेटिंग लागू कर सकता है (नुकसान, धक्का).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = वस्तुओं को अंदर लाएँ
 ui-land-manage-run-scripts = स्क्रिप्ट चलाएँ
-ui-land-manage-use-with-care = सावधानी से इस्तेमाल करें
+
 ui-land-manage-safe = कोई नुकसान नहीं (सुरक्षित)
-ui-land-manage-safe-desc = इसका कोई स्वास्थ्य लाभ नहीं है।
+
 ui-land-manage-push-desc = अन्य लोगों की स्क्रिप्ट आप को धक्का नहीं दे सकते हैं.
 ui-land-manage-push-region = क्षेत्र के नियमों को प्राथमिकता दी जाती है.
 ui-land-manage-see-avatars = देखें और पड़ोसी पैकेज से बात करें
-ui-land-manage-others = अन्य
-ui-land-manage-impact = प्रभाव { $impact } / { $capacity } पैकेज पर · क्षेत्र { $used } / { $max }
-ui-land-manage-selected-sat = चुना गया या इस पर बैठा: { $count }
+
+
 ui-land-manage-auto-return = अन्य निवासियों के वस्तुओं का स्वचालित वापसी
-ui-land-manage-auto-return-desc = इस देरी के बाद, गैर- सदस्यों द्वारा छोड़ी गई वस्तुएँ उनके मालिक को लौट जाती हैं.0= कभी नहीं.
-ui-land-manage-return = वस्तुएँ लौटाएँ
-ui-land-manage-return-desc = इसका अर्थ है - "एक व्यक्ति या वस्तु"।
-ui-land-manage-return-others = अन्य
-ui-land-manage-return-group = समूह का
-ui-land-manage-return-owner = मालिक का
+
+
 ui-land-manage-show-tip = दुनिया में इन वस्तुओं को उभारें
 ui-land-people-show-tip = दुनिया में इस मालिक की वस्तुओं को उभारें
 ui-land-manage-search-desc = L$ { $fee } एक सप्ताह. श्रेणी, रेटिंग, छवि तथा वर्णन परिणामों के लिए उपयोग में लिया जाता है.
-ui-land-manage-category-rating = श्रेणी तथा रेटिंग
-ui-land-manage-visibility-advanced = उन्नत: नाम, वर्णन, छवि (नाम तथा छवि हेडर में भी)
-ui-land-manage-name = नाम:
+
+
 ui-land-manage-picture-desc = खोज में तथा हेडर में दिखाया गया.
-ui-land-manage-show = दिखाएँ
-ui-land-manage-hide = छुपाएँ (H)
-ui-land-manage-media-why = संगीत (यूआरएल, पसंदीदा), पैकेज के मीडिया (प्रकार, पृष्ठ, प्रतिस्थापित बनावट, आकार, लूप), इशारों और वस्तु ध्वनि, अवतार ध्वनि (सबको / समूह), आवाज (ऑन, पैकेट तक सीमित), MOAP छुपाएँ.
-ui-land-manage-parcel-media = पैकेट मीडिया
+
+
 ui-land-manage-env-region = क्षेत्र का
 ui-land-manage-env-inventory = सूचीपत्र से
 ui-land-manage-env-custom = मनपसंद
-ui-land-manage-environment-why = आकाश, पानी और दिन चक्र पैकेट पर देखा गया है।
+
 ui-land-manage-environment-advanced = उन्नत: दिन लंबाई तथा ऑफसेट, आकाश ऊंचाई
-ui-land-manage-ground-water = जमीन और पानी
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } स्वीकार्य
@@ -12069,12 +12036,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } अवरोधित
        *[other] { $blocked } अवरोधित
     }
-ui-land-manage-sale-why = बेचें (मूल्य, किसके लिए, वस्तुओं के साथ), एक बिक्री रद्द करें, समूह चुनें, समूह और योगदान में हस्ताक्षर करें, छोड़ दें, पुनः प्राप्त करें, स्क्रिप्ट जानकारी.
-ui-land-manage-ownership = स्वामित्व
-ui-land-manage-acquired-on = पर अधिग्रहित { $date }
+
+
 ui-land-people-allowed = हमेशा स्वीकार्य
 ui-land-people-banned = प्रतिबंधित
-ui-land-people-ban = प्रतिबंधित
+
 ui-land-people-left = { $left } बायाँ
 ui-land-people-allowed-hint = यह तब भी लागू होता है, जब कोई प्रतिबंध लगाया गया हो।
 ui-land-people-banned-hint = इनमें से कोई भी न तो प्रवेश कर सकता है और न ही बाहर निकल सकता है।
@@ -12084,7 +12050,7 @@ ui-land-people-selected =
        *[other] { $count } चयनित
     }
 ui-land-people-remove = मिटाएँ
-ui-land-people-duration = अवधि...
+
 ui-land-people-owners = मालिक द्वारा वस्तुएँ
 ui-land-people-owners-count =
     { $objects ->
@@ -13419,7 +13385,7 @@ water-effects-title = पानी
 water-effects-enabled = उन्नत जल प्रभाव
 water-effects-help = क्षेत्रीय जल के लिए स्थानीय जल प्रभाव. वस्तुएँ तथा अवतार अपने सिमुलेटर भौतिकी को बनाए रखते हैं.
 water-effects-quality = प्रभाव गुणवत्ता
-water-effects-quality-help = परस्पर क्रिया दूरी, सिमुलेशन विवरण तथा बूंदों की संख्या को नियंत्रित करता है. व्यक्तिगत विकल्प बनाए रखा जाता है.
+
 water-effects-waves = ज्यामितीय तरंग
 water-effects-shore = तटरेखा फोम
 water-effects-contact = वस्तुओं के चारों ओर फोम
@@ -13659,7 +13625,7 @@ poser-bone-toe = औंठे
 poser-mode-rotation = परिक्रमण
 poser-mode-position = स्थिति
 poser-mode-scale = स्केल
-poser-delta = स्लाइडर्स सिर्फ मेरे परिवर्तन दिखाएँ (अछूता0पढ़ता है)
+
 poser-mirror = अन्य तरफ प्रतिबिम्बित करें
 poser-flip = पलटें
 poser-symmetry-lr = बायाँ से दायाँ
@@ -13779,8 +13745,8 @@ poser-options-overwrite = एक पोज को बदलने से पह�
 poser-show-gizmo = चयनित जोड़ पर हैंडल दिखाएँ
 poser-handles = हैंडल
 poser-values-total = कुल
-poser-tip-values-total = प्रत्येक स्लाइडर जोड़ के पूरे कोण को दिखाता है, जिसमें प्रारंभिक झुकाव भी शामिल है।
-poser-tip-values-change = प्रत्येक स्लाइडर सिर्फ दिखाता है कि आपने पोज़िंग शुरू होने के बाद क्या बदल दिया है. अछूता0पढ़ता है.
+
+
 poser-values-change = बदलें
 poser-handles-show = दिखाएँ
 poser-handles-hide = छुपाएँ (H)
@@ -14603,7 +14569,7 @@ wearable-not-worn = इसे संपादित करने से पह�
 wearable-changed = यह उपस्थिति वस्तु बदल गया है या अब पहना नहीं जाता है. संपादन के लिए इसे फिर से खोलें.
 wearable-error = यह उपस्थिति संपत्ति पढ़ा या सहेजा नहीं जा सका.
 wearable-readonly = इस वस्तु को परिवर्धित नहीं किया जा सकता.
-wearable-texture-inventory = अपनी सूची से एक बनावट चुनें.
+
 wearable-local-preview = सहेजने पर स्थानीय बनावट संदर्भों को छवियों को अपलोड किए बिना रखा जाता है.
 wearable-loading = उपस्थिति वस्तु लोड कर रहा है...
 wearable-saving = सहेज रहा है...
@@ -14809,7 +14775,7 @@ about-commit = बिल्ड कमिट
 about-build = प्रोफ़ाइल बनाएँ
 about-language = भाषा
 about-window-size = विंडो आकार
-about-ui-scale = यूआई स्केलिंग
+
 about-rlva = RestrainedLove API
 about-off = बन्द
 about-os = ओएस संस्करण
@@ -15126,7 +15092,7 @@ ui-weather-northern-lights-direction-tip = जहाँ ऑरोरा खड�
 ui-weather-northern-lights-height = ऊँचाई
 ui-weather-northern-lights-height-tip = इसका पैर कितना ऊँचा दिखाई देता है: क्षितिज से नीचे या ऊपर
 ui-weather-northern-lights-colours = रंग
-ui-weather-northern-lights-colours-tip = पूरे हरे, या बैंगनी के नीचे हरा, या लाल के नीचे जैसे कि एक भारी तूफान में
+
 ui-weather-northern-lights-green = हरा
 ui-weather-northern-lights-violet = बैंगनी
 ui-weather-northern-lights-red = लाल
@@ -16259,8 +16225,8 @@ ui-options-normal-precision-high = उच्च
 ui-options-private-point-at-help = कौन सी वस्तु आप संपादित कर रहे हैं उसे छुपाएँ, अपने संपादन आर्म को नीचे रखें तथा अपनी संपादन बीम को छुपाएं.
 ui-options-private-edit-beam = संपादन बीम छुपाएँ
 ui-options-private-edit-beam-help = बीम को पूरी तरह से छुपाएँ जब आप संपादित या वस्तुओं को पकड़ते हैं, दोनों अपने स्क्रीन पर और अन्य प्रदर्शकों के लिए. चयन लक्ष्य संकेत और दे/ड्रॉप बीम अप्रभावित हैं.
-common-window-outside = प्रदर्शक विंडो के बाहर जाएँ
-common-window-inside = प्रदर्शक विंडो में वापस लाएँ
+common-window-outside = व्यूअर की विंडो से बाहर ले जाएँ
+common-window-inside = व्यूअर की विंडो में वापस लाएँ
 common-window-rename-name = नाम बदलने के लिए दोहरा क्लिक करें
 common-carry-hint = इसे यहाँ डालने के लिए क्लिक करें, इसे छोड़ने के लिये ESC दबाएँ
 common-window-paused-photo = जब फोटो मोड खुला हो तो ठहरा
@@ -16476,7 +16442,7 @@ teleport-hint-hypergrid-visitors-refused = इस प्रकार के व�
 teleport-hint-hypergrid-destination-gone = गंतव्य क्षेत्र अब मौजूद नहीं है या इसे खिसका दिया गया है. अन्य ग्रिड के लिए लैंडमार्क तथा लिंक पुराने हो सकते हैं.
 toolbar-edit = बटन तथा मेन्यू मनपसंद बनाएँ...
 toolbar-title = बटन तथा मेन्यू
-toolbar-interface-locked = इंटरफेस तालाबंद
+
 toolbar-help = बटन या मेन्यू प्रविष्टियों को ऊपरी, निचली या बाजू पट्टी पर खींच लाएँ. बटन को हटाने के लिए इसे यहाँ वापस छोड़ें. किसी भी बटन की उपस्थिति बदलने के लिये दायाँ क्लिक करें.
 toolbar-help-classic = बटन या मेन्यू प्रविष्टियों को ऊपरी, निचली या बाजू पट्टी पर खींच लाएँ. बटन को हटाने के लिए इसे यहाँ वापस छोड़ें. किसी भी बटन की उपस्थिति बदलने के लिये दायाँ क्लिक करें.
 toolbar-help-modes = प्रत्येक बटन के लिए प्रतीक, लेबल, दोनों या पट्टी डिफ़ॉल्ट चुनें. इसे फिर से व्यवस्थित करने के लिए Aurora मेन्यू में प्रविष्टियों को खींच लाएँ.
@@ -16567,7 +16533,7 @@ toolbar-edit-bottom = नीचे
 toolbar-edit-left = बायाँ
 toolbar-edit-right = दायाँ
 toolbar-edit-help = किसी वस्तु को चुनने के लिए क्लिक करें, इसे खिसकाएँ या संपादन विकल्पों के लिए दायाँ क्लिक करे. समाप्त करने के लिए इस विंडो को बंद करें.
-toolbar-edit-locked = पट्टी तालाबंद हैं. इंटरफेस बदलने के लिए उन्हें नीचे ताला खोलें.
+
 toolbar-edit-move = यहाँ खिसकाएँ
 toolbar-edit-split-before = विभाजित करें
 toolbar-edit-split-after = इसके बाद विभाजित करें
@@ -16684,7 +16650,7 @@ toolbar-notecard-help = औज़ार पट्टी, बटन, ड्रा
 toolbar-notecard-saved = इंटरफ़ेस लेआउट जो आपके सूची में सहेजा गया है.
 toolbar-notecard-invalid = इस नोटकार्ड में कोई संगत इंटरफेस खाका नहीं है.
 toolbar-notecard-unavailable = यह नोटकार्ड अब उपलब्ध नहीं है या नक़ल नहीं किया जा सकता.
-toolbar-notecard-layout-changed = नोटकार्ड लोड होने के दौरान इंटरफेस बदल गया. इसका खाका लागू करने के लिए इसे फिर से लोड करें.
+
 toolbar-notecard-demo-valid = फोटोग्राफर इंटरफेस
 toolbar-notecard-demo-invalid = अन्य नोटकार्ड
 toolbar-notecard-too-large = यह इंटरफेस कॉन्फ़िगरेशन नोटकार्ड के लिए बहुत बड़ा है.
@@ -16700,15 +16666,14 @@ toolbar-preset-save-name = इंटरफेस नाम
 toolbar-preset-save-new = नया व्यक्तिगत इंटरफेसName
 toolbar-preset-save-replace = इस व्यक्तिगत इंटरफेस को बदलें
 toolbar-preset-save-unavailable = यह इंटरफेस यहाँ सहेजा नहीं जा सकता. अन्य नाम या उपलब्ध, संपादन योग्य व्यक्तिगत इंटरफेस चुनें.
-toolbar-interface-delete-unavailable = यह व्यक्तिगत इंटरफेस मिटाया नहीं जा सकता.
-toolbar-interface-delete-confirm = निजी इंटरफ़ेस “{ $name }” को ट्रैश में भेजें?
+
 
 ### Weather, graphics, chat and contacts refresh
 
 director-motion-blur = गति धुंधला
 director-motion-blur-hint = निर्देशक कैमरा का अपना शटर है. खिसकने वाली वस्तुएँ और कैमरा घूमना गति धुंधला बनाता है जब यह विंडो खुला होता है, लाइव मूवी में शामिल है. वास्तविक शटर के अनुकरण करने के लिए रेंडरिंग नमूने प्रति फ्रेम कई क्षणों को लेते हैं, इसलिए यह अनुपात में अधिक समय लेता है.
 director-shutter = कैमरा शटर
-director-shutter-tip = फ़िल्म फ्रेम दर पर शटर कोण. 180° सिनेमा के लिए मानक है. एक छोटा कोण चलती वस्तुओं को तेज बनाता है. 360° से ऊपर, गति पथ एक फ्रेम से अधिक समय तक चलता है.
+director-shutter-tip = फ़िल्म की फ़्रेम दर के अनुसार शटर का कोण। सिनेमा में 180° मानक है। छोटा कोण चलती चीज़ों को अधिक स्पष्ट दिखाता है। 360° से ऊपर गति के निशान एक फ़्रेम से ज़्यादा देर तक रहते हैं।
 ui-options-sun-rays = सूर्य तथा चन्द्रमा की किरण
 ui-options-sun-rays-help = छवि में सूर्य तथा चंद्रमा के प्रकाश को रात में जब आप इसे देखते हैं तो रेखांकित करता है, जो सामने खड़ा है उससे काटकर: पेड़, इमारतें, बादल. कोई दृश्यमय धुंधलापन नहीं. लीजेसी प्रदर्शक से भिन्न
 ui-options-sun-rays-strength = शक्ति
@@ -16725,7 +16690,7 @@ ui-options-motion-blur = गति धुंधला
 ui-options-motion-blur-enable = गति धुंधला
 ui-options-motion-blur-enable-help = क्या चल रहा है, और पूरे दृश्य को जब कैमरा घूमता है, जैसे एक कैमरा के शटर; Aurora का अपना, डिफ़ॉल्ट से बंद.
 ui-options-motion-blur-strength = शक्ति
-ui-options-motion-blur-strength-help = कितना समय शटर खुला रहता है, किसी भी फ्रेम दर पर एक सेकंड के 60वें भाग के प्रतिशत के रूप में मापा जाता है. डिफ़ॉल्ट 50 प्रतिशत है, जो 180° शटर के बराबर है.
+ui-options-motion-blur-strength-help = शटर खुला रहने की अवधि को एक सेकंड के 1/60 भाग के प्रतिशत में सेट करें। यह मान फ़्रेम दर से स्वतंत्र है। डिफ़ॉल्ट 50% है, जो 180° के शटर कोण के बराबर है।
 common-window-reset = स्थिति तथा आकार रीसेट करें
 people-contact-sheet-collapse = संपर्क विवरण संपीड़ित करें
 people-contact-sheet-expand = संपर्क विवरण
@@ -16736,7 +16701,7 @@ people-group-sheet-no-room = समूह विवरण सूची के �
 ui-weather-fog = कोहरा
 ui-weather-fog-on-tip = कोहरा जो निम्न स्थानों में जमा होता है, हवा के साथ बहता है तथा प्रकाशों के आसपास चमकता है. सिर्फ आपके दृश्य के लिए बनाया गया
 ui-weather-fog-look = कोहरा रेंडरिंग मोड
-ui-weather-fog-look-tip = ऊँचाई धुंध में बहुत कम प्रदर्शन लागत होता है. वॉल्यूमेट्रिक धुंध धूप और छाया को धुंध के भीतर दिखाता है. लाइट के साथ मोड भी लैंप तथा नियोन संकेत को धुन्ध के अंदर चमकाता है.
+ui-weather-fog-look-tip = ऊँचाई वाले कोहरे का प्रदर्शन पर बहुत कम असर पड़ता है। वॉल्यूमेट्रिक कोहरे में सूरज की किरणें और परछाइयाँ दिखती हैं। रोशनी वाला मोड चालू करने पर लैंप और निऑन लाइटें भी कोहरे में चमकती हैं।
 ui-weather-fog-look-height = ऊँचाई कोहरा
 ui-weather-fog-look-volume = वॉल्यूमेट्रिक कोहराweather condition
 ui-weather-fog-look-lights = प्रकाशों के साथ वॉल्यूमेट्रिक कोहराweather condition
@@ -16772,14 +16737,14 @@ toolbar-confirm-restore-undoable = अपने डिफ़ॉल्ट बट�
 toolbar-confirm-clear-undoable = प्रत्येक बटन को इस विंडो में वापस लाएँ और अपनी औज़ार पट्टी खाली छोड़ें? पूर्ववत करें आपके पास जो इंटरफेस है उसे वापस लाता है.
 import-sound-seek = पूर्वावलोकन बजाने का शीर्ष खिसकाएँ
 import-wav-file-size-limit = वएव फ़ाइल बहुत बड़ा है. अधिकतम आकार प्रति फ़ाइल { $limit } MiB है.
-build-default-object-permissions-failed = डिफ़ॉल्ट ऑब्जेक्ट अनुमतियों को सहेजने में समस्या आई: { $reason }. कृपया डिफ़ोल्ट अनुमतियों के बाद सेटिंग की कोशिश करें.
+build-default-object-permissions-failed = ऑब्जेक्ट की डिफ़ॉल्ट अनुमतियाँ सहेजी नहीं जा सकीं: { $reason }। कृपया बाद में फिर कोशिश करें।
 import-confirm-sound-pieces =
     { $count ->
         [one] एक ऑडियो क्लिप अपलोड किया जाएगा.
        *[other] { $count } ऑडियो क्लिप अपलोड किए जाएँगे.
     }
 import-sound-mp3-info = एमपी3 { $duration } s · { $channels } चैनल
-ao-saved = सेट सहेजा गया.
+ao-saved = सेट सहेजा गया
 rez-marketplace-listed-stock = बाजार सूचियाँ बिक्री के लिए स्टॉक रखती है. इसे रीज़ करने या वस्तु सामग्री में जोड़ने के लिए अपने नियमित सूचीपत्र से एक वस्तु का प्रयोग करें.
 build-ui-texture-align-current-layer = चयनित फेस पर मौजूदा टेक्सचर परत को पंक्तिबद्ध करें
 ui-options-dlss-note = NVIDIA DLSS दुनिया को छोटा बनाता है, फिर इसे विंडो आकार में तेज पुनर्निर्माण करता है, उच्च फ्रेम दर के लिए. केवल NVIdia ग्राफिक कार्ड, DLSD फ़ाइलों के साथ जो आपने संस्थापित किया है.
@@ -16889,8 +16854,8 @@ ui-options-pointer-look = संकेतक देखें
 ui-options-pointer-look-help = आकार जो प्रयोग में लिया जाता है जब कोई विशेष क्रिया संकेतक सक्रिय नहीं होता. प्रसंग तीर सक्रिय प्रसंग के रंगों का उपयोग करता है.
 ui-options-pointer-original = प्रसंग तीर
 ui-options-pointer-arrow = तीर
-ui-options-pointer-crosshair = क्रॉसहेयर आकार का संकेतक
-ui-options-pointer-ring = रिंग- आकार संकेतक
+ui-options-pointer-crosshair = क्रॉसहेयर
+ui-options-pointer-ring = गोल छल्ला
 ui-options-pointer-system = मूल तंत्र संकेतक
 ui-options-touch-cursor = संकेतक छुएँ
 ui-options-touch-size = टच संकेतक आकार
@@ -16986,9 +16951,9 @@ ui-options-chat-logs-legacy-folder-found = पुराना प्रदर्
 ui-options-chat-logs-other-account = यह फ़ोल्डर किसी दूसरे खाते का है ({ $folder })। मौजूदा फ़ोल्डर इस्तेमाल होता रहेगा।
 ui-options-chat-logs-main-grid-folder = इस फ़ोल्डर ({ $folder }) में आपके मुख्य ग्रिड लॉग हैं, आपका सेकंड लाइफ बीटा (अदिती) लॉग नहीं है. वर्तमान फ़ोलडर को बनाए रखना.
 ui-options-chat-logs-switch-to = { $folder } पर स्विच करें
-ui-options-chat-logs-change-failed = फ़ोल्डर बदलने में अक्षम: पिछला फ़ोल্ডर रखा गया है.
+ui-options-chat-logs-change-failed = फ़ोल्डर नहीं बदला जा सका। पिछला फ़ोल्डर इस्तेमाल होता रहेगा।
 search-places-relevance = प्रासंगिकता
-search-places-traffic-desc = ट्रैफिक: उच्च से निम्न
+search-places-traffic-desc = आवागमन: अधिक से कम
 search-places-name-asc = पैकेट नाम: ए से ज़ेड
 search-places-name-desc = पैकेट नाम: Z से A
 search-places-traffic-fallback = अप्रयुक्त; परिणाम ट्रैफिक द्वारा क्रमबद्ध हैं।
@@ -17052,7 +17017,7 @@ ao-delete-set-confirm = क्या “{ $set }” सेट मिटाना
 ao-sits-line = आप बैठता है, फर्नीचर पर भी
 ao-smart-line = अपने स्वयं के पोज़ के साथ फर्नीचर इसे रखता है
 ao-mouselook-line = जब आप लक्ष्य करें तो अभी भी खड़े रहें
-ao-migrate-link = अन्य प्रदर्शक से सेट लाएँ...
+ao-migrate-link = किसी दूसरे व्यूअर से सेट लाएँ…
 ao-all-slots = सभी स्लॉट
 ao-essentials = आवश्यक
 ao-all-slots-hint = अपने हर स्लॉट AO, { $count } सभी में.
@@ -17140,7 +17105,7 @@ ao-welcome-step-3-line = इस विंडो के शीर्ष पर �
 ao-welcome-name = अपने पहले सेट का नाम दें
 ao-welcome-default-name = मेरा पहला सेट
 ao-welcome-create = मेरा सेट बनाएँ
-ao-welcome-migrate = लीजेसी प्रदर्शक या अल्केमी से सेट लाएँ
+ao-welcome-migrate = Legacy Viewer या Alchemy से कोई सेट लाएँ
 ao-welcome-library = अभी कोई एनिमेशन नहीं है? अपने लाइब्रेरी में मुफ्त से शुरू करें. एनिमेट जो आप बाजार में खरीदते हैं वे आपके सूचीपत्र में आते हैं.
 ao-layer-earlier = इस परत को पहले खिसकाएँ
 ao-layer-later = इस परत को बाद में खिसकाएँ
@@ -17194,3 +17159,44 @@ ao-cycle-off = बन्द
 ao-switches-every = स्विच हर { $time } में
 ao-tile-swimming = तैराकी
 ao-tile-water-walk = पानी पर चलना
+
+### Detailed object selection
+
+build-show-detailed-selection = चयन का विस्तृत दृश्य दिखाएँ
+build-occlude-selection = छिपी चयन रेखाएँ न दिखाएँ
+build-show-detailed-selection-tip = चुने हुए हर प्रिम की मेश के किनारे दिखाएँ। बंद करने पर केवल उसकी बाहरी रूपरेखा दिखेगी।
+build-occlude-selection-tip = अपारदर्शी ऑब्जेक्ट के पीछे आने वाली चयन रेखाएँ छिपाएँ। इसमें चुने हुए दूसरे प्रिम भी शामिल हैं।
+build-selection-wireframe-unavailable = यह ग्राफ़िक्स डिवाइस केवल चयन की बाहरी रूपरेखाएँ दिखा सकता है।
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = संदेश (वैकल्पिक)
+login-vr-start-off-back-on = प्रारंभ में वीआर सेटअप करें
+hover-height-crouching = झुकना
+update-notes-maintenance = रखरखाव
+ui-land-overview-covenant = कवेनैंट
+ui-land-covenant-none = इस वंश का कोई शासक नहीं था।
+ui-land-facts-rating = रेटिंग
+ui-land-facts-category = श्रेणी
+ui-land-foot-create-landmark = स्थलचिह्न जोड़ें
+ui-land-m-category = श्रेणी
+ui-land-m-empty = खाली
+ui-land-m-media-url = मीडिया यूआरएल
+ui-land-m-selected = चयनित
+ui-land-m-pass-price = मूल्य
+ui-land-m-put-back = वापस रखें
+ui-land-m-rating = रेटिंग
+ui-land-m-sec-rules = नियम
+ui-land-m-env-source = उपयोग
+ui-land-m-sec-ownership = स्वामित्व
+ui-land-m-sell-passes = बिक्री पास
+ui-land-p-nearby = निकटतम
+ui-sea-tab-weather = मौसम
+ui-sea-source-mine = यहाँ सेट करें
+ui-sea-preset = प्रीसेट
+ui-sea-preset-breeze = हवा
+ui-sea-limits = सीमाएँ
+ui-sea-wet-darken = अंधेरा
+ui-weather-fall-opacity = अपारदर्शिता
+ui-weather-thickness = कोहरा घनत्व
+vehicle-drift = हवा के साथ गति
+world-ban-wall-group = सिर्फ समूह सदस्य

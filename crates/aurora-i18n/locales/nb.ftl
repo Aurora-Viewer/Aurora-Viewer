@@ -16215,7 +16215,7 @@ teleport-hint-hypergrid-visitors-refused = Det rutenettet slipper bare inn beboe
 teleport-hint-hypergrid-destination-gone = Målregionen finnes ikke lenger eller er flyttet Landmerker og koblinger til andre rutenett kan bli utdatert.
 toolbar-edit = Tilpass knapper og menyer…
 toolbar-title = Knapper og menyer
-toolbar-interface-locked = Grensesnitt låst
+
 toolbar-help = Dra knapper eller menyoppføringer til topp -, bunn - eller sidestolpene. Slipp en knapp tilbake hit for å fjerne den. Høyreklikk på en knapp for å endre utseendet.
 toolbar-help-classic = Dra knapper eller menyoppføringer til topp -, bunn - eller sidestolpene. Slipp en knapp tilbake hit for å fjerne den. Høyreklikk på en knapp for å endre utseendet.
 toolbar-help-modes = Velg ikoner, etiketter, begge deler eller standardlinjen for hver knapp. Dra oppføringer i Aurora- menyen for å omorganisere den.
@@ -16306,7 +16306,7 @@ toolbar-edit-bottom = Bunn
 toolbar-edit-left = Venstre
 toolbar-edit-right = Høyre
 toolbar-edit-help = Klikk på et element for å velge det, dra for å flytte det, eller høyreklikk for redigeringsalternativer. Lukk dette vinduet for å fullføre.
-toolbar-edit-locked = Stolpene er låst. Lås dem opp nedenfor for å endre grensesnittet.
+
 toolbar-edit-move = Flytt til
 toolbar-edit-split-before = Del opp før
 toolbar-edit-split-after = Del etter
@@ -16423,7 +16423,7 @@ toolbar-notecard-help = Oppsett og utseende på verktøylinjer, knapper, skuffer
 toolbar-notecard-saved = Interface layout lagret i din beholdning.
 toolbar-notecard-invalid = Dette notatkortet inneholder ikke et kompatibelt grensesnittoppsett.
 toolbar-notecard-unavailable = Dette notatkortet er ikke lenger tilgjengelig eller kan ikke kopieres.
-toolbar-notecard-layout-changed = Grensesnittet ble endret mens notatkortet ble lastet inn. Last det inn på nytt for å bruke oppsettet.
+
 toolbar-notecard-demo-valid = Fotografgrensesnitt
 toolbar-notecard-demo-invalid = Annet notatkort
 toolbar-notecard-too-large = Denne grensesnittkonfigurasjonen er for stor for et notatkort.
@@ -16439,8 +16439,7 @@ toolbar-preset-save-name = Grensesnittnavn
 toolbar-preset-save-new = Nytt personlig grensesnitt
 toolbar-preset-save-replace = Erstatt dette personlige grensesnittet
 toolbar-preset-save-unavailable = Grensesnittet kan ikke lagres her. Velg et annet navn eller et tilgjengelig, redigerbart personlig grensesnitt.
-toolbar-interface-delete-unavailable = Dette personlige grensesnittet kan ikke slettes.
-toolbar-interface-delete-confirm = Flytte det personlige grensesnittet «{ $name }» til papirkurven?
+
 
 ### Weather, graphics, chat and contacts refresh
 

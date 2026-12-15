@@ -1138,7 +1138,7 @@ import-explode-hulls = Εκρήγνυται τα κύματα
 import-local-free = Δωρεάν τοπική προεπισκόπηση
 import-local-apply = Εφαρμογή στην επιλογή
 import-local-images-only = Επιλέξτε μια υφή ή ένα υλικό για την τοπική προεπισκόπηση.
-import-local-staging-busy = Η προετοιμασία της είναι απασχολημένη. Δοκιμάστε ξανά σύντομα.
+
 import-base-standing = Όρθιος
 import-base-walking = Περπάτημα
 import-base-sitting = Καθίσματα
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (ακινητοποιημένο)
 keybinds-numpad-3 = - (Παλαμάκια)
 ui-land-dialogs-select = - Επιλέξτε -
 cli-fps-limit-requires-a-value-between-1-and-500 = --απαιτείται μια τιμή μεταξύ 1 και 500
-cli-login-requires-three-values = --απαιτεί ένα όνομα, ένα επώνυμο και έναν κωδικό πρόσβασης
+
 cli-unknown-grid = Άγνωστο πλέγμα για --grid: { $grid } (άγνι, αντίτι, ένα αποθηκευμένο όνομα πλέγματος ή μια διεύθυνση σύνδεσης)
 keybinds-numpad-4 = - Τι;
 keybinds-numpad-5 = - Τι;
@@ -3511,8 +3511,8 @@ common-debug = Σφάλμα
 world-mod-requesting-teleport = Αίτηση τηλεμεταφοράς...
 common-request-teleport = Αίτημα τηλεμεταφοράς
 ui-contacts-ask-to-teleport-you = { "Ρωτήστε " }{ $value0 }{ " να σε τηλεμεταφέρω;" }
-ui-contacts-message-hint = Το μήνυμά σας (προαιρετικό)
-ui-contacts-enter-to-confirm = Πατήστε για επιβεβαίωση
+
+
 ui-contacts-offer-teleport-to = { "Προσφορά " }{ $value0 }{ " Μια τηλεμεταφορά στην τοποθεσία σας με το ακόλουθο μήνυμα;" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3527,7 +3527,7 @@ ui-environment-blue-density = Πυκνότητα μπλε ακτινοβολία
 ui-environment-haze-density = Πυκνότητα ομίχλης
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Από την τελευταία αποσύνδεση
-ui-login-latest = Τελευταία
+
 ui-land-covenant-last-modified = Τελευταία τροποποίηση: 2016-09-15 { $when }
 ui-login-last-location = Τελευταία τοποθεσία
 ui-login-favorites = Αγαπημένα
@@ -4823,7 +4823,7 @@ inspect-creator-profile-tip = Προφίλ του αρχικού δημιουρ�
 inspect-totals-visible = Τα ορατά πρόσωπα
 inspect-totals-complexity = Πολυπλοκότητα
 inspect-totals-textures = Υφές
-ui-login-installed = Εγκατεστημένα
+
 world-inventory-demo-instructions = Οδηγίες
 build-ui-features-intensity = Ένταση
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Ένταση των εφέ φωτισμού, όπως ρεαλιστικοί φωτεινοί ουρανοί και δυναμική έκθεση.Η προεπιλεγμένη τιμή είναι 1.0. Το 0 την απενεργοποιεί.Οι τιμές μεταξύ 0 και 1 συνδυάζουν τον περιβαλλοντικό και τον φωτισμό.
@@ -5271,7 +5271,7 @@ ui-options-stream-title-announce = Αποστολή του τίτλου σε έ�
 ui-options-stream-title-announce-help = Επίσης ψιθυρίστε τον τίτλο σε αυτό το κανάλι, για τα σενάρια που το ακούνε
 ui-options-stream-title-channel = Κανάλι
 ui-options-mute-when-minimized = Σίγαση όταν είναι ελαχιστοποιημένη
-ui-options-mute-when-minimized-help = Δεν υπάρχει καθόλου ήχος όταν ο θεατής είναι ελαχιστοποιημένος στη γραμμή εργασιών (η απώλεια της εστίασης δεν αρκεί) Όχι στο το οποίο δεν λέει σε ένα παράθυρο ότι είναι ελαχιστοποιημένο
+
 ui-options-camera-smoothing = Εξομάλυνση
 build-land-smooth = Ομαλή
 ui-bars-block-list = Λίστα αποκλεισμού
@@ -6991,7 +6991,7 @@ ui-options-mouse = Ποντίκι
 keybinds-mouse-back = Πίσω του ποντικιού
 keybinds-mouse-forward = Ποντίκι προς τα εμπρός
 keybinds-mouse = { "Ποντίκι " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Κάτω από το όνομα στις ετικέτες ονόματος, δίπλα του στη συνομιλία
+
 ui-options-below-the-name-from-green-to-red-based-on = Κάτω από το όνομα, από πράσινο σε κόκκινο με βάση το όριο πολυπλοκότητας (όπως στην παλιά προβολή)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Κάτω από το όνομα, από πράσινο σε κόκκινο με βάση το όριο πολυπλοκότητας (όπως η παλαιά προβολή). γκρι για τον εαυτό σας
 common-subdivide = Υποδιαίρεση
@@ -7709,7 +7709,7 @@ build-ui-features-glass = Γυαλί
 build-ui-object-locked = Κλειδωμένη
 ui-options-commands-to-an-avatar = Σε ένα άβαταρ
 ui-options-commands-to-a-region = Σε μια περιοχή
-ui-login-version = Έκδοση
+
 ui-perf-compact-version = Συμπαγής έκδοση 1
 ui-login-development-version = Έκδοση ανάπτυξης
 ui-minimap-green = Πράσινη
@@ -8079,7 +8079,7 @@ photo-quality-warning-title = Πιέστε τα γραφικά στο μέγισ
 photo-quality-warning-text = Η ποιότητα φωτογραφιών αυξάνει κάθε ρύθμιση γραφικών στο μέγιστο όσο το παράθυρο φωτογραφίας είναι ανοιχτό: απόσταση σχεδίασης, επίπεδο λεπτομέρειας (σκιές, αντανακλάσεις, υφές πλήρους ανάλυσης, και μια εικόνα που σχεδιάστηκε στο διπλάσιο μέγεθος. Σε έναν μέτριο υπολογιστή ή κάρτα γραφικού, η προβολή μπορεί να επιβραδυνθεί πολύ, να παγώσει ή να καταρρεύσει. Οι ρυθμίσεις σας επιστρέφουν όταν την απενεργοποιήσετε ή κλείσετε το παράθυρό σας φωτογραφίας.
 photo-quality-warning-ok = Ενεργοποίηση ούτως ή άλλως
 photo-quality-loading = Φόρτωση λεπτομερειών… ({ $count } (με υφές)
-photo-quality-reduced = Μείωση ποιότητας: η μνήμη βίντεο είναι σχεδόν πλήρης
+
 photo-quality-off-after-crash = Απενεργοποίηση της ποιότητας φωτογραφιών μετά από σφάλμα
 photo-quality-off-after-crash-help = Όταν το καταρρέει ή διακόπτεται ενώ η ποιότητα φωτογραφίας είναι ενεργοποιημένη, η επόμενη εκκίνηση την απενεργοποιεί και το αναφέρει στην οθόνη σύνδεσης.
 photo-freeze-hint = Παίρνεται τώρα και κρατιέται στην οθόνη μέχρι να αποθηκευτεί
@@ -9070,8 +9070,8 @@ common-scale = Κλίμακα
 demo-scale-scale-alpha-mask = Κλίμακα (ΚΛΙΜΑΚΑ), μάσκα άλφα
 ui-environment-hdr-scale = Κλίμακα HDR
 ui-land-media-automatic-scaling = Αυτόματη κλιμάκωση
-ui-options-interface-scale = Κλίμακα διεπαφών
-ui-options-interface-scale-help = Σύρετε για να αλλάξετε το μέγεθος του περιβάλλοντος εργασίας ζωντανά. Το κέντρο είναι το προεπιλεγμένο μέγεθός σας (100%). Μπορείτε επίσης να πληκτρολογήσετε ένα ποσοστό και πατήστε το πλήκτρο Εναλλαγή μεγέθους
+
+
 ui-environment-personal-lighting = Προσωπικός φωτισμός
 common-personal-lighting = Προσωπικός φωτισμός…
 ui-options-listen = Άκου.
@@ -9337,7 +9337,7 @@ hud-move-locked = Κλείδωμα γρήγορης κίνησης
 hud-local-scale-reset = Επαναφορά στο 100%
 hud-local-scale-forget = Ξεχάστε το αποθηκευμένο μέγεθος
 hud-local-scale-help = Κρατήστε πατημένο το πλήκτρο: αριστερή μεταφορά για να μετακινήσετε, τροχός για να αλλάξετε μέγεθος, για λεπτότερα βήματα. Το μέγεθός αποθηκεύεται σε αυτόν τον υπολογιστή με όνομα και δημιουργό, για αυτόν το λογαριασμό. Κατά την επεξεργασία ενός ο τροχος χωρίς αυτό το πλήκτη μεγεθύνει την προβολή όλων των Εάν δεν έχετε αυτό το κλειδί, μπορείτε να χρησιμοποιήσετε το κουμπί "Επιλογές" για να επιλέξετε μια άλλη εικόνα.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9943,10 +9943,10 @@ update-title = Είναι διαθέσιμη μια ενημέρωση
 update-downloading-title = Λήψη της ενημέρωσης
 update-ready-title = Έτοιμο για ενημέρωση
 update-intro = Μια νέα έκδοση της Αύρας σας περιμένει.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Τι είναι καινούργιο
-update-demo-notes = A new version of the .NET Framework 4.5.1, with a new interface and a new set of features for the operating system.••• •••·•• 2013-06-28••:::••
+
 update-downloading = Η λήψη βρίσκεται σε εξέλιξη...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Η λήψη έχει ολοκληρωθεί.
@@ -11379,19 +11379,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Επισκόπηση
 ui-land-overview-manage-tab = Διαχείριση
-ui-land-overview-people-tab = Άνθρωποι και αντικείμενα
+
 ui-land-overview-change-picture = Αλλαγή της εικόνας
 ui-land-overview-public-land = Δημόσια γη
-ui-land-overview-group-owner = Ιδιοκτησία του ομίλου
-ui-land-overview-group-word = ομάδα
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } ελεύθερος
-       *[other] { $count } ελεύθερος
-    }
-ui-land-overview-access = Πρόσβαση
-ui-land-overview-arrival = Άφιξη
-ui-land-overview-open-to-all = Ανοιχτό σε όλους
+
+
 ui-land-overview-group-and-list = Ομάδα και λίστα
 ui-land-overview-list-only = Μόνο η λίστα
 ui-land-overview-arrival-blocked = Αποκλεισμένα
@@ -11399,11 +11391,8 @@ ui-land-overview-arrival-fixed = Σημείο προσγείωσης
 ui-land-overview-arrival-fixed-at = Σημείο προσγείωσης ({ $position })
 ui-land-overview-arrival-anywhere = Οπουδήποτε
 ui-land-overview-build = Κατασκευή
-ui-land-overview-build-group = Κατασκευή: ομάδα
-ui-land-overview-no-build = Δεν υπάρχει κτίριο
-ui-land-overview-scripts = Σενάρια
-ui-land-overview-scripts-group = Σύνταξη κειμένων: ομάδα
-ui-land-overview-no-scripts = Δεν υπάρχουν σενάρια
+
+
 ui-land-overview-fly = Πέτα!
 ui-land-overview-no-fly = Δεν πετάει
 ui-land-overview-push = Σπρώχνοντας
@@ -11413,21 +11402,20 @@ ui-land-overview-damage = Ζημιά
 ui-land-overview-damage-tip = Ζημιά επιτρέπεται: μπορείτε να τραυματιστείτε εδώ
 ui-land-overview-voice = Φωνή
 ui-land-overview-no-voice = Δεν υπάρχει φωνή
-ui-land-overview-object-entry = Καταχώρηση αντικειμένου
-ui-land-overview-object-entry-group = Καταχώρηση αντικειμένου: ομάδα
-ui-land-overview-no-object-entry = Καμία καταχώρηση αντικειμένων
+
+
 ui-land-overview-no-object-entry-tip = Αντικείμενα από άλλα δέματα δεν μπορούν να εισέλθουν σε αυτό
 ui-land-overview-go-to-landing-point = Πηγαίνετε στο σημείο προσγείωσης
 ui-land-overview-go-to-parcel = Πηγαίνετε στο δέμα
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Σταθείτε σε αυτό το αγροτεμάχιο για να δημιουργήσετε το ορόσημο του.
-ui-land-overview-buy = Αγοράστε το…
+
 ui-land-overview-report = Έκθεση
 ui-land-overview-more = Περισσότερες ενέργειες
 ui-land-overview-copy-land-id = Αντιγράψτε την ταυτότητα της γης
 ui-land-overview-description = Περιγραφή
 ui-land-overview-no-description = Δεν υπάρχει περιγραφή.
-ui-land-overview-covenant = Σύμβαση κτήσης
+
 ui-land-overview-read-all = Διαβάστε όλα ›
 ui-land-overview-read-less = Εμφάνιση λιγότερων ‹
 ui-land-overview-resell =
@@ -11445,22 +11433,20 @@ ui-land-overview-never-modified = Ποτέ δεν τροποποιήθηκε
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Πληροφορίες
 ui-land-overview-estate = Κτήμα
-ui-land-overview-region = Περιφέρεια
-ui-land-overview-in-search = Στην αναζήτηση
+
+
 ui-land-overview-traffic = Κυκλοφορίας
-ui-land-overview-acquired = Αποκτήθηκαν στις
-ui-land-overview-sale = Πώληση
-ui-land-overview-for-sale-price = Πώληση: Λ$ { $price }
+
+
 ui-land-overview-land-id = Ταυτότητα χώρας
-ui-land-overview-click-to-copy = Κάντε κλικ για να αντιγράψετε
-ui-land-overview-media-and-sound = Πολυμέσα και ήχος
-ui-land-overview-media = Μέσα
+
+
 ui-land-overview-none = Κανένα
-ui-land-overview-no-page = Δεν υπάρχει σελίδα
+
 ui-land-overview-visitor = Επισκέπτης
 ui-land-overview-officer = Αξιωματικός
 ui-land-overview-view-as = Προβολή ως
-ui-land-overview-view-as-tip = Δείτε το δέμα όπως το βλέπει ένας επισκέπτης: τίποτα δεν μπορεί να αλλάξει όσο αυτό είναι επάνω
+
 region-title = Περιοχή / κτήμα
 region-help = Η περιοχή στην οποία βρίσκεστε και το κτήμα της: κανόνες, υγεία προσομοιωτή, διαθήκη
 region-people-tab = Άνθρωποι
@@ -11946,24 +11932,20 @@ region-grid-position = Θέση
 region-server = Διακομιστής
 region-experiences-value = { $trusted } Αξιόπιστο · { $allowed } επιτρέπεται
 ui-land-manage-access = Ποιος μπορεί να έρθει
-ui-land-manage-rules = Τι μπορούν να κάνουν οι επισκέπτες
-ui-land-manage-objects = Αντικείμενα και πρωτεύοντα
-ui-land-manage-visibility = Ορατότητα και αναζήτηση
-ui-land-manage-media = Πολυμέσα και ήχος
-ui-land-manage-environment = Περιβάλλον
+
+
 ui-land-manage-experiences = Εμπειρίες
-ui-land-manage-sale = Πώληση και ιδιοκτησία
+
 ui-land-manage-build = Κατασκευή
 ui-land-manage-group = Ομάδα
 ui-land-manage-apparent-time = Φαινόμενη ώρα της ημέρας
-ui-land-manage-home-page = Αρχική σελίδα
+
 ui-land-manage-replace-texture = Η υφή αντικαταστάθηκε
 ui-land-manage-avatar-sounds = Ήχοι του Άβαταρ
 ui-land-manage-size = Μέγεθος
 ui-land-manage-type = Τύπος
-ui-land-manage-xp-allowed = Επιτρεπόμενες εμπειρίες
-ui-land-manage-xp-blocked = Οι αποκλεισμένες εμπειρίες
-ui-land-manage-sold-to = 2. 1. 2 Ενδείξεις { $who }
+
+
 ui-land-scripts-parcel-tab = Αυτή η γη
 ui-land-scripts-mine-tab = Τα συνημμένα μου
 ui-land-scripts-waiting = Ζητώντας τις πληροφορίες…
@@ -11990,7 +11972,7 @@ ui-land-scripts-attachments-search = Όνομα αντικειμένου…
 ui-land-scripts-results = Αντικείμενα: { $shown } / { $total }
 ui-land-scripts-sort-tip = Κάντε κλικ για ταξινόμηση και μετά κάντε ξανά κλικ, για να αντιστρέψετε τη σειρά.
 ui-land-manage-choose = Επιλέξτε…
-ui-land-manage-env-custom-tip = "Από απογραφή" ανοίγει τον επιλογέα ρυθμίσεων, "Προσαρμογή" ο επεξεργαστής κύκλο της ημέρας για την ημέρα του δέματος.
+
 ui-land-picker-experience-title = Επιλέξτε μια εμπειρία
 ui-land-picker-experience-hint = Όνομα εμπειρίας
 ui-land-picker-experience-rating = Μέχρι
@@ -12018,62 +12000,50 @@ ui-land-manage-lock-public = Βλέπετε τις ρυθμίσεις χωρίς
 ui-land-manage-lock-group = Βλέπετε τις ρυθμίσεις χωρίς να μπορείτε να τις αλλάξετε: μόνο οι αξιωματικοί της { $group } με τις αντίστοιχες δυνάμεις μπορεί.
 ui-land-manage-lock-owner = Μπορείτε να δείτε τις ρυθμίσεις χωρίς να μπορείτε να τις αλλάξετε: μόνο ο ιδιοκτήτης του αγροτεμαχίου μπορεί.
 ui-land-manage-missing-power = Μόνο για ανάγνωση: αυτό χρειάζεται την δύναμη της ομάδας "{ $power }".
-ui-land-manage-access-why = Χωρίς το "Όλοι", εμφανίζονται κόκκινες γραμμές γύρω από το δέμα για τους άλλους.
+
 ui-land-manage-access-estate = Το κτήμα δεν αφήνει τα αγροτεμάχια να περιορίζουν την πρόσβασή του.
 ui-land-manage-set-by-estate = Απαιτείται από το κτήμα.
 ui-land-manage-see-in-region = Περιοχή / Κτήμα ›
 ui-land-manage-age = Πρέπει να είστε 18 ετών ή μεγαλύτεροι
 ui-land-manage-age-desc = Ένα κτηματολόγιο επίσης: ο ιδιοκτήτης του κτήματος μπορεί να το απαιτήσει.
 ui-land-manage-payment = Πληροφορίες πληρωμής στο αρχείο
-ui-land-manage-group-enters = Η ομάδα μας { $group } εισέρχεται χωρίς περιορισμό
-ui-land-manage-passes = Πώληση εισιτηρίων
-ui-land-manage-passes-desc = Ένα πάσο δίνει προσωρινή πρόσβαση σε όσους δεν είναι στη λίστα.
+
+
 ui-land-manage-routing = Δρομολόγηση τηλεμεταφοράς
-ui-land-manage-routing-desc = Όπου φτάνουν αυτοί που τηλεμεταφέρονται εδώ.
+
 ui-land-manage-landing-point = Σημείο προσγείωσης
-ui-land-manage-landing-point-at = ({ $position }), που αντιμετωπίζει { $heading }°. Πρέπει να είστε στο δέμα για να το θέσετε.
-ui-land-manage-landing-point-none = Πρέπει να βρίσκεστε στο δέμα για να το ρυθμίσετε.
+
+
 ui-land-manage-clear = Καθαρίστε
-ui-land-manage-set-here = Τοποθετήστε εδώ
-ui-land-manage-lists-elsewhere = Λίστες πρόσβασης και απαγόρευσης: στο "Άτομα και αντικείμενα"
-ui-land-manage-rules-why = Το κτήμα μπορεί να επιβάλει κάποιες ρυθμίσεις (ζημία, ώθηση) και να ορίσει την ώρα έναρξης της μάχης.
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Φέρτε αντικείμενα μέσα
 ui-land-manage-run-scripts = Εκτέλεση σεναρίων
-ui-land-manage-use-with-care = Χρησιμοποιήστε με προσοχή
+
 ui-land-manage-safe = Καμία ζημία (ασφαλής)
-ui-land-manage-safe-desc = Οι μάχες δεν παίρνουν υγεία εδώ.
+
 ui-land-manage-push-desc = Τα σενάρια άλλων ανθρώπων δεν μπορούν να σας ωθήσουν.
 ui-land-manage-push-region = Οι κανόνες της περιοχής έχουν προτεραιότητα.
 ui-land-manage-see-avatars = Δείτε και μιλήστε από τα γειτονικά αγροτεμάχια
-ui-land-manage-others = Άλλα
-ui-land-manage-impact = Επιπτώσεις { $impact } / { $capacity } στο δέμα · περιοχή { $used } / { $max }
-ui-land-manage-selected-sat = Επιλέχθηκε ή καθίστηκε σε: { $count }
+
+
 ui-land-manage-auto-return = Αυτόματη επιστροφή αντικειμένων άλλων κατοίκων
-ui-land-manage-auto-return-desc = Μετά από αυτή την καθυστέρηση, τα αντικείμενα που έχουν αφεθεί από μη μέλη επιστρέφουν στον ιδιοκτήτη τους.0 = ποτέ.
-ui-land-manage-return = Επιστροφή αντικειμένων
-ui-land-manage-return-desc = Κατά κατηγορία, ένας ιδιοκτήτης κάθε φορά στο "Άνθρωποι και αντικείμενα".
-ui-land-manage-return-others = Άλλες
-ui-land-manage-return-group = Η ομάδα του
-ui-land-manage-return-owner = Η ιδιοκτησία του ιδιώτη
+
+
 ui-land-manage-show-tip = Επισημάνετε αυτά τα αντικείμενα στον κόσμο
 ui-land-people-show-tip = Επισημάνετε τα αντικείμενα αυτού του ιδιοκτήτη στον κόσμο
 ui-land-manage-search-desc = L$ { $fee } Κατηγορία, βαθμολογία, εικόνα και περιγραφή χρησιμοποιούνται για τα αποτελέσματα.
-ui-land-manage-category-rating = Κατηγορία και βαθμολογία
-ui-land-manage-visibility-advanced = Προηγμένα: όνομα, περιγραφή, εικόνα (όνομα και εικονα επίσης στην κεφαλίδα)
-ui-land-manage-name = Όνομα
+
+
 ui-land-manage-picture-desc = Εμφανίζεται στην αναζήτηση και στην κεφαλίδα.
-ui-land-manage-show = Εμφάνιση
-ui-land-manage-hide = Απόκρυψη
-ui-land-manage-media-why = Μουσική (αγαπημένα), τα μέσα του δέματος (τύπος, σελίδα, αντικαταστάθηκε η υφή, μέγεθος, βρόχος), χειρονομίες και ήχους αντικειμένων, ήχοι άβαταρ (όλοι / ομάδα), φωνή (ενεργοποιημένη, περιορισμένη στο δέμα), απόκρυψη ΜΟΑΠ.
-ui-land-manage-parcel-media = Μέσα μαζικής ενημέρωσης
+
+
 ui-land-manage-env-region = Η περιοχή της Κέρκυρας
 ui-land-manage-env-inventory = Από την απογραφή
 ui-land-manage-env-custom = Προσαρμογή
-ui-land-manage-environment-why = Ο κύκλος του ουρανού, του νερού και της ημέρας που φαίνεται στο αγροτεμάχιο.
+
 ui-land-manage-environment-advanced = Προηγμένα: διάρκεια ημέρας και μετατόπιση, υψόμετρα του ουρανού
-ui-land-manage-ground-water = Χώμα και νερό
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } επιτρέπεται
@@ -12082,12 +12052,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } μπλοκαρισμένο
        *[other] { $blocked } μπλοκαρισμένο
     }
-ui-land-manage-sale-why = Πώληση (τιμή, σε ποιον, με τα αντικείμενα), ακυρώστε μια πώλησης, επιλέξτε την ομάδα, πράξη στην ομάδα και τη συνεισφορά, εγκαταλείψει, να διεκδικήσει, πληροφορίες σενάριο.
-ui-land-manage-ownership = Ιδιοκτησία
-ui-land-manage-acquired-on = Αποκτήθηκαν στις { $date }
+
+
 ui-land-people-allowed = Επιτρέπεται πάντα
 ui-land-people-banned = Απαγορευμένο
-ui-land-people-ban = Απαγόρευση
+
 ui-land-people-left = { $left } αριστερά
 ui-land-people-allowed-hint = Έρχονται ακόμα και όταν η πρόσβαση είναι περιορισμένη.
 ui-land-people-banned-hint = Οι απαγορευμένοι κάτοικοι δεν μπορούν να εισέλθουν ούτε να πετάξουν πάνω από αυτό.
@@ -12097,7 +12066,7 @@ ui-land-people-selected =
        *[other] { $count } Επιλεγμένο
     }
 ui-land-people-remove = Αφαίρεση
-ui-land-people-duration = Διάρκεια…
+
 ui-land-people-owners = Αντικείμενα ανά ιδιοκτήτη
 ui-land-people-owners-count =
     { $objects ->
@@ -13438,7 +13407,7 @@ water-effects-title = Νερό
 water-effects-enabled = Ενισχυμένα εφέ νερού
 water-effects-help = Τοπικά εφέ νερού για το νερό της περιοχής. Αντικείμενα και διατηρούν τη φυσική του προσομοιωτή τους.
 water-effects-quality = Ποιότητα των εφέ
-water-effects-quality-help = Ελέγχει την απόσταση αλληλεπίδρασης, τη λεπτομέρεια προσομοίωσης και τον αριθμό των σταγονιδίων και των φυσαλίδων.
+
 water-effects-waves = Γεωμετρικά κύματα 2
 water-effects-shore = Αφρός ακτογραμμής
 water-effects-contact = Αφρός γύρω από αντικείμενα
@@ -13678,7 +13647,7 @@ poser-bone-toe = Δάχτυλα
 poser-mode-rotation = Περιστροφή
 poser-mode-position = Θέση
 poser-mode-scale = Κλίμακα
-poser-delta = Οι ολισθαίνοντες δείχνουν μόνο την αλλαγή μου (ανεξάρτητα διαβάζει 0)
+
 poser-mirror = Καθρέφτης στην άλλη πλευρά
 poser-flip = Αναστροφή
 poser-symmetry-lr = Αριστερά → δεξιά
@@ -13798,8 +13767,8 @@ poser-options-overwrite = Ρωτήστε πριν αντικαταστήσετε
 poser-show-gizmo = Εμφάνιση των λαβών στην επιλεγμένη ένωση
 poser-handles = Λαβές
 poser-values-total = Σύνολο
-poser-tip-values-total = Κάθε ρυθμιστικό δείχνει την πλήρη γωνία της άρθρωσης, συμπεριλαμβανομένης της αρχικής κάμψης.
-poser-tip-values-change = Κάθε ρυθμιστικό εμφανίζει μόνο όσα έχετε αλλάξει από τότε που ξεκινήσατε να ποζάρετε.
+
+
 poser-values-change = Αλλαγή
 poser-handles-show = Εμφάνιση
 poser-handles-hide = Απόκρυψη
@@ -14622,7 +14591,7 @@ wearable-not-worn = Φορέστε αυτό το στοιχείο πριν απ�
 wearable-changed = Αυτό το αντικείμενο εμφάνισης άλλαξε ή δεν φοριέται πλέον. Ανοίξτε το ξανά για να το επεξεργαστείτε.
 wearable-error = Δεν ήταν δυνατή η ανάγνωση ή η αποθήκευση αυτού του περιουσιακού στοιχείου εμφάνισης.
 wearable-readonly = Αυτό το στοιχείο δεν μπορεί να τροποποιηθεί.
-wearable-texture-inventory = Επιλέξτε μια υφή από την απογραφή σας.
+
 wearable-local-preview = Η αποθήκευση διατηρεί τις τοπικές αναφορές υφής χωρίς να ανεβάζει τις εικόνες.
 wearable-loading = Φόρτωση στοιχείου εμφάνισης...
 wearable-saving = Αποθήκευση...
@@ -14828,7 +14797,7 @@ about-commit = Υποβολή κατασκευής
 about-build = Κατασκευή προφίλ
 about-language = Γλώσσα
 about-window-size = Μέγεθος παραθύρου 1
-about-ui-scale = Κλίμακα διεπαφής χρήστη
+
 about-rlva = Αγάπης Ξάνθης
 about-off = Απενεργοποίηση
 about-os = Έκδοση λειτουργικού συστήματος
@@ -15145,7 +15114,7 @@ ui-weather-northern-lights-direction-tip = Όπου το σέλας στέκετ
 ui-weather-northern-lights-height = Ύψος
 ui-weather-northern-lights-height-tip = Πόσο ψηλά φαίνεται το πόδι του: χαμηλά πάνω από τον ορίζοντα ή ψηλό πάνω από το κεφάλι
 ui-weather-northern-lights-colours = Χρώματα
-ui-weather-northern-lights-colours-tip = Πράσινος παντού, ή πράσινος κάτω από το βιολετί, ή κάτω από κόκκινο όπως σε μια ισχυρή καταιγίδα
+
 ui-weather-northern-lights-green = Πράσινη
 ui-weather-northern-lights-violet = Βιολέτα
 ui-weather-northern-lights-red = Κόκκινο
@@ -16499,7 +16468,7 @@ teleport-hint-hypergrid-visitors-refused = Αυτό το πλέγμα επιτρ
 teleport-hint-hypergrid-destination-gone = Η περιοχή προορισμού δεν υπάρχει πλέον ή έχει μετακινηθεί.Ορόσημα και συνδέσεις σε άλλα πλέγματα μπορεί να είναι ξεπερασμένα.
 toolbar-edit = Προσαρμογή κουμπιών και μενού…
 toolbar-title = Κουμπιά και μενού
-toolbar-interface-locked = Διεπαφή κλειδωμένη
+
 toolbar-help = Σύρετε κουμπιά ή καταχωρήσεις μενού στην επάνω, κάτω ή πλαϊνή γραμμή και αποθέστε ένα κουμπί εδώ για να το αφαιρέσετε. Κάντε δεξί κλικ σε οποιοδήποτε κουμπι για να αλλάξετε την εμφάνισή του.
 toolbar-help-classic = Σύρετε κουμπιά ή καταχωρήσεις μενού στην επάνω, κάτω ή πλαϊνή γραμμή και αποθέστε ένα κουμπί εδώ για να το αφαιρέσετε. Κάντε δεξί κλικ σε οποιοδήποτε κουμπι για να αλλάξετε την εμφάνισή του.
 toolbar-help-modes = Επιλέξτε εικονίδια, ετικέτες, και τα δύο ή την προεπιλεγμένη γραμμή για κάθε κουμπί Σύρετε καταχωρήσεις μέσα στο μενού Aurora για να το αναδιατάξετε.
@@ -16590,7 +16559,7 @@ toolbar-edit-bottom = Κάτω
 toolbar-edit-left = Αριστερά
 toolbar-edit-right = Σωστά.
 toolbar-edit-help = Κάντε κλικ σε ένα στοιχείο για να το επιλέξετε, σύρετε το για να μετακινηθεί ή κάντε δεξί κλικ για επιλογές επεξεργασίας.Κλείστε αυτό το παράθυρο για να τελειώσετε.
-toolbar-edit-locked = Οι μπάρες είναι κλειδωμένες.Ξεκλειδώστε τις παρακάτω για να αλλάξετε τη διεπαφή.
+
 toolbar-edit-move = Μετακίνηση σε
 toolbar-edit-split-before = Διαχωρισμός πριν από
 toolbar-edit-split-after = Διαχωρισμός μετά από
@@ -16707,7 +16676,7 @@ toolbar-notecard-help = Διάταξη και εμφάνιση γραμμών ε
 toolbar-notecard-saved = Η διάταξη διεπαφής αποθηκεύεται στο απόθεμά σας.
 toolbar-notecard-invalid = Αυτή η κάρτα σημειώσεων δεν περιέχει μια συμβατή διάταξη διεπαφής.
 toolbar-notecard-unavailable = Αυτή η κάρτα σημειώσεων δεν είναι πλέον διαθέσιμη ή δεν μπορεί να αντιγραφεί.
-toolbar-notecard-layout-changed = Η διεπαφή άλλαξε κατά τη φόρτωση της κάρτας σημειώσεων. Φορτώστε την ξανά για να εφαρμόσετε τη διάταξή της.
+
 toolbar-notecard-demo-valid = Διεπαφή φωτογράφου
 toolbar-notecard-demo-invalid = Άλλη κάρτα σημειώσεων
 toolbar-notecard-too-large = Αυτή η διαμόρφωση διεπαφής είναι πολύ μεγάλη για μια κάρτα σημειώσεων.
@@ -16723,8 +16692,7 @@ toolbar-preset-save-name = Όνομα διασύνδεσης
 toolbar-preset-save-new = Νέα προσωπική διεπαφή
 toolbar-preset-save-replace = Αντικατάσταση αυτής της προσωπικής διεπαφής
 toolbar-preset-save-unavailable = Αυτή η διασύνδεση δεν μπορεί να αποθηκευτεί εδώ. Επιλέξτε άλλο όνομα ή μια διαθέσιμη, επεξεργάσιμης προσωπικής διασυνδέσεως.
-toolbar-interface-delete-unavailable = Αυτή η προσωπική διεπαφή δεν μπορεί να διαγραφεί.
-toolbar-interface-delete-confirm = Να μετακινηθεί η προσωπική διάταξη «{ $name }» στον κάδο;
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17217,3 +17185,36 @@ ao-cycle-off = Απενεργοποίηση
 ao-switches-every = Διακόπτες κάθε { $time }
 ao-tile-swimming = Κολύμβηση
 ao-tile-water-walk = Περπάτημα στο νερό
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Το μήνυμά σας (προαιρετικό)
+login-vr-start-off-back-on = Ρύθμιση της εικονικοποίησης κατά την εκκίνηση
+hover-height-crouching = Σκύβοντας
+update-notes-maintenance = Συντήρηση
+ui-land-overview-covenant = Συμφωνία
+ui-land-covenant-none = Αυτή η ιδιοκτησία δεν έχει διαθήκη.
+ui-land-facts-rating = Βαθμολογία
+ui-land-facts-category = Κατηγορία
+ui-land-foot-create-landmark = Προσθήκη σημείου ενδιαφέροντος
+ui-land-m-category = Κατηγορία
+ui-land-m-empty = Άδειο
+ui-land-m-media-url = Διεύθυνση πολυμέσων
+ui-land-m-selected = Επιλεγμένα
+ui-land-m-pass-price = Τιμή
+ui-land-m-put-back = Βάλτε πίσω
+ui-land-m-rating = Βαθμολογία
+ui-land-m-sec-rules = Κανόνες
+ui-land-m-env-source = Χρήση
+ui-land-m-sec-ownership = Ιδιοκτησία
+ui-land-m-sell-passes = Πώληση εισιτηρίων
+ui-land-p-nearby = Σε κοντινή απόσταση
+ui-sea-tab-weather = Καιρός
+ui-sea-source-mine = Τοποθετήστε εδώ
+ui-sea-preset = Προκαθορισμένη
+ui-sea-preset-breeze = Αεράκι
+ui-sea-limits = Όρια
+ui-sea-wet-darken = Σκούρο
+ui-weather-fall-opacity = Αδιαφάνεια
+ui-weather-thickness = Πυκνότητα της ομίχλης
+vehicle-drift = Κίνηση με τον άνεμο
+world-ban-wall-group = Μόνο μέλη ομάδας

@@ -16371,7 +16371,7 @@ teleport-hint-hypergrid-visitors-refused = Dieses Gitter lässt nur Bewohner ein
 teleport-hint-hypergrid-destination-gone = Die Zielregion existiert nicht mehr oder wurde verschoben, Orientierungspunkte und Links zu anderen Grids können veraltet sein.
 toolbar-edit = Schaltflächen und Menüs anpassen…
 toolbar-title = Schaltflächen und Menüs
-toolbar-interface-locked = Oberfläche gesperrt
+
 toolbar-help = Ziehe Schaltflächen oder Menüeinträge an den oberen, unteren oder seitlichen Rand. Ziehe eine Schaltfläche hierher zurück, um sie zu entfernen. Mit einem Rechtsklick änderst du ihr Aussehen.
 toolbar-help-classic = Ziehe Schaltflächen oder Menüeinträge in die untere oder seitliche Leiste. Ziehe eine Schaltfläche hierher zurück, um sie zu entfernen. Mit einem Rechtsklick änderst du ihr Aussehen.
 toolbar-help-modes = Wähle pro Schaltfläche Symbol, Beschriftung, beides oder die Vorgabe der Leiste. Ziehe Einträge im Aurora-Menü, um sie neu anzuordnen.
@@ -16462,7 +16462,7 @@ toolbar-edit-bottom = Unten
 toolbar-edit-left = Links
 toolbar-edit-right = Rechts
 toolbar-edit-help = Klicken Sie auf ein Element, um es auszuwählen, ziehen Sie es mit der Maus zum Verschieben oder klicken Sie mit der rechten Maustaste, um Bearbeitungsoptionen zu erhalten.
-toolbar-edit-locked = Die Balken sind gesperrt. Entsperren Sie sie unten, um die Oberfläche zu ändern.
+
 toolbar-edit-move = Verschieben nach
 toolbar-edit-split-before = Split vor der Trennung
 toolbar-edit-split-after = Nach diesem Eintrag teilen
@@ -16579,7 +16579,7 @@ toolbar-notecard-help = Layout und Aussehen von Symbolleisten, Schaltflächen, S
 toolbar-notecard-saved = Das Interface-Layout wird in deinem Inventar gespeichert.
 toolbar-notecard-invalid = Diese Notecard enthält kein kompatibles Interface-Layout.
 toolbar-notecard-unavailable = Diese Notizkarte ist nicht mehr verfügbar oder kann nicht kopiert werden.
-toolbar-notecard-layout-changed = Die Benutzeroberfläche änderte sich, während die Notizkarte geladen wurde. Laden Sie sie erneut, um ihr Layout anzuwenden.
+
 toolbar-notecard-demo-valid = Schnittstelle für Fotografen
 toolbar-notecard-demo-invalid = Sonstige Notecard
 toolbar-notecard-too-large = Diese Schnittstellenkonfiguration ist für eine Notecard zu groß.
@@ -16595,8 +16595,7 @@ toolbar-preset-save-name = Name der Schnittstelle
 toolbar-preset-save-new = Neue persönliche Oberfläche
 toolbar-preset-save-replace = Diese persönliche Schnittstelle ersetzen
 toolbar-preset-save-unavailable = Diese Schnittstelle kann hier nicht gespeichert werden. Wählen Sie einen anderen Namen oder eine verfügbare, editierbare persönliche Schnittestelle.
-toolbar-interface-delete-unavailable = Diese persönliche Schnittstelle kann nicht gelöscht werden.
-toolbar-interface-delete-confirm = Die persönliche Oberfläche „{ $name }“ in den Papierkorb verschieben?
+
 
 ### Weather, graphics, chat and contacts refresh
 

@@ -746,7 +746,7 @@ director-library-rename-tip = Byt namn på denna låt
 director-library-rename-confirm = Byt namn
 director-library-renamed = Byt namn på: { $name }
 director-library-name-taken = Ett sparat spår kallas redan ”{ $name }”.
-director-library-delete-tip = Radera denna låt (frågad först)
+director-library-delete-tip = Ta bort det här spåret (kräver bekräftelse)
 director-library-delete-confirm = Radera spåret?
 director-library-delete-text = “{ $name }” raderas från den här datorn. Det går inte att ångra, montagen som spelar upp det visar att det saknas.
 director-library-delete = Radera
@@ -1138,7 +1138,7 @@ import-explode-hulls = Explodera skrov
 import-local-free = Gratis lokal förhandsgranskning
 import-local-apply = Ansök till urval
 import-local-images-only = Välj en textur eller ett material för den lokala förhandsgranskningen.
-import-local-staging-busy = GPU-förberedelsen är upptagen. Försök igen inom kort.
+
 import-base-standing = Stående
 import-base-walking = Promenad
 import-base-sitting = Sittande
@@ -1379,7 +1379,7 @@ inventory-limit-body = Det uppstår problem med ditt lager. Kontakta supporten.
 inventory-limit-body-status = Det finns problem med ditt lager (status { $status }Vänligen kontakta kundtjänst.
 inventory-tab-all = Alla
 inventory-tab-recent = Senaste
-inventory-tab-worn = Använd
+inventory-tab-worn = Bärs
 inventory-tab-favorites = Favoriter
 inventory-tab-received = Mottagen
 inventory-all = All inventering
@@ -1496,7 +1496,7 @@ inventory-smart-field-uuid = UUID
 inventory-smart-field-folder = Mapp
 inventory-smart-field-type = Typ
 inventory-smart-field-permissions = Behörigheter
-inventory-smart-field-worn = Använd
+inventory-smart-field-worn = Bärs
 inventory-smart-field-link = Länk
 inventory-smart-field-coalesced = Sammanslagna
 inventory-smart-field-date = Datum
@@ -1511,7 +1511,7 @@ inventory-smart-pattern-tip = Använd * för alla tecken och ? för en
 inventory-smart-chip = { $field } { $op } “{ $value }”
 inventory-smart-chip-bare = { $field } { $op }
 inventory-smart-chip-not = inte: { $rule }
-inventory-smart-worn = Använd
+inventory-smart-worn = Bärs
 inventory-smart-link = Är en länk
 inventory-smart-coalesced = Koalescerat objekt
 inventory-smart-since-logout = Sedan senaste utloggningen
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (numpad)
 keybinds-numpad-3 = - (Knuffar)
 ui-land-dialogs-select = - Välj en variant -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit kräver ett värde mellan 1 och 500
-cli-login-requires-three-values = --login kräver ett förnamn, efternamn och lösenord
+
 cli-unknown-grid = Okänt rutnät för --grid: { $grid } (agni, aditi, ett sparat rutnätsnamn eller en inloggnings-URI)
 keybinds-numpad-4 = . (knuffar)
 keybinds-numpad-5 = / (numpad)
@@ -2051,9 +2051,9 @@ world-inventory-demo-a-personal-folder = A — Personlig mapp
 ui-land-dialogs-warning-all-sales-are-final = VARNING: Alla försäljningar är slutgiltiga.
 ui-land-dialogs-warning-clicking-sell-to-anyone-makes-your-land-available = { "WARNING: Clicking Sell to anyone makes your land available to the entire Second Life community, including people outside this region.\u000A\u000AThe selected " }{ $value0 }{ " m² mark erbjuds till försäljning. Ditt begärda pris kommer att vara L$ " }{ $price }{ " och köparen kommer att " }{ $name }.
 build-land-lower = Lägre
-build-ui-floaters-abandon = Avbryt
-build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region = Överge paketet? Det kommer att återvända till regionens ägare.
-common-abandon-land = Överge landet
+build-ui-floaters-abandon = Avstå från marken
+build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region = Vill du avstå från tomten? Den återgår till regionens ägare.
+common-abandon-land = Avstå från mark
 ui-inventory-dialogs-discard-changes = Ignorera ändringar
 common-away = Borta.
 ui-options-away-after = Borta efter
@@ -2084,9 +2084,9 @@ ui-land-general-buy-for-group = Köp för grupp
 ui-object-actions-buy-for-from = { "Köp för 100 kr " }{ $value0 }{ " från:" }
 ui-context-buy-access = Köp åtkomst till
 ui-land-general-buy-a-pass = Köp ett pass
-ui-land-pass-own-land = Du äger detta paket: du behöver inget pass för att komma in i det.
-ui-land-pass-not-sold = Detta paket säljer inte pass.
-ui-land-pass-banned = Du är förbjuden från detta paket: du kan inte köpa ett pass för det.
+ui-land-pass-own-land = Du äger den här tomten och behöver inget pass för att gå in.
+ui-land-pass-not-sold = Inga pass säljs för den här tomten.
+ui-land-pass-banned = Du är avstängd från den här tomten och kan inte köpa ett pass dit.
 ui-object-actions-buy-a-copy = Köp en kopia
 ui-land-general-acquired = Förvärvad:
 ui-inventory-properties-acquired-on = Förvärvat den:
@@ -2399,7 +2399,7 @@ ui-options-block-distant-object-messages-hint = Släpp direktmeddelanden från o
 ui-options-object-messages-from = Acceptera objekt i
 ui-options-object-messages-from-hint = Hur nära ett objekt måste vara för att dess budskap ska nå dig.
 ui-options-object-messages-from-region = Den här regionen
-ui-options-object-messages-from-parcel = Detta paket
+ui-options-object-messages-from-parcel = Den här tomten
 ui-options-object-messages-allow-friends = Acceptera alltid mina vänners objekt
 ui-options-object-messages-allow-friends-hint = Objekt som ägs av en vän når dig oavsett var de är.
 ui-options-reject-group-calls = Avvisa gruppsamtal
@@ -2525,7 +2525,7 @@ world-profiles-no-payment-info-on-file = Ingen betalningsinformation på filen
 ui-place-details-information-about-this-place-is-unavailable-please-try-again = Information om denna plats är inte tillgänglig. Försök igen senare.
 ui-notifications-no-notifications = Inga meddelanden ännu
 ui-land-environment-no-parcel-is-selected-environment-settings-are-disabled = Inget paket är valt. Miljöinställningarna är inaktiverade.
-common-no-parcel-selected = Inget paket valt.
+common-no-parcel-selected = Ingen tomt vald.
 voice-no-audio-output = Ingen ljudutgång
 build-ui-tools-nothing-selected = Ingenting har valts.
 world-appearance-no-saved-outfit-to-restore = Ingen sparad outfit att återställa.
@@ -3396,7 +3396,7 @@ ui-inventory-context-copy-object-uuid = Kopiera resursens UUID
 inventory-copy-asset-uuid-help = Markera ett enskilt objekt med behörighet att kopiera, ändra och överföra. Tillgångens UUID måste vara tillgängligt.
 world-inventory-actions-copy-this-item-to-your-inventory-first = Kopiera detta föremål till ditt förråd först.
 common-trash = Papperskorgen
-common-trash-folder-not-found = Sidan hittades inte.
+common-trash-folder-not-found = Papperskorgen hittades inte.
 common-body = Kropp
 ui-options-matches = Tävlingar
 ui-appearance-items-neck = Hals
@@ -3503,8 +3503,8 @@ common-debug = Felsökning
 world-mod-requesting-teleport = Begär teleport...
 common-request-teleport = Begär teleport
 ui-contacts-ask-to-teleport-you = { "Fråga " }{ $value0 }{ " att teleportera dig?" }
-ui-contacts-message-hint = Ditt meddelande (valfritt)
-ui-contacts-enter-to-confirm = Tryck Enter för att bekräfta
+
+
 ui-contacts-offer-teleport-to = { "Erbjudande " }{ $value0 }{ " en teleport till din plats med följande meddelande?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3519,7 +3519,7 @@ ui-environment-blue-density = Den blå densiteten
 ui-environment-haze-density = Disdensitet
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Sedan senaste utloggningen
-ui-login-latest = Senaste
+
 ui-land-covenant-last-modified = Senast ändrad: { $when }
 ui-login-last-location = Senaste plats
 ui-login-favorites = Favoriter
@@ -3672,7 +3672,7 @@ ui-land-objects-deeded-to-group = Deeded till grupp:
 ui-options-folder-containing-llplugin-blank-aurora-s-own-plugins = Mappen med llplugin\ och SLPlugin, exempelvis mappen för ett annat installerat visningsprogram. Lämna fältet tomt för att använda Auroras egna insticksmoduler.
 ui-options-plugins-folder-automatic = automatisk
 ui-options-plugins-folder = Mapp för insticksprogram
-common-folder-not-found = Sidan hittades inte.
+common-folder-not-found = Mappen hittades inte.
 app-inventory-thumbnail-parent-folder-not-found = Överordnad mapp hittades inte.
 ui-inventory-controls-system-folders-first = Systemmappar först
 ui-inventory-controls-folders-always-by-name = Mappar alltid efter namn
@@ -3846,9 +3846,9 @@ dev-toolbox-aim = Mål
 dev-toolbox-aim-frozen = Frysta
 dev-toolbox-aim-picking = Klicka på en yta…
 dev-toolbox-aim-help = Tryck och klicka sedan på en yta i världen: den blir målet och stannar kvar (klicket vidrör och flyttar ingenting).Tryck igen för att målet ska följa pekaren.
-dev-toolbox-target-avatar = { $name } · { $distance } m · { $worn } begagnade föremål
+dev-toolbox-target-avatar = { $name } · { $distance } m · { $worn } föremål som bärs
 dev-toolbox-target-nearest-none = Ingen avatar inom 3 m
-dev-toolbox-target-me-text = Min avatar · { $worn } begagnade föremål
+dev-toolbox-target-me-text = Min avatar · { $worn } föremål som bärs
 dev-toolbox-target-selected =
     { $name } · { $count ->
         [one] { $count } Länkar
@@ -3977,7 +3977,7 @@ dev-toolbox-stats =
         [one] { $lines } rad
        *[other] { $lines } rader
     } · { $kb } KB
-dev-toolbox-waiting = Väntar på namnen på de slitna plaggen…
+dev-toolbox-waiting = Väntar på namnen på föremålen som bärs…
 dev-toolbox-press-hint = Tryck på detta verktyg för att bygga texten.
 dev-toolbox-fits = Får plats i en GitHub-kommentar (65 536 tecken)
 dev-toolbox-too-long = För lång för en GitHub kommentar: spara den som .txt och bifoga filen
@@ -4199,7 +4199,7 @@ ui-land-experiences-blocked-experiences = Blockerade upplevelser:
 ui-land-access-export-completed-and-saved-to = { "Exporten slutförd och sparad till " }{ $path }.
 ui-land-access-export = Exportera
 ui-options-exposure = Exponering
-ui-context-eject = Mata ut från paket
+ui-context-eject = Avvisa från tomten
 ui-inventory-properties-experience = Erfarenhet:
 demo-land-aurora-experience = Aurora-upplevelsen
 demo-land-unknown-experience = Okänd upplevelse
@@ -4815,7 +4815,7 @@ inspect-creator-profile-tip = Profil för det markerade objektets ursprungliga s
 inspect-totals-visible = Synliga ansikten
 inspect-totals-complexity = Komplexitet
 inspect-totals-textures = Texturer
-ui-login-installed = Installerad
+
 world-inventory-demo-instructions = Instruktioner
 build-ui-features-intensity = Intensitet
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensiteten för ljuseffekter som realistiska ljusa himlar och dynamisk exponering. Standardvärdet är 1,0. 0 inaktiverar det. Värden mellan 0 och 1 blandar omgivande ljus och HDR-ljus.
@@ -5263,7 +5263,7 @@ ui-options-stream-title-announce = Skicka titeln till en kanal
 ui-options-stream-title-announce-help = Viska också titeln på den här kanalen, för skripten som lyssnar på den
 ui-options-stream-title-channel = Kanal
 ui-options-mute-when-minimized = Stäng av ljudet när minimerad
-ui-options-mute-when-minimized-help = Inget ljud alls när betraktaren är minimerad till aktivitetsfältet (det räcker inte att fokus förloras) Inte på Wayland, som inte berättar för ett fönster att det är minimerade
+
 ui-options-camera-smoothing = Utjämning
 build-land-smooth = Jämn
 ui-bars-block-list = Blockeringslista
@@ -5563,7 +5563,7 @@ build-ui-texture-multiple-media = Flera medier
 ui-options-scripted-media = Skripterade media
 ui-options-media-filter = Mediefilter
 ui-options-media-filter-help = Fråga innan media eller musik läses in från en webbplats som inte finns i listan (MediaEnableFilter)
-ui-options-media-filter-own-worn = Lita på mina slitna plagg
+ui-options-media-filter-own-worn = Lita på föremål jag bär
 ui-options-media-filter-own-worn-help = Media på vad du bär (bilagor, HUDs) laddas utan att fråga; blockerade webbplatser förblir blockerade.Andra avatares föremål och objekt i världen frågar fortfarande
 ui-options-media-filter-list = Platser
 ui-options-media-filter-list-help = Domäner (med underdomäner) och adresser som detta konto tillåter eller blockerar
@@ -6050,7 +6050,7 @@ demo-place-pier-campfire-and-a-view-of-the-northern-lights = { "Pier, campfire a
 build-demo-sim-door-script = Dörr (skript)
 common-wear = Ta på
 ui-inventory-context-wear-objects = Bär objekt
-common-worn = Använd
+common-worn = Bärs
 ui-appearance-items-worn-on = { "Används på " }{ $value0 }{ $name }
 build-ui-features-range = Område
 ui-minimap-chat-range = Chattområde
@@ -6454,7 +6454,7 @@ ui-contacts-remove-from-contact-set = Ta bort från kontaktuppsättning
 common-back = Tillbaka
 ui-bars-back = { "Tillbaka: " }{ $d }
 keybinds-backspace-2 = Backsteg
-ui-appearance-back-to-worn-items = Tillbaka till slitna plagg
+ui-appearance-back-to-worn-items = Tillbaka till föremål som bärs
 ui-land-covenant-resell = Återförsäljning:
 ui-options-camera-return-after-a-teleport-in-the-region = Återvänd efter en teleport i regionen
 ui-appearance-back-to-outfits = Tillbaka till outfits
@@ -6983,7 +6983,7 @@ ui-options-mouse = Mus
 keybinds-mouse-back = Musen tillbaka
 keybinds-mouse-forward = Musen framåt
 keybinds-mouse = { "Mus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Under namnet i namnetiketter, bredvid det i chatt
+
 ui-options-below-the-name-from-green-to-red-based-on = Nedanför namnet, från grönt till rött baserat på komplexitetsgränsen (som i Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Under namnet, från grönt till rött baserat på komplexitetsgränsen (som Legacy Viewer); grått för dig själv
 common-subdivide = Underavdelning
@@ -7115,7 +7115,7 @@ nameplate-linden-lab-tooltip = En Linden Lab-anställd
 ui-perf-weather = Väder
 ui-perf-rain-and-wet-surfaces = Regn och våta ytor
 ui-perf-water-surface-refraction-waves = Vattenytan (brytning, vågor)
-ui-options-maximum-worn-surface-area = Maximal sliten yta
+ui-options-maximum-worn-surface-area = Maximal yta för föremål som bärs
 ui-options-complexity-notices = Meddelanden om komplexitet
 ui-options-complexity-notices-help = Hur länge meddelandena om din avatars komplexitet stannar kvar, och de som säger att folk runt omkring kanske inte ser dig fullt ut (ShowMyComplexityChanges; avstängt som standard, 10 s i Legacy Viewer; 0 = inga meddelande).Din komplexitet berättas högst en gång var femte minut.
 ui-options-shiny-surfaces-expensive-disabled-by-default = Blanka ytor; dyrt, inaktiverat som standard
@@ -7701,7 +7701,7 @@ build-ui-features-glass = Glas
 build-ui-object-locked = Låst
 ui-options-commands-to-an-avatar = Till en avatar
 ui-options-commands-to-a-region = Till en region
-ui-login-version = Version
+
 ui-perf-compact-version = Kompakt utförande
 ui-login-development-version = Utvecklingsversion
 ui-minimap-green = Grön
@@ -8071,7 +8071,7 @@ photo-quality-warning-title = Pressa grafiken till max?
 photo-quality-warning-text = Fotokvalitet höjer alla grafikinställningar till sitt maximum medan fotofönstret är öppet: ritningsavstånd, detaljnivå (LOD), skuggor, reflektioner, fullupplösta texturer, MSAA 8x och en bild som ritas i dubbel storlek. På en blygsam dator eller grafikkort kan betraktaren sakta ner mycket, frysa eller krascha. Dina inställningar återgår när du stänger av den eller stänger fotofönster.
 photo-quality-warning-ok = Slå på ändå
 photo-quality-loading = Laddar detaljerna… ({ $count } texturer)
-photo-quality-reduced = Kvalitet försämrad: videominnet nästan fullt
+
 photo-quality-off-after-crash = Stäng av bildkvaliteten efter en krasch
 photo-quality-off-after-crash-help = När Aurora kraschar eller stoppas medan Fotokvalitet är aktiverat, stängs det av nästa gång programmet startas och det visas på inloggningsskärmen.
 photo-freeze-hint = Tagen nu och hålls på skärmen tills sparad
@@ -8928,7 +8928,7 @@ common-nearby = I närheten
 ui-options-to-everyone = Till alla.
 ui-options-to-everyone-in-auto-reply-mode = Till alla, i ”Autosvar”-läge:
 ui-inventory-properties-for-sale = Hus till salu
-common-for-sale = Till salu: 1 st
+common-for-sale = Till salu:
 ui-land-general-for-sale-to = Till salu till:
 ui-profile-coming-soon = Kommer snart tillbaka!
 ui-profile-aurora-my-profile = » Min profil
@@ -9062,8 +9062,8 @@ common-scale = Skala
 demo-scale-scale-alpha-mask = Skala (SCALE), alfamask
 ui-environment-hdr-scale = HDR- skala
 ui-land-media-automatic-scaling = Automatisk skalning
-ui-options-interface-scale = Skala för gränssnitt
-ui-options-interface-scale-help = Dra för att ändra storlek på gränssnittet live.Mitten är standardstorleken (100 %). Du kan också skriva en procentsats och tryck på Retur.
+
+
 ui-environment-personal-lighting = Personlig belysning
 common-personal-lighting = Personlig belysning …
 ui-options-listen = Lyssna.
@@ -9329,7 +9329,7 @@ hud-move-locked = Lås snabb rörelse
 hud-local-scale-reset = Återställ till 100%
 hud-local-scale-forget = Glöm sparad storlek
 hud-local-scale-help = Håll ned HUD- tangenten: vänster dra för att flytta, hjul för att ändra storlek, Shift för finare steg. Storleken sparas på denna PC efter namn och skapare, för detta konto. När du redigerar en HUD zoomar hjulet utan denna tangent in i alla HUD: s.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9935,10 +9935,10 @@ update-title = En uppdatering är tillgänglig
 update-downloading-title = Hämta uppdateringen
 update-ready-title = Redo att uppdatera
 update-intro = En ny version av Aurora väntar på dig.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Vad är nytt
-update-demo-notes = Added support for the latest version of Windows 10.• Support for Windows 8.1, Windows 7, Windows Vista and Windows Server 200•• Verified installation with rollback if startup fails.• Added security features to prevent unauthorized access.••• •••·••–•––••-••—–•-–•—-•–-•--•:••●••
+
 update-downloading = Nedladdning pågår...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Nedladdningen är klar.
@@ -11371,19 +11371,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Översikt
 ui-land-overview-manage-tab = Hantera
-ui-land-overview-people-tab = Människor och föremål
+
 ui-land-overview-change-picture = Ändra bilden
 ui-land-overview-public-land = Allmän mark
-ui-land-overview-group-owner = Ägs av koncernen
-ui-land-overview-group-word = grupp
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } fri
-       *[other] { $count } fri
-    }
-ui-land-overview-access = Tillträde
-ui-land-overview-arrival = Ankomst
-ui-land-overview-open-to-all = Öppen för alla
+
+
 ui-land-overview-group-and-list = Grupp och lista
 ui-land-overview-list-only = Endast lista
 ui-land-overview-arrival-blocked = Blockerad
@@ -11391,11 +11383,8 @@ ui-land-overview-arrival-fixed = Landningsplats
 ui-land-overview-arrival-fixed-at = Landningsplats ({ $position })
 ui-land-overview-arrival-anywhere = Var som helst
 ui-land-overview-build = Bygg
-ui-land-overview-build-group = Bygg: grupp
-ui-land-overview-no-build = Ingen byggnad finns
-ui-land-overview-scripts = Skript
-ui-land-overview-scripts-group = Etikettarkiv: grupp
-ui-land-overview-no-scripts = Inga skript
+
+
 ui-land-overview-fly = Flyg
 ui-land-overview-no-fly = Inget flygande
 ui-land-overview-push = Tryck
@@ -11405,21 +11394,20 @@ ui-land-overview-damage = Skador
 ui-land-overview-damage-tip = Skador tillåtna: du kan skadas här
 ui-land-overview-voice = Röst
 ui-land-overview-no-voice = Ingen röst
-ui-land-overview-object-entry = Objektinmatning
-ui-land-overview-object-entry-group = Objektinmatning: grupp
-ui-land-overview-no-object-entry = Ingen objektinmatning
+
+
 ui-land-overview-no-object-entry-tip = Föremål från andra paket kan inte komma in i detta
 ui-land-overview-go-to-landing-point = Gå till landningsplatsen
 ui-land-overview-go-to-parcel = Gå till paketet
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Stå på denna tomt för att skapa dess landmärke.
-ui-land-overview-buy = Köp …
+
 ui-land-overview-report = Rapport
 ui-land-overview-more = Fler åtgärder
 ui-land-overview-copy-land-id = Kopiera mark-ID
 ui-land-overview-description = Beskrivning
 ui-land-overview-no-description = Ingen beskrivning hittades.
-ui-land-overview-covenant = Estate covenant
+
 ui-land-overview-read-all = Läs alla ›
 ui-land-overview-read-less = Visa mindre ‹
 ui-land-overview-resell =
@@ -11437,22 +11425,20 @@ ui-land-overview-never-modified = Aldrig ändrats
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Egendomar
-ui-land-overview-region = Region
-ui-land-overview-in-search = I sökningen
+
+
 ui-land-overview-traffic = Trafik
-ui-land-overview-acquired = Förvärvat den
-ui-land-overview-sale = Försäljning
-ui-land-overview-for-sale-price = Till salu: L$ { $price }
+
+
 ui-land-overview-land-id = Land ID
-ui-land-overview-click-to-copy = Klicka för att kopiera
-ui-land-overview-media-and-sound = Media och ljud
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Ingen
-ui-land-overview-no-page = Ingen sida hittades
+
 ui-land-overview-visitor = Besökare
 ui-land-overview-officer = Officer
 ui-land-overview-view-as = Visa som
-ui-land-overview-view-as-tip = Se paketet som en besökare ser det: ingenting kan ändras medan detta är på
+
 region-title = Region/landskap
 region-help = Regionen du befinner dig i och dess egendom: regler, simulatorhälsa, förbund
 region-people-tab = Folk
@@ -11938,24 +11924,20 @@ region-grid-position = Position
 region-server = Server
 region-experiences-value = { $trusted } pålitlig · { $allowed } tillåtet
 ui-land-manage-access = Vem kan komma
-ui-land-manage-rules = Vad besökare kan göra
-ui-land-manage-objects = Objekt och primtal
-ui-land-manage-visibility = Synlighet och sökning
-ui-land-manage-media = Media och ljud
-ui-land-manage-environment = Miljö
+
+
 ui-land-manage-experiences = Erfarenheter
-ui-land-manage-sale = Försäljning och ägande
+
 ui-land-manage-build = Bygg
 ui-land-manage-group = Grupp
 ui-land-manage-apparent-time = Uppenbar tid på dagen
-ui-land-manage-home-page = Startsida »
+
 ui-land-manage-replace-texture = Ersatt textur
 ui-land-manage-avatar-sounds = Avatar-ljud
 ui-land-manage-size = Storlek
 ui-land-manage-type = Typ
-ui-land-manage-xp-allowed = Tillåtna upplevelser
-ui-land-manage-xp-blocked = Blockerade upplevelser
-ui-land-manage-sold-to = till { $who }
+
+
 ui-land-scripts-parcel-tab = Detta land
 ui-land-scripts-mine-tab = Mina bilagor
 ui-land-scripts-waiting = Begär information...
@@ -11982,7 +11964,7 @@ ui-land-scripts-attachments-search = Objektnamn …
 ui-land-scripts-results = Objekt: { $shown } / { $total }
 ui-land-scripts-sort-tip = Klicka för att sortera och klicka sedan igen om du vill vända ordningen.
 ui-land-manage-choose = Välj …
-ui-land-manage-env-custom-tip = "Från lager" öppnar inställningsväljaren, "Anpassad" dagcykelredigeraren på paketets dag.
+
 ui-land-picker-experience-title = Välj en upplevelse
 ui-land-picker-experience-hint = Namn på upplevelse
 ui-land-picker-experience-rating = Upp till
@@ -12010,62 +11992,50 @@ ui-land-manage-lock-public = Du ser inställningarna utan att kunna ändra dem: 
 ui-land-manage-lock-group = Du ser inställningarna utan att kunna ändra dem: endast tjänstemännen i { $group } med matchande befogenheter kan.
 ui-land-manage-lock-owner = Du ser inställningarna utan att kunna ändra dem: bara paketets ägare kan göra det.
 ui-land-manage-missing-power = Skrivskyddad: detta kräver gruppens makt "{ $power }".
-ui-land-manage-access-why = Om du inte väljer "Alla" visas röda linjer runt paketet för de andra.
+
 ui-land-manage-access-estate = Gården låter inte paket begränsa deras tillgång.
 ui-land-manage-set-by-estate = Krävs av boet.
 ui-land-manage-see-in-region = Se i Region / Estate ›
 ui-land-manage-age = Måste vara 18 år eller äldre
 ui-land-manage-age-desc = En bostadsinställning också: bostadsägaren kan kräva det.
 ui-land-manage-payment = Betalningsinformation på filen
-ui-land-manage-group-enters = Om koncernen { $group } kommer in utan begränsning
-ui-land-manage-passes = Sälj pass
-ui-land-manage-passes-desc = Ett pass ger tillfälligt tillträde för dem som inte finns med på listan.
+
+
 ui-land-manage-routing = Teleport routing
-ui-land-manage-routing-desc = Där de som teleporterar hit anländer.
+
 ui-land-manage-landing-point = Landningsplats
-ui-land-manage-landing-point-at = ({ $position }), mot havet { $heading }°. Du måste vara på paketet för att ställa in den.
-ui-land-manage-landing-point-none = Ingen. Du måste vara på paketet för att ställa in den.
+
+
 ui-land-manage-clear = Rensa
-ui-land-manage-set-here = Ställ in här
-ui-land-manage-lists-elsewhere = Tillträdes- och blockeringslistor: i "Personer och objekt"
-ui-land-manage-rules-why = "Alla" inkluderar gruppen. Egendomen kan införa vissa inställningar (skada, knuffa).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Ta in föremål
 ui-land-manage-run-scripts = Köra skript
-ui-land-manage-use-with-care = använd med försiktighet
+
 ui-land-manage-safe = Ingen skada (säker)
-ui-land-manage-safe-desc = Strider tar ingen hälsa här.
+
 ui-land-manage-push-desc = Andra människors skript kan inte driva dig.
 ui-land-manage-push-region = Regionens regler har företräde.
 ui-land-manage-see-avatars = Se och prata från grannpaketen
-ui-land-manage-others = Övrigt
-ui-land-manage-impact = Inverkan { $impact } / { $capacity } på paketet · region { $used } / { $max }
-ui-land-manage-selected-sat = Vald eller satt på: { $count }
+
+
 ui-land-manage-auto-return = Automatisk återlämning av andra boendes föremål
-ui-land-manage-auto-return-desc = Efter denna fördröjning återgår objekt som lämnats av icke-medlemmar till ägaren. 0 = aldrig.
-ui-land-manage-return = Returnera objekt
-ui-land-manage-return-desc = Efter kategori; en ägare i taget i "Personer och objekt".
-ui-land-manage-return-others = Övriga
-ui-land-manage-return-group = Gruppens namn är
-ui-land-manage-return-owner = Ägarens namn
+
+
 ui-land-manage-show-tip = Markera dessa objekt i världen
 ui-land-people-show-tip = Markera ägarens objekt i världen
 ui-land-manage-search-desc = L$ { $fee } Kategori, betyg, bild och beskrivning används för att visa resultatet.
-ui-land-manage-category-rating = Kategori och betyg
-ui-land-manage-visibility-advanced = Avancerat: namn, beskrivning, bild (namn och bild även i rubriken)
-ui-land-manage-name = Namn
+
+
 ui-land-manage-picture-desc = Visas i sök och i sidhuvudet.
-ui-land-manage-show = Visa
-ui-land-manage-hide = Dölj
-ui-land-manage-media-why = Musik (URL, favoriter), paketets media (typ, sida, ersatt textur, storlek, loop), gest och objekt ljud, avatar ljud (alla / grupp), röst (på, begränsad till paketet), dölja MOAP.
-ui-land-manage-parcel-media = Paketmedia
+
+
 ui-land-manage-env-region = Regionens utveckling
 ui-land-manage-env-inventory = Från lager
 ui-land-manage-env-custom = Anpassad
-ui-land-manage-environment-why = Himlen, vattnet och dagscykeln ses på paketet.
+
 ui-land-manage-environment-advanced = Avancerat: dagslängd och offset, himmelshöjder
-ui-land-manage-ground-water = Mark och vatten
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } tillåtet
@@ -12074,12 +12044,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } blockerad
        *[other] { $blocked } blockerad
     }
-ui-land-manage-sale-why = Sälj (pris, till vem, med objekten), avbryta en försäljning, välj grupp, handling till gruppen och bidrag, överge, återkräva, script info.
-ui-land-manage-ownership = Äganderätt
-ui-land-manage-acquired-on = Förvärvat den { $date }
+
+
 ui-land-people-allowed = Alltid tillåtet
 ui-land-people-banned = Förbjudet
-ui-land-people-ban = Förbud
+
 ui-land-people-left = { $left } vänster
 ui-land-people-allowed-hint = De kommer in även när åtkomsten är begränsad.
 ui-land-people-banned-hint = Förbjudna invånare kan varken komma in eller flyga över.
@@ -12089,7 +12058,7 @@ ui-land-people-selected =
        *[other] { $count } markerad
     }
 ui-land-people-remove = Ta bort
-ui-land-people-duration = Varaktighet …
+
 ui-land-people-owners = Objekt efter ägare
 ui-land-people-owners-count =
     { $objects ->
@@ -12564,21 +12533,21 @@ currency-add-payment-steps = På följande sida väljer du ett belopp i L$ och k
 currency-continue = Fortsätt
 currency-later = Senare
 currency-confirm-intro = Denna transaktion kommer att:
-currency-confirm-action = Köp L$ { $lindens } för ca 10 personer { $cost }
+currency-confirm-action = Köp L$ { $lindens } för cirka { $cost }
 currency-confirm-question = Är du säker på att du vill fortsätta med detta köp?
 currency-confirm-password = Ange ditt lösenord igen och klicka på OK.
 currency-bought = { "Tack för din betalning!\u000A\u000ADitt L$-saldo uppdateras när behandlingen är klar. Om behandlingen tar mer än 20 minuter kan transaktionen avbrytas. I så fall sätts köpbeloppet in på ditt US$-saldo.\u000A\u000ADu kan kontrollera betalningens status på kontots sida för transaktionshistorik." }
 demo-currency-refused = Simulerad vägran av L $ köptjänst (demo).
 demo-pay-message = Tack för konserten ✨
-buy-land-title = Köpa mark till salu
-buy-land-help = Köp den valda marken: vad köpet kommer att göra, godsets förbund, sedan köpet.
-buy-land-purchase = Inköp
+buy-land-title = Köp mark
+buy-land-help = Här ser du vad köpet innebär för den valda tomten. Läs regionens markavtal innan du slutför köpet.
+buy-land-purchase = Köp
 buy-land-no-land-selected = Inget land valt.
 buy-land-multiple-parcels-selected = Flera olika tomter valda. Prova att välja ett mindre område.
 buy-land-cant-buy-for-group = Du har inte tillåtelse att köpa mark för din aktiva grupp.
 buy-land-parcel-not-for-sale = Den valda tomten är inte till salu.
 buy-land-group-already-owns = Gruppen äger redan tomten.
-buy-land-you-already-own = Du äger redan paketet.
+buy-land-you-already-own = Du äger redan tomten.
 buy-land-set-to-sell-to-other = Den valda tomten är inställd på att sälja till en annan part.
 buy-land-no-public-land = Det valda området har ingen offentlig mark.
 buy-land-not-owned-by-you = Mark som ägs av en annan invånare är markerad. Prova att välja ett mindre område.
@@ -12595,20 +12564,20 @@ buy-land-not-for-sale = Ej till salu:
 buy-land-must-upgrade = Ditt konto måste uppgraderas till att äga mark.
 buy-land-cant-own-land = Ditt konto kan äga mark.
 buy-land-land-holdings = Du håller { $area } m² mark.
-buy-land-insufficient-land-credits = Om koncernen { $group } kommer att behöva tillräckligt med bidragna markanvändningskrediter för att täcka detta paket innan köpet kommer att slutföras.
-buy-land-parcel-meters = Detta paket är { $area } m².
+buy-land-insufficient-land-credits = Gruppen { $group } behöver tillräckligt med bidragen markkvot för tomten innan köpet kan slutföras.
+buy-land-parcel-meters = Tomten är { $area } m².
 buy-land-premium-land = Detta land är premium, och kommer att debitera som { $area } m².
 buy-land-discounted-land = Detta land är rabatterat, och kommer att debitera som { $area } m².
 buy-land-pay-to-for-land = Betala L$ { $amount } till { $seller } för detta land
-buy-land-buy-for-local = Köp L$ { $amount } för ca 10 personer { $cost },
+buy-land-buy-for-local = Köp L$ { $amount } för cirka { $cost },
 buy-land-have-enough = Du har L$ { $amount }, vilket är tillräckligt för att köpa detta land.
 buy-land-not-enough = Du har bara L$ { $amount }, och behöver L$ { $missing } mer.
 buy-land-buy-additional = Köp ytterligare L$
-buy-land-for-approx = för ca 10 personer { $cost }
-buy-land-balance-left = Efter inköpet, har du en 10% rabattkupong inom 30 dagar. { $amount } Vänster.
+buy-land-for-approx = för cirka { $cost }
+buy-land-balance-left = Efter köpet har du L$ { $amount } kvar.
 buy-land-balance-needed = Du måste köpa minst L$ { $amount } att ha råd med detta land.
 buy-land-remove-contribution = Ta bort { $area } m² bidrag från grupp.
-buy-land-no-parcel-selected = (inget paket valt)
+buy-land-no-parcel-selected = (ingen tomt vald)
 buy-land-no-picture = Ingen bild hittades
 buy-land-size = { $area } m², stöder { $objects } objekt
 buy-land-price = L$ { $amount }
@@ -12626,8 +12595,8 @@ buy-land-can-resell = Kan säljas vidare.
 buy-land-can-not-resell = Får inte säljas vidare.
 buy-land-can-change = Kan sammanfogas eller delas upp.
 buy-land-can-not-change = Får inte sammanfogas eller delas upp.
-buy-land-covenant-section = Estate covenant
-buy-land-must-agree = Du måste godkänna Estate Covenant:
+buy-land-covenant-section = Markavtal
+buy-land-must-agree = Du måste godkänna markavtalet:
 buy-land-agree-covenant = Jag samtycker till det avtal som definieras ovan.
 buy-land-cannot-close = Du kan inte stänga Köp mark-fönstret förrän Aurora Viewer uppskattar priset på denna transaktion.
 buy-land-nothing-selected = Det går inte att köpa mark: ingen tomt vald.
@@ -12833,7 +12802,7 @@ shape-close-title = Osparad form
 shape-close-message = Spara dina ändringar innan du lämnar?
 shape-discard = Avvisa
 shape-no-results = Inga matchande parametrar.
-shape-edit-worn = Redigera sliten form
+shape-edit-worn = Redigera kroppsformen som används
 shape-help = Ändra din form, förhandsgranska resultatet och spara den till inventering.
 shape-demo-name = Aurora form
 shape-preview-loading = Förbereder förhandsgranskning …
@@ -13429,7 +13398,7 @@ water-effects-title = Vatten
 water-effects-enabled = Förbättrade vatteneffekter
 water-effects-help = Lokala vatteneffekter för regionvatten. Objekt och avatarer behåller sin simulatorfysik.
 water-effects-quality = Effekter av kvalitet
-water-effects-quality-help = Kontrollerar interaktionsavstånd, simuleringsdetaljer och antalet droppar och bubblor. Individuella val behålls.
+
 water-effects-waves = Geometriska vågor
 water-effects-shore = Shoreline skum
 water-effects-contact = Skum runt föremål
@@ -13669,7 +13638,7 @@ poser-bone-toe = Tår
 poser-mode-rotation = Rotation
 poser-mode-position = Position
 poser-mode-scale = Skala
-poser-delta = Sliders visar bara min förändring (orörda läser 0)
+
 poser-mirror = Spegel till andra sidan
 poser-flip = Vänd
 poser-symmetry-lr = Vänster → höger
@@ -13789,8 +13758,8 @@ poser-options-overwrite = Fråga innan du ersätter en pose
 poser-show-gizmo = Visa handtagen på den markerade leden
 poser-handles = Handtag
 poser-values-total = Totalt
-poser-tip-values-total = Varje skjutreglage visar hela vinkeln, inklusive den ursprungliga böjningen.
-poser-tip-values-change = Varje reglage visar bara vad du har ändrat sedan poseringen började. Untouched läser 0.
+
+
 poser-values-change = Ändra
 poser-handles-show = Visa
 poser-handles-hide = Dölj
@@ -14613,7 +14582,7 @@ wearable-not-worn = Använd denna artikel innan du redigerar den.
 wearable-changed = Detta utseendeobjekt har ändrats eller bärs inte längre. Öppna det igen för att redigera det.
 wearable-error = Det gick inte att läsa eller spara denna utseendetillgång.
 wearable-readonly = Detta objekt kan inte ändras.
-wearable-texture-inventory = Välj en textur från din inventering.
+
 wearable-local-preview = När du sparar behålls de lokala texturreferenserna utan att bilderna laddas upp.
 wearable-loading = Laddar utseende objekt...
 wearable-saving = Sparar...
@@ -14819,7 +14788,7 @@ about-commit = Bygg commit
 about-build = Bygg en profil
 about-language = Språk
 about-window-size = Fönsterstorlek
-about-ui-scale = Skalning av användargränssnitt
+
 about-rlva = RestrainedLove API-inställningar
 about-off = Av
 about-os = OS-version
@@ -14862,7 +14831,7 @@ world-outfit-folders-cannot-move-here = Det kan inte flyttas till den här mappe
 world-outfit-folders-already-there = Det finns redan i den här mappen.
 world-outfit-paste-cannot-be-used-in-outfits = En eller flera artiklar kan inte användas inuti outfits.
 world-outfit-paste-already-in-outfit = Redan i den här outfiten.
-world-outfit-paste-already-worn = Redan sliten.
+world-outfit-paste-already-worn = Bärs redan.
 object-export-title = Spara som
 object-export-format = Format
 object-export-collada = Collada (.dae)
@@ -15136,7 +15105,7 @@ ui-weather-northern-lights-direction-tip = Där norrsken står, som på en kompa
 ui-weather-northern-lights-height = Höjd
 ui-weather-northern-lights-height-tip = Hur högt dess fot ses: lågt över horisonten, eller högt ovanför huvudet
 ui-weather-northern-lights-colours = Färger
-ui-weather-northern-lights-colours-tip = Grönt överallt, eller grönt under violett, och under rött som i en stark storm
+
 ui-weather-northern-lights-green = Grön
 ui-weather-northern-lights-violet = Violett
 ui-weather-northern-lights-red = Röd
@@ -15967,17 +15936,17 @@ blender-live-quick-look-bend = Böjd som i fliken Avatar: armbågar { $elbows }�
 blender-live-undo = Ångra
 blender-live-undo-drop = Släpp { $name } till marken
 blender-live-undo-attach = Flyttade { $name } till { $point }
-parcel-environment-apply-save = Ansök endast till mig själv, för detta paket
-parcel-environment-save = Spara denna miljö för detta paket: det kommer tillbaka när du är här
-parcel-environment-forget = Glöm miljön sparad för detta paket
+parcel-environment-apply-save = Använd bara för mig på den här tomten
+parcel-environment-save = Spara miljön för den här tomten. Den återställs när du kommer tillbaka hit.
+parcel-environment-forget = Ta bort den sparade miljön för den här tomten
 parcel-environment-not-saved = Detta paket var inte känt ännu, så dess miljö sparades inte. Försök igen om en stund.
 parcel-environment-left = Du lämnade paketet innan dess miljö kunde sparas, så det sparades inte.
 parcel-environment-title = Miljöer sparade för paket
 parcel-environment-help = Din egen miljö för ett paket: det ersätter din lokala miljö medan du står där, och vad du hade innan kommer tillbaka när du lämnar. Bara du ser den. Spara en från fönstret Miljö eller en miljö objektets meny i ditt inventarium.
 parcel-environment-empty = Inga miljöer sparade
 parcel-environment-remove-all = Ta bort alla
-parcel-environment-remove-all-title = Ta bort alla miljöer som sparats för ett paket?
-parcel-environment-remove-all-text = Miljöer som du har sparat för marklotter på den här gridden tas bort. Miljöer på andra gridder finns kvar. Åtgärden kan inte ångras.
+parcel-environment-remove-all-title = Ta bort alla miljöer som sparats för tomter?
+parcel-environment-remove-all-text = Miljöerna du har sparat för tomter på den här gridden tas bort. Miljöer på andra gridder finns kvar. Åtgärden kan inte ångras.
 
 ### Updated release translations
 
@@ -15993,7 +15962,7 @@ anim-timeline-keying-rot-short = Röd
 anim-timeline-keying-loc-short = Plats
 anim-edit-shortcut-play = Spela upp eller pausa
 area-search-scope-heading = Där
-area-search-scope-parcel = Paket
+area-search-scope-parcel = Tomt
 area-search-scope-region = Aktuell region
 area-search-scope-neighbours = Grannar
 area-search-objects-heading = Vilka objekt
@@ -16487,7 +16456,7 @@ teleport-hint-hypergrid-visitors-refused = Det nätet släpper bara in invånare
 teleport-hint-hypergrid-destination-gone = Målregionen finns inte längre eller har flyttats Landmärken och länkar till andra rutnät kan bli inaktuella.
 toolbar-edit = Anpassa knappar och menyer…
 toolbar-title = Knappar och menyer
-toolbar-interface-locked = Gränssnitt låst
+
 toolbar-help = Dra knappar eller menyalternativ till det övre, nedre eller sidofältet och släpp en knapp tillbaka hit om du vill ta bort den. Högerklicka på en knapp för att ändra dess utseende.
 toolbar-help-classic = Dra knappar eller menyalternativ till det övre, nedre eller sidofältet och släpp en knapp tillbaka hit om du vill ta bort den. Högerklicka på en knapp för att ändra dess utseende.
 toolbar-help-modes = Välj ikoner, etiketter, båda eller standardfältet för varje knapp.Dra poster i Aurora-menyn för att ordna om den.
@@ -16578,7 +16547,7 @@ toolbar-edit-bottom = Botten
 toolbar-edit-left = Vänster
 toolbar-edit-right = Höger
 toolbar-edit-help = Klicka på ett objekt om du vill markera det, dra för att flytta det eller högerklicka för redigeringsalternativ.Stäng detta fönster när du är klar.
-toolbar-edit-locked = Barerna är låsta, lås upp dem nedan för att ändra gränssnittet.
+
 toolbar-edit-move = Flytta till
 toolbar-edit-split-before = Split innan
 toolbar-edit-split-after = Split efter
@@ -16695,7 +16664,7 @@ toolbar-notecard-help = Layout och utseende på verktygsfält, knappar, lådor o
 toolbar-notecard-saved = Gränssnittslayout sparas i ditt förråd.
 toolbar-notecard-invalid = Detta anteckningskort innehåller inte en kompatibel gränssnittslayout.
 toolbar-notecard-unavailable = Det här anteckningskortet är inte längre tillgängligt eller kan inte kopieras.
-toolbar-notecard-layout-changed = Gränssnittet ändrades medan anteckningskortet lästes in. Läs in det igen för att tillämpa layouten.
+
 toolbar-notecard-demo-valid = Gränssnitt för fotograf
 toolbar-notecard-demo-invalid = Övriga notecard
 toolbar-notecard-too-large = Denna gränssnittskonfiguration är för stor för ett anteckningskort.
@@ -16711,8 +16680,7 @@ toolbar-preset-save-name = Namn på gränssnitt
 toolbar-preset-save-new = Nytt personligt gränssnitt
 toolbar-preset-save-replace = Ersätt detta personliga gränssnitt
 toolbar-preset-save-unavailable = Gränssnittet kan inte sparas här. Välj ett annat namn eller ett tillgängligt, redigerbart personligt gränssnitt.
-toolbar-interface-delete-unavailable = Detta personliga gränssnitt kan inte raderas.
-toolbar-interface-delete-confirm = Flytta det personliga gränssnittet ”{ $name }” till papperskorgen?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -16790,7 +16758,7 @@ import-confirm-sound-pieces =
        *[other] { $count } ljudklipp kommer att laddas upp.
     }
 import-sound-mp3-info = MP3 · { $duration } s · { $channels } kanal(er)
-ao-saved = Inställningen är sparad.
+ao-saved = Uppsättningen har sparats.
 rez-marketplace-listed-stock = Använd ett föremål från ditt vanliga inventering för att minska det eller lägga till det i objektets innehåll, och använd sedan en annan föremålstyp för att öka det.
 build-ui-texture-align-current-layer = Justera det aktuella texturlagret över de markerade ytorna
 ui-options-dlss-note = NVIDIA DLSS gör världen mindre och återskapar den skarp i fönsterstorlek för högre bildfrekvens. Endast NVIdia-grafikkort, med de DLSSInställningar som du installerat. NVIDIO DLSDelning av grafik
@@ -17031,11 +16999,11 @@ ui-options-legacy-lists-policy = Detta fönster lägger till de valda listorna t
 toolbar-command-build-focus = Fokuskamera
 toolbar-command-build-grab = Flytta objekt
 interface-notice-title = Gränssnittet är nu modulärt
-interface-notice-intro = Stänger, block och lådor kan nu flyttas och ordnas om, och visningsprogrammet kommer med färdiga gränssnitt – ditt har inte förändrats.
+interface-notice-intro = Verktygsfält, block och lådor kan nu flyttas och ordnas om. Visaren har färdiga gränssnitt att välja mellan. Ditt gränssnitt är oförändrat.
 interface-notice-offer = Gränssnittet { $interface } ersätter verktygsfälten och ger fönstren Auroras utseende. Dina tidigare verktygsfält sparas. Välj ”{ $previous }” under ”{ $customize }” för att återställa dem.
 interface-notice-later = Gränssnitten finns alltid under ”{ $customize }” på Aurora-menyn.
 interface-notice-try = Prova { $interface }-gränssnittet
-interface-notice-keep = Behåll min.
+interface-notice-keep = Behåll mitt gränssnitt
 toolbar-previous-interface = Föregående gränssnitt
 toolbar-previous-interface-tip = Ta tillbaka staplarna du hade innan du försökte { $interface }-gränssnittet
 ao-status-off = AO av
@@ -17096,8 +17064,8 @@ ao-seconds-suffix = { " s" }
 ao-order-in-order = I ordning
 ao-order-shuffle = Slumpmässig ordning
 ao-order-manual = Manuell ordning
-ao-order-in-order-line = En efter en, från toppen
-ao-order-shuffle-line = En slumpmässig en varje gång
+ao-order-in-order-line = En i taget, uppifrån
+ao-order-shuffle-line = En slumpmässigt vald animation varje gång
 ao-order-manual-line = Bara när du väljer
 ao-preview = Förhandsgranska
 ao-preview-place = { $index } av { $count }
@@ -17205,3 +17173,36 @@ ao-cycle-off = Av
 ao-switches-every = Växlar varje { $time }
 ao-tile-swimming = Simning
 ao-tile-water-walk = Gå på vatten
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Ditt meddelande (valfritt)
+login-vr-start-off-back-on = Ställ in VR vid start
+hover-height-crouching = Hukande
+update-notes-maintenance = Underhåll
+ui-land-overview-covenant = Pakt
+ui-land-covenant-none = Denna egendom har inget förbund.
+ui-land-facts-rating = Betyg
+ui-land-facts-category = Kategori
+ui-land-foot-create-landmark = Lägg till landmärke
+ui-land-m-category = Kategori
+ui-land-m-empty = Tom
+ui-land-m-media-url = Media URL
+ui-land-m-selected = Valda
+ui-land-m-pass-price = Pris
+ui-land-m-put-back = Sätt tillbaka
+ui-land-m-rating = Betyg
+ui-land-m-sec-rules = Regler
+ui-land-m-env-source = Användning
+ui-land-m-sec-ownership = Äganderätt
+ui-land-m-sell-passes = Sälj pass
+ui-land-p-nearby = I närheten
+ui-sea-tab-weather = Väder
+ui-sea-source-mine = Ställ in här
+ui-sea-preset = Förinställningar
+ui-sea-preset-breeze = Bris
+ui-sea-limits = Gränser
+ui-sea-wet-darken = Mörkläggning
+ui-weather-fall-opacity = Opacitet
+ui-weather-thickness = Dimdensitet
+vehicle-drift = Rörelse med vind
+world-ban-wall-group = Endast gruppmedlemmar

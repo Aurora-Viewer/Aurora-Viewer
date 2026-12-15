@@ -16232,7 +16232,7 @@ teleport-hint-hypergrid-visitors-refused = Bu ağ sadece bazı ağların sakinle
 teleport-hint-hypergrid-destination-gone = Hedef bölge artık mevcut değildir veya taşınmıştır. Yerler ve diğer ağlara bağlantılar eskimiş olabilir.
 toolbar-edit = Düğmeleri ve menüleri özelleştir...
 toolbar-title = Düğmeler ve menüler
-toolbar-interface-locked = Arayüz kilitlendi
+
 toolbar-help = Düğmeleri veya menü girdilerini üst, alt veya yan çubuklara çekin. Bir düğmeyi kaldırmak için buraya bırakın. Görünümünü değiştirmek için herhangi bir düğmeye sağ tıklayın.
 toolbar-help-classic = Düğmeleri veya menü girdilerini üst, alt veya yan çubuklara çekin. Bir düğmeyi kaldırmak için buraya bırakın. Görünümünü değiştirmek için herhangi bir düğmeye sağ tıklayın.
 toolbar-help-modes = Her düğme için simgeler, etiketler, her ikisini de veya varsayılan çubuğu seçin. Aurora menüsünün içindeki girdileri yeniden düzenlemek için çekin.
@@ -16323,7 +16323,7 @@ toolbar-edit-bottom = Alt
 toolbar-edit-left = Sol
 toolbar-edit-right = Sağ
 toolbar-edit-help = Seçmek için bir nesneye tıklayın, taşımak için çekin veya düzenleme seçenekleri için sağ tıklayınız. Bitirmek için bu pencereyi kapatın.
-toolbar-edit-locked = Barlar kilitlenmiş. Arayüzü değiştirmek için alttakileri aç.
+
 toolbar-edit-move = Şuraya taşı
 toolbar-edit-split-before = Önce bölün
 toolbar-edit-split-after = Ardından bölün
@@ -16440,7 +16440,7 @@ toolbar-notecard-help = Araç çubukları, düğmeler, çekmeceler ve menülerin
 toolbar-notecard-saved = Arayüz tasarımı envanterinizde kaydedildi.
 toolbar-notecard-invalid = Bu notcard uyumlu bir arayüz düzeni içermez.
 toolbar-notecard-unavailable = Bu notcard artık mevcut değildir veya kopyalanamaz.
-toolbar-notecard-layout-changed = Not kartının yüklenmesi sırasında arayüz değişti. Yapılandırmasını uygulamak için tekrar yükleyin.
+
 toolbar-notecard-demo-valid = Fotoğrafçı arayüzü
 toolbar-notecard-demo-invalid = Diğer notcard
 toolbar-notecard-too-large = Bu arayüz yapılandırması bir not kartı için çok büyük.
@@ -16456,8 +16456,7 @@ toolbar-preset-save-name = Arayüz adı
 toolbar-preset-save-new = Yeni kişisel arayüz
 toolbar-preset-save-replace = Bu kişisel arayüzü değiştir
 toolbar-preset-save-unavailable = Bu arayüz burada kaydedilemez. Lütfen başka bir isim veya mevcut, düzenleyici kişisel bir arayüzü seçin.
-toolbar-interface-delete-unavailable = Bu kişisel arayüz silinmez.
-toolbar-interface-delete-confirm = “{ $name }” kişisel arayüzü Çöp Kutusu’na taşınsın mı?
+
 
 ### Weather, graphics, chat and contacts refresh
 

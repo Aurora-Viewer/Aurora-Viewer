@@ -1138,7 +1138,7 @@ import-explode-hulls = Explode hulls
 import-local-free = Bezplatný lokální náhled
 import-local-apply = Použít na výběr
 import-local-images-only = Vyberte texturu nebo materiál pro místní náhled.
-import-local-staging-busy = Příprava GPU je zaneprázdněna; zkuste to za chvíli znovu.
+
 import-base-standing = Stojící
 import-base-walking = Chůze
 import-base-sitting = Sedící
@@ -2039,7 +2039,7 @@ keybinds-numpad-2 = + (zaškrtnuto)
 keybinds-numpad-3 = - (Překvapení)
 ui-land-dialogs-select = - Vybrat -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit vyžaduje hodnotu mezi 1 a 500
-cli-login-requires-three-values = --login vyžaduje jméno, příjmení a heslo
+
 cli-unknown-grid = Neznámá mřížka pro --grid: { $grid } (agni, aditi, uložený název gridu nebo login URI)
 keybinds-numpad-4 = - Co to děláš?
 keybinds-numpad-5 = - Ne, ne.
@@ -3516,8 +3516,8 @@ common-debug = Debug
 world-mod-requesting-teleport = Žádám o teleport...
 common-request-teleport = Žádost o teleport
 ui-contacts-ask-to-teleport-you = { "Ask " }{ $value0 }{ " Teleportovat tě?" }
-ui-contacts-message-hint = Vaše zpráva (volitelné)
-ui-contacts-enter-to-confirm = Stiskněte Enter pro potvrzení
+
+
 ui-contacts-offer-teleport-to = { "Nabídka " }{ $value0 }{ " Teleportovat se na vaši polohu s následující zprávou?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3532,7 +3532,7 @@ ui-environment-blue-density = Hustota modré
 ui-environment-haze-density = Hustota mlhy
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Od posledního odhlášení
-ui-login-latest = Nejnovější
+
 ui-land-covenant-last-modified = Naposledy změněno: 2016 { $when }
 ui-login-last-location = Poslední umístění
 ui-login-favorites = Favorites
@@ -4828,7 +4828,7 @@ inspect-creator-profile-tip = Profil původního tvůrce zvýrazněného objektu
 inspect-totals-visible = Viditelné tváře
 inspect-totals-complexity = Komplexita
 inspect-totals-textures = Textury
-ui-login-installed = Nainstalováno
+
 world-inventory-demo-instructions = Návod k použití
 build-ui-features-intensity = Intenzita
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intenzita světelných efektů, jako je realistická jasná obloha a dynamická expozice. Výchozí hodnota je 1,0; 0 ji vypne. Hodnoty mezi 0 a 1 sloučí okolní osvětlení a HDR osvětlenie.
@@ -5276,7 +5276,7 @@ ui-options-stream-title-announce = Odeslání titulu do kanálu
 ui-options-stream-title-announce-help = Také šeptej název na tomto kanálu, pro skripty, které ho poslouchají
 ui-options-stream-title-channel = Kanál
 ui-options-mute-when-minimized = Ztlumit při minimalizaci
-ui-options-mute-when-minimized-help = Žádný zvuk, když je prohlížeč minimalizován na hlavní panel (ztráta fokusu nestačí) Ne na Waylandu, který neříká oknu, že je minimalizovaný
+
 ui-options-camera-smoothing = Vyhlazování
 build-land-smooth = Hladký
 ui-bars-block-list = Blokovací seznam
@@ -6996,7 +6996,7 @@ ui-options-mouse = Myš
 keybinds-mouse-back = Myš zpět
 keybinds-mouse-forward = Myš vpřed
 keybinds-mouse = { "Myš " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Pod jménem v názvu značky, vedle něj v chatu
+
 ui-options-below-the-name-from-green-to-red-based-on = Pod názvem, od zelené po červenou podle limitu složitosti (jako v Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Pod názvem, od zelené po červenou podle limitu složitosti (jako Legacy Viewer); šedá pro sebe
 common-subdivide = Subdivide
@@ -7714,7 +7714,7 @@ build-ui-features-glass = Sklo
 build-ui-object-locked = Zamčené
 ui-options-commands-to-an-avatar = K avataru
 ui-options-commands-to-a-region = Do regionu
-ui-login-version = Verze
+
 ui-perf-compact-version = Kompaktní verze
 ui-login-development-version = Vývojová verze
 ui-minimap-green = Zelená
@@ -8084,7 +8084,7 @@ photo-quality-warning-title = Tlačit grafiku na maximum?
 photo-quality-warning-text = Kvalita fotografie zvyšuje každé grafické nastavení na maximum, když je okno fotografie otevřené: kreslící vzdálenost, úroveň detailů (LOD), stíny, odrazy, textury v plném rozlišení, MSAA 8x a obrázek vykreslený ve dvojnásobné velikosti. Na skromném počítači nebo grafické kartě může prohlížeč hodně zpomalit, zamrznout nebo spadnout. Vaše nastavení se vrátí, když jej vypnete nebo zavřete okno fotografií.
 photo-quality-warning-ok = Zapnout stejně
 photo-quality-loading = Načítání podrobností… ({ $count } Textury (textures)
-photo-quality-reduced = Snížená kvalita: video paměť téměř plná
+
 photo-quality-off-after-crash = Vypnutí kvality fotografií po pádu
 photo-quality-off-after-crash-help = Pokud Aurora havaruje nebo je zastavena, zatímco je zapnutá kvalita fotografií, při dalším spuštění se vypne a na přihlašovací obrazovce se zobrazí zpráva.
 photo-freeze-hint = Pořízeno teď a ponecháno na obrazovce dokud není uloženo
@@ -9075,8 +9075,8 @@ common-scale = Měřítko
 demo-scale-scale-alpha-mask = Měřítko (SCALE), alfa maska
 ui-environment-hdr-scale = HDR
 ui-land-media-automatic-scaling = Automatické škálování
-ui-options-interface-scale = Interface scale
-ui-options-interface-scale-help = Přetažením změníte velikost živého rozhraní. Střed je výchozí velikost (100 %). Můžete také zadat procento a stisknout klávesu Enter.
+
+
 ui-environment-personal-lighting = Osobní osvětlení
 common-personal-lighting = Osobní osvětlení…
 ui-options-listen = Poslouchej.
@@ -9342,7 +9342,7 @@ hud-move-locked = Zamknout rychlý pohyb
 hud-local-scale-reset = Reset na 100%
 hud-local-scale-forget = Zapomenout uloženou velikost
 hud-local-scale-help = Podržte klávesu HUD: levým tlačítkem myši přesuňte, kolečkem změníte velikost, Shiftem provedete jemnější kroky. Velikost je uložena na tomto PC podle jména a tvůrce, pro tento účet. Při editaci HUD, kolečko bez této klávesy přiblíží zobrazení všech HUDů.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9948,13 +9948,10 @@ update-title = Je k dispozici aktualizace
 update-downloading-title = Stažení aktualizace
 update-ready-title = Připraveno k aktualizaci
 update-intro = Čeká na vás nová verze Aurora.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Co je nového
-update-demo-notes =
-    • Více přívětivé rozhraní, v angličtině a francouzštině.
-    • Vylepšení stability a výkonu.
-    • Ověřená instalace s rollback, pokud se selže spuštění.
+
 update-downloading = Probíhá stahování...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Stahování je dokončeno.
@@ -11391,19 +11388,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Přehled
 ui-land-overview-manage-tab = Manage
-ui-land-overview-people-tab = Lidé a objekty
+
 ui-land-overview-change-picture = Změna obrázku
 ui-land-overview-public-land = Veřejná půda
-ui-land-overview-group-owner = Vlastněno skupinou
-ui-land-overview-group-word = skupina
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } volný
-       *[other] { $count } volný
-    }
-ui-land-overview-access = Přístup
-ui-land-overview-arrival = Příjezd
-ui-land-overview-open-to-all = Otevřeno všem
+
+
 ui-land-overview-group-and-list = Skupina a seznam
 ui-land-overview-list-only = Pouze seznam
 ui-land-overview-arrival-blocked = Blokováno
@@ -11411,11 +11400,8 @@ ui-land-overview-arrival-fixed = Přistávací plocha
 ui-land-overview-arrival-fixed-at = Přistávací bod ({ $position })
 ui-land-overview-arrival-anywhere = Anywhere
 ui-land-overview-build = Build
-ui-land-overview-build-group = Build: skupina
-ui-land-overview-no-build = Žádná budova
-ui-land-overview-scripts = Skripty
-ui-land-overview-scripts-group = Název: Skupina 1
-ui-land-overview-no-scripts = Žádné skripty
+
+
 ui-land-overview-fly = Fly
 ui-land-overview-no-fly = Ne létat
 ui-land-overview-push = Pushing
@@ -11425,21 +11411,20 @@ ui-land-overview-damage = Poškození
 ui-land-overview-damage-tip = Poškození povoleno: můžete být zraněni zde
 ui-land-overview-voice = Hlas
 ui-land-overview-no-voice = Žádný hlas
-ui-land-overview-object-entry = Zadání objektu
-ui-land-overview-object-entry-group = Zadání objektu: skupina
-ui-land-overview-no-object-entry = Žádný objekt vstup
+
+
 ui-land-overview-no-object-entry-tip = Objekty z jiných balíků nemohou vstoupit do tohoto balíku
 ui-land-overview-go-to-landing-point = Přejděte na místo přistání
 ui-land-overview-go-to-parcel = Přejít na balíček
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Postavte se na tuto parcelu a vytvořte její orientační bod.
-ui-land-overview-buy = Koupit …
+
 ui-land-overview-report = Report
 ui-land-overview-more = Další akce
 ui-land-overview-copy-land-id = Zkopírujte ID pozemku
 ui-land-overview-description = Popis
 ui-land-overview-no-description = Žádný popis k dispozici.
-ui-land-overview-covenant = Stavovský pakt
+
 ui-land-overview-read-all = Přečtěte si vše ›
 ui-land-overview-read-less = Zobrazit méně ‹
 ui-land-overview-resell =
@@ -11457,22 +11442,20 @@ ui-land-overview-never-modified = Nikdy nebyla změněna
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Estate
-ui-land-overview-region = Region
-ui-land-overview-in-search = V hledání
+
+
 ui-land-overview-traffic = Doprava
-ui-land-overview-acquired = Získáno dne
-ui-land-overview-sale = Prodej
-ui-land-overview-for-sale-price = Na prodej: L$ { $price }
+
+
 ui-land-overview-land-id = ID země
-ui-land-overview-click-to-copy = Klikněte pro kopírování
-ui-land-overview-media-and-sound = Média a zvuk
-ui-land-overview-media = Média
+
+
 ui-land-overview-none = Žádný
-ui-land-overview-no-page = Není žádná stránka
+
 ui-land-overview-visitor = Návštěvník
 ui-land-overview-officer = Důstojník
 ui-land-overview-view-as = Zobrazit jako
-ui-land-overview-view-as-tip = Podívejte se na balíček, jak ho vidí návštěvník: nic nelze změnit, dokud je tato funkce zapnutá
+
 region-title = Region / obec
 region-help = Region, ve kterém se nacházíte a jeho panství: pravidla, zdraví simulátoru, smlouva
 region-people-tab = Lidé
@@ -11958,24 +11941,20 @@ region-grid-position = Pozice
 region-server = Server
 region-experiences-value = { $trusted } Důvěryhodný · { $allowed } povoleno
 ui-land-manage-access = Kdo může přijít
-ui-land-manage-rules = Co mohou návštěvníci dělat
-ui-land-manage-objects = Objekty a prims
-ui-land-manage-visibility = Viditelnost a vyhledávání
-ui-land-manage-media = Média a zvuk
-ui-land-manage-environment = Životní prostředí
+
+
 ui-land-manage-experiences = Zkušenosti
-ui-land-manage-sale = Prodej a vlastnictví
+
 ui-land-manage-build = Build
 ui-land-manage-group = Skupina
 ui-land-manage-apparent-time = Zdánlivá denní doba
-ui-land-manage-home-page = Úvodní stránka
+
 ui-land-manage-replace-texture = Nahrazená textura
 ui-land-manage-avatar-sounds = Avatar zvuky
 ui-land-manage-size = Velikost
 ui-land-manage-type = Typ
-ui-land-manage-xp-allowed = Povolené zážitky
-ui-land-manage-xp-blocked = Blokované zážitky
-ui-land-manage-sold-to = to { $who }
+
+
 ui-land-scripts-parcel-tab = Tato země
 ui-land-scripts-mine-tab = Moje přílohy
 ui-land-scripts-waiting = Vyžádání informací...
@@ -12002,7 +11981,7 @@ ui-land-scripts-attachments-search = Název objektu…
 ui-land-scripts-results = Objekty: { $shown } / { $total }
 ui-land-scripts-sort-tip = Kliknutím seřadíte položky a kliknutím pořadí obrátíte.
 ui-land-manage-choose = Vyberte si…
-ui-land-manage-env-custom-tip = "Z inventury" otevře výběr nastavení, "Custom" editor denního cyklu na den balíku.
+
 ui-land-picker-experience-title = Vyberte si zážitek
 ui-land-picker-experience-hint = Název zážitku
 ui-land-picker-experience-rating = Až do
@@ -12030,62 +12009,50 @@ ui-land-manage-lock-public = Nastavení vidíte, ale nemůžete je změnit: veř
 ui-land-manage-lock-group = Nastavení vidíte, ale nemůžete je změnit: pouze důstojníci z řad { $group } s odpovídajícími pravomocemi může.
 ui-land-manage-lock-owner = Nastavení vidíte, ale nemůžete je změnit: pouze majitel balíku to může.
 ui-land-manage-missing-power = Jen pro čtení: to potřebuje skupinový výkon "{ $power }".
-ui-land-manage-access-why = Bez možnosti "Všichni" se kolem balíčku objeví červené čáry pro ostatní, kteří se mohou přihlásit.
+
 ui-land-manage-access-estate = Na pozemku se nenechávají parcely omezovat jejich přístup.
 ui-land-manage-set-by-estate = Požadováno majetkem.
 ui-land-manage-see-in-region = Region / Estate ›
 ui-land-manage-age = Musí být 18 nebo více
 ui-land-manage-age-desc = Nastavení statku také: majitel statku může požadovat.
 ui-land-manage-payment = Platební informace v souboru
-ui-land-manage-group-enters = O skupině { $group } vstupuje bez omezení
-ui-land-manage-passes = Prodej průkazů
-ui-land-manage-passes-desc = Průkaz umožňuje dočasný přístup těm, kteří nejsou na seznamu.
+
+
 ui-land-manage-routing = Teleport routing
-ui-land-manage-routing-desc = Kde ti, kteří se sem teleportují, dorazí.
+
 ui-land-manage-landing-point = Přistávací plocha
-ui-land-manage-landing-point-at = ({ $position }), s výhledem na moře { $heading }°. Musíte být na balíčku, abyste ho mohli nastavit.
-ui-land-manage-landing-point-none = Žádný. Musíte být na balíčku, abyste ho mohli nastavit.
+
+
 ui-land-manage-clear = Clear
-ui-land-manage-set-here = Nastavit zde
-ui-land-manage-lists-elsewhere = Přístupové a zákaznické seznamy: v "Lidé a objekty"
-ui-land-manage-rules-why = "Všichni" zahrnuje skupinu. Estate může uložit některá nastavení (poškození, tlačení).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Přineste objekty dovnitř
 ui-land-manage-run-scripts = Spuštění skriptů
-ui-land-manage-use-with-care = Používejte s opatrností
+
 ui-land-manage-safe = Žádné poškození (bezpečné)
-ui-land-manage-safe-desc = Boje zde nepotřebují žádné zdraví.
+
 ui-land-manage-push-desc = Skripty jiných lidí vás nemohou tlačit.
 ui-land-manage-push-region = Pravidla regionu mají přednost.
 ui-land-manage-see-avatars = Vidění a mluvení ze sousedních parcel
-ui-land-manage-others = Ostatní
-ui-land-manage-impact = Dopad { $impact } / { $capacity } na balíku · region { $used } / { $max }
-ui-land-manage-selected-sat = Vybrané nebo seděl na: { $count }
+
+
 ui-land-manage-auto-return = Automatické vracení předmětů ostatních obyvatel
-ui-land-manage-auto-return-desc = Po uplynutí této doby se objekty zanechané nečleny vrátí zpět k vlastníkovi. 0 = nikdy.
-ui-land-manage-return = Návratové objekty
-ui-land-manage-return-desc = Podle kategorie; jeden vlastník najednou v "Lidé a objekty".
-ui-land-manage-return-others = Ostatní
-ui-land-manage-return-group = Skupina je
-ui-land-manage-return-owner = U majitele
+
+
 ui-land-manage-show-tip = Zvýrazněte tyto objekty ve světě
 ui-land-people-show-tip = Zvýrazněte objekty tohoto majitele ve světě
 ui-land-manage-search-desc = L$ { $fee } Pro výsledky vyhledávání se používá kategorie, hodnocení, obrázek a popis.
-ui-land-manage-category-rating = Kategorie a hodnocení
-ui-land-manage-visibility-advanced = Pokročilé: název, popis, obrázek (název a obrázky také v záhlaví)
-ui-land-manage-name = Název
+
+
 ui-land-manage-picture-desc = Zobrazeno ve vyhledávání a v záhlaví.
-ui-land-manage-show = Show
-ui-land-manage-hide = Skrýt
-ui-land-manage-media-why = Hudba (URL, oblíbené), média balíčku (typ, stránka, nahrazené textury, velikost, smyčka), zvuky gest a objektů, zvuky avatara (všichni / skupina), hlas (zapnuto, omezené na balíček), skrytí MOAP.
-ui-land-manage-parcel-media = Parcel media
+
+
 ui-land-manage-env-region = V regionu
 ui-land-manage-env-inventory = Z inventáře
 ui-land-manage-env-custom = Custom
-ui-land-manage-environment-why = Obloha, voda a denní cyklus viděný na parcele.
+
 ui-land-manage-environment-advanced = Pokročilé: délka a posun dne, výška oblohy
-ui-land-manage-ground-water = Země a voda
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } povoleno
@@ -12094,12 +12061,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } blokováno
        *[other] { $blocked } blokováno
     }
-ui-land-manage-sale-why = Prodat (cena, komu, s objekty), zrušit prodej, vybrat skupinu, listina do skupiny a příspěvek, opustit, reclaim, skript info.
-ui-land-manage-ownership = Vlastnictví
-ui-land-manage-acquired-on = Získáno dne { $date }
+
+
 ui-land-people-allowed = Vždy povoleno
 ui-land-people-banned = Banned
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } vlevo
 ui-land-people-allowed-hint = Přicházejí i v případě, že je přístup omezen.
 ui-land-people-banned-hint = Zakázané rezidenty nemůže ani vstoupit, ani létat.
@@ -12109,7 +12075,7 @@ ui-land-people-selected =
        *[other] { $count } selected
     }
 ui-land-people-remove = Odstranit
-ui-land-people-duration = Doba trvání…
+
 ui-land-people-owners = Objekty podle majitele
 ui-land-people-owners-count =
     { $objects ->
@@ -13445,7 +13411,7 @@ water-effects-title = Voda
 water-effects-enabled = Vylepšené vodní efekty
 water-effects-help = Lokální vodní efekty pro regionální vody. Objekty a avatary si zachovávají fyziku simulátoru.
 water-effects-quality = Kvalita efektů
-water-effects-quality-help = Řídí interakční vzdálenost, detail simulace a počet kapiček a bublin. Individuální volby jsou zachovány.
+
 water-effects-waves = Geometrické vlny
 water-effects-shore = Shoreline foam
 water-effects-contact = Pěna kolem objektů
@@ -13685,7 +13651,7 @@ poser-bone-toe = Toes
 poser-mode-rotation = Rotace
 poser-mode-position = Pozice
 poser-mode-scale = Měřítko
-poser-delta = Posuvníky zobrazují pouze mou změnu (nedotčené čte 0)
+
 poser-mirror = Zrcadlo na druhou stranu
 poser-flip = Flip
 poser-symmetry-lr = Vlevo → vpravo
@@ -13805,8 +13771,8 @@ poser-options-overwrite = Zeptejte se před výměnou pózy
 poser-show-gizmo = Zobrazit úchyty na vybraném kloubu
 poser-handles = Rukojeti
 poser-values-total = Celkem
-poser-tip-values-total = Každý posuvník zobrazuje celý úhel spoje včetně jeho počátečního ohybu.
-poser-tip-values-change = Každý posuvník zobrazuje pouze to, co jste změnili od začátku pózování.
+
+
 poser-values-change = Změna
 poser-handles-show = Show
 poser-handles-hide = Skrýt
@@ -14629,7 +14595,7 @@ wearable-not-worn = Před úpravou položky ji noste.
 wearable-changed = Tato položka vzhledu se změnila nebo již není nošena. Otevřete ji znovu pro úpravu.
 wearable-error = Tento vzhledový prvek nelze číst ani uložit.
 wearable-readonly = Tato položka nemůže být změněna.
-wearable-texture-inventory = Vyberte texturu ze svého inventáře.
+
 wearable-local-preview = Uložení zachová místní reference textury bez nahrání obrázků.
 wearable-loading = Načítání vzhledu položky...
 wearable-saving = Uložení...
@@ -14835,7 +14801,7 @@ about-commit = Build commit
 about-build = Vytvořit profil
 about-language = Jazyk
 about-window-size = Velikost okna
-about-ui-scale = Škálování uživatelského rozhraní
+
 about-rlva = RestrainedLove API
 about-off = Off
 about-os = Verze operačního systému
@@ -15152,7 +15118,7 @@ ui-weather-northern-lights-direction-tip = Kde stojí polární záře, jako na 
 ui-weather-northern-lights-height = Výška
 ui-weather-northern-lights-height-tip = Jak vysoko je jeho noha viděna: nízko nad obzorem nebo vysoko nad hlavou
 ui-weather-northern-lights-colours = Barvy
-ui-weather-northern-lights-colours-tip = Zelená všude, nebo zelená pod fialovou, nebo pod červenou jako v silné bouři
+
 ui-weather-northern-lights-green = Zelená
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Červená
@@ -16503,7 +16469,7 @@ teleport-hint-hypergrid-visitors-refused = Tato síť umožňuje vstup pouze oby
 teleport-hint-hypergrid-destination-gone = Cílová oblast již neexistuje nebo byla přemístěna, orientační body a odkazy na jiné mřížky mohou být zastaralé.
 toolbar-edit = Přizpůsobení tlačítek a nabídek…
 toolbar-title = Tlačítka a nabídky
-toolbar-interface-locked = Rozhraní zamčeno
+
 toolbar-help = Přetáhněte tlačítka nebo položky nabídek na horní, dolní nebo postranní panely. Pokud chcete tlačítko odstranit, přetáhnete ho zpět sem. Klepnutím pravým tlacítkem myši změníte vzhled libovolného tlacítka.
 toolbar-help-classic = Přetáhněte tlačítka nebo položky nabídek na horní, dolní nebo postranní panely. Pokud chcete tlačítko odstranit, přetáhnete ho zpět sem. Klepnutím pravým tlacítkem myši změníte vzhled libovolného tlacítka.
 toolbar-help-modes = Vyberte ikony, popisky, obojí nebo výchozí bar pro každé tlačítko.Tažením položek v menu Aurora změníte jeho uspořádání.
@@ -16594,7 +16560,7 @@ toolbar-edit-bottom = Bottom
 toolbar-edit-left = Left
 toolbar-edit-right = Pravá
 toolbar-edit-help = Kliknutím vyberte položku, přetažením ji přesuňte nebo klikněte pravým tlačítkem myši a zobrazí se možnosti úprav.
-toolbar-edit-locked = Tyče jsou zamčené. Odemkněte je níže pro změnu rozhraní.
+
 toolbar-edit-move = Přesunout do
 toolbar-edit-split-before = Split předtím
 toolbar-edit-split-after = Rozdělit za touto položkou
@@ -16711,7 +16677,7 @@ toolbar-notecard-help = Uspořádání a vzhled panelů nástrojů, tlačítek, 
 toolbar-notecard-saved = Rozvržení rozhraní uložené ve vašem inventáři.
 toolbar-notecard-invalid = Tento poznámkový blok neobsahuje kompatibilní rozložení rozhraní.
 toolbar-notecard-unavailable = Tato poznámka již není k dispozici nebo ji nelze kopírovat.
-toolbar-notecard-layout-changed = Rozhraní se změnilo během načítání poznámkové karty. Načtěte ji znovu, aby bylo použito její rozložení.
+
 toolbar-notecard-demo-valid = Rozhraní pro fotografy
 toolbar-notecard-demo-invalid = Ostatní notecard
 toolbar-notecard-too-large = Tato konfigurace rozhraní je příliš velká pro poznámkovou kartu.
@@ -16727,8 +16693,7 @@ toolbar-preset-save-name = Název rozhraní
 toolbar-preset-save-new = Nové osobní rozhraní
 toolbar-preset-save-replace = Nahradit toto osobní rozhraní
 toolbar-preset-save-unavailable = Toto rozhraní zde nelze uložit. Zvolte jiný název nebo dostupné, editovatelné osobní rozhranní.
-toolbar-interface-delete-unavailable = Toto osobní rozhraní nelze odstranit.
-toolbar-interface-delete-confirm = Přesunout osobní rozhraní „{ $name }“ do koše?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17221,3 +17186,36 @@ ao-cycle-off = Off
 ao-switches-every = Přepínač každých { $time }
 ao-tile-swimming = Plavání
 ao-tile-water-walk = Chůze po vodě
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Vaše zpráva (volitelné)
+login-vr-start-off-back-on = Nastavení VR při spuštění
+hover-height-crouching = Dřepání
+update-notes-maintenance = Údržba
+ui-land-overview-covenant = Covenant
+ui-land-covenant-none = Toto panství nemá žádnou smlouvu.
+ui-land-facts-rating = Rating
+ui-land-facts-category = Kategorie
+ui-land-foot-create-landmark = Přidat orientační bod
+ui-land-m-category = Kategorie
+ui-land-m-empty = Prázdný
+ui-land-m-media-url = URL médií
+ui-land-m-selected = Vybrané
+ui-land-m-pass-price = Cena
+ui-land-m-put-back = Dej to zpátky
+ui-land-m-rating = Rating
+ui-land-m-sec-rules = Pravidla
+ui-land-m-env-source = Použití
+ui-land-m-sec-ownership = Vlastnictví
+ui-land-m-sell-passes = Prodej průkazů
+ui-land-p-nearby = Nearby
+ui-sea-tab-weather = Počasí
+ui-sea-source-mine = Nastavit zde
+ui-sea-preset = Přednastavení
+ui-sea-preset-breeze = Breeze
+ui-sea-limits = Limity
+ui-sea-wet-darken = Ztmavnutí
+ui-weather-fall-opacity = Neprůhlednost
+ui-weather-thickness = Hustota mlhy
+vehicle-drift = Pohyb s větrem
+world-ban-wall-group = Pouze členové skupiny

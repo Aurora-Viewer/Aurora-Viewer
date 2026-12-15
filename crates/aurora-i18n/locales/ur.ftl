@@ -1138,7 +1138,7 @@ import-explode-hulls = لاشوں کو دھماکا د
 import-local-free = مفت مقامی پیش نگوئی
 import-local-apply = انتخاب پر لاگو کریں
 import-local-images-only = مقامي عين نما ئي کے ليے اخطار يا مواد منتخب کريں
-import-local-staging-busy = GPU تیاری مشغول ہے؛ جلدی دوبارہ کوشش کریں.
+
 import-base-standing = کھڑا
 import-base-walking = چل رہا ہے
 import-base-sitting = بیٹھتا ہے
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (نمپڈ)
 keybinds-numpad-3 = - (نمپ)
 ui-land-dialogs-select = منتخب کريں
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit کو 1 اور 500 کے درمیان ایک قدر کی ضرورت ہے
-cli-login-requires-three-values = --Login کو نام، لقب اور پاس ورڈ کی ضرورت ہے
+
 cli-unknown-grid = --grid کے لیے نامعلوم گرڈ: { $grid } (agni, aditi, محفوظ گرڈ نام يا لاگ ان URI)
 keybinds-numpad-4 = . (نمپ)
 keybinds-numpad-5 = / (نمپڈ)
@@ -3518,8 +3518,8 @@ common-debug = ڈیبگ
 world-mod-requesting-teleport = ٹیلی پورٹ کی درخواست
 common-request-teleport = درخواست
 ui-contacts-ask-to-teleport-you = { "پوچھو " }{ $value0 }{ " آپ کو teleport کرنے کے لئے؟" }
-ui-contacts-message-hint = پیغام (اختياری)
-ui-contacts-enter-to-confirm = تصدیق کرنے کے لیے Enter دوڑو
+
+
 ui-contacts-offer-teleport-to = { "اوزار " }{ $value0 }{ " آپ کے مقام پر ایک teleport کے ساتھ نیچے پیغام؟" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3534,7 +3534,7 @@ ui-environment-blue-density = نيلا غلظت
 ui-environment-haze-density = غلظت
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = آخری لاگ آؤٹ کے بعد
-ui-login-latest = تازہ ترین
+
 ui-land-covenant-last-modified = آخری تبدیل شدہ: { $when }
 ui-login-last-location = آخری مقام
 ui-login-favorites = پسندیدہ
@@ -4830,7 +4830,7 @@ inspect-creator-profile-tip = علامات کے ساتھ چیز کی اصل بن
 inspect-totals-visible = دکھلا چہرے
 inspect-totals-complexity = پیچیدگي
 inspect-totals-textures = ساخت
-ui-login-installed = انسٹال کیا گیا
+
 world-inventory-demo-instructions = اشارے
 build-ui-features-intensity = شدت
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = روشني کے اثرات کی شدت جیسے سچائي روشن آسمان اور متحرک نمائش ديکھنا ديکھا ديے گيا هے ديافترض 1.0 هے؛ 0 اس کو معطل کر تا هے 0 اور 1 کے ميں قيمتیں ماحول اور HDR روشني کو ملا دیں
@@ -5278,7 +5278,7 @@ ui-options-stream-title-announce = عنوان کي چينل ميں بھیجیں
 ui-options-stream-title-announce-help = اس چینل پر عنوان بھی چپکے چپکے کہتے ہیں، اس کو سننے کے لیے سکریٹروں کے لئے
 ui-options-stream-title-channel = چينل
 ui-options-mute-when-minimized = کم کرنے پر خاموش
-ui-options-mute-when-minimized-help = کوئی آواز نہیں جب ناظر کو تاسک بار میں کم کیا جاتا ہے (محور کو کھونا کافی نہیں ہے) Wayland پر نہیں، جو کہ وینڈوز کو نہیں بتاتا کہ وہ کم کی گئی ہے
+
 ui-options-camera-smoothing = نرم
 build-land-smooth = نرم
 ui-bars-block-list = بلاک فہرست
@@ -6998,7 +6998,7 @@ ui-options-mouse = ما ٶ س
 keybinds-mouse-back = ما ٶ س واپس
 keybinds-mouse-forward = ما ٶ س آگے
 keybinds-mouse = { "ما ٶ س " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = نام کے نیچے نام کے ٹیگ، اس کے ساتھ گپ میں
+
 ui-options-below-the-name-from-green-to-red-based-on = نام کے نیچے ، سبز سے سرخ تک پیچیدگي کے حد پر بنا يا هے (ليجيسي ويز ئر جیسے)
 ui-options-below-the-name-from-green-to-red-based-on-2 = نام کے نیچے ، سبز سے سرخ تک پیچیدگي کے حد پر بنا يا هے (ليجيسي ويز رن کے طور پر) آپکے ليے
 common-subdivide = سب ڈويژن
@@ -7716,7 +7716,7 @@ build-ui-features-glass = گلاس
 build-ui-object-locked = تالک
 ui-options-commands-to-an-avatar = ایک آوٹار
 ui-options-commands-to-a-region = ایک علاقے میں
-ui-login-version = ورژن
+
 ui-perf-compact-version = کمپوز ورژن
 ui-login-development-version = ڈیولپمنٹ ورژن
 ui-minimap-green = سبز
@@ -8086,7 +8086,7 @@ photo-quality-warning-title = گرافکس کو حد تک بڑھانا؟
 photo-quality-warning-text = فوٹو کي معيار ہر گرافک سيٹنگ کو اسکے حد تک بلند کر تا هے جب فوٹو وينڈو کھوليں هيں: ڈرائنگ فائل، تفصيل کا ليول (LOD)، سائے، عکاس، پورا ريزوليوشن ٹکسچر، MSAA 8x اور دوگنا سائز پر دوڑائيں تصوير. کم عمر کمپیوٹر يا گرافيک کارڈ پر، ويزور بہت سست ہو سکتا هے ، رکتا هے يا کرش کر سکتا هے۔ آپ کی سيٹنګ واپس آتي هے جتنا آپ اسے بند کر تے هيں يا فوٹو ونڈو بند کرتے هيں
 photo-quality-warning-ok = کسی بھی صورت میں شروع کریں
 photo-quality-loading = تفصیلات لوڈ کی جارہی ہے... ({ $count } ضمائم)
-photo-quality-reduced = معیار کم: ویڈیو میموری تقریباً بھر گئی
+
 photo-quality-off-after-crash = کرش کے بعد فوٹو کی کیفیت بند کریں
 photo-quality-off-after-crash-help = جب Aurora کرش ہوتا ہے یا روک دیا جاتا ہے جب فوٹو کی کیفیت فعال ہوتی ہے، اگلے شروع میں اسے بند کر دیا جاتا ہے۔ اور لاگ ان اسکرین پر یہ کہا جاتا ہے۔
 photo-freeze-hint = اب لے اور محفوظ تک اسکرین پر رکھا
@@ -9077,8 +9077,8 @@ common-scale = پيکيج
 demo-scale-scale-alpha-mask = پيکائل (SCALE)، الفا ماسک
 ui-environment-hdr-scale = HDR پیمانہ
 ui-land-media-automatic-scaling = خودکار پیمانہ
-ui-options-interface-scale = انٹرفیس پیمانہ
-ui-options-interface-scale-help = ليو ں انٹر فيس کو دوباره سا ز دينے کے ليے کھينچ کريں ميں ديافت گا ر سا ز هے (100%) آپ فیصدي بھی تاليف کر سکتے هيں اور Enter دبا ئيں
+
+
 ui-environment-personal-lighting = ذاتی روشني
 common-personal-lighting = ذاتی روشنی...
 ui-options-listen = سنیں
@@ -9344,7 +9344,7 @@ hud-move-locked = جلدي حرکت کو تالک کريں
 hud-local-scale-reset = 100% تک دوبارہ ترتیب دیں
 hud-local-scale-forget = محفوظ شدہ سائز بھول جائیں
 hud-local-scale-help = HUD کيو ڑي کو دستا ئيں: حرکت کر نے کے ليے با يں کھينچ کريں ، سا ز بدلنے کے ليئے و يل ، فائل قدموں کے ليا Shift اس PC پر سائز نام اور بنا تا هے کے مطابق محفوظ کر يا جاتا هے اس اکاونٹ کے ليہ جب HUD کو ايڈٹ کريے تو ، و ئل بغير اس کيو ڈ کے تمام HUDsکے منظر کو زيو ميں لاتا هے
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9950,10 +9950,10 @@ update-title = ایک اپڈیٹ دستیاب ہے
 update-downloading-title = اپڈیٹ ڈاؤن لوڈ کررہا ہے
 update-ready-title = اپڈیٹ کے لیے تیار
 update-intro = Aurora کا ایک نیا ورژن آپ کے لئے انتظار کر رہا ہے.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = کیا نیا ہے
-update-demo-notes = A new version of the .NET Framework 4.5.1, with support for the latest versions of Windows 7 and Windows Server 7.••• ••• 2013-06-28T09:00:01Z•• Advanced security features including a new security layer.• •·••·•··• • ••· •• • 2.0.•·–•• New•• More features•• Supported languages: English, French, German, Spanish, Italian••
+
 update-downloading = ڈاؤن لوڈ جاری ہے
 update-transfer = { $downloaded } / { $total } MB
 update-ready = ڈاؤن لوڈ مکمل ہوا.
@@ -11385,19 +11385,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = خلاصہ
 ui-land-overview-manage-tab = انتظام
-ui-land-overview-people-tab = لوگ اور شياں
+
 ui-land-overview-change-picture = تصوير بدليں
 ui-land-overview-public-land = عام زمين
-ui-land-overview-group-owner = گروپ کے مالک
-ui-land-overview-group-word = گروپ
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } مفت
-       *[other] { $count } مفت
-    }
-ui-land-overview-access = رسائی
-ui-land-overview-arrival = آ ئے
-ui-land-overview-open-to-all = سب کے لیے کھلا
+
+
 ui-land-overview-group-and-list = گروپ اور فہرست
 ui-land-overview-list-only = صرف فهرست
 ui-land-overview-arrival-blocked = بند
@@ -11405,11 +11397,8 @@ ui-land-overview-arrival-fixed = لينڈنگ پوائنٹ
 ui-land-overview-arrival-fixed-at = لينڈنگ پو اينٹ{ $position })
 ui-land-overview-arrival-anywhere = جہاں بھی
 ui-land-overview-build = بنائیں
-ui-land-overview-build-group = گروپ
-ui-land-overview-no-build = کوئی عمارت نہیں
-ui-land-overview-scripts = سکرپٹ
-ui-land-overview-scripts-group = سکرپٹ
-ui-land-overview-no-scripts = کوئی سکرپٹ نہیں
+
+
 ui-land-overview-fly = پرواز
 ui-land-overview-no-fly = پرواز نہیں
 ui-land-overview-push = دباؤ
@@ -11419,21 +11408,20 @@ ui-land-overview-damage = نقصان
 ui-land-overview-damage-tip = نقصان کي اجازت: آپ یہاں تک زخم پا سکتے هيں
 ui-land-overview-voice = آواز
 ui-land-overview-no-voice = کوئی آواز نہیں
-ui-land-overview-object-entry = اشيا ں کا داخلہ
-ui-land-overview-object-entry-group = عينيت
-ui-land-overview-no-object-entry = کوئی اشیا دخل نہیں
+
+
 ui-land-overview-no-object-entry-tip = دوسرے پيکيج سے اشیاء اس ميں داخل نہیں کر سکتے
 ui-land-overview-go-to-landing-point = لينڈنگ پو اينٹ پر جا ئيں
 ui-land-overview-go-to-parcel = پيکيج پر جاؤ
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = اس کے نشان بنانے کے لئے اس پارٹیکل پر کھڑا.
-ui-land-overview-buy = خریدو
+
 ui-land-overview-report = رپورٹ
 ui-land-overview-more = مزید عمل
 ui-land-overview-copy-land-id = زمین ID کاپی کریں
 ui-land-overview-description = بیان
 ui-land-overview-no-description = کوئی بیان نہیں.
-ui-land-overview-covenant = ملک کا معاہدہ
+
 ui-land-overview-read-all = سب پڑھیں
 ui-land-overview-read-less = کم دکھائیں
 ui-land-overview-resell =
@@ -11451,22 +11439,20 @@ ui-land-overview-never-modified = کبھی متغیر
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = معلومات
 ui-land-overview-estate = رياستي
-ui-land-overview-region = ريگيون
-ui-land-overview-in-search = تلاش میں
+
+
 ui-land-overview-traffic = ٹرانسپورٹ
-ui-land-overview-acquired = حاصل کیا گیا
-ui-land-overview-sale = سي
-ui-land-overview-for-sale-price = فروخت کے ليے: { $price }
+
+
 ui-land-overview-land-id = ملک ID
-ui-land-overview-click-to-copy = نقل کرنے کے ليے کلک کريں
-ui-land-overview-media-and-sound = میڈیا اور آواز
-ui-land-overview-media = میڈیا
+
+
 ui-land-overview-none = کوئی نہیں
-ui-land-overview-no-page = صفحہ
+
 ui-land-overview-visitor = مہمان
 ui-land-overview-officer = آفیسر
 ui-land-overview-view-as = اس طرح دیکھیں
-ui-land-overview-view-as-tip = پيکج کو اس طرح دیکھيں جیسے ميزبان اسے دیکھتا هے: جب تک یہ فعال هے تو کچھ بھی تبديل نہیں کيا جا سکتا
+
 region-title = علاقہ
 region-help = ريجن جو آپ ميں هيں اور اسکے رياستي: ضابطے، سيمو ليٹر صحت، معاہدہ
 region-people-tab = لوگ
@@ -11952,24 +11938,20 @@ region-grid-position = جگہ
 region-server = سرور
 region-experiences-value = { $trusted } اعتماد { $allowed } اجازت دی گئی
 ui-land-manage-access = کون آ سکتا ہے
-ui-land-manage-rules = سياحن کيا کر سکتے هيں
-ui-land-manage-objects = عينات اور پرائمز
-ui-land-manage-visibility = دکھلا اور تلاش
-ui-land-manage-media = میڈیا اور آواز
-ui-land-manage-environment = ماحول
+
+
 ui-land-manage-experiences = تجربے
-ui-land-manage-sale = فروخت اور مالکیت
+
 ui-land-manage-build = بنائیں
 ui-land-manage-group = گروپ
 ui-land-manage-apparent-time = دن کا ظاہر وقت
-ui-land-manage-home-page = گھر کی صفحہ
+
 ui-land-manage-replace-texture = بدلی گئی ساخت
 ui-land-manage-avatar-sounds = آ ویٹر آوازیں
 ui-land-manage-size = سائز
 ui-land-manage-type = قسم
-ui-land-manage-xp-allowed = تجربات
-ui-land-manage-xp-blocked = تجربے بند
-ui-land-manage-sold-to = دو { $who }
+
+
 ui-land-scripts-parcel-tab = اس زمین
 ui-land-scripts-mine-tab = میرے متصل کردہ
 ui-land-scripts-waiting = معلومات طلب کی جارہی ہے...
@@ -11996,7 +11978,7 @@ ui-land-scripts-attachments-search = چیز کا نام
 ui-land-scripts-results = اشيا عات: { $shown } / { $total }
 ui-land-scripts-sort-tip = ترتيب دینے کے ليے کلک کريں ، پھر ترتيب کو بدلنے کے ليئے دو باره کلک کرو
 ui-land-manage-choose = منتخب کريں
-ui-land-manage-env-custom-tip = "موجودہ سے" ترتیبات منتخب کرنے والا کھولتا ہے، "خاص" روز دورانی ایڈیٹر پیکل کے دن پر.
+
 ui-land-picker-experience-title = تجربہ منتخب کريں
 ui-land-picker-experience-hint = تجربہ
 ui-land-picker-experience-rating = یہاں تک
@@ -12024,62 +12006,50 @@ ui-land-manage-lock-public = آپ ان کو تبديل کر نے کے ليے ت�
 ui-land-manage-lock-group = آپ ان کو بدلنے کے قابل نہیں ہیں آپ ان کی ترتیبات دیکھ سکتے ہیں: صرف { $group } ہم برابر طاقتوں کے ساتھ کر سکتے ہیں.
 ui-land-manage-lock-owner = آپ ان کو بدلنے کے قابل نہيں ہو کر سيٹنگز دیکھ سکتے هيں: صرف پيکيج کا مالک کر سکتا هے
 ui-land-manage-missing-power = صرف پڑھنے کے لئے: اس کو گروپ طاقت کی ضرورت ہے "{ $power }".
-ui-land-manage-access-why = کسے داخل کر نے کے ليے منتخب کريں " ہر شخص" کے بغیر ، دوسرے کے ليئے پيکج کے آس پاس سرخ لائيں نظر آتي هيں
+
 ui-land-manage-access-estate = یہ ملک ان کی رسائی کو محدود کرنے کے لئے پیکلز نہیں چھوڑتا ہے.
 ui-land-manage-set-by-estate = ملکیت کے ذریعے ضروری.
 ui-land-manage-see-in-region = علاقہ / ملک
 ui-land-manage-age = 18 سال يا اس سے زائد ہونا چاہئے
 ui-land-manage-age-desc = ایک ملکیت بھی: ملکیت مالک اس کی ضرورت ہو سکتا ہے.
 ui-land-manage-payment = فائلیں
-ui-land-manage-group-enters = گروپ { $group } بغير رکاوٹ کے داخل ہوتا ہے
-ui-land-manage-passes = پاس فروخت
-ui-land-manage-passes-desc = ایک پاس ان لوگوں کو عارضی رسائی دیتا ہے جو فہرست پر نہیں ہیں.
+
+
 ui-land-manage-routing = ٹیلی پورٹ روٹینگ
-ui-land-manage-routing-desc = یہاں teleport جو لوگ کہاں پہنچتے ہیں.
+
 ui-land-manage-landing-point = لينڈنگ پوائنٹ
-ui-land-manage-landing-point-at = ({ $position }(اور) سامنے بیٹھے ہوں گے { $heading }°. آپ کو اس کو مقرر کرنے کے لئے پیکج پر ہونا چاہئے.
-ui-land-manage-landing-point-none = کوئی نہیں، آپ کو اس کو مقرر کرنے کے لئے پیکج پر ہونا چاہئے.
+
+
 ui-land-manage-clear = صاف
-ui-land-manage-set-here = یہاں متعین کریں
-ui-land-manage-lists-elsewhere = رسائی اور منع فہرست: "لوگوں اور چیزوں" میں
-ui-land-manage-rules-why = "ہر شخص" گروپ شامل کر تا هے رياستي بعض سيٹنگز کو فرض کر سکتا هے ( نقصان ، دبانا )
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = اشيا عات داخل کريں
 ui-land-manage-run-scripts = سکرپٹ چلاؤ
-ui-land-manage-use-with-care = احتیاط سے استعمال کریں
+
 ui-land-manage-safe = کوئی نقصان نہیں ( محفوظ)
-ui-land-manage-safe-desc = لڑائییں یہاں کوئی صحت لے.
+
 ui-land-manage-push-desc = دوسرے لوگوں کے اسکریپت تم کو دھکا نہیں دے سکتے.
 ui-land-manage-push-region = علاقہ کے قوانین کو ترجیح دی جاتی ہے.
 ui-land-manage-see-avatars = دیکھو اور پڑوسی پیکلز سے بات کریں
-ui-land-manage-others = باقی
-ui-land-manage-impact = اثر { $impact } / { $capacity } گزشتہ { $used } / { $max }
-ui-land-manage-selected-sat = منتخب کیا گیا يا اس پر بیٹھا: { $count }
+
+
 ui-land-manage-auto-return = دوسرے رہنے والوں کے اشیاء کا خودکار واپسي
-ui-land-manage-auto-return-desc = اس توقف کے بعد ، غريب ميمبروں سے چھوڑيے گئے اشيا عات انکے مالک کو واپس جا تے هيں0=کبھی
-ui-land-manage-return = رلٹ اشياء
-ui-land-manage-return-desc = زمرے کے مطابق؛ ایک وقت میں ایک مالک "لوگ اور چیزیں" میں.
-ui-land-manage-return-others = دوسروں
-ui-land-manage-return-group = گروہ کے
-ui-land-manage-return-owner = مالک
+
+
 ui-land-manage-show-tip = دنيا ميں ان اشيا عين کو روشن کريں
 ui-land-people-show-tip = دنيا ميں اس مالک کے او نچائيوں کو روشن کريں
 ui-land-manage-search-desc = L$ { $fee } درجہ بندي ، ريٹنگ ، تصوير اور بياني نتيجوں کے ليے استعمال کي جا تا هے
-ui-land-manage-category-rating = زمرہ اور درجہ بندی
-ui-land-manage-visibility-advanced = اعلیٰ: نام، بیان ، تصویر (نام اور تصویر بھی ہیڈر میں)
-ui-land-manage-name = نام
+
+
 ui-land-manage-picture-desc = تلاش اور ہیڈر میں دکھایا گیا.
-ui-land-manage-show = دکھائیں
-ui-land-manage-hide = چھپاؤ
-ui-land-manage-media-why = ميوزک (URL ، پسنديده ) ، پيک ليٹ ميڈيا (نوع ، صفحہ ، بدلي جا نے والا متن ، سائز ، لوپ ) جسٹر اور او کٹ آوازیں ، آ وٹا ر آوازیں ( ہر شخص / گروپ ) آواز (آف ، پي کيل تک محدود ) MOAP چھپا ئيں
-ui-land-manage-parcel-media = پارشل میڈیا
+
+
 ui-land-manage-env-region = علاقہ کے
 ui-land-manage-env-inventory = انسٹالیشن سے
 ui-land-manage-env-custom = ذاتي
-ui-land-manage-environment-why = آسمان، پانی اور دن کے دوران پیکلز پر دیکھا.
+
 ui-land-manage-environment-advanced = جديد: دن کي لمبائي اور آفسٹ، آسماني بلندي
-ui-land-manage-ground-water = زمين اور آب
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } اجازت دی گئی
@@ -12088,12 +12058,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } بند
        *[other] { $blocked } بند
     }
-ui-land-manage-sale-why = فروخت (پيرمی ، کسے ، چیزوں کے ساتھ)، فروخت کو منسوخ کريں ، گروپ منتخب کريے ، گروپ اور شراکت دار کي طرف عمل کريئے ، چھوڑ ديں ، واپسي، سکريبٹ معلومات
-ui-land-manage-ownership = مالکیت
-ui-land-manage-acquired-on = حاصل کیا گیا { $date }
+
+
 ui-land-people-allowed = ہمیشہ اجازت دی گئی
 ui-land-people-banned = بند
-ui-land-people-ban = بند
+
 ui-land-people-left = { $left } بائیں
 ui-land-people-allowed-hint = وہ بھی اس وقت میں آتے ہیں جب رسائی محدود ہے.
 ui-land-people-banned-hint = منع شدہ باشندے نہ تو داخل ہو سکتے ہیں اور نہ ہی پر اڑ سکتے ہیں۔
@@ -12103,7 +12072,7 @@ ui-land-people-selected =
        *[other] { $count } منتخب کردہ
     }
 ui-land-people-remove = حذف
-ui-land-people-duration = مدت
+
 ui-land-people-owners = مالک کے مطابق اشیا
 ui-land-people-owners-count =
     { $objects ->
@@ -13443,7 +13412,7 @@ water-effects-title = پانی
 water-effects-enabled = آبي اثرات کي افزائش
 water-effects-help = ريجن کے پانی کے ليے مقامي آبي اثر اشيا اور آ ویٹر انکے سيمو لا ر فزيکس کو محفوظ رکھتے هيں
 water-effects-quality = اثرات
-water-effects-quality-help = تعاملي فصيلہ ، سيمو ليشن تفصيل اور دراپليٹز اور بلبلز کي تعداد کو کنٹرول کريں انفرادي انتخاب محفوظ هے
+
 water-effects-waves = هيو ميڑي ليويز
 water-effects-shore = ساحلي فوم
 water-effects-contact = اشيا ں کے آس پاس فوم
@@ -13683,7 +13652,7 @@ poser-bone-toe = پير
 poser-mode-rotation = گردش
 poser-mode-position = جگہ
 poser-mode-scale = پيکيج
-poser-delta = سلائڈر صرف میری تبدیلی دکھاتے ہیں (نا چھوئے ہوئے پڑھتے ہیں 0)
+
 poser-mirror = ديگر جانب ميں آ ڑي
 poser-flip = فلپ
 poser-symmetry-lr = بائیں سے دائيں
@@ -13803,8 +13772,8 @@ poser-options-overwrite = پو ز بدلنے سے پہلے پوچھو
 poser-show-gizmo = منتخب کردہ جڑ پر ہینڈلز دکھائیں
 poser-handles = ہینڈلز
 poser-values-total = مجموعی
-poser-tip-values-total = ہر سلائيڈر جو ئيٹ کے پورے زنج کيا دکھاتا هے ، اسکے شروع بند شامل هے
-poser-tip-values-change = هر سلائيڈر صرف وہي دکھاتا هے جو آپ نے تبديل کر يا هے جب سے پو زنگ شروع هو تا هے
+
+
 poser-values-change = تبدیل
 poser-handles-show = دکھائیں
 poser-handles-hide = چھپاؤ
@@ -14627,7 +14596,7 @@ wearable-not-worn = اس کو تغیر دینے سے پہلے اس آیٹم کو
 wearable-changed = یہ نظر آتا ہے کہ آیٹم بدل گیا ہے يا اب پہننے کے قابل نہیں ہے اس کو تبدیل کرنے کے لیے دوبارہ کھولو
 wearable-error = یہ ناظری وسائل پڑھا نہیں جاسکتا یا محفوظ نہیں کیا جاسکتا.
 wearable-readonly = یہ آیٹم تبدیل نہیں کی جاسکتی.
-wearable-texture-inventory = آپکے ذخيرے سے يک ساخت منتخب کريں
+
 wearable-local-preview = محفوظ کرنے سے محلی ساخت کا حوالہ بغير تصویروں کو اپ لوڈ کرنے کے محفوظ رہتا ہے.
 wearable-loading = نظریے کی چیز لوڈ کی جارہی ہے...
 wearable-saving = محفوظ کیا جارہا ہے...
@@ -14833,7 +14802,7 @@ about-commit = بلڈ کمیٹ
 about-build = پروفا ئل بنائیں
 about-language = زبان
 about-window-size = وینڈو سائز
-about-ui-scale = UI پیمانہ بندی
+
 about-rlva = RestrainedLove API
 about-off = بند
 about-os = OS ورژن
@@ -15150,7 +15119,7 @@ ui-weather-northern-lights-direction-tip = جتي نورا کھڑا هے ، کم
 ui-weather-northern-lights-height = بلندی
 ui-weather-northern-lights-height-tip = اس کا پاؤں آپ کو افق سے نیچے یا اوپر نظر آتا ہے
 ui-weather-northern-lights-colours = رنگ
-ui-weather-northern-lights-colours-tip = وہ سبز ہوں گے یا باقاعدہ سبز یا سرخ جیسے ایک تیز طوفان میں
+
 ui-weather-northern-lights-green = سبز
 ui-weather-northern-lights-violet = با ئے رنگ
 ui-weather-northern-lights-red = سرخ
@@ -16504,7 +16473,7 @@ teleport-hint-hypergrid-visitors-refused = یہ گرڈ صرف کچھ گرڈ کے
 teleport-hint-hypergrid-destination-gone = مقصدي علاقہ اب موجود نهيں يا منتقل کيا جا چکا هے مقامي نشان اور ديگر گرينز کے ليکڈس کو قديمه کر دیا جا سکتا هے
 toolbar-edit = بٹن اور مینو کا انتخاب کریں...
 toolbar-title = بٹن اور مینو
-toolbar-interface-locked = انٹرفیس بند ہے
+
 toolbar-help = بٹن يا مينو ايڑي اوپر ، نيچے يا سا ئڈ بار ميں کھينچيں هے بٹن کو ہٹا نے کے ليے هيں اس پر دائيں کلک کريں
 toolbar-help-classic = بٹن يا مينو ايڑي اوپر ، نيچے يا سا ئڈ بار ميں کھينچيں هے بٹن کو ہٹا نے کے ليے هيں اس پر دائيں کلک کريں
 toolbar-help-modes = ہر بٹن کے ليے آئکن ، ليبل ، دو ئيں يا بار دي فائل منتخب کريں Aurora مينو ميں داخلے کو واپس ترتيب د نے کے ليا کھينچيں
@@ -16595,7 +16564,7 @@ toolbar-edit-bottom = نیچے
 toolbar-edit-left = بائیں
 toolbar-edit-right = دائیں
 toolbar-edit-help = اس کو منتخب کر نے کے ليے ايٹم پر کلک کريں ، اسے منتقل کر نےکے ليے کھينچيں يا ايڈٹ آپشنز کے ليئے دائيں کلک کرو ۔ ختم کرنے کے ليا يں اس وينڈوز کو بند کريے
-toolbar-edit-locked = بارز تا کلي هے انکو زير سے تا کل کھوليں رابطہ تبديل کر نے کے ليے
+
 toolbar-edit-move = یہاں منتقل کریں
 toolbar-edit-split-before = اس سے پہلے تقسیم کریں
 toolbar-edit-split-after = بعد میں تقسیم کریں
@@ -16712,7 +16681,7 @@ toolbar-notecard-help = ٹول بار ، بٹن ، ڈرائور اور مینو 
 toolbar-notecard-saved = آپ کے انسٹالیشن میں محفوظ انٹرفیس لانچر.
 toolbar-notecard-invalid = اس نوٹ کارڈ ميں کوئی سازگار رابطہ نگاري لانچر نہیں هے
 toolbar-notecard-unavailable = یہ نوٹ کارڈ اب موجود نہیں ہے يا تو کاپي نہیں کی جاسکتی
-toolbar-notecard-layout-changed = نوٹ کارڈ کو لوڈ کر نے کے دوران رابطہ تبديل هو تا هے اس کي لانچر کو لا گنے کے ليے دوباره لوڈ کرو
+
 toolbar-notecard-demo-valid = فوٹوگرافر انٹرفیس
 toolbar-notecard-demo-invalid = دوسرے نوٹ کارڈ
 toolbar-notecard-too-large = یہ انٹرفیس کی ترتیبات ایک نوٹ کارڈ کے لیے بہت بڑی ہے.
@@ -16728,8 +16697,7 @@ toolbar-preset-save-name = انٹرفیس کا نام
 toolbar-preset-save-new = نیا ذاتی انٹرفیس
 toolbar-preset-save-replace = اس ذاتی انٹرفیس کو تبدیل کریں
 toolbar-preset-save-unavailable = اس انٹرفیس کو یہاں محفوظ نہیں کیا جاسکتا. دوسرا نام یا ایک دستیاب، تحریری ذاتی انٹرفیس منتخب کریں.
-toolbar-interface-delete-unavailable = یہ ذاتی انٹرفیس حذف نہیں کیا جاسکتا.
-toolbar-interface-delete-confirm = ذاتی انٹرفیس «{ $name }» کو ردی کی ٹوکری میں منتقل کریں؟
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17222,3 +17190,36 @@ ao-cycle-off = بند
 ao-switches-every = ہر { $time } میں سوئچ
 ao-tile-swimming = تلا ش
 ao-tile-water-walk = پانی پر چلو
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = پیغام (اختياری)
+login-vr-start-off-back-on = شروع میں VR قائم کریں
+hover-height-crouching = کرونگ
+update-notes-maintenance = محفوظ
+ui-land-overview-covenant = عهد
+ui-land-covenant-none = اس ملکیت کوئی عہد نہیں ہے.
+ui-land-facts-rating = درجہ بندی
+ui-land-facts-category = زمرہ
+ui-land-foot-create-landmark = نشان شامل کریں
+ui-land-m-category = زمرہ
+ui-land-m-empty = خالی
+ui-land-m-media-url = میڈیا URL
+ui-land-m-selected = منتخب کردہ
+ui-land-m-pass-price = قیمت
+ui-land-m-put-back = واپس رکھو
+ui-land-m-rating = درجہ بندی
+ui-land-m-sec-rules = ضابطے
+ui-land-m-env-source = استعمال
+ui-land-m-sec-ownership = مالکیت
+ui-land-m-sell-passes = پاس فروخت
+ui-land-p-nearby = قریبی
+ui-sea-tab-weather = موسم
+ui-sea-source-mine = یہاں متعین کریں
+ui-sea-preset = پریسیٹ
+ui-sea-preset-breeze = برف
+ui-sea-limits = حدیں
+ui-sea-wet-darken = اندھیرا
+ui-weather-fall-opacity = شفافيت
+ui-weather-thickness = غلظت
+vehicle-drift = ہوا کے ساتھ حرکت
+world-ban-wall-group = صرف گروپ کے رکن

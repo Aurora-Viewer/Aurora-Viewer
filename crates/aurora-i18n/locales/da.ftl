@@ -1138,7 +1138,7 @@ import-explode-hulls = Eksploder skrog
 import-local-free = Gratis lokal forhåndsvisning
 import-local-apply = Anvend på udvælgelse
 import-local-images-only = Vælg en tekstur eller et materiale til den lokale forhåndsvisning.
-import-local-staging-busy = GPU-forberedelsen er travlt. Prøv igen om kort tid.
+
 import-base-standing = Stående
 import-base-walking = Gåtur
 import-base-sitting = Siddepladser
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (nummet)
 keybinds-numpad-3 = - (Snurrer)
 ui-land-dialogs-select = - Vælg -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit kræver en værdi mellem 1 og 500
-cli-login-requires-three-values = --login kræver et fornavn, et efternavn og en adgangskode
+
 cli-unknown-grid = Ukendt gitter for -- grid: { $grid } (agni, aditi, et gemt gitternavn eller en login URI)
 keybinds-numpad-4 = - Det er okay.
 keybinds-numpad-5 = / (nummet)
@@ -3520,8 +3520,8 @@ common-debug = Fejlsøgning
 world-mod-requesting-teleport = Anmoder om teleportering...
 common-request-teleport = Anmod om teleportation
 ui-contacts-ask-to-teleport-you = { "Spørg " }{ $value0 }{ " at teleportere dig?" }
-ui-contacts-message-hint = Din besked (valgfrit)
-ui-contacts-enter-to-confirm = Tryk på Enter for at bekræfte
+
+
 ui-contacts-offer-teleport-to = { "Værktøj " }{ $value0 }{ " en teleport til din placering med følgende besked?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3536,7 +3536,7 @@ ui-environment-blue-density = Blå densitet
 ui-environment-haze-density = Tågetæthed
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Siden sidste log ud
-ui-login-latest = Seneste
+
 ui-land-covenant-last-modified = Sidst ændret: { $when }
 ui-login-last-location = Seneste placering
 ui-login-favorites = Favoritter
@@ -4832,7 +4832,7 @@ inspect-creator-profile-tip = Profil af den fremhævede genstands oprindelige sk
 inspect-totals-visible = Synlige ansigter
 inspect-totals-complexity = Kompleksitet
 inspect-totals-textures = Teksturer
-ui-login-installed = Installeret
+
 world-inventory-demo-instructions = Instruktioner
 build-ui-features-intensity = Intensitet
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensiteten af lyseffekter som realistiske klare himle og dynamisk eksponering. Standardværdien er 1,0. 0 deaktiverer den. Værdier mellem 0 og 1 blander omgivende belysning og HDR-belysning.
@@ -5280,7 +5280,7 @@ ui-options-stream-title-announce = Send titlen til en kanal
 ui-options-stream-title-announce-help = Også hviske titlen på denne kanal, for scripts lytter til det
 ui-options-stream-title-channel = Kanal
 ui-options-mute-when-minimized = Slå lyd fra, når minimeret
-ui-options-mute-when-minimized-help = Ingen lyd overhovedet, mens seeren er minimeret til proceslinjen (at miste fokus er ikke nok) Ikke på Wayland, som ikke fortæller et vindue, at det er minimeret
+
 ui-options-camera-smoothing = Udjævning
 build-land-smooth = Glat
 ui-bars-block-list = Blokliste
@@ -7002,7 +7002,7 @@ ui-options-mouse = Mus
 keybinds-mouse-back = Musen tilbage
 keybinds-mouse-forward = Musen fremad
 keybinds-mouse = { "Mus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Under navnet i navneskilte, ved siden af det i chat
+
 ui-options-below-the-name-from-green-to-red-based-on = Under navnet, fra grøn til rød baseret på kompleksitetsgrænsen (som den ældre fremviser)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Under navnet, fra grøn til rød baseret på kompleksitetsgrænsen (som Legacy Viewer); grå for dig selv
 common-subdivide = Underopdeling
@@ -7720,7 +7720,7 @@ build-ui-features-glass = Glas
 build-ui-object-locked = Låst
 ui-options-commands-to-an-avatar = Til en avatar
 ui-options-commands-to-a-region = Til en region
-ui-login-version = Version
+
 ui-perf-compact-version = Kompakt udgave
 ui-login-development-version = Udviklingsversion
 ui-minimap-green = Grøn
@@ -8090,7 +8090,7 @@ photo-quality-warning-title = Skub grafikken til det maksimale?
 photo-quality-warning-text = Fotokvalitet hæver alle grafikindstillinger til deres maksimale, mens fotovinduet er åbent: tegneafstand, detaljeniveau (LOD), skygger, refleksioner, teksturer i fuld opløsning, MSAA 8x og et billede tegnet med dobbelt størrelse. På en beskedent computer eller grafikkort kan fremviseren blive meget langsom, fryse eller gå ned. Dine indstillinger vender tilbage, når du slukker den eller lukker fotovindue.
 photo-quality-warning-ok = Tænd alligevel
 photo-quality-loading = Indlæser detaljerne… ({ $count } teksturer)
-photo-quality-reduced = Kvalitet reduceret: video hukommelse næsten fuld
+
 photo-quality-off-after-crash = Slå billedkvalitet fra efter et nedbrud
 photo-quality-off-after-crash-help = Når Aurora går ned eller stoppes, mens Fotokvalitet er slået til, slukker den næste start og fortæller det på loginskærmen.
 photo-freeze-hint = Taget nu og holdt på skærmen, indtil gemt
@@ -9081,8 +9081,8 @@ common-scale = Skala
 demo-scale-scale-alpha-mask = Skala (SCALE), alfamaske
 ui-environment-hdr-scale = HDR- skala
 ui-land-media-automatic-scaling = Automatisk skalering
-ui-options-interface-scale = Interface skala
-ui-options-interface-scale-help = Træk for at ændre størrelsen på grænsefladen live. Midten er standardstørrelsen (100 %). Du kan også skrive en procentdel og trykke på Enter.
+
+
 ui-environment-personal-lighting = Personlig belysning
 common-personal-lighting = Personlig belysning …
 ui-options-listen = Hør her.
@@ -9348,7 +9348,7 @@ hud-move-locked = Lås hurtig bevægelse
 hud-local-scale-reset = Nulstil til 100%
 hud-local-scale-forget = Glem gemt størrelse
 hud-local-scale-help = Hold HUD- tasten nede: venstre træk for at flytte, hjul for at ændre størrelse, Shift for finere trin. Størrelsen gemmes på denne pc efter navn og skaberen, for denne konto. Når du redigerer en HUD, zoomer hjulet uden denne tast ind på visningen af alle HUD' er.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9954,10 +9954,10 @@ update-title = Der er en tilgængelig opdatering
 update-downloading-title = Download af opdateringen
 update-ready-title = Klar til at opdatere
 update-intro = En ny version af Aurora venter på dig.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Hvad er nyt?
-update-demo-notes = A new version of the .NET Framework 4.5.1, with a new interface and a new set of features for the operating system.••• ••• 2013-06-28• 10:09:07•• Verified installation with rollback if startup fails••Verified installation without rollback.• Verify installation without Rollback if start fails.•·••··• Verified installation with Rollback.·•· ••· 11:00••.• • Verified Installation••
+
 update-downloading = Download er i gang...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Downloadet er fuldført.
@@ -11390,19 +11390,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Oversigt
 ui-land-overview-manage-tab = Administrer
-ui-land-overview-people-tab = Mennesker og genstande
+
 ui-land-overview-change-picture = Skift billedet
 ui-land-overview-public-land = Offentlig jord
-ui-land-overview-group-owner = Ejet af koncernen
-ui-land-overview-group-word = gruppe
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } fri
-       *[other] { $count } fri
-    }
-ui-land-overview-access = Adgang
-ui-land-overview-arrival = Ankomst
-ui-land-overview-open-to-all = Åben for alle
+
+
 ui-land-overview-group-and-list = Gruppe og liste
 ui-land-overview-list-only = Kun liste
 ui-land-overview-arrival-blocked = Blokeret
@@ -11410,11 +11402,8 @@ ui-land-overview-arrival-fixed = Landeplads
 ui-land-overview-arrival-fixed-at = Landingssted ({ $position })
 ui-land-overview-arrival-anywhere = Hvor som helst
 ui-land-overview-build = Byg
-ui-land-overview-build-group = Byg: gruppe
-ui-land-overview-no-build = Ingen bygning
-ui-land-overview-scripts = Scripts
-ui-land-overview-scripts-group = Scripts: gruppe
-ui-land-overview-no-scripts = Ingen scripts
+
+
 ui-land-overview-fly = Fly
 ui-land-overview-no-fly = Ingen flyvning
 ui-land-overview-push = Skub
@@ -11424,21 +11413,20 @@ ui-land-overview-damage = Skader
 ui-land-overview-damage-tip = Skader tilladt: du kan blive såret her
 ui-land-overview-voice = Stemme
 ui-land-overview-no-voice = Ingen stemme
-ui-land-overview-object-entry = Objektindtastning
-ui-land-overview-object-entry-group = Objektindtastning: gruppe
-ui-land-overview-no-object-entry = Ingen objektindtastning
+
+
 ui-land-overview-no-object-entry-tip = Genstande fra andre pakker kan ikke komme ind i denne pakke
 ui-land-overview-go-to-landing-point = Gå til landingsstedet
 ui-land-overview-go-to-parcel = Gå til pakken
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Stå på denne parcel for at skabe sit vartegn.
-ui-land-overview-buy = Køb …
+
 ui-land-overview-report = Rapport
 ui-land-overview-more = Flere handlinger
 ui-land-overview-copy-land-id = Kopier land ID
 ui-land-overview-description = Beskrivelse
 ui-land-overview-no-description = Ingen beskrivelse tilgængelig.
-ui-land-overview-covenant = Ejendomspagt
+
 ui-land-overview-read-all = Læs alle ›
 ui-land-overview-read-less = Vis mindre ‹
 ui-land-overview-resell =
@@ -11456,22 +11444,20 @@ ui-land-overview-never-modified = Aldrig ændret
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Ejendom
-ui-land-overview-region = Region
-ui-land-overview-in-search = I søgning
+
+
 ui-land-overview-traffic = Trafik
-ui-land-overview-acquired = Erhvervet den
-ui-land-overview-sale = Salg
-ui-land-overview-for-sale-price = Til salg: L$ { $price }
+
+
 ui-land-overview-land-id = Land ID
-ui-land-overview-click-to-copy = Klik for at kopiere
-ui-land-overview-media-and-sound = Medier og lyd
-ui-land-overview-media = Medier
+
+
 ui-land-overview-none = Ingen
-ui-land-overview-no-page = Ingen side fundet
+
 ui-land-overview-visitor = Besøgende
 ui-land-overview-officer = Officer
 ui-land-overview-view-as = Vis som
-ui-land-overview-view-as-tip = Se pakken, som en besøgende ser den: Intet kan ændres, mens dette er på
+
 region-title = Region / ejendom
 region-help = Den region, du er i og dens ejendom: regler, simulator sundhed, pagt
 region-people-tab = Folk
@@ -11957,24 +11943,20 @@ region-grid-position = Position
 region-server = Server
 region-experiences-value = { $trusted } Pålidelig · { $allowed } tilladt
 ui-land-manage-access = Hvem kan komme
-ui-land-manage-rules = Hvad besøgende kan gøre
-ui-land-manage-objects = Objekter og primtal
-ui-land-manage-visibility = Synlighed og søgning
-ui-land-manage-media = Medier og lyd
-ui-land-manage-environment = Miljø
+
+
 ui-land-manage-experiences = Erfaringer
-ui-land-manage-sale = Salg og ejerskab
+
 ui-land-manage-build = Byg
 ui-land-manage-group = Gruppe
 ui-land-manage-apparent-time = Tilsyneladende tidspunkt på dagen
-ui-land-manage-home-page = Hjemmeside
+
 ui-land-manage-replace-texture = Erstattet tekstur
 ui-land-manage-avatar-sounds = Avatar lyde
 ui-land-manage-size = Størrelse
 ui-land-manage-type = Type
-ui-land-manage-xp-allowed = Tilladte oplevelser
-ui-land-manage-xp-blocked = Blokerede oplevelser og indhold
-ui-land-manage-sold-to = to { $who }
+
+
 ui-land-scripts-parcel-tab = Dette land
 ui-land-scripts-mine-tab = Mine vedhæftede filer
 ui-land-scripts-waiting = Anmodning om oplysninger...
@@ -12001,7 +11983,7 @@ ui-land-scripts-attachments-search = Objektnavn …
 ui-land-scripts-results = Objekter: { $shown } / { $total }
 ui-land-scripts-sort-tip = Klik for at sortere, og klik igen for at ændre rækkefølgen.
 ui-land-manage-choose = Vælg …
-ui-land-manage-env-custom-tip = "Fra lager" åbner indstillingsvælgeren, "Tilpasset" dagcyklus editoren på pakkens dag.
+
 ui-land-picker-experience-title = Vælg en oplevelse
 ui-land-picker-experience-hint = Navn på oplevelse
 ui-land-picker-experience-rating = Op til
@@ -12029,62 +12011,50 @@ ui-land-manage-lock-public = Du kan se indstillingerne uden at kunne ændre dem:
 ui-land-manage-lock-group = Du kan se indstillingerne uden at kunne ændre dem: kun officerer af { $group } med de matchende beføjelser kan.
 ui-land-manage-lock-owner = Du kan se indstillingerne uden at kunne ændre dem: kun ejeren af pakken kan.
 ui-land-manage-missing-power = Skrivebeskyttet: dette kræver gruppestyrken "{ $power }".
-ui-land-manage-access-why = Uden "Alle" vises der røde streger omkring pakken for de andre, og du kan vælge hvem der må komme ind.
+
 ui-land-manage-access-estate = Ejendommen lader ikke pakker begrænse deres adgang.
 ui-land-manage-set-by-estate = Kræves af boet.
 ui-land-manage-see-in-region = Se i Region / Ejendom ›
 ui-land-manage-age = Skal være 18 år eller ældre
 ui-land-manage-age-desc = En ejendom indstilling også: ejeren kan kræve det.
 ui-land-manage-payment = Betalingsoplysninger på fil
-ui-land-manage-group-enters = Om gruppen { $group } indrejser uden begrænsning
-ui-land-manage-passes = Sælg billetter
-ui-land-manage-passes-desc = Et pass giver midlertidig adgang til dem, der ikke er på listen.
+
+
 ui-land-manage-routing = Teleporteringsruter
-ui-land-manage-routing-desc = Hvor de, der teleporterer hertil ankommer.
+
 ui-land-manage-landing-point = Landeplads
-ui-land-manage-landing-point-at = ({ $position }), modsat { $heading }°. Du skal være på pakken for at indstille den.
-ui-land-manage-landing-point-none = Ingen. Du skal være på pakken for at indstille den.
+
+
 ui-land-manage-clear = Ryd
-ui-land-manage-set-here = Indstil her
-ui-land-manage-lists-elsewhere = Adgangs- og blokeringslister: i "Personer og objekter"
-ui-land-manage-rules-why = "Alle" inkluderer gruppen. Ejendommen kan pålægge nogle indstillinger (skade, skubbe).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Bring objekter ind
 ui-land-manage-run-scripts = Kør scripts
-ui-land-manage-use-with-care = Brug med forsigtighed
+
 ui-land-manage-safe = Ingen skader (sikker)
-ui-land-manage-safe-desc = Kampe tager ingen sundhed her.
+
 ui-land-manage-push-desc = Andre folks scripts kan ikke skubbe dig.
 ui-land-manage-push-region = Regionens regler har forrang.
 ui-land-manage-see-avatars = Se og tal fra naboparcellerne
-ui-land-manage-others = Andre
-ui-land-manage-impact = Virkning { $impact } / { $capacity } på pakken · region { $used } / { $max }
-ui-land-manage-selected-sat = Udvalgt eller sat på: { $count }
+
+
 ui-land-manage-auto-return = Automatisk returnering af andre beboeres genstande
-ui-land-manage-auto-return-desc = Efter denne forsinkelse, vil objekter efterladt af ikke-medlemmer gå tilbage til deres ejer. 0 = aldrig.
-ui-land-manage-return = Returner objekter
-ui-land-manage-return-desc = Efter kategori; én ejer ad gangen i "Mennesker og genstande".
-ui-land-manage-return-others = Andre
-ui-land-manage-return-group = Gruppens navn
-ui-land-manage-return-owner = Ejerens bemærkninger
+
+
 ui-land-manage-show-tip = Fremhæv disse objekter i verden
 ui-land-people-show-tip = Fremhæv denne ejers objekter i verden
 ui-land-manage-search-desc = L$ { $fee } Kategori, rating, billede og beskrivelse bruges til at vise resultaterne.
-ui-land-manage-category-rating = Kategori og bedømmelse
-ui-land-manage-visibility-advanced = Avanceret: navn, beskrivelse, billede (navn og billede også i headeren)
-ui-land-manage-name = Navn
+
+
 ui-land-manage-picture-desc = Vist i søgning og i headeren.
-ui-land-manage-show = Vis
-ui-land-manage-hide = Skjul
-ui-land-manage-media-why = Musik (URL, favoritter), pakkens medier (type, side, erstattet tekstur, størrelse, loop), gestus og objekt lyde, avatar lyde (alle / gruppe), stemme (på, begrænset til pakken), skjule MOAP.
-ui-land-manage-parcel-media = Pakkemedier
+
+
 ui-land-manage-env-region = Regionens historie
 ui-land-manage-env-inventory = Fra lagerbeholdning
 ui-land-manage-env-custom = Brugerdefineret
-ui-land-manage-environment-why = Himlen, vandet og dagcyklussen ses på pakken.
+
 ui-land-manage-environment-advanced = Avanceret: dagslængde og offset, himmelhøjder
-ui-land-manage-ground-water = Jord og vand
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } tilladt
@@ -12093,12 +12063,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } blokeret
        *[other] { $blocked } blokeret
     }
-ui-land-manage-sale-why = Sælg (pris, til hvem, med objekterne), annullere et salg, vælge gruppen, handling til gruppen og bidrag, forlade, genvinde, script info.
-ui-land-manage-ownership = Ejerskab
-ui-land-manage-acquired-on = Erhvervet den { $date }
+
+
 ui-land-people-allowed = Altid tilladt
 ui-land-people-banned = Forbudt
-ui-land-people-ban = Forbud
+
 ui-land-people-left = { $left } venstre
 ui-land-people-allowed-hint = De kommer ind, selv når adgangen er begrænset.
 ui-land-people-banned-hint = Forbudte beboere kan hverken komme ind eller flyve over.
@@ -12108,7 +12077,7 @@ ui-land-people-selected =
        *[other] { $count } valgt
     }
 ui-land-people-remove = Fjern
-ui-land-people-duration = Varighed …
+
 ui-land-people-owners = Objekter efter ejer
 ui-land-people-owners-count =
     { $objects ->
@@ -13446,7 +13415,7 @@ water-effects-title = Vand
 water-effects-enabled = Forbedrede vandeffekter
 water-effects-help = Lokale vandeffekter for regionens vand. Objekter og avatarer bevarer deres simulatorfysik.
 water-effects-quality = Effekter af høj kvalitet
-water-effects-quality-help = Styrer interaktionsafstanden, simuleringsdetaljerne og antallet af dråber og bobler.Individuelle valg bevares.
+
 water-effects-waves = Geometriske bølger
 water-effects-shore = Shoreline skum
 water-effects-contact = Skum omkring genstande
@@ -13686,7 +13655,7 @@ poser-bone-toe = Tæer
 poser-mode-rotation = Rotation
 poser-mode-position = Position
 poser-mode-scale = Skala
-poser-delta = Sliders viser kun min ændring (urørt læser 0)
+
 poser-mirror = Spejl til den anden side
 poser-flip = Flip
 poser-symmetry-lr = Venstre → højre
@@ -13806,8 +13775,8 @@ poser-options-overwrite = Spørg før du udskifter en pose
 poser-show-gizmo = Vis håndtagene på den valgte ledd
 poser-handles = Håndtag
 poser-values-total = I alt
-poser-tip-values-total = Hver skyder viser hele vinklen på leddet, inklusive startbøjningen.
-poser-tip-values-change = Hver skyder viser kun, hvad du har ændret siden du begyndte at posere.
+
+
 poser-values-change = Ændring
 poser-handles-show = Vis
 poser-handles-hide = Skjul
@@ -14630,7 +14599,7 @@ wearable-not-worn = Brug denne vare, før du redigerer den.
 wearable-changed = Denne udseendegenstand er blevet ændret eller ikke længere brugt. Åbn den igen for at redigere den.
 wearable-error = Dette udseende aktiv kunne ikke læses eller gemmes.
 wearable-readonly = Dette element kan ikke ændres.
-wearable-texture-inventory = Vælg en tekstur fra din beholdning.
+
 wearable-local-preview = Når du gemmer, bevares de lokale teksturreferencer uden at billederne uploades.
 wearable-loading = Indlæser udseende element...
 wearable-saving = Gemt i...
@@ -14836,7 +14805,7 @@ about-commit = Byg commit
 about-build = Byg profil
 about-language = Sprog
 about-window-size = Vinduesstørrelse
-about-ui-scale = Skalering af brugergrænseflade
+
 about-rlva = RestrainedLove API
 about-off = Fra
 about-os = OS-version
@@ -15153,7 +15122,7 @@ ui-weather-northern-lights-direction-tip = Hvor nordlyset står, som på et komp
 ui-weather-northern-lights-height = Højde
 ui-weather-northern-lights-height-tip = Hvor højt dens fod ses: lavt over horisonten eller højt over hovedet
 ui-weather-northern-lights-colours = Farver
-ui-weather-northern-lights-colours-tip = Grønt hele vejen igennem, eller grønt under violet, eller under rødt som i en stærk storm
+
 ui-weather-northern-lights-green = Grøn
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Rød
@@ -16504,7 +16473,7 @@ teleport-hint-hypergrid-visitors-refused = Det gitter lader kun beboere i nogle 
 teleport-hint-hypergrid-destination-gone = Målregionen findes ikke længere eller er flyttet, og landemærker og links til andre gitre kan være forældede.
 toolbar-edit = Tilpas knapper og menuer…
 toolbar-title = Knapper og menuer
-toolbar-interface-locked = Grænseflade låst
+
 toolbar-help = Træk knapper eller menupunkter til den øverste, nederste eller indholdsoversigten. Slip en knap tilbage her for at fjerne den Højreklik på en knaps udseende for at ændre det.
 toolbar-help-classic = Træk knapper eller menupunkter til den øverste, nederste eller indholdsoversigten. Slip en knap tilbage her for at fjerne den Højreklik på en knaps udseende for at ændre det.
 toolbar-help-modes = Vælg ikoner, etiketter, begge dele eller standardlinjen for hver knap.Træk elementer i Aurora-menuen for at omarrangere den.
@@ -16595,7 +16564,7 @@ toolbar-edit-bottom = Bund
 toolbar-edit-left = Venstre
 toolbar-edit-right = Højre
 toolbar-edit-help = Klik på et element for at vælge det, træk for at flytte det, eller højreklik for at få redigeringsmuligheder.Luk dette vindue for at afslutte.
-toolbar-edit-locked = Barer er låst, lås dem op nedenfor for at ændre grænsefladen.
+
 toolbar-edit-move = Flyt til
 toolbar-edit-split-before = Opdel før
 toolbar-edit-split-after = Opdel efter
@@ -16712,7 +16681,7 @@ toolbar-notecard-help = Layout og udseende af værktøjslinjer, knapper, skuffer
 toolbar-notecard-saved = Interface layout gemt i din beholdning.
 toolbar-notecard-invalid = Dette notecard indeholder ikke et kompatibelt grænseflade layout.
 toolbar-notecard-unavailable = Dette notecard er ikke længere tilgængeligt eller kan ikke kopieres.
-toolbar-notecard-layout-changed = Grænsefladen blev ændret, mens notekortet blev indlæst. Indlæs det igen for at anvende layoutet.
+
 toolbar-notecard-demo-valid = Grænseflade til fotograf
 toolbar-notecard-demo-invalid = Andet notecard
 toolbar-notecard-too-large = Denne grænsefladekonfiguration er for stor til et notecard.
@@ -16728,8 +16697,7 @@ toolbar-preset-save-name = Grænseflade navn
 toolbar-preset-save-new = Ny personlig grænseflade
 toolbar-preset-save-replace = Udskift denne personlige grænseflade
 toolbar-preset-save-unavailable = Denne grænseflade kan ikke gemmes her. Vælg et andet navn eller en tilgængelig, redigerbar personlig grænseplader.
-toolbar-interface-delete-unavailable = Denne personlige grænseflade kan ikke slettes.
-toolbar-interface-delete-confirm = Flyt den personlige brugerflade »{ $name }« til papirkurven?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17222,3 +17190,36 @@ ao-cycle-off = Fra
 ao-switches-every = Skifter hver { $time }
 ao-tile-swimming = Svømning
 ao-tile-water-walk = Gå på vand
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Din besked (valgfrit)
+login-vr-start-off-back-on = Opsætning af VR ved opstart
+hover-height-crouching = Kropsholdning
+update-notes-maintenance = Vedligeholdelse
+ui-land-overview-covenant = Pagt
+ui-land-covenant-none = Denne ejendom har ingen pagt.
+ui-land-facts-rating = Vurdering
+ui-land-facts-category = Kategori
+ui-land-foot-create-landmark = Tilføj seværdighed
+ui-land-m-category = Kategori
+ui-land-m-empty = Tom
+ui-land-m-media-url = Medie URL
+ui-land-m-selected = Valgt
+ui-land-m-pass-price = Pris
+ui-land-m-put-back = Sæt tilbage
+ui-land-m-rating = Vurdering
+ui-land-m-sec-rules = Regler
+ui-land-m-env-source = Anvendelse
+ui-land-m-sec-ownership = Ejerskab
+ui-land-m-sell-passes = Sælg billetter
+ui-land-p-nearby = I nærheden af
+ui-sea-tab-weather = Vejret
+ui-sea-source-mine = Indstil her
+ui-sea-preset = Forudindstillet
+ui-sea-preset-breeze = Brise
+ui-sea-limits = Grænser
+ui-sea-wet-darken = Mørklægning
+ui-weather-fall-opacity = Opacitet
+ui-weather-thickness = Tågetæthed
+vehicle-drift = Bevægelse med vinden
+world-ban-wall-group = Kun gruppemedlemmer

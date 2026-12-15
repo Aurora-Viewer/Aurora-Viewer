@@ -1138,7 +1138,7 @@ import-explode-hulls = هياكل متفجرة
 import-local-free = العرض المسبق المحلي المجاني
 import-local-apply = التقدم بطلب للاختيار
 import-local-images-only = اختار نسيج أو مادة للعرض المسبق المحلي
-import-local-staging-busy = إعداد وحدة المعالجة الرسومية مشغول؛ حاول مرة أخرى قريباً.
+
 import-base-standing = الدائمة
 import-base-walking = المشي
 import-base-sitting = جلسة
@@ -2045,7 +2045,6 @@ keybinds-numpad-2 = + (مغلقة)
 keybinds-numpad-3 = - (الضغط)
 ui-land-dialogs-select = - حدد -
 cli-fps-limit-requires-a-value-between-1-and-500 = يتطلب --fps-limit قيمة بين 1 و500
-cli-login-requires-three-values = --login تتطلب اسماً أولاً، ولقباً وكلمة سر
 cli-unknown-grid = شبكة غير معروفة لـ --grid: { $grid } (أغني، أديتي، اسم شبكة محفوظ أو URI للدخول)
 keybinds-numpad-4 = . (الضرب)
 keybinds-numpad-5 = (توقف)
@@ -2536,7 +2535,7 @@ world-profiles-no-payment-info-on-file = لا توجد معلومات عن ال�
 ui-place-details-information-about-this-place-is-unavailable-please-try-again = المعلومات عن هذا المكان غير متاحة، يرجى محاولة مرة أخرى في وقت لاحق.
 ui-notifications-no-notifications = لا توجد إخطارات
 ui-land-environment-no-parcel-is-selected-environment-settings-are-disabled = لا توجد حزمة مختارة. إعدادات البيئة معطلة.
-common-no-parcel-selected = لم يتم اختيار أي طرد.
+common-no-parcel-selected = لم تُحدَّد أي قطعة أرض.
 voice-no-audio-output = لا يوجد مخرج صوتي
 build-ui-tools-nothing-selected = لم يتم اختيار أي شيء.
 world-appearance-no-saved-outfit-to-restore = لا توجد ملابس محفوظة لاستعادتها.
@@ -3522,8 +3521,6 @@ common-debug = إصلاح الأخطاء
 world-mod-requesting-teleport = طلب نقل...
 common-request-teleport = طلب نقل عن بعد
 ui-contacts-ask-to-teleport-you = { "أسئلة " }{ $value0 }{ " لنقلك؟" }
-ui-contacts-message-hint = الرسالة (اختياري)
-ui-contacts-enter-to-confirm = اضغط على Enter للتأكيد
 ui-contacts-offer-teleport-to = { "الأدوات " }{ $value0 }{ " نقل إلى موقعك مع الرسالة التالية؟" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3538,7 +3535,7 @@ ui-environment-blue-density = الكثافة الزرقاء
 ui-environment-haze-density = كثافة الضباب
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = منذ آخر خروج
-ui-login-latest = أحدث
+
 ui-land-covenant-last-modified = آخر تعديل: { $when }
 ui-login-last-location = آخر موقع
 ui-login-favorites = المفضلة
@@ -3570,14 +3567,14 @@ ui-options-backup-restore = استعادة الإعدادات
 ui-options-backup-restore-help = يقرأ ملف النسخة الاحتياطية ويستعيد الأجزاء التي تختارها دفعة واحدة. يحتفظ هذا الجهاز ببيانات تسجيل الدخول وحجم النافذة والمجلدات وأجهزة الصوت ومفاتيح خدمات GIF.
 ui-options-backup-restore-button = استعادة…
 ui-options-backup-file-type = النسخ الاحتياطي لإعدادات Aurora
-ui-options-backup-saved = الإعدادات التي احتُفظ بها { $path }.
-ui-options-backup-save-failed = لا يمكن كتابة النسخ الاحتياطي.
+ui-options-backup-saved = حُفظت نسخة احتياطية من الإعدادات في { $path }.
+ui-options-backup-save-failed = تعذّر حفظ ملف النسخة الاحتياطية.
 ui-options-backup-not-a-backup = هذا الملف ليس نسخة احتياطية من إعدادات أورورا
 ui-options-backup-restore-title = هل تريد استعادة الإعدادات؟
-ui-options-backup-restore-from = احتياطي من { $date }أورورا { $version }1 - تحل الأجزاء التي وضعت عليها علامات محل الأجزاء الحالية.
-ui-options-backup-part-settings = الأفضليات، مع الألوان والاختصارات والأشرطة
+ui-options-backup-restore-from = نسخة احتياطية بتاريخ { $date } من Aurora { $version }. ستحل الأجزاء التي تحددها محل الأجزاء الحالية.
+ui-options-backup-part-settings = التفضيلات، بما فيها الألوان والاختصارات والأشرطة
 ui-options-backup-part-layout = تخطيط النوافذ
-ui-options-backup-part-skin = الجلد (ملفات الموضوع والتصميم)
+ui-options-backup-part-skin = المظهر (ملفات السمة والتخطيط)
 ui-options-backup-part-accounts =
     { $count ->
         [one] ملفات اﻷفضليات { $count } الحساب
@@ -3586,7 +3583,7 @@ ui-options-backup-part-accounts =
 ui-options-backup-account-kept = الحساب المسجل يحتفظ بملفاته الخاصة: استعادة من شاشة الدخول لوضعها مرة أخرى أيضا.
 ui-options-backup-restore-confirm = استعادة
 ui-options-backup-restored = تم استعادة الإعدادات من النسخة الاحتياطية.
-ui-options-backup-restore-failed = لم يتسن كتابة بعض ملفات النسخ الاحتياطي.
+ui-options-backup-restore-failed = تعذّرت كتابة بعض الملفات أثناء الاستعادة من النسخة الاحتياطية.
 ui-options-remove-aurora = إزالة Aurora من هذا الجهاز
 ui-options-remove-aurora-help = يزيل العناصر التي سجّلها Aurora خارج مجلداته: معالج الروابط والمفاتيح وكلمات المرور المحفوظة في مخزن بيانات اعتماد النظام وإضافة Blender. يعرض بعد ذلك المجلدات المتبقية لتتمكن من حذفها مع العارض.
 ui-options-remove-aurora-button = إزالة…
@@ -4834,7 +4831,7 @@ inspect-creator-profile-tip = ملف تعريفي للمؤلف الأصلي لل
 inspect-totals-visible = الوجوه المرئية
 inspect-totals-complexity = التعقيد
 inspect-totals-textures = النسيج
-ui-login-installed = المركبة
+
 world-inventory-demo-instructions = التعليمات
 build-ui-features-intensity = الكثافة
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = كثافة تأثيرات الإضاءة مثل السماء المشرقة الواقعية والتعرض الدينامي. القيمة الافتراضية هي 1.0؛ وقيمة 0 تعطلها؛ والقيم بين 0 و 1 تجمع بين الإضاءات المحيطة والإضاءة HDR.
@@ -5282,7 +5279,7 @@ ui-options-stream-title-announce = إرسال العنوان إلى القناة
 ui-options-stream-title-announce-help = وكذلك يهمس العنوان على هذه القناة، للسيناريوهات التي تستمع إليه
 ui-options-stream-title-channel = القناة
 ui-options-mute-when-minimized = صمت عند التقليل إلى أدنى حد
-ui-options-mute-when-minimized-help = لا يوجد صوت على الإطلاق عندما يكون المشاهدُ مُقلَّصاً إلى شريط المهام (فقدان التركيز ليس كافياً). ليس في Wayland، الذي لا يخبر النافذة بأنها مُقلّصة
+
 ui-options-camera-smoothing = التسوية
 build-land-smooth = سلس
 ui-bars-block-list = القائمة المغلقة
@@ -5657,7 +5654,7 @@ demo-normal-specular = العادية + المرآة
 build-ui-floaters-note-residents-may-override-this-setting = ملاحظة: يجوز للمقيمين أن يعطلوا هذا الوضع
 world-inventory-preview-invalid-notecard = بطاقة ملاحظة غير صحيحة.
 world-inventory-preview-truncated-notecard = بطاقة تسجيل مقطوعة
-common-notes = حواشي
+common-notes = ملاحظات
 ui-notifications-notifications = الإشعارات
 ui-emoji-food = الغذاء
 session-we-are-having-trouble-connecting-you-there-may-be = نحن نواجه مشكلة في الاتصال بك. قد تكون هناك مشكلات مع وصلتك بالإنترنت أو الشبكة. تحقق من وصلتك وحاول مرة أخرى بعد بضع دقائق.
@@ -7004,7 +7001,6 @@ ui-options-mouse = الفأر
 keybinds-mouse-back = الفأرة إلى الوراء
 keybinds-mouse-forward = الفأرة إلى الأمام
 keybinds-mouse = { "الفأر " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = أسفل الاسم في علامات الاسم، بجانبه في الدردشة
 ui-options-below-the-name-from-green-to-red-based-on = تحت الاسم، من الأخضر إلى الأحمر استناداً إلى حد التعقيد (مثل العرض التقليدي)
 ui-options-below-the-name-from-green-to-red-based-on-2 = أسفل الاسم، من الأخضر إلى الأحمر استناداً إلى حد التعقيد (كما هو الحال في العرض التقليدي)؛ رمادي لنفسك
 common-subdivide = التقسيم الفرعي
@@ -7722,7 +7718,7 @@ build-ui-features-glass = الزجاج
 build-ui-object-locked = مقفلة
 ui-options-commands-to-an-avatar = إلى صورة
 ui-options-commands-to-a-region = إلى منطقة
-ui-login-version = النسخة
+
 ui-perf-compact-version = النسخة المدمجة
 ui-login-development-version = نسخة التطوير
 ui-minimap-green = أخضر
@@ -8092,7 +8088,7 @@ photo-quality-warning-title = هل تدفع الرسوميات إلى الحد �
 photo-quality-warning-text = تقوم جودة الصور برفع كل إعدادات الرسوميات إلى أقصى حد لها عندما تكون نافذة الصور مفتوحة: مسافة الرسم، مستوى التفاصيل (LOD)، الظلال، الانعكاسات، النسيج الكامل الدقة، MSAA 8x وصورة رسمت بحجم ضعف. على جهاز كمبيوتر أو بطاقة رسومية متواضعة، يمكن للمشاهد أن يتباطأ كثيراً، أو يتجمد أو يتعطل. ستعود إعدادتك عندما تطفئها أو تغلق نافذه الصور.
 photo-quality-warning-ok = شغل على أي حال
 photo-quality-loading = تحميل التفاصيل...{ $count } )المنسوجات(
-photo-quality-reduced = انخفاض الجودة: ذاكرة الفيديو ممتلئة تقريبا
+
 photo-quality-off-after-crash = إطفاء جودة الصور بعد حدوث عطل
 photo-quality-off-after-crash-help = عندما يتعطل أورورا أو يتم إيقافه بينما تكون جودة الصورة على، يقوم البدء التالي بإطفائه ويقول ذلك على شاشة الدخول.
 photo-freeze-hint = تم التقاطه الآن و يبقى على الشاشة حتى يتم حفظه
@@ -9083,8 +9079,6 @@ common-scale = الجدول
 demo-scale-scale-alpha-mask = المقياس (SCALE)، قناع ألفا
 ui-environment-hdr-scale = مقياس تقرير التنمية البشرية
 ui-land-media-automatic-scaling = الجدول الآلي
-ui-options-interface-scale = مقياس الوصلة البينية
-ui-options-interface-scale-help = اسحب لتغيير حجم الواجهة الحية. المركز هو الحجم الافتراضي (100%). يمكنك أيضاً كتابة نسبة مئوية والضغط على Enter.
 ui-environment-personal-lighting = الإضاءة الشخصية
 common-personal-lighting = الإضاءة الشخصية ...
 ui-options-listen = إستمعي
@@ -9350,7 +9344,6 @@ hud-move-locked = قفل الحركة السريعة
 hud-local-scale-reset = إعادة إلى 100%
 hud-local-scale-forget = نسيت الحجم المخزن
 hud-local-scale-help = إبقاء مفتاح HUD: يسحب اليسار للتحرك ، العجلة لإعادة الحجم ، Shift لخطوات أدق. الحجم محفوظ على هذا الحاسوب حسب الاسم والمؤلف ، لهذا الحساب. أثناء تعديل HUD ، العجلة بدون هذا المفتاح تكبر عرض جميع HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9956,10 +9949,10 @@ update-title = تتوفر معلومات مستكملة
 update-downloading-title = تنزيل التحديث
 update-ready-title = جاهز للتحديث
 update-intro = نسخة جديدة من أورورا تنتظرك
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = ما الجديد
-update-demo-notes = Added support for the latest version of Windows 10.• Support for Windows 8.1, Windows 7 and Windows Server 2012.••• ••• New features:• Advanced security features.• Newly added support for Windows XP, Vista and XP Professional•• Verified installation with rollback.•Verified installation without rollback• Verification of installation with Rollback if startup fails.• Verify installation••·••
+
 update-downloading = التنزيل جارٍ
 update-transfer = { $downloaded } / { $total } MB
 update-ready = تم إنجاز التنزيل.
@@ -11399,19 +11392,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = ألف - استعراض عام
 ui-land-overview-manage-tab = الإدارة
-ui-land-overview-people-tab = الأشخاص والأشياء
+
 ui-land-overview-change-picture = تغيير الصورة
 ui-land-overview-public-land = الأراضي العامة
-ui-land-overview-group-owner = مملوكة للمجموعة
-ui-land-overview-group-word = المجموعة
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } مجاني
-       *[other] { $count } مجاني
-    }
-ui-land-overview-access = الوصول
-ui-land-overview-arrival = الوصول
-ui-land-overview-open-to-all = مفتوح للجميع
+
+
 ui-land-overview-group-and-list = المجموعة والقائمة
 ui-land-overview-list-only = القائمة فقط
 ui-land-overview-arrival-blocked = مجمدة
@@ -11419,11 +11404,8 @@ ui-land-overview-arrival-fixed = نقطة الهبوط
 ui-land-overview-arrival-fixed-at = نقطة الهبوط ({ $position })
 ui-land-overview-arrival-anywhere = في أي مكان
 ui-land-overview-build = البناء
-ui-land-overview-build-group = البناء: مجموعة
-ui-land-overview-no-build = لا مبنى
-ui-land-overview-scripts = السيناريوهات
-ui-land-overview-scripts-group = النصوص: مجموعة
-ui-land-overview-no-scripts = لا توجد نصوص
+
+
 ui-land-overview-fly = الطيران
 ui-land-overview-no-fly = لا طيران
 ui-land-overview-push = الدفع
@@ -11433,21 +11415,20 @@ ui-land-overview-damage = الأضرار
 ui-land-overview-damage-tip = الضرر المسموح به: يمكنك أن تصاب هنا
 ui-land-overview-voice = الصوت
 ui-land-overview-no-voice = لا صوت
-ui-land-overview-object-entry = إدخال كائن
-ui-land-overview-object-entry-group = القيد الخاص بالكائن: مجموعة
-ui-land-overview-no-object-entry = لا يوجد قيد لأي جسم
+
+
 ui-land-overview-no-object-entry-tip = لا يمكن للأشياء من الطرود الأخرى أن تدخل هذا
 ui-land-overview-go-to-landing-point = اذهب إلى نقطة الهبوط
 ui-land-overview-go-to-parcel = اذهب إلى الطرد
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = قف على هذه القطعة لإنشاء معالمها.
-ui-land-overview-buy = شراء ...
+
 ui-land-overview-report = التقرير
 ui-land-overview-more = المزيد من الإجراءات
 ui-land-overview-copy-land-id = نسخة من بطاقة هوية الأرض
 ui-land-overview-description = وصف المشروع
 ui-land-overview-no-description = لا يوجد وصف
-ui-land-overview-covenant = عقد التركة
+
 ui-land-overview-read-all = قراءة كلها
 ui-land-overview-read-less = أظهر أقل
 ui-land-overview-resell =
@@ -11465,22 +11446,20 @@ ui-land-overview-never-modified = لم تعدل أبدا
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = معلومات
 ui-land-overview-estate = الممتلكات
-ui-land-overview-region = المنطقة
-ui-land-overview-in-search = قيد البحث
+
+
 ui-land-overview-traffic = حركة المرور
-ui-land-overview-acquired = المقتناة في 30 حزيران/يونيه 2014
-ui-land-overview-sale = البيع
-ui-land-overview-for-sale-price = للبيع: دولار ليبيري { $price }
+
+
 ui-land-overview-land-id = هوية البلد
-ui-land-overview-click-to-copy = انقر للنسخ
-ui-land-overview-media-and-sound = وسائط الإعلام والصوت
-ui-land-overview-media = وسائط الإعلام
+
+
 ui-land-overview-none = لا شيء
-ui-land-overview-no-page = لا توجد صفحة
+
 ui-land-overview-visitor = زائر
 ui-land-overview-officer = موظف
 ui-land-overview-view-as = انظر كـ
-ui-land-overview-view-as-tip = انظر إلى الطرد كما يراه الزائر: لا يمكن تغيير أي شيء أثناء تشغيل هذا الخيار
+
 region-title = المنطقة/الملكية
 region-help = المنطقة التي أنت فيها وممتلكاتها: القواعد، صحة المحاكاة، العهد
 region-people-tab = ألف - الناس
@@ -11966,24 +11945,20 @@ region-grid-position = الوظيفة
 region-server = حاسوب خدمة الشبكة
 region-experiences-value = { $trusted } موثوق بها { $allowed } مسموح بها
 ui-land-manage-access = من يستطيع المجيء
-ui-land-manage-rules = ماذا يمكن للزوار أن يفعلوا
-ui-land-manage-objects = الأجسام والأعداد الأولية
-ui-land-manage-visibility = الوضوح والبحث
-ui-land-manage-media = وسائط الإعلام والصوت
-ui-land-manage-environment = ألف - البيئة
+
+
 ui-land-manage-experiences = الخبرات
-ui-land-manage-sale = البيع والملكية
+
 ui-land-manage-build = البناء
 ui-land-manage-group = المجموعة
 ui-land-manage-apparent-time = الوقت الظاهري للنهار
-ui-land-manage-home-page = الصفحة الرئيسية
+
 ui-land-manage-replace-texture = النسيج المستبدل
 ui-land-manage-avatar-sounds = أصوات أفاتار
 ui-land-manage-size = الحجم
 ui-land-manage-type = النوع
-ui-land-manage-xp-allowed = التجارب المسموح بها
-ui-land-manage-xp-blocked = التجارب المعطلة
-ui-land-manage-sold-to = إلى { $who }
+
+
 ui-land-scripts-parcel-tab = هذه الأرض
 ui-land-scripts-mine-tab = ملحقاتي
 ui-land-scripts-waiting = طلب المعلومات ...
@@ -12010,7 +11985,7 @@ ui-land-scripts-attachments-search = اسم الجسم ...
 ui-land-scripts-results = الأجسام: { $shown } / { $total }
 ui-land-scripts-sort-tip = انقر للترتيب، ثم انقر مرة أخرى لعكس الترتيب.
 ui-land-manage-choose = اختار...
-ui-land-manage-env-custom-tip = "من المخزون" يفتح مختار الإعدادات، "التخصيص" محرر دورة اليوم في يوم الطرد.
+
 ui-land-picker-experience-title = اختار تجربة
 ui-land-picker-experience-hint = اسم الخبرة
 ui-land-picker-experience-rating = حتى
@@ -12038,62 +12013,50 @@ ui-land-manage-lock-public = ترى الإعدادات دون أن تتمكن م
 ui-land-manage-lock-group = أنت ترى الإعدادات دون أن تكون قادرا على تغييرها: فقط ضباط من { $group } مع القوى المطابقة يمكن.
 ui-land-manage-lock-owner = ترى الإعدادات دون أن تكون قادرا على تغييرها: فقط مالك الطرد يمكن.
 ui-land-manage-missing-power = قراءة فقط: هذا يحتاج إلى قوة المجموعة"{ $power }".
-ui-land-manage-access-why = اختار من يمكنه الدخول بدون "الجميع" تظهر خطوط حمراء حول الطرد للآخرين
+
 ui-land-manage-access-estate = لا تسمح الممتلكات للطرود بتقييد وصولهم إليها.
 ui-land-manage-set-by-estate = مطلوب من قبل التركة.
 ui-land-manage-see-in-region = المنطقة/الإقليم
 ui-land-manage-age = يجب أن يكون عمره 18 سنة أو أكثر
 ui-land-manage-age-desc = وكذلك وضع إطار للملكية: يمكن لصاحب الملكية أن يطلب ذلك.
 ui-land-manage-payment = معلومات المدفوعات في الملف
-ui-land-manage-group-enters = الفريق { $group } يدخل دون قيود
-ui-land-manage-passes = بيع التصاريح
-ui-land-manage-passes-desc = ويمنح تصريح الدخول دخولا مؤقتا لمن لا ترد أسماؤهم في القائمة.
+
+
 ui-land-manage-routing = توجيه النقل عن بعد
-ui-land-manage-routing-desc = حيث يصل أولئك الذين ينقلون هنا.
+
 ui-land-manage-landing-point = نقطة الهبوط
-ui-land-manage-landing-point-at = ({ $position })مواجهة( { $heading }يجب أن تكون على الطرد لوضعه
-ui-land-manage-landing-point-none = لا شيء، يجب أن تكون على الطرد لوضعه.
+
+
 ui-land-manage-clear = -مطهر .
-ui-land-manage-set-here = حدد هنا
-ui-land-manage-lists-elsewhere = قوائم الوصول والحظر: في "الأشخاص والأشياء"
-ui-land-manage-rules-why = "الجميع" يشمل المجموعة. يمكن للمملكة فرض بعض الإعدادات (التلف، الدفع).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = أحضروا الأشياء
 ui-land-manage-run-scripts = تشغيل النصوص
-ui-land-manage-use-with-care = استخدم بحذر
+
 ui-land-manage-safe = لا ضرر (آمن)
-ui-land-manage-safe-desc = القتال لا يأخذ الصحة هنا.
+
 ui-land-manage-push-desc = سيناريوهات الآخرين لا يمكن أن تدفعك
 ui-land-manage-push-region = قواعد المنطقة تأخذ الأسبقية
 ui-land-manage-see-avatars = رؤية والتحدث من الطرود المجاورة
-ui-land-manage-others = مصادر أخرى
-ui-land-manage-impact = ألف - الأثر { $impact } / { $capacity } على الطرد { $used } / { $max }
-ui-land-manage-selected-sat = انتخبت أو انضمت إلى: { $count }
+
+
 ui-land-manage-auto-return = الإعادة التلقائية لأشياء المقيمين الآخرين
-ui-land-manage-auto-return-desc = بعد هذا التأخير، تعود الأشياء التي تركها غير الأعضاء إلى مالكها. 0 = أبدا.
-ui-land-manage-return = الأجسام العائدة
-ui-land-manage-return-desc = حسب الفئة؛ مالك واحد في كل مرة في "الأشخاص والأشياء".
-ui-land-manage-return-others = آخرين
-ui-land-manage-return-group = المجموعة
-ui-land-manage-return-owner = المالك
+
+
 ui-land-manage-show-tip = تسليط الضوء على هذه الأجسام في العالم
 ui-land-people-show-tip = إبراز أشياء هذا المالك في العالم
 ui-land-manage-search-desc = L$ { $fee } وتستخدم الفئة والتصنيف والصورة والوصف في النتائج.
-ui-land-manage-category-rating = الفئة والتصنيف
-ui-land-manage-visibility-advanced = متقدمة: الاسم، الوصف، الصورة (الاسم والصورة أيضا في العنوان)
-ui-land-manage-name = الاسم
+
+
 ui-land-manage-picture-desc = يظهر في البحث وفي العنوان.
-ui-land-manage-show = عرض
-ui-land-manage-hide = إخفاء
-ui-land-manage-media-why = الموسيقى (URL، المفضلة)، وسائط الطرد (النوع، الصفحة، النسيج المستبدل، الحجم، الحلقة)، الإشارات والأصوات، أصوات avatar (كل شخص / مجموعة)، الصوت (على، مقتصر على الطرد)، إخفاء MOAP.
-ui-land-manage-parcel-media = الوسائل
+
+
 ui-land-manage-env-region = باء - المنطقة
 ui-land-manage-env-inventory = من المخزون
 ui-land-manage-env-custom = العرف
-ui-land-manage-environment-why = السماء والماء ودورة النهار التي ترى على قطعة الأرض
+
 ui-land-manage-environment-advanced = متقدمة: طول النهار والانحراف، وارتفاعات السماء
-ui-land-manage-ground-water = الأرض والمياه
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } مسموح بها
@@ -12102,12 +12065,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } مسدودة
        *[other] { $blocked } مسدودة
     }
-ui-land-manage-sale-why = بيع (السعر، إلى من، مع الأشياء)، إلغاء البيع، اختيار المجموعة، السند للمجموعة والمساهمة، التخلي، استرداد، معلومات النص.
-ui-land-manage-ownership = الملكية
-ui-land-manage-acquired-on = المقتناة في 30 حزيران/يونيه 2014 { $date }
+
+
 ui-land-people-allowed = مسموح به دائما
 ui-land-people-banned = محظور
-ui-land-people-ban = حظر
+
 ui-land-people-left = { $left } المتبقية
 ui-land-people-allowed-hint = وهم يأتون حتى عندما يكون الوصول إليهم مقيدا.
 ui-land-people-banned-hint = ولا يمكن للمقيمين المحظورين دخول البلد أو التحليق فوقه.
@@ -12117,7 +12079,7 @@ ui-land-people-selected =
        *[other] { $count } مختارة
     }
 ui-land-people-remove = حذف
-ui-land-people-duration = المدة ...
+
 ui-land-people-owners = الأجسام حسب المالك
 ui-land-people-owners-count =
     { $objects ->
@@ -13460,7 +13422,7 @@ water-effects-title = ألف - المياه
 water-effects-enabled = تعزيز الآثار المائية
 water-effects-help = تأثيرات المياه المحلية لمياه المنطقة. الأشياء والأوفاتارات تحتفظ بمحاكاة فيزياءهم.
 water-effects-quality = نوعية الآثار
-water-effects-quality-help = يتحكم في مسافة التفاعل، وتفاصيل المحاكاة وعدد القطرات والفقاعات. يتم الاحتفاظ بالخيارات الفردية.
+
 water-effects-waves = الموجات الهندسية
 water-effects-shore = رغوة ساحلية
 water-effects-contact = رغوة حول الأشياء
@@ -13700,7 +13662,7 @@ poser-bone-toe = أصابع القدم
 poser-mode-rotation = التناوب
 poser-mode-position = الوظيفة
 poser-mode-scale = الجدول
-poser-delta = المُقلّصات تُظهر فقط تغييراتي (غير المُمسّة تقرأ صفر)
+
 poser-mirror = مرآة إلى الجانب الآخر
 poser-flip = القفل
 poser-symmetry-lr = من اليسار إلى اليمين
@@ -13820,8 +13782,8 @@ poser-options-overwrite = اسأل قبل استبدال الوضع
 poser-show-gizmo = أظهر اليدوية على المفصل المختار
 poser-handles = يدوية
 poser-values-total = المجموع الفرعي
-poser-tip-values-total = يظهر كل مزلقة الزاوية الكاملة للمفصل، بما في ذلك انحناءه الأولي.
-poser-tip-values-change = يظهر كل مُسلّط فقط ما تغيرته منذ بدء الوضع. لا تلمس يقرأ 0.
+
+
 poser-values-change = التغيير
 poser-handles-show = عرض
 poser-handles-hide = إخفاء
@@ -14644,7 +14606,7 @@ wearable-not-worn = ارتدي هذا البند قبل تحريره.
 wearable-changed = هذا البند المظهر تغير أو لم يعد يرتدى. افتح مرة أخرى لتحريرها.
 wearable-error = لم يكن من الممكن قراءة أو حفظ هذا الأصل المظهري.
 wearable-readonly = لا يمكن تعديل هذا البند.
-wearable-texture-inventory = إختار نسيج من مخزونك.
+
 wearable-local-preview = الحفظ يحتفظ بمراجع النسيج المحلي دون تحميل الصور.
 wearable-loading = ... تحميل البند المظهر
 wearable-saving = إنقاذ ...
@@ -14850,7 +14812,6 @@ about-commit = بناء التزام
 about-build = إنشاء ملف تعريفي
 about-language = اللغة
 about-window-size = حجم النافذة
-about-ui-scale = توسيع نطاق واجهة المستخدم
 about-rlva = API لـ RestrainedLove
 about-off = غير متاح
 about-os = نسخة نظام التشغيل
@@ -15167,7 +15128,7 @@ ui-weather-northern-lights-direction-tip = حيث يوجد الشفق، كما �
 ui-weather-northern-lights-height = الطول
 ui-weather-northern-lights-height-tip = مدى ارتفاع قدمه عند النظر إليه: منخفض فوق الأفق، أو مرتفع فوق الرأس
 ui-weather-northern-lights-colours = الألوان
-ui-weather-northern-lights-colours-tip = أخضر بالكامل، أو أخضـر تحت البنفسجي، أو تحت الأحمر كما في عاصفة قوية
+
 ui-weather-northern-lights-green = أخضر
 ui-weather-northern-lights-violet = فيرول
 ui-weather-northern-lights-red = الأحمر
@@ -16518,7 +16479,6 @@ teleport-hint-hypergrid-visitors-refused = تلك الشبكة لا تسمح إ�
 teleport-hint-hypergrid-destination-gone = لم تعد المنطقة المستهدفة موجودة أو انتقلت، وقد تكون المعالم والروابط مع الشبكات الأخرى قديمة.
 toolbar-edit = تعديل الأزرار والقوائم...
 toolbar-title = الأزرار والقوائم
-toolbar-interface-locked = الوصلة البينية مقفلة
 toolbar-help = اسحب الأزرار أو مدخلات القائمة إلى أعلى، أسفل أو الشريط الجانبي. إسقط الزر هنا لإزالته. انقر بزر الماوس الأيمن على أي زر لتغيير مظهره.
 toolbar-help-classic = اسحب الأزرار أو مدخلات القائمة إلى أعلى، أسفل أو الشريط الجانبي. إسقط الزر هنا لإزالته. انقر بزر الماوس الأيمن على أي زر لتغيير مظهره.
 toolbar-help-modes = اختار الأيقونات، العلامات، كلاهما، أو الشريط الافتراضي لكل زر. اسحب المدخلات داخل قائمة Aurora لإعادة ترتيبها.
@@ -16609,7 +16569,6 @@ toolbar-edit-bottom = أسفل
 toolbar-edit-left = اليسرى
 toolbar-edit-right = اليمين
 toolbar-edit-help = انقر على البند لاختياره، أو اسحبه لنقله، او انقر بزر الماوس الأيمن لاختيارات التحرير. أغلق هذه النافذة للانتهاء.
-toolbar-edit-locked = الشريط مُقفل، أفتحه من الأسفل لتغيير الواجهة
 toolbar-edit-move = انتقل إلى
 toolbar-edit-split-before = مقسمة قبل
 toolbar-edit-split-after = مقسمة بعد
@@ -16726,7 +16685,6 @@ toolbar-notecard-help = تصميم ومظهر أشرطة الأدوات والأ
 toolbar-notecard-saved = تم حفظ تخطيط الواجهة في مخزونك.
 toolbar-notecard-invalid = لا تحتوي هذه البطاقة الملحوظة على مخطط وصلة بينية متوافق.
 toolbar-notecard-unavailable = لم تعد هذه البطاقة متاحة أو لا يمكن نسخها.
-toolbar-notecard-layout-changed = تغيرت الواجهة أثناء تحميل بطاقة الملاحظات. أعيد تحميلها لتطبيق تخطيطها.
 toolbar-notecard-demo-valid = وصلة بينية للمصورين
 toolbar-notecard-demo-invalid = بطاقات أخرى
 toolbar-notecard-too-large = هذه الواجهة هي كبيرة جداً بالنسبة لبطاقة ملاحظات.
@@ -16742,8 +16700,6 @@ toolbar-preset-save-name = اسم الوصلة البينية
 toolbar-preset-save-new = واجهة شخصية جديدة
 toolbar-preset-save-replace = استبدال هذا الواجهة الشخصية
 toolbar-preset-save-unavailable = لا يمكن حفظ هذه الواجهة هنا. اختر اسماً آخر أو واجهة شخصية متاحة وقابلة للتحرير.
-toolbar-interface-delete-unavailable = لا يمكن حذف هذه الواجهة الشخصية.
-toolbar-interface-delete-confirm = هل تريد نقل الواجهة الشخصية «{ $name }» إلى سلة المهملات؟
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -16814,7 +16770,7 @@ toolbar-confirm-restore-undoable = هل تريد استعادة الأزرار �
 toolbar-confirm-clear-undoable = هل تريد إعادة كل زر إلى هذه النافذة وترك شريط الأدوات فارغ؟ يعيد التراجع الواجهة التي لديك الآن.
 import-sound-seek = تحرك رأس التشغيل
 import-wav-file-size-limit = ملف WAV كبير جداً. الحجم الأقصى هو { $limit } ميغابايت لكل ملف.
-build-default-object-permissions-failed = كانت هناك مشكلة في حفظ أذونات الكائن الافتراضية: { $reason }. يرجى محاولة تحديد الأذونات الافتراضيه لاحقاً.
+build-default-object-permissions-failed = تعذّر حفظ الأذونات الافتراضية للكائنات: { $reason }. يُرجى إعادة المحاولة لاحقًا.
 import-confirm-sound-pieces =
     { $count ->
         [one] وسيجري تحميل مقطع صوتي واحد.
@@ -16883,7 +16839,7 @@ ui-options-dlss-fg-status-held-no-copy = لا يعمل: لا يمكن نسخ ق�
 ui-options-dlss-fg-status-present-mode = تشغيل الطريقة الاحتياطية: AURORA_PRESENT_MODE تجبر طريقة عرض أخرى غير Fifo للمقدم، لذلك يعرض المشاهد كلا الإطارين بنفسه، في ذلك الوضع، و Reflex مطفأ.
 ui-options-dlss-fg-status-reflex-failed = Reflex: off، حيث أن أحد مكالماته فشل (يذكر السجل ما هو)؛ تأخر المدخلات أعلى قليلاً.
 ui-options-dlss-reflex = انعكاس
-ui-options-dlss-reflex-help = إن فيديا ريفلكس يقصر الوقت بين مدخلاتك و الشاشة، عن طريق إبقاء بطاقة الرسوميات من صف الإطارات. تشغيل + تعزيز أيضا يحافظ على ساعات البطاقة إلى الأعلى بينما المعالج يحتفظ بها، باستخدام المزيد من الطاقة. توليد الإطار يحافظ رفلكس على الأقل على تشغيل، كما تتطلب إن فييديا. على ويندوز، تشغيله من غير فعالة يؤثر بعد إعادة البدء، ما لم يكن توليد إطارات نشط في البداية. على لينكس، مقدم sl-ngx يعمل على swapchain الخاص به، الذي يعرض تحت التزامن العمودي أيا كان ذلك الوضع، مع نسخة من كل إطار. التجريبي، غير نشط حسب الافتراض.
+ui-options-dlss-reflex-help = تقلّل NVIDIA Reflex زمن الاستجابة بين الإدخال وعرض النتيجة على الشاشة بالحد من تراكم الإطارات في قائمة انتظار بطاقة الرسوميات. يحافظ خيار «تشغيل + تعزيز» على ارتفاع تردد البطاقة أيضًا عندما يحدّ المعالج من سرعتها، مما يستهلك طاقة أكبر. يتطلب توليد الإطارات تشغيل Reflex على الأقل، وفقًا لمتطلبات NVIDIA. في Windows، يسري التبديل من «إيقاف» بعد إعادة التشغيل، إلا إذا كان توليد الإطارات نشطًا عند بدء التشغيل. في Linux، يستخدم مكوّن العرض في sl-ngx سلسلة تبديل خاصة به تعمل بالمزامنة الرأسية بغض النظر عن إعدادها، مع نسخ كل إطار. الميزة تجريبية ومتوقفة افتراضيًا.
 ui-options-dlss-reflex-off = غير متاح
 ui-options-dlss-reflex-on = على
 ui-options-dlss-reflex-boost = تشغيل + تعزيز
@@ -16926,12 +16882,12 @@ app-chat-commands-frame-rate-limit-set = حد معدل الإطارات محدد
 app-chat-commands-frame-rate-limit-off = الحد الأقصى لمعدل الإطارات مطفأ.
 ui-options-pointer = مؤشر الفأرة
 ui-options-pointer-size = حجم المؤشر
-ui-options-pointer-size-help = حجم مؤشر Aurora يبدو في البكسلات المادية. النظام يستخدم نظام التشغيل الخاص بك حجم المؤشر.
-ui-options-pointer-look = نظرة نقطة
-ui-options-pointer-look-help = الشكل المستخدم عندما لا يكون مؤشر العمل الخاص نشطاً. سهم الموضوع يستخدم ألوان الموضوع النشط.
-ui-options-pointer-original = سهم الموضوع
+ui-options-pointer-size-help = يُقاس حجم مؤشر Aurora بالبكسلات الفعلية. يستخدم خيار «النظام» حجم المؤشر المحدد في نظام التشغيل.
+ui-options-pointer-look = شكل المؤشر
+ui-options-pointer-look-help = شكل المؤشر عند عدم استخدام مؤشر خاص بإجراء معيّن. يتّبع سهم السمة ألوان السمة الحالية.
+ui-options-pointer-original = سهم السمة
 ui-options-pointer-arrow = سهم
-ui-options-pointer-crosshair = مؤشر على شكل صلب
+ui-options-pointer-crosshair = مؤشر متقاطع
 ui-options-pointer-ring = مؤشر حلقي
 ui-options-pointer-system = مؤشر النظام الأصلي
 ui-options-touch-cursor = مؤشر اللمس
@@ -17028,7 +16984,7 @@ ui-options-chat-logs-legacy-folder-found = تم العثور على مجلد س�
 ui-options-chat-logs-other-account = هذا المجلد تابع لحساب آخر ({ $folder }). سيظل المجلد الحالي مستخدمًا.
 ui-options-chat-logs-main-grid-folder = هذا المجلد ({ $folder }) يحتوي على سجلات الشبكة الرئيسية الخاصة بك، وليس سجلات Second Life Beta (Aditi). الاحتفاظ بالمجلد الحالي.
 ui-options-chat-logs-switch-to = اتجه إلى { $folder }
-ui-options-chat-logs-change-failed = لا يمكن تغيير المجلد: يبقى المجلد السابق.
+ui-options-chat-logs-change-failed = تعذّر تغيير المجلد. سيظل المجلد السابق مستخدمًا.
 search-places-relevance = ألف - الأهمية
 search-places-traffic-desc = حركة المرور: من مرتفع إلى منخفض
 search-places-name-asc = اسم الطرد: من ألف إلى ذال
@@ -17061,12 +17017,12 @@ ui-appearance-folders-cannot-move = ولا يتحرك ملف الملابس إل
 ui-options-legacy-lists-policy = هذه النافذة تضيف القوائم المختارة لهذا الحساب. تاريخ نقل عن بعد يمكن أيضا استيراد تلقائيا مرة واحدة، في أول دخول مؤهل Second Life. زيارات نقل عن بُعد القديمة التي قمت بإزالتها تبقى مزيل. إعادة استيعاب القوائم الأخرى يمكن أن يستعيد القيودات المحذوفة. الأشياء على القائمة السوداء المستوردة الأصول تغادر العالم فورا.
 toolbar-command-build-focus = كاميرا تركيز
 toolbar-command-build-grab = نقل الأشياء
-interface-notice-title = الوصلة البينية هي الآن وحدات قياسية
-interface-notice-intro = يمكن الآن نقل وإعادة ترتيب الشريط والكتل والدرجات، ويأتي المشاهدون بواجهات جاهزة. لم تتغير واجهتك.
+interface-notice-title = أصبحت الواجهة قابلة لإعادة الترتيب
+interface-notice-intro = يمكنك الآن نقل الأشرطة والكتل والأدراج وإعادة ترتيبها. يوفر العارض أيضًا واجهات جاهزة. واجهتك الحالية لم تتغيّر.
 interface-notice-offer = تستبدل واجهة { $interface } أشرطة الأدوات وتمنح النوافذ مظهر Aurora. تبقى أشرطتك محفوظة، ويمكن استعادتها باختيار «{ $previous }» من «{ $customize }».
 interface-notice-later = يمكنك الوصول إلى الواجهات في أي وقت من «{ $customize }» في قائمة Aurora.
-interface-notice-try = جرب الوصلة البينية { $interface }
-interface-notice-keep = إبقي على مني
+interface-notice-try = جرّب واجهة «{ $interface }»
+interface-notice-keep = احتفظ بواجهتي
 toolbar-previous-interface = الواجهة السابقة
 toolbar-previous-interface-tip = أعد الشريط الذي كان لديك قبل أن تحاول الوصلة { $interface }
 ao-status-off = ميزة AO متوقفة
@@ -17236,3 +17192,98 @@ ao-cycle-off = غير متاح
 ao-switches-every = مفاتيح كل { $time }
 ao-tile-swimming = السباحة
 ao-tile-water-walk = المشي على الماء
+
+### Interface and viewer updates
+
+toolbar-interface-lock = قفل الواجهة
+cli-login-requires-two-values = يتطلب الخيار --login الاسم الأول واسم العائلة.
+cli-login-password-ignored = لم يعد الخيار --login يقبل كلمة مرور. يتجاهل Aurora كلمة المرور الممرَّرة ويستخدم كلمة المرور المحفوظة لهذا الحساب.
+ui-options-chat-usernames = إظهار أسماء المستخدمين في الدردشة
+ui-options-chat-usernames-hint = يُعرض اسم المستخدم بجانب اسم العرض في كل رسالة، في الدردشة القريبة وجميع المحادثات. يظل ظاهرًا في شارات الأسماء وأعلى نافذة المحادثة. يتطلب تفعيل «مع اسم المستخدم» ضمن «الشخصيات › الأسماء».
+ui-options-recent-emojis-toggle = طريقة إظهار الرموز التعبيرية الأخيرة وإخفائها
+ui-options-recent-emojis-toggle-hint = يحدد طريقة إظهار صف الرموز التعبيرية الأخيرة وإخفائه من شريط الدردشة ونافذة المحادثات. عند اختيار «التفضيلات فقط»، يتحكم الخيار أعلاه في ظهور الصف.
+ui-options-recent-emojis-toggle-arrow = السهم قبل زر الرموز التعبيرية
+ui-options-recent-emojis-toggle-right-click = النقر بزر الفأرة الأيمن على زر الرموز التعبيرية
+ui-options-recent-emojis-toggle-off = التفضيلات فقط
+ui-options-unread-mark = تمييز المحادثات غير المقروءة في القائمة
+ui-options-unread-mark-hint = طريقة تمييز المحادثات التي تضم رسائل غير مقروءة: علامة عند الحافة اليسرى، أو نبض رمادي خلف المحادثة، أو توهج رمادي حول صورتها. يتحرك النبض والتوهج عند وصول رسالة، ثم يظلان خافتين إلى أن تُقرأ المحادثة.
+ui-options-unread-mark-tick = علامة
+ui-options-unread-mark-pulse = نبض
+ui-options-unread-mark-glow = توهج
+ui-options-chat-thumbnails-scroll = تمرير الصور المصغّرة بالأسهم
+ui-options-chat-thumbnails-scroll-hint = عندما تتجاوز المحادثات المفتوحة المساحة المتاحة، يمرّر سهمان صورها المصغّرة وتبقى الأزرار في وسط الشريط السفلي في مكانها. عند الإيقاف، يعرض مربع «+N» المحادثات الأخرى وتزيح الصور المصغّرة الأزرار جانبًا.
+ui-contacts-message-optional-hint = رسالة (اختيارية)
+ui-contacts-enter-confirms-tip = اضغط Enter للتأكيد، كما عند النقر على الزر أدناه.
+dev-toolbox-kind-action = إجراء
+dev-toolbox-t2 = إعادة تحميل برامج التظليل
+dev-toolbox-shader-reload-started = جارٍ إعادة تحميل برامج التظليل من نسخة الشفرة المصدرية…
+dev-toolbox-shader-reload-done = أُعيد تحميل برامج التظليل خلال { $ms } مللي ثانية. الملفات المتغيّرة: { $files }
+dev-toolbox-shader-reload-failed = تعذّرت إعادة تحميل برامج التظليل. سيستمر استخدام البرامج الحالية. السبب: { $error }
+ui-chat-recent-emojis-right-click-show = النقر بزر الفأرة الأيمن: إظهار الرموز التعبيرية الأخيرة
+ui-chat-recent-emojis-right-click-hide = النقر بزر الفأرة الأيمن: إخفاء الرموز التعبيرية الأخيرة
+ui-options-with-username-hint = أسفل الاسم في شارات الأسماء، وبجانبه في الدردشة عند تفعيل «الدردشة › إظهار أسماء المستخدمين في الدردشة».
+ui-options-window-scale = مقياس النوافذ
+ui-options-window-scale-help = اسحب لتغيير حجم النوافذ ومربعات الحوار والإشعارات فورًا. يشير الوسط إلى الحجم الافتراضي (100%). يمكنك أيضًا كتابة نسبة مئوية والضغط على Enter.
+ui-options-bar-scale = مقياس الأشرطة
+ui-options-bar-scale-help = اسحب لتغيير حجم الشريط العلوي وأشرطة الأدوات وشريط الدردشة والقوائم التي تفتحها فورًا. يشير الوسط إلى الحجم الافتراضي (100%). يمكنك أيضًا كتابة نسبة مئوية والضغط على Enter.
+cli-usage = { "Aurora Viewer\u000A\u000Aالاستخدام: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   يحدد عنوان النافذة واسم سجلها (aurora-<text>.log أو aurora-demo-<text>.log في وضع العرض التجريبي)\u000A  --fps-limit <fps>  يحد معدل الإطارات لهذه العملية من 1 إلى 500 إطار في الثانية دون حفظ التفضيلات\u000A  --language <code>  يحدد لغة الواجهة لهذه العملية (" }{ $languages }{ ")\u000A  --grid <name>    يبدأ على agni أو aditi أو شبكة محفوظة أو عنوان تسجيل دخول (انظر أيضًا --loginuri <uri>)\u000A  --login <first> <last>  يسجّل الدخول فورًا بكلمة المرور المحفوظة لهذا الحساب\u000A  <slurl>, --url <slurl>  يبدأ في هذا المكان ويتجاهل ما يليه. إذا كان العارض يعمل بالفعل، يُرسل الرابط إليه\u000A  --vr             يدخل وضع الواقع الافتراضي بعد ظهور العالم، إذا كانت النظارة متصلة\u000A  -V, --version   يعرض إصدار العارض دون تشغيله\u000A  --uninstall      يزيل ما سجّله Aurora خارج مجلداته (معالج الروابط وبيانات الاعتماد وإضافة Blender)، ويعرض البنية التي أزالها والمجلدات المتبقية ثم يغلق\u000A  -h, --help       يعرض هذه المساعدة\u000A\u000Aتُضبط خيارات الاختبار عبر متغيرات البيئة (AURORA_DEMO=1, AURORA_CAPTURE=...). راجع README.md." }
+build-show-detailed-selection = إظهار تفاصيل التحديد
+build-occlude-selection = إخفاء خطوط التحديد المحجوبة
+build-show-detailed-selection-tip = إظهار حواف الشبكة لكل مجسّم بدائي محدد. عند الإيقاف، يظهر محيطه فقط.
+build-occlude-selection-tip = إخفاء خطوط التحديد التي تقع خلف أجسام معتمة، بما فيها المجسّمات البدائية الأخرى المحددة.
+build-selection-wireframe-unavailable = يدعم جهاز الرسوميات هذا محيط التحديد فقط.
+chat-service-teleport-request-sent = أُرسل طلب انتقال فوري إلى { $name }
+chat-service-inventory-offer-sent = عُرض عنصر المخزون «{ $item }» على { $name }
+chat-service-friendship-offer-sent = أرسلت طلب صداقة إلى { $name }
+about-window-scale = مقياس النوافذ
+about-bar-scale = مقياس الأشرطة
+toolbar-edit-lock-paused = الواجهة مقفلة. يمكنك تعديلها أثناء فتح هذه النافذة، وستُقفل من جديد عند إغلاقها.
+toolbar-shortcut-overrides-gesture = مفتاح الإيماءة { $names }. سيشغّل هذا الاختصار إجراء شريط الأدوات بدل تشغيل الإيماءة.
+toolbar-saved-missing = لم تعد هذه الواجهة المحفوظة موجودة في القائمة.
+toolbar-saved-delete-confirm = هل تريد حذف الواجهة المحفوظة «{ $name }»؟ ستُحذف لكل الحسابات على هذا الجهاز. لن تتغيّر بطاقات الملاحظات في مخزونك.
+toolbar-import-notecard = استيراد من بطاقة ملاحظات
+toolbar-import-notecard-short = استيراد
+toolbar-import-notecard-tip = إضافة الواجهة المخزنة في بطاقة ملاحظات من مخزونك إلى الواجهات المحفوظة.
+toolbar-import-notecard-confirm = استيراد
+toolbar-imported = أُضيفت الواجهة «{ $name }» إلى الواجهات المحفوظة.
+toolbar-import-existing = الواجهة «{ $name }» موجودة بالفعل ضمن الواجهات المحفوظة.
+toolbar-export-notecard = تصدير إلى بطاقة ملاحظات
+toolbar-export-notecard-short = تصدير
+toolbar-export-notecard-tip = حفظ الواجهة المحددة في بطاقة ملاحظات داخل { $folder } لمشاركتها أو نقلها إلى جهاز آخر.
+toolbar-export-notecard-select = اختر واجهة محفوظة لتصديرها. يُحفَظ أي إعداد مسبق أو تعديلات غير محفوظة أولًا.
+toolbar-exported = صُدّرت الواجهة «{ $name }» إلى بطاقة ملاحظات في { $folder }.
+toolbar-export-failed = تعذّر تصدير الواجهة إلى بطاقة ملاحظات.
+toolbar-export-unavailable = تعذّر تصدير «{ $name }» لأن { $folder } يحتوي على بطاقة ملاحظات تحمل الاسم نفسه ولا يمكن استبدالها. غيّر اسم الواجهة أو البطاقة.
+toolbar-item-source = عنصر المخزون: { $name }
+
+# Carried forward from the existing language pack.
+login-vr-start-off-back-on = إعداد VR عند البدء
+hover-height-crouching = الانحناء
+update-notes-maintenance = الصيانة
+ui-land-overview-covenant = العهد
+ui-land-covenant-none = هذه الممتلكات ليس لها عهد.
+ui-land-facts-rating = التصنيف
+ui-land-facts-category = الفئة
+ui-land-foot-create-landmark = إضافة معالم
+ui-land-m-category = الفئة
+ui-land-m-empty = فارغ
+ui-land-m-media-url = موقع الوسائط
+ui-land-m-selected = مختارة
+ui-land-m-pass-price = السعر
+ui-land-m-put-back = ضعها في مكانها
+ui-land-m-rating = التصنيف
+ui-land-m-sec-rules = القواعد
+ui-land-m-env-source = الاستخدام
+ui-land-m-sec-ownership = الملكية
+ui-land-m-sell-passes = بيع التصاريح
+ui-land-p-nearby = بالقرب
+ui-sea-tab-weather = الطقس
+ui-sea-source-mine = حدد هنا
+ui-sea-preset = المحدد مسبقاً
+ui-sea-preset-breeze = بريز
+ui-sea-limits = الحدود
+ui-sea-wet-darken = الظلام
+ui-weather-fall-opacity = انعدام الشفافية
+ui-weather-thickness = كثافة الضباب
+vehicle-drift = الحركة مع الرياح
+world-ban-wall-group = أعضاء المجموعة فقط

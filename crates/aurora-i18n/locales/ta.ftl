@@ -1138,7 +1138,7 @@ import-explode-hulls = வெடிப்பு
 import-local-free = இலவச உள்ளமை முன்பார்வை
 import-local-apply = தேர்ந்தெடுத்ததை செயல்படுத்து
 import-local-images-only = உள்ளமை முன்பார்வைக்கான ஒரு நுட்பத்தை அல்லது பொருளை தேர்ந்தெடு.
-import-local-staging-busy = GPU தயாரிப்பு வேலையில் உள்ளது; விரைவில் மீண்டும் முயற்சிக்கவும்.
+
 import-base-standing = நிற்பது
 import-base-walking = நடப்பது
 import-base-sitting = அமர்ந்த
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (நம்பாட்)
 keybinds-numpad-3 = - (நுரையீரல்)
 ui-land-dialogs-select = - தேர்ந்தெடு -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit 1 மற்றும் 500 இடைப்பட்ட மதிப்பு தேவை
-cli-login-requires-three-values = -- login க்கு ஒரு முதல் பெயர், கடைசி பெயர் மற்றும் கடவுச்சொல் தேவை
+
 cli-unknown-grid = தெரியாத கட்டம் -- grid க்கு: { $grid } (agni, aditi, சேமிக்கப்பட்ட கட்ட பெயர் அல்லது புகுபதிகை URI)
 keybinds-numpad-4 = . (நுரையீரல்)
 keybinds-numpad-5 = / (நம்பாட்)
@@ -3518,8 +3518,8 @@ common-debug = வழுநீக்கு
 world-mod-requesting-teleport = தொலைநகர்த்தி கோரப்படுகிறது...
 common-request-teleport = தொலைநகர்த்தி கோரிக்கை
 ui-contacts-ask-to-teleport-you = { "கேட்க " }{ $value0 }{ " நீங்கள் தொலைபேசியில் அனுப்ப?" }
-ui-contacts-message-hint = செய்தி (விருப்பமான)
-ui-contacts-enter-to-confirm = உறுதிப்படுத்த Enter அழுத்தவும்
+
+
 ui-contacts-offer-teleport-to = { "கருவிகள் " }{ $value0 }{ " உங்கள் இடத்திற்கு ஒரு தொலைநோக்கியை பின்வரும் செய்தியுடன் அனுப்ப வேண்டுமா?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3534,7 +3534,7 @@ ui-environment-blue-density = நீல அடர்த்தி
 ui-environment-haze-density = மழை அடர்த்தி
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = கடைசி வெளியேற்றத்திலிருந்து
-ui-login-latest = புதிய
+
 ui-land-covenant-last-modified = கடைசியாக மாற்றப்பட்டது: { $when }
 ui-login-last-location = கடைசி இடம்
 ui-login-favorites = & விருப்பத்தேர்வுகள்
@@ -4830,7 +4830,7 @@ inspect-creator-profile-tip = முன்னிலைப்படுத்த�
 inspect-totals-visible = தெரியும் முகங்கள்
 inspect-totals-complexity = சிக்கலான
 inspect-totals-textures = நுட்பம்
-ui-login-installed = நிறுவப்பட்டது
+
 world-inventory-demo-instructions = வழிமுறைகள்
 build-ui-features-intensity = தீவிரம்
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = உண்மையான பிரகாசமான வானம் மற்றும் இயக்கு வெளிப்படுத்தல் போன்ற ஒளி விளைவுகளின் தீவிரம். முன்னிருப்பு 1.0;0அதை செயல் நீக்குகிறது;0மற்றும் 1 இடையேயான மதிப்புகள் சூழல் மற்றும் HDR ஒளியை கலக்கின்றன.
@@ -5278,7 +5278,7 @@ ui-options-stream-title-announce = வழிமுறைக்கு தலை�
 ui-options-stream-title-announce-help = இந்த வழியில் தலைப்பை மெதுவாகச் சொல்லவும், அதைக் கேட்கும் எழுத்துருக்கள்
 ui-options-stream-title-channel = வழி
 ui-options-mute-when-minimized = சிறியதாக்கப்பட்டால் அமைதியாக்கு
-ui-options-mute-when-minimized-help = பார்வையாளரை பணிப்பட்டிக்குள் சிறியதாக்கும் போது ஒலி எதுவும் இல்லை (அமைதியை இழப்பது போதுமானதல்ல). வேலாண்டில் இல்லை, இது சாளரத்தைச் சிறியதாக மாற்றுகிறது என்று கூறாது
+
 ui-options-camera-smoothing = மென்மையான
 build-land-smooth = மென்மையான
 ui-bars-block-list = தடை பட்டியல்
@@ -7000,7 +7000,7 @@ ui-options-mouse = சுட்டி
 keybinds-mouse-back = சுட்டி திரும்பு
 keybinds-mouse-forward = சுட்டி முன்னே
 keybinds-mouse = { "சுட்டி " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = பெயர் அடையாளங்களில் பெயரின் கீழ், உரையாடலில் அதன் பக்கத்தில்
+
 ui-options-below-the-name-from-green-to-red-based-on = பெயர் கீழ், சிக்கலான எல்லையை அடிப்படையாகக் கொண்ட பச்சை முதல் சிவப்பு வரை (லெகசி பார்வையாளரைப் போல)
 ui-options-below-the-name-from-green-to-red-based-on-2 = பெயர் கீழ், சிக்கலான எல்லை அடிப்படையில் பச்சையிலிருந்து சிவப்பு வரை (லெகசி காட்டி போன்று); உங்களை சார்ந்த சாம்பல்
 common-subdivide = துணைப்பிரிவு
@@ -7718,7 +7718,7 @@ build-ui-features-glass = கண்ணாடி
 build-ui-object-locked = பூட்டப்பட்ட
 ui-options-commands-to-an-avatar = ஒரு உருவத்திற்கு
 ui-options-commands-to-a-region = ஒரு பகுதிக்கு
-ui-login-version = பதிப்பு
+
 ui-perf-compact-version = குறுகிய பதிப்பு
 ui-login-development-version = உருவாக்கு பதிப்பு
 ui-minimap-green = பச்சை
@@ -8088,7 +8088,7 @@ photo-quality-warning-title = வரைகலையை அதிகபட்ச�
 photo-quality-warning-text = புகைப்பட தரம் ஒவ்வொரு வரைகலை அமைப்புகளையும் அதிகபட்சமாக உயர்த்துகிறது புகைப்பட சாளரம் திறந்திருக்கும் போது: வரைதல் தொலைவு, விவரத்தின் அளவு (LOD), நிழல்கள், பிரதிபலிப்புகள், முழு- தெளிவுத்திறன் நுட்பங்கள், MSAA 8x மற்றும் இரண்டு முறை அளவில் வரையப்பட்ட ஒரு படத்தை. ஒரு சாதாரண கணினி அல்லது வரைகலன் அட்டையில், பார்வையாளர் மிகவும் தாமதமாக இருக்கலாம், முடங்கலாம் அல்லது வீழ்ந்துவிடலாம். நீங்கள் அதை நிறுத்திவிட்டால் அல்லது புகைப்படச் சாளரத்தை மூடினால் உங்கள் அமைப்புகள் திரும்ப வரும்.
 photo-quality-warning-ok = எப்படியும் செயல்படுத்து
 photo-quality-loading = விவரங்களை ஏற்றுகிறது...{ $count } நுட்பங்கள்)
-photo-quality-reduced = தரம் குறைந்துள்ளது: வீடியோ நினைவகம் கிட்டத்தட்ட நிரம்பியுள்ளது
+
 photo-quality-off-after-crash = முறிவு ஏற்பட்ட பிறகு புகைப்பட தரத்தை நிறுத்து
 photo-quality-off-after-crash-help = ஆரோரா வீழ்ந்தால் அல்லது புகைப்பட தரம் செயல்பட்டிருக்கும் போது நிறுத்தப்பட்டால், அடுத்த துவக்கத்தில் அதை முடக்கி உள்ளீட்டு திரையில் இதைச் சொல்லவும்.
 photo-freeze-hint = இப்போது எடுக்கப்பட்டது மற்றும் சேமிக்கப்படும் வரை திரையில் வைக்கப்பட்டது
@@ -9079,8 +9079,8 @@ common-scale = அளவுகோல்
 demo-scale-scale-alpha-mask = அளவு (SCALE), ஆல்ஃபா முகமூடி
 ui-environment-hdr-scale = HDR அளவுகோல்
 ui-land-media-automatic-scaling = தானியக்க அளவுகோல்
-ui-options-interface-scale = இடைமுகப்பு அளவு
-ui-options-interface-scale-help = நேரடி இடைமுகப்பகுதியை மாற்று அளவிற்கு இழுக்கவும். மையம் முன்னிருப்பு அளவு (100%). நீங்கள் ஒரு விகிதத்தை உள்ளிடவும் மற்றும் Enter அழுத்தவும்.
+
+
 ui-environment-personal-lighting = தனிப்பட்ட ஒளிப்பதிவு
 common-personal-lighting = தனிப்பட்ட ஒளிப்பதிவு...
 ui-options-listen = கேட்க
@@ -9346,7 +9346,7 @@ hud-move-locked = வேகமான நகர்வை பூட்டு
 hud-local-scale-reset = 100% க்கு மீட்டமை
 hud-local-scale-forget = சேமிக்கப்பட்ட அளவை மற
 hud-local-scale-help = HUD விசையை பிடித்து வைத்துக் கொள்ளவும்: இடது இழுத்து நகர்த்தவும், சக்கரம் அளவை மாற்றவும், ஷிப்ட் சிறிய படிகளுக்கு. இந்த கணக்குக்கான பெயரின்படி மற்றும் உருவாக்கியவரின் பெயரின் படி இந்த PCல் அளவு சேமிக்கப்படுகிறது. ஒரு HUDஐ திருத்தும்போது, இந்த விசையற்ற சக்கரத்தின் மூலம் அனைத்து HUDகளின் பார்வை பெரிதாக்கப்படும்.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9952,13 +9952,10 @@ update-title = புதுப்பிப்பு கிடைக்கும�
 update-downloading-title = புதுப்பித்தலை பதிவிறக்குகிறது
 update-ready-title = புதுப்பிக்கத் தயாராக உள்ளது
 update-intro = ஆரோராவின் புதிய பதிப்பு உங்களை எதிர்பார்க்கிறது.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = புதியது என்ன
-update-demo-notes =
-    • ஆங்கிலமும் பிரெஞ்சும் கலந்த ஒரு நன்கு அறியப்பட்ட இடைமுகம்.
-    நிலைத்தன்மை மற்றும் செயல்திறன் மேம்பாடுகள்.
-    துவக்கத்தில் தோல்வி ஏற்பட்டால், திரும்பச் செல்லும் நிலையுடன் நிறுவப்பட்டதை உறுதிசெய்.
+
 update-downloading = பதிவிறக்குகிறது
 update-transfer = { $downloaded } / { $total } MB
 update-ready = பதிவிறக்கம் முடிந்தது
@@ -11387,19 +11384,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = பொதுவான
 ui-land-overview-manage-tab = நிர்வகி
-ui-land-overview-people-tab = மக்கள் மற்றும் பொருட்கள்
+
 ui-land-overview-change-picture = பிம்பத்தை மாற்று
 ui-land-overview-public-land = பொது நிலம்
-ui-land-overview-group-owner = குழுவுக்கு சொந்தமான
-ui-land-overview-group-word = குழு
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } இலவச
-       *[other] { $count } இலவச
-    }
-ui-land-overview-access = அணுகல்
-ui-land-overview-arrival = வருகை
-ui-land-overview-open-to-all = அனைவருக்கும் திற
+
+
 ui-land-overview-group-and-list = குழு மற்றும் பட்டியல்
 ui-land-overview-list-only = பட்டியல் மட்டும்
 ui-land-overview-arrival-blocked = தடை செய்யப்பட்டது
@@ -11407,11 +11396,8 @@ ui-land-overview-arrival-fixed = இறங்கும் இடம்
 ui-land-overview-arrival-fixed-at = இறங்கும் புள்ளி ({ $position })
 ui-land-overview-arrival-anywhere = எங்கும்
 ui-land-overview-build = கட்டமை
-ui-land-overview-build-group = கட்டமை: குழு
-ui-land-overview-no-build = கட்டடம் இல்லை
-ui-land-overview-scripts = சிறு நிரல்கள்
-ui-land-overview-scripts-group = குறுநிரல்கள்: group
-ui-land-overview-no-scripts = சிறு நிரல்கள் இல்லை
+
+
 ui-land-overview-fly = பறக்க
 ui-land-overview-no-fly = பறக்காத
 ui-land-overview-push = அழுத்துதல்
@@ -11421,21 +11407,20 @@ ui-land-overview-damage = சேதம்
 ui-land-overview-damage-tip = இழப்பு அனுமதிக்கப்படுகிறது: நீங்கள் இங்கே காயமடையலாம்
 ui-land-overview-voice = குரல்
 ui-land-overview-no-voice = குரல் இல்லை
-ui-land-overview-object-entry = பொருள் உள்ளீடு
-ui-land-overview-object-entry-group = பொருள் உள்ளீடு: குழு
-ui-land-overview-no-object-entry = பொருள் உள்ளீடு இல்லை
+
+
 ui-land-overview-no-object-entry-tip = மற்ற தொகுப்புகளிலிருந்து பொருட்கள் இந்த ஒன்றை உள்ளிட முடியாது
 ui-land-overview-go-to-landing-point = இறங்கும் புள்ளிக்கு செல்லவும்
 ui-land-overview-go-to-parcel = தொகுப்புக்குச் செல்லவும்
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = இந்த பாகத்தை அதன் அடையாளம் உருவாக்க இந்த நிலை.
-ui-land-overview-buy = வாங்கு...
+
 ui-land-overview-report = அறிக்கைகள்
 ui-land-overview-more = மேலும் செயல்கள்
 ui-land-overview-copy-land-id = நில அடையாளத்தை நகலெடு
 ui-land-overview-description = & விவரக்குறிப்பு
 ui-land-overview-no-description = விவரங்கள் இல்லை.
-ui-land-overview-covenant = நில ஒப்பந்தம்
+
 ui-land-overview-read-all = அனைத்தையும் படிக்க
 ui-land-overview-read-less = குறைந்த அளவை காட்டு
 ui-land-overview-resell =
@@ -11453,22 +11438,20 @@ ui-land-overview-never-modified = மாற்றப்படாத
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = தகவல்
 ui-land-overview-estate = நிலம்
-ui-land-overview-region = வடக்கு டக்கொடphilippines. kgm
-ui-land-overview-in-search = தேடுதல்
+
+
 ui-land-overview-traffic = போக்குவரத்து
-ui-land-overview-acquired = பெறப்பட்டது
-ui-land-overview-sale = விற்பனை
-ui-land-overview-for-sale-price = விற்பனைக்கு: L$ { $price }
+
+
 ui-land-overview-land-id = நாடு அடையாளம்
-ui-land-overview-click-to-copy = நகலெடுக்க க்ளிக் செய்யவும்
-ui-land-overview-media-and-sound = ஊடகம் மற்றும் ஒலி
-ui-land-overview-media = ஊடகம்
+
+
 ui-land-overview-none = & எதுவும் இல்லை
-ui-land-overview-no-page = பக்கம் இல்லை
+
 ui-land-overview-visitor = பயணி
 ui-land-overview-officer = அதிகாரி
 ui-land-overview-view-as = இவ்வாறு காட்டு
-ui-land-overview-view-as-tip = பயணிகள் பார்ப்பதைப் போலவே தொகுப்பை பார்க்கவும்: இது செயல்பட்டிருக்கும் போது எதையும் மாற்ற இயலாது
+
 region-title = பகுதி / நிலம்
 region-help = நீங்கள் இருக்கும் பகுதி மற்றும் அதன் சொத்து: விதிமுறைகள், சிமுலேட்டர் ஆரோக்கியம், சத்தியம்
 region-people-tab = மக்கள்
@@ -11954,24 +11937,20 @@ region-grid-position = இடம்
 region-server = சேவையகம்
 region-experiences-value = { $trusted } நம்பகமான · { $allowed } அனுமதிக்கப்பட்டது
 ui-land-manage-access = யார் வர முடியும்
-ui-land-manage-rules = பயனர்கள் என்ன செய்ய முடியும்
-ui-land-manage-objects = பொருள்கள் மற்றும் முதன்மைகள்
-ui-land-manage-visibility = காணும் தன்மை மற்றும் தேடல்
-ui-land-manage-media = ஊடகம் மற்றும் ஒலி
-ui-land-manage-environment = சூழல்
+
+
 ui-land-manage-experiences = அனுபவங்கள்
-ui-land-manage-sale = விற்பனை மற்றும் உரிமை
+
 ui-land-manage-build = கட்டமை
 ui-land-manage-group = குழு
 ui-land-manage-apparent-time = பகலின் தோற்ற நேரம்
-ui-land-manage-home-page = முகப்புப் பக்கம்
+
 ui-land-manage-replace-texture = மாற்றப்பட்ட நுட்பம்
 ui-land-manage-avatar-sounds = அவாட்டர் ஒலிகள்
 ui-land-manage-size = & அளவு
 ui-land-manage-type = வகை
-ui-land-manage-xp-allowed = அனுமதிக்கப்பட்ட அனுபவங்கள்
-ui-land-manage-xp-blocked = தடை செய்யப்பட்ட அனுபவங்கள்
-ui-land-manage-sold-to = இரண்டு { $who }
+
+
 ui-land-scripts-parcel-tab = இந்த நிலம்
 ui-land-scripts-mine-tab = இணைப்புகள்
 ui-land-scripts-waiting = தகவல் கோரப்படுகிறது...
@@ -11998,7 +11977,7 @@ ui-land-scripts-attachments-search = பொருள் பெயர்...
 ui-land-scripts-results = பொருள்கள்: { $shown } / { $total }
 ui-land-scripts-sort-tip = வரிசைப்படுத்த க்ளிக் செய்யவும், பின்னர் முறையை மாற்ற மீண்டும் க்லிக் செய்யுங்கள்.
 ui-land-manage-choose = தேர்ந்தெடு...
-ui-land-manage-env-custom-tip = "இன்வெஸ்ட்மெண்ட்" அமைப்புகளை தேர்ந்தெடுப்பவர், "கணினி" நாள் சுழற்சி தொகுப்பாளர் திறக்கிறது.
+
 ui-land-picker-experience-title = அனுபவத்தை தேர்ந்தெடு
 ui-land-picker-experience-hint = அனுபவத்தின் பெயர்
 ui-land-picker-experience-rating = வரை
@@ -12026,62 +12005,50 @@ ui-land-manage-lock-public = நீங்கள் அமைப்புகள�
 ui-land-manage-lock-group = நீங்கள் அமைப்புகளை மாற்ற முடியாதபடி பார்க்க முடியும்: இந்த துறையின் அதிகாரிகள் மட்டுமே { $group } பொருத்தமான சக்திகள் முடியும்.
 ui-land-manage-lock-owner = நீங்கள் அமைப்புகளை மாற்ற முடியாதபடி பார்க்க முடியும்: தொகுப்பின் உரிமையாளர் மட்டுமே செய்ய முடியும்.
 ui-land-manage-missing-power = வாசிக்க மட்டும்: இதற்கு குழு ஆற்றல் தேவைப்படுகிறது "{ $power }".
-ui-land-manage-access-why = யாரை நுழைய அனுமதிக்க வேண்டும் என்பதை தேர்ந்தெடு. "எல்லோரும்" இல்லாமல், மற்றவர்களுக்கு தொகுப்பின் சுற்றிலும் சிவப்பு வரிசை தோன்றும்.
+
 ui-land-manage-access-estate = இந்த நிலம் பரிசுகளை தங்கள் அணுகலை கட்டுப்படுத்த அனுமதிக்காது.
 ui-land-manage-set-by-estate = நிலம் தேவைப்படுகிறது.
 ui-land-manage-see-in-region = பகுதி/ நிலம்
 ui-land-manage-age = 18 அல்லது அதற்கு மேற்பட்ட வயது இருக்க வேண்டும்
 ui-land-manage-age-desc = ஒரு சொத்து அமைப்பும்: சொத்து உரிமையாளர் அதை தேவைப்படலாம்.
 ui-land-manage-payment = கோப்பில் செலுத்தல் தகவல்
-ui-land-manage-group-enters = குழு { $group } கட்டுப்பாடு இல்லாமல் நுழைகிறது
-ui-land-manage-passes = விற்பனைப் பாதைகள்
-ui-land-manage-passes-desc = ஒரு பாஸ் பட்டியலில் இல்லை என்று தற்காலிக அனுமதியை அளிக்கிறது.
+
+
 ui-land-manage-routing = தொலைநகர்வு வழிகாட்டி
-ui-land-manage-routing-desc = இங்கே teleport யார் வரும்.
+
 ui-land-manage-landing-point = இறங்கும் இடம்
-ui-land-manage-landing-point-at = ({ $position }), முகம் { $heading }°. நீங்கள் அதை அமைக்க வேண்டும் தொகுப்பு மீது இருக்க வேண்டும்.
-ui-land-manage-landing-point-none = இல்லை. நீங்கள் அதை அமைக்க வேண்டும் தொகுப்பில் இருக்க வேண்டும்.
+
+
 ui-land-manage-clear = & துடை
-ui-land-manage-set-here = இங்கே அமை
-ui-land-manage-lists-elsewhere = அணுகல் மற்றும் தடை பட்டியல்கள்: "மக்கள் மற்றும் பொருட்கள்" இல்
-ui-land-manage-rules-why = "எல்லோரும்" குழுவை உள்ளடக்கியது. இந்த நிலை சில அமைப்புகளை (தீங்கு, அழுத்துதல்) விதிக்க முடியும்.
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = பொருள்களை உள்ளே கொண்டுவா
 ui-land-manage-run-scripts = சிறு நிரல்களை இயக்கு
-ui-land-manage-use-with-care = கவனமாக பயன்படுத்தவும்
+
 ui-land-manage-safe = சேதமில்லை (பாதுகாப்பான)
-ui-land-manage-safe-desc = போராட்டங்கள் இங்கே ஆரோக்கியம் எடுக்காது.
+
 ui-land-manage-push-desc = மற்றவர்களின் எழுத்துருக்கள் உங்களை அழுத்த முடியாது.
 ui-land-manage-push-region = இந்த மாவட்டத்தின் தலைநகரம் யாழ்ப்பாணம் ஆகும்.
 ui-land-manage-see-avatars = அண்டை வீட்டுக்காரர்களுடன் பேசவும் பார்க்கவும்
-ui-land-manage-others = மற்றவை
-ui-land-manage-impact = தாக்கம் { $impact } / { $capacity } துறை { $used } / { $max }
-ui-land-manage-selected-sat = தேர்ந்தெடுக்கப்பட்ட அல்லது நிறுத்தப்பட்ட: { $count }
+
+
 ui-land-manage-auto-return = மற்ற வாசிகளின் பொருள்களை தானே திரும்பி வரும்
-ui-land-manage-auto-return-desc = இந்த தாமதத்திற்குப் பிறகு, உறுப்பினர் அல்லாதவர்கள் விட்டுச் சென்ற பொருள்கள் அதன் உரிமையாளர்களுக்கு திரும்பிச் செல்கிறது.0= எப்போதும் இல்லை
-ui-land-manage-return = திரும்பும் பொருள்கள்
-ui-land-manage-return-desc = வகைப்படி; ஒரு முறையில் ஒரு உரிமையாளர் "மக்கள் மற்றும் பொருட்கள்" இல்.
-ui-land-manage-return-others = மற்றவர்கள்
-ui-land-manage-return-group = குழுவின்
-ui-land-manage-return-owner = உரிமையாளர்
+
+
 ui-land-manage-show-tip = உலகில் இந்த பொருளை முன்னிலைப்படுத்து
 ui-land-people-show-tip = உலகில் இந்த உரிமையாளர் பொருள்களை வெளிப்படுத்து
 ui-land-manage-search-desc = L$ { $fee } ஒரு வாரத்திற்கு. பிரிவு, மதிப்பீடு, படங்கள் மற்றும் விவரணைகள் முடிவுகளுக்கு பயன்படுத்தப்படும்.
-ui-land-manage-category-rating = வகை மற்றும் மதிப்பீடு
-ui-land-manage-visibility-advanced = மேம்பட்ட: பெயர், விவரணை, படங்கள் (பெயர் மற்றும் படங்களும் தலைப்பில்)
-ui-land-manage-name = பெயர்
+
+
 ui-land-manage-picture-desc = தேடலில் மற்றும் தலைப்பில் காட்டப்பட்டது.
-ui-land-manage-show = காட்டு
-ui-land-manage-hide = மறை
-ui-land-manage-media-why = இசை (URL, விரும்பியவை), தொகுப்பின் ஊடகம் (வகை, பக்கம், மாற்றப்பட்ட நுட்பம், அளவு, சுழற்சி), சைகை மற்றும் பொருள் ஒலிகள், ஆவாட் ஒலி (எல்லோரும் / குழு), குரல் (அணைத்து, தொகுப்புக்கு மட்டுமே), MOAP மறைக்கவும்.
-ui-land-manage-parcel-media = தொகுப்பு ஊடகம்
+
+
 ui-land-manage-env-region = மண்டலத்தின்
 ui-land-manage-env-inventory = பட்டியலிலிருந்து
 ui-land-manage-env-custom = தனிப்பயன்
-ui-land-manage-environment-why = வானத்தில், நீர் மற்றும் நாள் சுழற்சி இந்த தொகுப்பில் காணப்படுகிறது.
+
 ui-land-manage-environment-advanced = மேம்பட்ட: நாள் நீளம் மற்றும் மாற்றம், வானம் உயரம்
-ui-land-manage-ground-water = நிலம் மற்றும் நீர்
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } அனுமதிக்கப்பட்டது
@@ -12090,12 +12057,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } தடை செய்யப்பட்டது
        *[other] { $blocked } தடை செய்யப்பட்டது
     }
-ui-land-manage-sale-why = விற்பனை (விலை, யாருக்கு, பொருட்களுடன்), விற்பனையை ரத்து செய், குழுவை தேர்ந்தெடு, கும்பல் மற்றும் பங்களிப்புக்கு கையொப்பம், விட்டுவிடு, திரும்பப் பெறு, எழுத்துரு தகவல்.
-ui-land-manage-ownership = உரிமை
-ui-land-manage-acquired-on = பெறப்பட்டது { $date }
+
+
 ui-land-people-allowed = எப்போதும் அனுமதிக்கப்படுகிறது
 ui-land-people-banned = தடை செய்யப்பட்ட
-ui-land-people-ban = தடை
+
 ui-land-people-left = { $left } இடது
 ui-land-people-allowed-hint = அவை அணுகல் தடை செய்யப்பட்ட போது கூட அவர்கள் உள்ளே வர.
 ui-land-people-banned-hint = இங்கு உள்ளூர் மக்கள் தங்கள் சொந்த ஊருக்குச் செல்லவோ அல்லது வேலைக்குச் செல்லவுமில்லை.
@@ -12105,7 +12071,7 @@ ui-land-people-selected =
        *[other] { $count } தேர்ந்தெடுக்கப்பட்ட
     }
 ui-land-people-remove = & நீக்கு
-ui-land-people-duration = கால அளவு...
+
 ui-land-people-owners = உரிமையாளர் வாரியாக பொருள்கள்
 ui-land-people-owners-count =
     { $objects ->
@@ -13445,7 +13411,7 @@ water-effects-title = நீர்
 water-effects-enabled = மேம்படுத்தப்பட்ட நீர் விளைவுகள்
 water-effects-help = ப்ரீஜன் நீருக்கு உள்ளூர் நீர் விளைவுகள். பொருள்களும், ஆவரேட்களும் தங்கள் சிமோலர் இயற்பியலை வைத்திருக்க வேண்டும்.
 water-effects-quality = விளைவுகளின் தரம்
-water-effects-quality-help = இடைமுகம் தொலைவு, பாவனை விவரங்கள் மற்றும் துளிகள் மற்றும் குமிழ்களின் எண்ணிக்கையை கட்டுப்படுத்துகிறது. தனிப்பட்ட தேர்வுகள் சேமிக்கப்படும்.
+
 water-effects-waves = வடிவியல் அலை
 water-effects-shore = கடல்சார் நாற்றம்
 water-effects-contact = பொருள்களை சுற்றி காகிதம்
@@ -13685,7 +13651,7 @@ poser-bone-toe = விரல்கள்
 poser-mode-rotation = சுழற்சி
 poser-mode-position = இடம்
 poser-mode-scale = அளவுகோல்
-poser-delta = சுழற்றுபவர்கள் என் மாற்றத்தை மட்டும் காட்டுகின்றன (தெரியாதது0என்பதை படிக்கிறது)
+
 poser-mirror = மற்றொரு பக்கம்
 poser-flip = & திரும்பச் செய்
 poser-symmetry-lr = இடது → வலது
@@ -13805,8 +13771,8 @@ poser-options-overwrite = ஒரு தோற்றத்தை மாற்ற�
 poser-show-gizmo = தேர்ந்தெடுக்கப்பட்ட இணைப்பில் கைப்பிடியைக் காட்டு
 poser-handles = கையாளுதல்
 poser-values-total = மொத்தமாக
-poser-tip-values-total = ஒவ்வொரு அசைவூட்டமும் இணைப்பு முழு கோணத்தை காட்டுகிறது, அதன் ஆரம்ப சுழற்சி சேர்க்கப்பட்டுள்ளது.
-poser-tip-values-change = ஒவ்வொரு நீட்டிப்பும் நீங்கள் மாற்றியதை மட்டுமே காட்டுகிறது. தொடாதது0என்று படிக்கிறது.
+
+
 poser-values-change = மாற்று
 poser-handles-show = காட்டு
 poser-handles-hide = மறை
@@ -14629,7 +14595,7 @@ wearable-not-worn = திருத்தத்திற்கு முன் �
 wearable-changed = இந்த தோற்ற உருப்படிகள் மாற்றப்பட்டுள்ளன அல்லது பயன்படுத்தப்படவில்லை. அதை திருத்த மீண்டும் திறக்கவும்.
 wearable-error = இந்த தோற்ற சொத்து படிக்கவோ அல்லது சேமிக்கவോ முடியவில்லை.
 wearable-readonly = இந்த உருப்படி மாற்றப்பட முடியாது.
-wearable-texture-inventory = உங்கள் பட்டியலில் இருந்து ஒரு நுட்பத்தை தேர்ந்தெடுக்கவும்.
+
 wearable-local-preview = சேமித்தல் பிம்பங்களை ஏற்றாமல் உள்ளமை நுட்பம் குறிப்புகளை வைத்திருக்கும்.
 wearable-loading = தோற்றப் பொருள் ஏற்றப்படுகிறது...
 wearable-saving = சேமிக்கப்படுகிறது...
@@ -14835,7 +14801,7 @@ about-commit = கட்டமைப்பு
 about-build = பண்பை உருவாக்கு
 about-language = மொழி
 about-window-size = சாளர அளவு
-about-ui-scale = UI அளவு மாற்றம்
+
 about-rlva = ரெஸ்ட்ரீன்டுலவ் API
 about-off = நிறுத்தப்பட்டது
 about-os = இயங்குதள பதிப்பு
@@ -15152,7 +15118,7 @@ ui-weather-northern-lights-direction-tip = ஆரோரா எங்கு ந�
 ui-weather-northern-lights-height = உயரம்
 ui-weather-northern-lights-height-tip = அதன் கால் எப்படி உயர்ந்தது என்று பார்க்கப்படுகிறது? குறைந்த விளிம்பில் அல்லது தலைக்கு மேலே
 ui-weather-northern-lights-colours = நிறங்கள்
-ui-weather-northern-lights-colours-tip = பச்சை முழுவதும், அல்லது பச்சையுடன் பைலோன், அல்லது சிவப்பு கீழ் ஒரு கடினமான புயல்
+
 ui-weather-northern-lights-green = பச்சை
 ui-weather-northern-lights-violet = பைலட்
 ui-weather-northern-lights-red = சிவப்பு
@@ -16503,7 +16469,7 @@ teleport-hint-hypergrid-visitors-refused = அந்த பிணையம் �
 teleport-hint-hypergrid-destination-gone = இலக்குப் பகுதி இல்லை அல்லது நகர்த்தப்பட்டுள்ளது. அடையாளங்கள் மற்றும் மற்ற கட்டங்களுக்கு இணைப்புகள் காலாவதியாகலாம்.
 toolbar-edit = பட்டன்களையும் பட்டிகளையும் தனிப்பயனாக்கு...
 toolbar-title = பொத்தான்கள் மற்றும் பட்டியல்
-toolbar-interface-locked = இடைமுகப்பு பூட்டப்பட்டது
+
 toolbar-help = பட்டன்களை அல்லது மெனு உள்ளீடுகளை மேல், கீழ் அல்லது பக்க பட்டிகளுக்கு இழுக்கவும். ஒரு பொத்தானை இங்கே இழுத்து அதை நீக்கவும் எந்தப் பொத்தானையும் அதன் தோற்றத்தை மாற்ற வலது க்ளிக் செய்யவும்.
 toolbar-help-classic = பட்டன்களை அல்லது மெனு உள்ளீடுகளை மேல், கீழ் அல்லது பக்க பட்டிகளுக்கு இழுக்கவும். ஒரு பொத்தானை இங்கே இழுத்து அதை நீக்கவும் எந்தப் பொத்தானையும் அதன் தோற்றத்தை மாற்ற வலது க்ளிக் செய்யவும்.
 toolbar-help-modes = ஒவ்வொரு பொத்தானுக்கும் சின்னங்கள், குறிகள், இரண்டும் அல்லது பட்டி முன்னிருப்புகளை தேர்ந்தெடுக்கவும். Aurora பட்டியில் உள்ள பதிவுகளை இழுத்து மாற்றி அமைக்கவும்.
@@ -16594,7 +16560,7 @@ toolbar-edit-bottom = கீழ்
 toolbar-edit-left = இடது
 toolbar-edit-right = வலது
 toolbar-edit-help = ஒரு பொருளை தேர்ந்தெடுக்க க்ளிக் செய்யவும், அதை நகர்த்த இழுக்கவும், அல்லது தொகுப்பு விருப்பத்தேர்வுகளுக்கு வலது புறம் க்லிக் செய்யுங்கள். முடிக்க இந்த சாளரத்தை மூடவும்.
-toolbar-edit-locked = பட்டை பூட்டப்பட்டுள்ளது. இடைமுகத்தை மாற்ற அவற்றை கீழே திற.
+
 toolbar-edit-move = இதற்கு நகர்த்து
 toolbar-edit-split-before = முன்பு பிரி
 toolbar-edit-split-after = பின் பிரி
@@ -16711,7 +16677,7 @@ toolbar-notecard-help = கருவிப்பட்டிகள், பட்
 toolbar-notecard-saved = உங்கள் பட்டியலில் சேமிக்கப்பட்ட இடைமுக அமைப்பு.
 toolbar-notecard-invalid = இந்த குறிப்பு அட்டையில் பொருத்தமான இடைமுகப்பு உருவரை இல்லை.
 toolbar-notecard-unavailable = இந்த குறிப்பு அட்டை கிடைக்கவில்லை அல்லது நகலெடுக்க முடியவில்லை.
-toolbar-notecard-layout-changed = குறிப்பு அட்டை ஏற்றப்படும் போது இடைமுகம் மாறியது. அதன் உருவரையை செயல்படுத்த மீண்டும் ஏற்றவும்.
+
 toolbar-notecard-demo-valid = புகைப்படக்காரர் இடைமுகம்
 toolbar-notecard-demo-invalid = மற்ற குறிப்பு அட்டை
 toolbar-notecard-too-large = இந்த இடைமுக வடிவமைப்பு குறிப்பு அட்டைக்கு மிகப்பெரியதாக உள்ளது.
@@ -16727,8 +16693,7 @@ toolbar-preset-save-name = இடைமுகப்பு பெயர்
 toolbar-preset-save-new = புதிய தனிப்பட்ட இடைமுகப்புName
 toolbar-preset-save-replace = இந்த தனிப்பட்ட இடைமுகத்தை மாற்று
 toolbar-preset-save-unavailable = இந்த இடைமுகத்தை இங்கே சேமிக்க முடியாது. வேறு பெயரை அல்லது கிடைக்கக்கூடிய, தொகுக்கக்கூடிய தனிப்பட்ட இடைமேடையை தேர்ந்தெடுக்கவும்.
-toolbar-interface-delete-unavailable = இந்த தனிப்பட்ட இடைமுகத்தை நீக்க முடியாது.
-toolbar-interface-delete-confirm = தனிப்பட்ட இடைமுகமான “{ $name }” என்பதைக் குப்பைத்தொட்டிக்கு நகர்த்தவா?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17221,3 +17186,36 @@ ao-cycle-off = நிறுத்தப்பட்டது
 ao-switches-every = ஒவ்வொரு { $time } மாற்று
 ao-tile-swimming = நீச்சல்
 ao-tile-water-walk = நீரில் நடப்பது
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = செய்தி (விருப்பமான)
+login-vr-start-off-back-on = துவக்கத்தில் VR அமை
+hover-height-crouching = குறுக்கே விழுதல்
+update-notes-maintenance = பராமரிப்பு
+ui-land-overview-covenant = ஒப்பந்தம்
+ui-land-covenant-none = இந்த நாடு ஒரு ஐக்கிய நாடாக இல்லை.
+ui-land-facts-rating = மதிப்பீடு
+ui-land-facts-category = வகை
+ui-land-foot-create-landmark = அடையாளத்தை சேர்
+ui-land-m-category = வகை
+ui-land-m-empty = காலி
+ui-land-m-media-url = ஊடக URL
+ui-land-m-selected = தேர்ந்தெடுக்கப்பட்ட
+ui-land-m-pass-price = விலை
+ui-land-m-put-back = திரும்ப வைக்கவும்
+ui-land-m-rating = மதிப்பீடு
+ui-land-m-sec-rules = விதிமுறைகள்
+ui-land-m-env-source = பயன்பாடு
+ui-land-m-sec-ownership = உரிமை
+ui-land-m-sell-passes = விற்பனைப் பாதைகள்
+ui-land-p-nearby = அருகில்
+ui-sea-tab-weather = வானிலை
+ui-sea-source-mine = இங்கே அமை
+ui-sea-preset = முன் அமைப்பு
+ui-sea-preset-breeze = புயல்
+ui-sea-limits = எல்லைகள்
+ui-sea-wet-darken = இருள்
+ui-weather-fall-opacity = & ஒளிபுகாமை
+ui-weather-thickness = புகை அடர்த்தி
+vehicle-drift = காற்றுடன் நகர்தல்
+world-ban-wall-group = குழு உறுப்பினர்கள் மட்டும்

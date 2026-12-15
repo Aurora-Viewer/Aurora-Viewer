@@ -1138,7 +1138,7 @@ import-explode-hulls = ระเบิดกระสุน
 import-local-free = แสดงตัวอย่างภายในเครื่อง
 import-local-apply = ปรับใช้กับสิ่งที่เลือกไว้
 import-local-images-only = เลือกพื้นผิวหรือวัสดุที่ใช้ในการแสดงตัวอย่างภายใน
-import-local-staging-busy = การเตรียมตัว GPU กำลังยุ่งอยู่ จะพยายามอีกครั้งในไม่ช้า
+
 import-base-standing = ยืน
 import-base-walking = เดิน
 import-base-sitting = นั่ง
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (นูมป์)
 keybinds-numpad-3 = - (เสียงหัวเราะ)
 ui-land-dialogs-select = - เลือก -
 cli-fps-limit-requires-a-value-between-1-and-500 = -- fps- limit ต้องการค่าระหว่าง 1 และ 500
-cli-login-requires-three-values = ตัวเลือก -- login จะต้องมีชื่อ, นามสกุล และรหัสผ่าน
+
 cli-unknown-grid = ไม่รู้จักกรอบสำหรับ -- grid: { $grid } (agni, aditi, ชื่อกริดที่บันทึกไว้ หรือ URI การล็อกอิน)
 keybinds-numpad-4 = . (เสียงตะโกน)
 keybinds-numpad-5 = / (หัวเราะ)
@@ -3511,8 +3511,8 @@ common-debug = แก้ไขข้อผิดพลาด
 world-mod-requesting-teleport = กำลังร้องขอเทเลพอร์ต...
 common-request-teleport = ขอส่งข้อมูล
 ui-contacts-ask-to-teleport-you = { "ถาม " }{ $value0 }{ " ที่จะส่งคุณไปที่อื่น?" }
-ui-contacts-message-hint = ข้อความ
-ui-contacts-enter-to-confirm = กด Enter เพื่อยืนยัน
+
+
 ui-contacts-offer-teleport-to = { "เครื่องมือ " }{ $value0 }{ " เทเลพอร์ตไปยังตำแหน่งของคุณ ด้วยข้อความต่อไปนี้" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3527,7 +3527,7 @@ ui-environment-blue-density = ความหนาแน่นสีฟ้า
 ui-environment-haze-density = ความหนาแน่นของหมอก
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = ตั้งแต่การล็อกอินครั้งสุดท้าย
-ui-login-latest = ใหม่สุด
+
 ui-land-covenant-last-modified = แก้ไขล่าสุด: { $when }
 ui-login-last-location = ตำแหน่งล่าสุด
 ui-login-favorites = รายการโปรด
@@ -4823,7 +4823,7 @@ inspect-creator-profile-tip = โพรไฟล์ของผู้สร้�
 inspect-totals-visible = หน้าที่มองเห็นได้
 inspect-totals-complexity = ความซับซ้อน
 inspect-totals-textures = เนื้อหา
-ui-login-installed = ติดตั้งแล้ว
+
 world-inventory-demo-instructions = คำสั่ง
 build-ui-features-intensity = ความเข้ม
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = ความเข้มของผลลัพธ์การแสดงแสง เช่น ท้องฟ้าที่สว่างสดใสและการเปิดแสงแบบพลิกผัน ค่าปริยายคือ 1.0; ค่า0จะปิดการใช้งานมัน; มูลค่าระหว่าง 0- 1 จะรวมการแสดงสีแวดล้อมและแสง HDR
@@ -5271,7 +5271,7 @@ ui-options-stream-title-announce = ส่งหัวข้อไปยังช
 ui-options-stream-title-announce-help = กระซิบชื่อรายการในช่องนี้ด้วยนะ สำหรับสคริปต์ที่ฟังอยู่
 ui-options-stream-title-channel = ช่อง
 ui-options-mute-when-minimized = ปิดเสียงเมื่อถูกลดขนาด
-ui-options-mute-when-minimized-help = ไม่มีเสียงเมื่อตัวแสดงผลถูกลดขนาดลงไปยังแถบงาน (การทำลายโฟกัสไม่ได้เพียงพอ) ไม่ใช้บน Wayland ซึ่งจะไม่แจ้งให้หน้าต่างทราบว่ามันถูกลดระดับ
+
 ui-options-camera-smoothing = ปรับให้เรียบเนียน
 build-land-smooth = เรียบ
 ui-bars-block-list = รายการบล็อก
@@ -6993,7 +6993,7 @@ ui-options-mouse = เมาส์
 keybinds-mouse-back = เมาส์กลับ
 keybinds-mouse-forward = เมาส์ไปข้างหน้า
 keybinds-mouse = { "เมาส์ " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = อยู่ด้านล่างชื่อในแท็กชื่อ, อยู่ข้างๆ ในการสนทนา
+
 ui-options-below-the-name-from-green-to-red-based-on = ด้านล่างชื่อ, จากสีเขียวไปเป็นสีแดง โดยใช้ค่าจำกัดความซับซ้อน (เหมือนกับตัวดูแบบเก่า)
 ui-options-below-the-name-from-green-to-red-based-on-2 = ด้านล่างชื่อ, จากสีเขียวไปเป็นสีแดง โดยใช้ค่าจำกัดความซับซ้อน (เหมือนกับตัวดูแบบเก่า) สีเทาสำหรับตัวคุณเอง
 common-subdivide = แบ่งส่วน
@@ -7711,7 +7711,7 @@ build-ui-features-glass = แก้ว
 build-ui-object-locked = ล็อค
 ui-options-commands-to-an-avatar = ไปยังภาพถ่าย
 ui-options-commands-to-a-region = ไปยังภูมิภาค
-ui-login-version = รุ่น
+
 ui-perf-compact-version = รุ่นคอมแพค
 ui-login-development-version = รุ่นของผู้พัฒนา
 ui-minimap-green = สีเขียว
@@ -8081,7 +8081,7 @@ photo-quality-warning-title = เพิ่มระดับกราฟิก�
 photo-quality-warning-text = คุณภาพของรูปภาพ ปรับค่ากราฟิกทุกอย่างให้สูงสุด ขณะที่เปิดหน้าต่างรูปภาพ: ระยะการวาด, ระดับรายละเอียด (LOD), เงา, แสงสะท้อน, เนื้อหาที่มีความละเอีญเต็ม, MSAA 8x และภาพที่ถูกวาดในขนาดสองเท่าบนคอมพิวเตอร์หรือแผ่นกรา ฟิกที่ใช้ได้น้อย ตัวดูภาพอาจจะช้าลงมาก, หยุดทำงาน หรือล้มเหลว การตั้งค่าของคุณจะกลับมาเมื่อคุณปิดการใช้งานมัน หรือปิดหน้าต่างภาพถ่าย
 photo-quality-warning-ok = เปิดใช้งานยังไงก็ตาม
 photo-quality-loading = กำลังโหลดรายละเอียด...{ $count } เนื้อหา)
-photo-quality-reduced = ลดคุณภาพลง: หน่วยความจำของวิดีโอเกือบเต็ม
+
 photo-quality-off-after-crash = ปิดการใช้งานคุณภาพของรูปภาพหลังจากเกิดเหตุแตก
 photo-quality-off-after-crash-help = เมื่อ Aurora ทำงานผิดพลาด หรือหยุดทำงาน ขณะที่คุณภาพของรูปถ่ายเปิดอยู่ การเริ่มงานครั้งต่อไปจะปิดการใช้งาน และแสดงข้อความนี้บนหน้าจอล็อกอิน
 photo-freeze-hint = ถ่ายตอนนี้ และเก็บไว้บนจอจนกว่าจะบันทึก
@@ -9072,8 +9072,8 @@ common-scale = ปรับขนาด
 demo-scale-scale-alpha-mask = ปรับขนาด (SCALE), หน้ากากอัลฟ่า
 ui-environment-hdr-scale = ปรับขนาด HDR
 ui-land-media-automatic-scaling = ปรับขนาดอัตโนมัติ
-ui-options-interface-scale = ปรับขนาดส่วนติดต่อ
-ui-options-interface-scale-help = ลากเพื่อปรับขนาดส่วนติดต่อผู้ใช้แบบสด ส่วนกลางคือขนาดปริยาย (100%) คุณสามารถพิมพ์เปอร์เซ็นต์ได้ และกด Enter
+
+
 ui-environment-personal-lighting = แสงไฟส่วนตัว
 common-personal-lighting = แสงไฟส่วนตัว
 ui-options-listen = ฟังนะ
@@ -9339,7 +9339,7 @@ hud-move-locked = ล็อคการเคลื่อนไหวอย่�
 hud-local-scale-reset = ตั้งค่าใหม่เป็น 100%
 hud-local-scale-forget = ลืมขนาดที่บันทึกไว้
 hud-local-scale-help = กดปุ่ม HUD: ลากทางซ้ายเพื่อย้าย, หมุนเพื่อปรับขนาด, Shift เพื่อปรับขนาดให้ละเอียดขึ้น ขนาดจะถูกบันทึกไว้บนคอมพิวเตอร์นี้ โดยชื่อ และผู้สร้าง, สำหรับบัญชีผู้ใช้นี้ ขณะที่กำลังแก้ไข HUD, ลูกศรโดยไม่มีปุ่มนี้ จะปรับขนาดมุมมองของ HUD ทั้งหมด
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9945,13 +9945,10 @@ update-title = มีการปรับปรุงอยู่
 update-downloading-title = กำลังดาวน์โหลดการปรับปรุง
 update-ready-title = พร้อมที่จะปรับปรุง
 update-intro = เวอร์ชั่นใหม่ของออโรร่ากำลังรอคุณอยู่
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = ข่าว
-update-demo-notes =
-    ส่วนติดต่อผู้ใช้ที่น่ารักกว่าเดิม เป็นภาษาอังกฤษและฝรั่งเศส
-    ความมั่นคงและประสิทธิภาพที่ปรับปรุง
-    ตรวจสอบการติดตั้งด้วยการย้อนกลับหากเริ่มงานล้มเหลว
+
 update-downloading = กำลังดาวน์โหลด...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = การดาวน์โหลดเสร็จสมบูรณ์แล้ว
@@ -11379,19 +11376,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = รายละเอียด
 ui-land-overview-manage-tab = จัดการ
-ui-land-overview-people-tab = คนและสิ่งของ
+
 ui-land-overview-change-picture = เปลี่ยนรูปภาพ
 ui-land-overview-public-land = ดินสาธารณะ
-ui-land-overview-group-owner = เจ้าของโดยกลุ่ม
-ui-land-overview-group-word = กลุ่ม
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } ว่าง
-       *[other] { $count } ว่าง
-    }
-ui-land-overview-access = เข้าถึง
-ui-land-overview-arrival = ถึงแล้ว
-ui-land-overview-open-to-all = เปิดให้ทุกคน
+
+
 ui-land-overview-group-and-list = กลุ่มและรายการ
 ui-land-overview-list-only = รายการเท่านั้น
 ui-land-overview-arrival-blocked = ถูกบล็อก
@@ -11399,11 +11388,8 @@ ui-land-overview-arrival-fixed = จุดลงจอด
 ui-land-overview-arrival-fixed-at = จุดลงจอด{ $position })
 ui-land-overview-arrival-anywhere = ทุกที่
 ui-land-overview-build = สร้าง
-ui-land-overview-build-group = สร้าง: group
-ui-land-overview-no-build = ไม่มีอาคาร
-ui-land-overview-scripts = สคริปต์
-ui-land-overview-scripts-group = สคริปต์: group
-ui-land-overview-no-scripts = ไม่มีสคริปต์
+
+
 ui-land-overview-fly = ขับไล่
 ui-land-overview-no-fly = ไม่ต้องบิน
 ui-land-overview-push = กำลังดัน
@@ -11413,21 +11399,20 @@ ui-land-overview-damage = ความเสียหาย
 ui-land-overview-damage-tip = ความเสียหายที่อนุญาต: คุณสามารถได้รับบาดเจ็บที่นี่
 ui-land-overview-voice = เสียง
 ui-land-overview-no-voice = ไม่มีเสียง
-ui-land-overview-object-entry = รายการของวัตถุ
-ui-land-overview-object-entry-group = รายการของวัตถุ: group
-ui-land-overview-no-object-entry = ไม่มีรายการของวัตถุ
+
+
 ui-land-overview-no-object-entry-tip = วัตถุจากแพ็คเกจอื่นๆ ไม่สามารถเข้าไปในนี้ได้
 ui-land-overview-go-to-landing-point = ไปที่จุดลงจอด
 ui-land-overview-go-to-parcel = ไปที่กล่อง
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = ยืนบนที่ดินนี้ เพื่อสร้างสัญลักษณ์
-ui-land-overview-buy = ซื้อ...
+
 ui-land-overview-report = รายงาน
 ui-land-overview-more = การกระทำเพิ่มเติม
 ui-land-overview-copy-land-id = คัดลอกหมายเลขของที่ดิน
 ui-land-overview-description = คำอธิบาย
 ui-land-overview-no-description = ไม่มีคำอธิบาย
-ui-land-overview-covenant = ข้อตกลงที่ดิน
+
 ui-land-overview-read-all = อ่านทั้งหมด
 ui-land-overview-read-less = แสดงน้อยกว่า
 ui-land-overview-resell =
@@ -11445,22 +11430,20 @@ ui-land-overview-never-modified = ไม่เคยปรับปรุง
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = ข้อมูล
 ui-land-overview-estate = สถานที่
-ui-land-overview-region = เขต
-ui-land-overview-in-search = กำลังค้นหา
+
+
 ui-land-overview-traffic = รถไฟ
-ui-land-overview-acquired = ได้รับเมื่อ
-ui-land-overview-sale = ขาย
-ui-land-overview-for-sale-price = ขาย: { $price }
+
+
 ui-land-overview-land-id = หมายเลขประเทศ
-ui-land-overview-click-to-copy = คลิกเพื่อคัดลอก
-ui-land-overview-media-and-sound = เครื่องมือสื่อและเสียง
-ui-land-overview-media = ข้อมูล
+
+
 ui-land-overview-none = ไม่มี
-ui-land-overview-no-page = ไม่มีหน้า
+
 ui-land-overview-visitor = ผู้เข้าชม
 ui-land-overview-officer = เจ้าหน้าที่
 ui-land-overview-view-as = แสดงเป็น
-ui-land-overview-view-as-tip = แสดงแพกเกจในแบบที่ผู้เข้าชมเห็น: ไม่สามารถเปลี่ยนแปลงได้ ขณะที่เปิดตัวเลือกนี้
+
 region-title = เขต / รัฐ
 region-help = ภูมิภาคที่คุณอยู่ใน และทรัพย์สินของมัน กฎ สุขภาพเครื่องจำลอง
 region-people-tab = คน
@@ -11946,24 +11929,20 @@ region-grid-position = สถานะ
 region-server = เซิร์ฟเวอร์
 region-experiences-value = { $trusted } เชื่อถือได้ · { $allowed } อนุมัติ
 ui-land-manage-access = ใครมาได้
-ui-land-manage-rules = สิ่งที่ผู้เข้าชมสามารถทำได้
-ui-land-manage-objects = วัตถุและตัวเลขหลัก
-ui-land-manage-visibility = ความเห็นและค้นหา
-ui-land-manage-media = เครื่องมือสื่อและเสียง
-ui-land-manage-environment = สภาพแวดล้อม
+
+
 ui-land-manage-experiences = ประสบการณ์
-ui-land-manage-sale = ขายและเป็นเจ้าของ
+
 ui-land-manage-build = สร้าง
 ui-land-manage-group = กลุ่ม
 ui-land-manage-apparent-time = เวลาในวัน
-ui-land-manage-home-page = หน้าแรก
+
 ui-land-manage-replace-texture = พื้นผิวที่แทนที่
 ui-land-manage-avatar-sounds = เสียงอวตาร
 ui-land-manage-size = ขนาด
 ui-land-manage-type = ประเภท
-ui-land-manage-xp-allowed = ประสบการณ์ที่อนุญาต
-ui-land-manage-xp-blocked = ประสบการณ์ที่ถูกบล็อก
-ui-land-manage-sold-to = ไปที่ { $who }
+
+
 ui-land-scripts-parcel-tab = ดินแดนนี้
 ui-land-scripts-mine-tab = สิ่งที่แนบมาด้วยของฉัน
 ui-land-scripts-waiting = กำลังขอข้อมูล...
@@ -11990,7 +11969,7 @@ ui-land-scripts-attachments-search = ชื่อของวัตถุ...
 ui-land-scripts-results = วัตถุ: { $shown } / { $total }
 ui-land-scripts-sort-tip = คลิกเพื่อจัดเรียง จากนั้นคลิกอีกครั้ง เพื่อเปลี่ยนลำดับ
 ui-land-manage-choose = เลือก...
-ui-land-manage-env-custom-tip = "จากสต๊อก" เปิดตัวเลือกการตั้งค่า "ปรับแต่ง" เครื่องมือแก้ไขรอบวัน ในวันที่ของแพ็คเกจ
+
 ui-land-picker-experience-title = เลือกประสบการณ์
 ui-land-picker-experience-hint = ชื่อผู้ใช้
 ui-land-picker-experience-rating = สูงสุด
@@ -12018,62 +11997,50 @@ ui-land-manage-lock-public = คุณเห็นการตั้งค่า
 ui-land-manage-lock-group = คุณจะเห็นการตั้งค่าโดยไม่สามารถเปลี่ยนแปลงได้: มีแต่เจ้าหน้าที่ของ { $group } กับพลังที่เหมาะสม
 ui-land-manage-lock-owner = คุณจะเห็นการตั้งค่า แต่ไม่สามารถเปลี่ยนมันได้ มีเพียงเจ้าของแพ็คเกจเท่านั้นที่สามารถทำได้
 ui-land-manage-missing-power = อ่านได้เท่านั้น: นี่ต้องการพลังของกลุ่ม"{ $power }".
-ui-land-manage-access-why = เลือกผู้ที่เข้าไปได้ ถ้าไม่มี "ทุกคน" เส้นสีแดงจะปรากฏรอบๆ แพ็คเกจสำหรับคนอื่น
+
 ui-land-manage-access-estate = บ้านไม่ให้ใบสั่งซื้อ ขัดขวางการเข้าถึง
 ui-land-manage-set-by-estate = ตามที่ทรัพย์สินต้องการ
 ui-land-manage-see-in-region = แสดงในแผนที่
 ui-land-manage-age = ต้องอายุ 18 ปีขึ้นไป
 ui-land-manage-age-desc = ตั้งค่าที่ดินด้วย เจ้าของที่ดินสามารถขอได้
 ui-land-manage-payment = ข้อมูลการชำระเงินในแฟ้ม
-ui-land-manage-group-enters = กลุ่ม { $group } เข้าไปโดยไม่มีข้อจำกัด
-ui-land-manage-passes = ขายใบผ่าน
-ui-land-manage-passes-desc = ใบผ่านทางให้สิทธิเข้าชั่วคราว สำหรับคนที่ไม่ได้อยู่ในรายชื่อ
+
+
 ui-land-manage-routing = เส้นทางเทเลพอร์ต
-ui-land-manage-routing-desc = ที่ที่คนที่เทเลพอร์ตมาถึงนี่
+
 ui-land-manage-landing-point = จุดลงจอด
-ui-land-manage-landing-point-at = ({ $position }) หน้าตาดี { $heading }คุณต้องอยู่บนแพ็คเกจ เพื่อตั้งมัน
-ui-land-manage-landing-point-none = ไม่มี คุณต้องอยู่บนแพ็คเกจ เพื่อตั้งมัน
+
+
 ui-land-manage-clear = คลี่คลาย
-ui-land-manage-set-here = ตั้งค่าที่นี่
-ui-land-manage-lists-elsewhere = รายการการเข้าถึงและบล็อก: ใน "ผู้ใช้และสิ่งของ"
-ui-land-manage-rules-why = "ทุกคน" รวมถึงกลุ่ม สถานที่สามารถใช้การตั้งค่าบางอย่าง (ความเสียหาย, การผลักดัน)
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = นำวัตถุเข้าไป
 ui-land-manage-run-scripts = เรียกใช้สคริปต์
-ui-land-manage-use-with-care = ใช้ให้ระมัดระวัง
+
 ui-land-manage-safe = ไม่มีอันตราย (ปลอดภัย)
-ui-land-manage-safe-desc = การต่อสู้ไม่ใช้สุขภาพที่นี่
+
 ui-land-manage-push-desc = บทความของคนอื่นๆ ไม่ได้ผลักดันคุณ
 ui-land-manage-push-region = กฎของภูมิภาคเป็นหลัก
 ui-land-manage-see-avatars = เห็นและพูดคุยจากแพ็คเกจใกล้เคียง
-ui-land-manage-others = อื่น ๆ
-ui-land-manage-impact = กระทบ { $impact } / { $capacity } พื้นที่ { $used } / { $max }
-ui-land-manage-selected-sat = เลือกหรือวางไว้บน: { $count }
+
+
 ui-land-manage-auto-return = กลับมาอัตโนมัติของวัตถุของผู้อยู่อาศัยอื่น
-ui-land-manage-auto-return-desc = หลังจากเวลาช้าลงนี้ สิ่งของที่ถูกทิ้งโดยผู้ไม่เป็นสมาชิก จะกลับไปยังเจ้าของของมัน0= ไม่เคย
-ui-land-manage-return = กลับไปยังวัตถุ
-ui-land-manage-return-desc = ตามประเภท; เจ้าของคนหนึ่งในเวลาเดียวกัน ใน "ผู้คนและวัตถุ"
-ui-land-manage-return-others = อื่นๆ
-ui-land-manage-return-group = กลุ่มนี้
-ui-land-manage-return-owner = เจ้าของ
+
+
 ui-land-manage-show-tip = ทำการเลือก
 ui-land-people-show-tip = ทำการเลือก
 ui-land-manage-search-desc = L$ { $fee } รายสัปดาห์ ประเภท, คะแนน, รูปภาพและคำอธิบายจะถูกใช้ในการค้นหา
-ui-land-manage-category-rating = ประเภทและคะแนน
-ui-land-manage-visibility-advanced = ระดับสูง: ชื่อ, คำอธิบาย, ภาพ (ชื่อและรูปภาพในส่วนหัวด้วย)
-ui-land-manage-name = ชื่อ
+
+
 ui-land-manage-picture-desc = แสดงในส่วนค้นหา และในส่วนหัว
-ui-land-manage-show = แสดง
-ui-land-manage-hide = ซ่อน
-ui-land-manage-media-why = เพลง (URL, รายการโปรด), ข้อมูลของแพกเกจ (ประเภท, หน้า, เนื้อหาที่เปลี่ยนไป, ขนาด, ลูป), เสียงของการแสดงท่าทางและวัตถุ, เสียงอวตาร (ทุกคน/ กลุ่ม), คำพูด (เปิด, จำกัดเฉพาะแพกเก็ต), ซ่อน MOAP
-ui-land-manage-parcel-media = เครื่องมือจัดส่ง
+
+
 ui-land-manage-env-region = ภูมิภาค
 ui-land-manage-env-inventory = จากคลังสินค้า
 ui-land-manage-env-custom = ปรับแต่งเอง
-ui-land-manage-environment-why = ชั้นฟ้า น้ำ และรอบวันที่เห็นบนกล่อง
+
 ui-land-manage-environment-advanced = ปรับปรุง: ความยาวของวันและอัตราส่วน, ระดับความสูงบนท้องฟ้า
-ui-land-manage-ground-water = พื้นดินและน้ำ
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } อนุมัติ
@@ -12082,12 +12049,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } ถูกบล็อก
        *[other] { $blocked } ถูกบล็อก
     }
-ui-land-manage-sale-why = ขาย (ราคา, ใคร, กับวัตถุ), ยกเลิกการขาย, เลือกกลุ่ม, ทำสัญญากับกลุ่มและส่วนแบ่ง, ทิ้ง, เรียกคืน, ข้อมูลสคริปต์
-ui-land-manage-ownership = เจ้าของ
-ui-land-manage-acquired-on = ได้รับเมื่อ { $date }
+
+
 ui-land-people-allowed = อนุญาตเสมอ
 ui-land-people-banned = ถูกห้าม
-ui-land-people-ban = ปิดการใช้งาน
+
 ui-land-people-left = { $left } ด้านซ้าย
 ui-land-people-allowed-hint = พวกเขาเข้ามาในขณะที่การเข้าถึงถูกจำกัด
 ui-land-people-banned-hint = คนที่ถูกห้ามไม่สามารถเข้าไป หรือบินผ่าน
@@ -12097,7 +12063,7 @@ ui-land-people-selected =
        *[other] { $count } ที่เลือกไว้
     }
 ui-land-people-remove = ลบ
-ui-land-people-duration = ระยะเวลา...
+
 ui-land-people-owners = รายการตามเจ้าของ
 ui-land-people-owners-count =
     { $objects ->
@@ -13436,7 +13402,7 @@ water-effects-title = น้ำ
 water-effects-enabled = เพิ่มเอฟเฟกต์น้ำ
 water-effects-help = ปรับแต่งผลลัพธ์ของน้ำในท้องถิ่นสำหรับน้ำในภูมิภาค วัตถุและอวตารยังคงฟิสิกส์แบบจำลอง
 water-effects-quality = ภาพประกอบ
-water-effects-quality-help = ควบคุมระยะทางในการปฏิสัมพันธ์, รายละเอียดการจำลอง และจำนวนของหยดและฟอง ตัวเลือกแต่ละตัวจะถูกเก็บไว้
+
 water-effects-waves = คลื่นเรขาคณิต
 water-effects-shore = น้ำมันฟอง
 water-effects-contact = รูปแบบ
@@ -13676,7 +13642,7 @@ poser-bone-toe = นิ้วเท้า
 poser-mode-rotation = หมุน
 poser-mode-position = สถานะ
 poser-mode-scale = ปรับขนาด
-poser-delta = ตัวเลื่อนแสดงเฉพาะการเปลี่ยนแปลงของฉันเท่านั้น (ไม่กระทบอ่านเป็น0)
+
 poser-mirror = กระจกไปอีกด้าน
 poser-flip = พลิก
 poser-symmetry-lr = ด้านซ้าย
@@ -13796,8 +13762,8 @@ poser-options-overwrite = ถามก่อนเปลี่ยนโทน
 poser-show-gizmo = แสดงตัวควบคุมบนส่วนที่เลือกไว้
 poser-handles = ตัวจัดการ
 poser-values-total = ทั้งหมด
-poser-tip-values-total = ทุกตัวเลื่อนแสดงมุมของข้อต่อทั้งหมด รวมถึงจุดเริ่มต้นของการโค้ง
-poser-tip-values-change = ตัวเลื่อนแต่ละตัวแสดงเฉพาะสิ่งที่คุณเปลี่ยนแปลงตั้งแต่เริ่มการโพสต์ ค่าที่ไม่ถูกกระทบคือ0
+
+
 poser-values-change = เปลี่ยน
 poser-handles-show = แสดง
 poser-handles-hide = ซ่อน
@@ -14620,7 +14586,7 @@ wearable-not-worn = สวมใส่สิ่งนี้ก่อนที่
 wearable-changed = รายการรูปลักษณ์นี้ถูกเปลี่ยนแปลงหรือไม่ใช้อีกต่อไป เปิดมันใหม่เพื่อแก้ไข
 wearable-error = ไม่สามารถอ่านหรือบันทึกทรัพยากรรูปลักษณ์นี้ได้
 wearable-readonly = รายการนี้ไม่สามารถแก้ไขได้
-wearable-texture-inventory = เลือกเนื้อหาจากรายการของคุณ
+
 wearable-local-preview = การบันทึกจะเก็บข้อมูลพื้นผิวภายในโดยไม่อัปโหลดภาพ
 wearable-loading = กำลังโหลดรายการรูปลักษณ์...
 wearable-saving = กำลังบันทึก...
@@ -14826,7 +14792,7 @@ about-commit = คอมมิชชั่น
 about-build = สร้างโพรไฟล์
 about-language = ภาษา
 about-window-size = ขนาดหน้าต่าง
-about-ui-scale = การปรับขนาดส่วนติดต่อผู้ใช้
+
 about-rlva = ส่วนประกอบของ RestrainedLove API
 about-off = ปิดการใช้งาน
 about-os = รุ่นของระบบปฏิบัติการ
@@ -15143,7 +15109,7 @@ ui-weather-northern-lights-direction-tip = สถานที่ที่ปร�
 ui-weather-northern-lights-height = ความสูง
 ui-weather-northern-lights-height-tip = มันจะสูงแค่ไหนที่เราเห็นเท้าของมัน ต่ำกว่าขอบฟ้า หรือสูงกว่าหัว
 ui-weather-northern-lights-colours = สี
-ui-weather-northern-lights-colours-tip = สีเขียวทั่วไป หรือสีเข้มใต้สีม่วง หรือสีแดงใต้ เหมือนพายุที่รุนแรง
+
 ui-weather-northern-lights-green = สีเขียว
 ui-weather-northern-lights-violet = สีส้ม
 ui-weather-northern-lights-red = สีแดง
@@ -16494,7 +16460,7 @@ teleport-hint-hypergrid-visitors-refused = กริดนั้นให้ผ�
 teleport-hint-hypergrid-destination-gone = พื้นที่เป้าหมายไม่ได้มีอยู่อีกต่อไปหรือถูกย้ายไปแล้ว จุดหมายและลิงก์ไปยังกริดอื่น ๆ อาจจะหมดอายุ
 toolbar-edit = ปรับแต่งปุ่มและเมนู...
 toolbar-title = ปุ่มและเมนู
-toolbar-interface-locked = ส่วนเชื่อมต่อถูกล็อค
+
 toolbar-help = โยนปุ่มหรือรายการเมนูไปยังแถบด้านบน, ด้านล่าง หรือด้านข้าง จะทำการปล่อยปุ่มกลับมาที่นี่เพื่อลบมันออกไป คลิกขวาที่ปุ่มใด ๆ เพื่อเปลี่ยนรูปลักษณ์ของมัน
 toolbar-help-classic = โยนปุ่มหรือรายการเมนูไปยังแถบด้านบน, ด้านล่าง หรือด้านข้าง จะทำการปล่อยปุ่มกลับมาที่นี่เพื่อลบมันออกไป คลิกขวาที่ปุ่มใด ๆ เพื่อเปลี่ยนรูปลักษณ์ของมัน
 toolbar-help-modes = เลือกไอคอน, ป้ายกำกับ, ทั้งสองอย่าง หรือแถบปริยายสำหรับแต่ละปุ่ม โยนรายการเข้าไปในเมนู Aurora เพื่อจัดเรียงมันใหม่
@@ -16585,7 +16551,7 @@ toolbar-edit-bottom = ด้านล่าง
 toolbar-edit-left = ซ้าย
 toolbar-edit-right = ขวา
 toolbar-edit-help = คลิกที่รายการเพื่อเลือกมัน, ลากเพื่อย้ายมัน หรือคลิกขวาเพื่อปรับแต่งตัวเลือก ปิดหน้าต่างนี้เพื่อเสร็จสิ้นการทำงาน
-toolbar-edit-locked = แถบถูกล็อค ปลดล็อคมันด้านล่างนี้ เพื่อเปลี่ยนส่วนติดต่อ
+
 toolbar-edit-move = ย้ายไปยัง
 toolbar-edit-split-before = แยกก่อน
 toolbar-edit-split-after = แยกหลังจาก
@@ -16702,7 +16668,7 @@ toolbar-notecard-help = การจัดวางและรูปลัก�
 toolbar-notecard-saved = จัดวางของส่วนติดต่อสื่อสารที่เก็บไว้ในคลังของคุณ
 toolbar-notecard-invalid = บัตรโน้ตนี้ ไม่มีการจัดวางส่วนติดต่อที่เข้ากันได้
 toolbar-notecard-unavailable = ไม่มีบัตรโน้ตนี้อยู่แล้ว หรือไม่สามารถคัดลอกได้
-toolbar-notecard-layout-changed = ส่วนติดต่อเปลี่ยนแปลงระหว่างที่กำลังโหลดบันทึกการ์ด โปรดโหลดมันอีกครั้งเพื่อใช้รูปแบบของมัน
+
 toolbar-notecard-demo-valid = ส่วนติดต่อผู้ถ่ายภาพName
 toolbar-notecard-demo-invalid = อื่น ๆ
 toolbar-notecard-too-large = การปรับแต่งส่วนติดต่อนี้ ใหญ่เกินไปสำหรับบัตรโน้ต
@@ -16718,8 +16684,7 @@ toolbar-preset-save-name = ชื่อส่วนเชื่อมต่อ
 toolbar-preset-save-new = ส่วนติดต่อส่วนบุคคลใหม่Name
 toolbar-preset-save-replace = แทนที่ส่วนติดต่อส่วนตัวนี้
 toolbar-preset-save-unavailable = ไม่สามารถบันทึกอินเทอร์เฟสนี้ไว้ที่นี่ได้ โปรดเลือกชื่ออื่น หรือใช้อินเตอร์เฟซส่วนตัวที่สามารถแก้ไขได้
-toolbar-interface-delete-unavailable = ไม่สามารถลบอินเทอร์เฟสส่วนตัวนี้ได้
-toolbar-interface-delete-confirm = ย้ายส่วนติดต่อส่วนตัว “{ $name }” ไปที่ถังขยะหรือไม่
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17212,3 +17177,36 @@ ao-cycle-off = ปิดการใช้งาน
 ao-switches-every = สวิทช์ทุกๆ { $time }
 ao-tile-swimming = ว่ายน้ำ
 ao-tile-water-walk = เดินบนน้ำ
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = ข้อความ
+login-vr-start-off-back-on = ตั้งค่า VR ตอนเริ่ม
+hover-height-crouching = คุกเข่า
+update-notes-maintenance = การดูแลรักษา
+ui-land-overview-covenant = ข้อตกลง
+ui-land-covenant-none = บ้านหลังนี้ไม่มีสัญญา
+ui-land-facts-rating = จัดอันดับ
+ui-land-facts-category = หมวดหมู่
+ui-land-foot-create-landmark = เพิ่มจุดหมาย
+ui-land-m-category = หมวดหมู่
+ui-land-m-empty = ว่าง
+ui-land-m-media-url = ที่อยู่ URL ของสื่อ
+ui-land-m-selected = เลือก
+ui-land-m-pass-price = ราคา
+ui-land-m-put-back = เอากลับไป
+ui-land-m-rating = จัดอันดับ
+ui-land-m-sec-rules = กฎ
+ui-land-m-env-source = ใช้
+ui-land-m-sec-ownership = เจ้าของ
+ui-land-m-sell-passes = ขายใบผ่าน
+ui-land-p-nearby = ใกล้เคียง
+ui-sea-tab-weather = อากาศ
+ui-sea-source-mine = ตั้งค่าที่นี่
+ui-sea-preset = ตั้งค่าก่อน
+ui-sea-preset-breeze = ลม
+ui-sea-limits = ขอบเขต
+ui-sea-wet-darken = ทำให้มืดลง
+ui-weather-fall-opacity = ความคมชัด
+ui-weather-thickness = หมอก
+vehicle-drift = การเคลื่อนไหวด้วยลม
+world-ban-wall-group = เฉพาะสมาชิกกลุ่มเท่านั้น

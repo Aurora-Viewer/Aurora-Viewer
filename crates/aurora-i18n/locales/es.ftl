@@ -16291,7 +16291,7 @@ teleport-hint-hypergrid-visitors-refused = Esa rejilla solo deja entrar a los re
 teleport-hint-hypergrid-destination-gone = La región de destino ya no existe o se ha movido, los puntos de referencia y enlaces a otras cuadrículas pueden estar desactualizados.
 toolbar-edit = Personalizar botones y menús…
 toolbar-title = Botones y menús
-toolbar-interface-locked = Interfaz bloqueada
+
 toolbar-help = Arrastra botones o entradas de menú a las barras superior, inferior o laterales. Suelta un botón aquí para eliminarlo. Haz clic con el botón derecho en cualquier botón para cambiar su apariencia.
 toolbar-help-classic = Arrastra botones o entradas de menú a las barras superior, inferior o laterales. Suelta un botón aquí para eliminarlo. Haz clic con el botón derecho en cualquier botón para cambiar su apariencia.
 toolbar-help-modes = Elija iconos, etiquetas, ambos o la barra predeterminada para cada botón.Arrastre las entradas dentro del menú Aurora para reorganizarlo.
@@ -16382,7 +16382,7 @@ toolbar-edit-bottom = Abajo
 toolbar-edit-left = Izquierda
 toolbar-edit-right = Derecha
 toolbar-edit-help = Haga clic en un elemento para seleccionarlo, arrastre para moverlo o haga clic con el botón derecho del ratón para obtener opciones de edición.
-toolbar-edit-locked = Las barras están bloqueadas, desbloquéalas para cambiar la interfaz.
+
 toolbar-edit-move = Mover a
 toolbar-edit-split-before = Dividir antes de
 toolbar-edit-split-after = Dividir después de
@@ -16499,7 +16499,7 @@ toolbar-notecard-help = Diseño y apariencia de barras de herramientas, botones,
 toolbar-notecard-saved = Diseño de interfaz guardado en tu inventario.
 toolbar-notecard-invalid = Esta tarjeta no contiene un diseño de interfaz compatible.
 toolbar-notecard-unavailable = Esta tarjeta ya no está disponible o no se puede copiar.
-toolbar-notecard-layout-changed = La interfaz cambió mientras se cargaba la tarjeta de notas, vuelva a cargarla para aplicar su diseño.
+
 toolbar-notecard-demo-valid = Interfaz de fotógrafo
 toolbar-notecard-demo-invalid = Otro notecard
 toolbar-notecard-too-large = Esta configuración de interfaz es demasiado grande para una tarjeta de notas.
@@ -16515,8 +16515,7 @@ toolbar-preset-save-name = Nombre de interfaz
 toolbar-preset-save-new = Nueva interfaz personal
 toolbar-preset-save-replace = Reemplazar esta interfaz personal
 toolbar-preset-save-unavailable = Esta interfaz no se puede guardar aquí, elige otro nombre o una interfaz personal disponible y editable.
-toolbar-interface-delete-unavailable = Esta interfaz personal no se puede eliminar.
-toolbar-interface-delete-confirm = ¿Mover la interfaz personal «{ $name }» a la papelera?
+
 
 ### Weather, graphics, chat and contacts refresh
 

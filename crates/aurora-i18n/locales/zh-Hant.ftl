@@ -16197,7 +16197,7 @@ teleport-hint-hypergrid-visitors-refused = 那個網格只允許某些網格的�
 teleport-hint-hypergrid-destination-gone = 目標區域不再存在或已移動。 地標和其他網格鏈接可能過時。
 toolbar-edit = 自定義按鈕和菜單
 toolbar-title = 按鈕和菜單
-toolbar-interface-locked = 接口鎖定
+
 toolbar-help = 將按鈕或菜單條目拖動到頂部、底部或側邊欄,然后在此處放回按鈕以移除它。 右鍵點擊任何按鈕可更改其外觀。
 toolbar-help-classic = 將按鈕或菜單條目拖動到頂部、底部或側邊欄,然后在此處放回按鈕以移除它。 右鍵點擊任何按鈕可更改其外觀。
 toolbar-help-modes = 為每個按鈕選擇圖標、標簽、兩者或欄默認值。 在Aurora菜單中拖動條目以重新排列它。
@@ -16288,7 +16288,7 @@ toolbar-edit-bottom = 底部
 toolbar-edit-left = 向左
 toolbar-edit-right = 右
 toolbar-edit-help = 單擊項目以選擇它,拖動以移動它,或右鍵單擊以獲取編輯選項。 關閉此窗口以完成操作。
-toolbar-edit-locked = 酒吧是鎖定的,解鎖他們下面改變界面。
+
 toolbar-edit-move = 移到
 toolbar-edit-split-before = 分割前
 toolbar-edit-split-after = 分割后
@@ -16405,7 +16405,7 @@ toolbar-notecard-help = 工具欄、按鈕、抽屜式導航欄和菜單的布�
 toolbar-notecard-saved = 界面布局保存在您的庫存中。
 toolbar-notecard-invalid = 此筆記卡不包含兼容的界面布局。
 toolbar-notecard-unavailable = 您訪問的頁面不存在或已被刪除
-toolbar-notecard-layout-changed = 在加載卡片時,界面發生了變化。 重新加載它以應用其布局。
+
 toolbar-notecard-demo-valid = 攝影師界面
 toolbar-notecard-demo-invalid = 其他筆記卡
 toolbar-notecard-too-large = 此接口配置對于 notecard 來說太大。
@@ -16421,8 +16421,7 @@ toolbar-preset-save-name = 接口名稱
 toolbar-preset-save-new = 新的個人界面
 toolbar-preset-save-replace = 替換此個人界面
 toolbar-preset-save-unavailable = 無法在此處保存該接口。 請選擇其他名稱或可用的可編輯個人接口
-toolbar-interface-delete-unavailable = 此個人界面無法刪除。
-toolbar-interface-delete-confirm = 要將個人介面「{ $name }」移入資源回收筒嗎？
+
 
 ### Weather, graphics, chat and contacts refresh
 

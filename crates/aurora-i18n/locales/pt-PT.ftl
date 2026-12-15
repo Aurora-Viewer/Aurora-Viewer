@@ -16273,7 +16273,7 @@ teleport-hint-hypergrid-visitors-refused = Essa grade só deixa entrar residente
 teleport-hint-hypergrid-destination-gone = A região de destino não existe mais ou foi movida, e os pontos de referência e links para outras grades podem ficar desatualizados.
 toolbar-edit = Personalize botões e menus…
 toolbar-title = Botões e menus
-toolbar-interface-locked = Interface bloqueada
+
 toolbar-help = Arraste botões ou itens de menu para as barras superior, inferior ou lateral. Solte um botão aqui para removê-lo.Clique com o botão direito em qualquer botão para alterar sua aparência.
 toolbar-help-classic = Arraste botões ou itens de menu para as barras superior, inferior ou lateral. Solte um botão aqui para removê-lo.Clique com o botão direito em qualquer botão para alterar sua aparência.
 toolbar-help-modes = Escolha ícones, rótulos, ambos ou o padrão da barra para cada botão Arraste entradas dentro do menu Aurora para reorganizá-lo.
@@ -16364,7 +16364,7 @@ toolbar-edit-bottom = Inferior
 toolbar-edit-left = Esquerda
 toolbar-edit-right = Direita
 toolbar-edit-help = Clique em um item para selecioná-lo, arraste para movê-lo ou clique com o botão direito do mouse para obter as opções de edição.
-toolbar-edit-locked = As barras estão bloqueadas. Desbloqueie-as abaixo para mudar a interface.
+
 toolbar-edit-move = Mover para
 toolbar-edit-split-before = Dividir antes de
 toolbar-edit-split-after = Dividir depois de
@@ -16481,7 +16481,7 @@ toolbar-notecard-help = Layout e aparência de barras de ferramentas, botões, g
 toolbar-notecard-saved = Layout de interface salvo no seu inventário.
 toolbar-notecard-invalid = Este notecard não contém um layout de interface compatível.
 toolbar-notecard-unavailable = Este notecard não está mais disponível ou não pode ser copiado.
-toolbar-notecard-layout-changed = A interface mudou enquanto o notecard estava sendo carregado. Carregue-o novamente para aplicar seu layout.
+
 toolbar-notecard-demo-valid = Interface do fotógrafo
 toolbar-notecard-demo-invalid = Outro notecard
 toolbar-notecard-too-large = Esta configuração de interface é muito grande para um notecard.
@@ -16497,8 +16497,7 @@ toolbar-preset-save-name = Nome da interface
 toolbar-preset-save-new = Nova interface pessoal
 toolbar-preset-save-replace = Substituir esta interface pessoal
 toolbar-preset-save-unavailable = Esta interface não pode ser salva aqui. Escolha outro nome ou uma interface pessoal disponível e editável.
-toolbar-interface-delete-unavailable = Esta interface pessoal não pode ser excluída.
-toolbar-interface-delete-confirm = Mover a interface pessoal «{ $name }» para o lixo?
+
 
 ### Weather, graphics, chat and contacts refresh
 

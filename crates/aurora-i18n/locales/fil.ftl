@@ -1138,7 +1138,7 @@ import-explode-hulls = Mag-explode hulls
 import-local-free = Libreng lokal na preview
 import-local-apply = Mag-apply sa seleksyon
 import-local-images-only = Pumili ng isang texture o materyal para sa mga lokal na preview.
-import-local-staging-busy = Abalang-abala ang paghahanda ng GPU; subukan muli sa lalong madaling panahon.
+
 import-base-standing = Patayo
 import-base-walking = Paglalakad
 import-base-sitting = Pag-upo
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (numpad)
 keybinds-numpad-3 = - (numpad)
 ui-land-dialogs-select = - Pumili ng -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit nangangailangan ng isang halaga sa pagitan ng 1 at 500
-cli-login-requires-three-values = --login nangangailangan ng isang unang pangalan, isang huling pangalan at isang password
+
 cli-unknown-grid = Hindi kilalang grid para sa --grid: { $grid } (agni, aditi, isang naka-save grid pangalan o isang login URI)
 keybinds-numpad-4 = . (numpad)
 keybinds-numpad-5 = / (numpad)
@@ -3511,8 +3511,8 @@ common-debug = Pag-debug
 world-mod-requesting-teleport = Pag-aplay ng teleport…
 common-request-teleport = Humingi ng teleport
 ui-contacts-ask-to-teleport-you = { "Magtanong " }{ $value0 }{ " upang teleport ka?" }
-ui-contacts-message-hint = Mensahe (opsyonal)
-ui-contacts-enter-to-confirm = I-click ang Enter upang kumpirmahin
+
+
 ui-contacts-offer-teleport-to = { "Nag-aalok " }{ $value0 }{ " isang teleport sa iyong lokasyon na may mga sumusunod na mensahe?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3527,7 +3527,7 @@ ui-environment-blue-density = Blue density
 ui-environment-haze-density = Densidad ng hamog
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Mula sa huling pag-logout
-ui-login-latest = Pinakabagong
+
 ui-land-covenant-last-modified = Huling binago: { $when }
 ui-login-last-location = Huling lokasyon
 ui-login-favorites = Mga paboritong
@@ -4823,7 +4823,7 @@ inspect-creator-profile-tip = Profile ng orihinal na lumikha ng naka-highlight n
 inspect-totals-visible = Nakikitang mga mukha
 inspect-totals-complexity = Komplikasyon
 inspect-totals-textures = Mga texture
-ui-login-installed = Naka-install
+
 world-inventory-demo-instructions = Mga tagubilin
 build-ui-features-intensity = Intensidad
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensidad ng mga epekto ng ilaw tulad ng totoong maliwanag na langit at dynamic exposure. Ang default ay 1.0;0disables ito; halaga sa pagitan ng0at 1 halo kapaligiran at HDR lighting.
@@ -5271,7 +5271,7 @@ ui-options-stream-title-announce = Ipadala ang pamagat sa isang channel
 ui-options-stream-title-announce-help = Din whisper ang pamagat sa channel na ito, para sa mga script pakikinig sa ito
 ui-options-stream-title-channel = Channel
 ui-options-mute-when-minimized = I-mute kapag naminimize
-ui-options-mute-when-minimized-help = Walang tunog sa lahat habang ang viewer ay minimised sa taskbar (pagkawala ng focus ay hindi sapat). Hindi sa Wayland, na kung saan ay hindi sabihin sa isang window na ito ay minimises
+
 ui-options-camera-smoothing = Pag-aayos
 build-land-smooth = Maganda
 ui-bars-block-list = Listahan ng mga bloke
@@ -6993,7 +6993,7 @@ ui-options-mouse = Mouse
 keybinds-mouse-back = Mouse pabalik
 keybinds-mouse-forward = Mouse forward
 keybinds-mouse = { "Mouse " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Sa ibaba ng pangalan sa mga pangalan tags, sa tabi nito sa chat
+
 ui-options-below-the-name-from-green-to-red-based-on = Sa ilalim ng pangalan, mula sa berde hanggang pula batay sa mga limitasyon kumplikado (tulad ng Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Sa ibaba ng pangalan, mula sa berde hanggang pula batay sa mga limitasyon ng kumplikado (tulad ng Legacy Viewer); gray para sa iyong sarili
 common-subdivide = Subdibisyon
@@ -7711,7 +7711,7 @@ build-ui-features-glass = Glass
 build-ui-object-locked = Naka-lock
 ui-options-commands-to-an-avatar = Sa isang avatar
 ui-options-commands-to-a-region = Sa isang rehiyon
-ui-login-version = Bersiyon
+
 ui-perf-compact-version = Compact na bersyon
 ui-login-development-version = Pag-unlad ng bersyon
 ui-minimap-green = berde
@@ -8081,7 +8081,7 @@ photo-quality-warning-title = I-push ang mga graphics sa maximum?
 photo-quality-warning-text = Ang kalidad ng larawan ay tumataas sa bawat graphic setting sa maximum nito habang ang window ng larawan na bukas: gumuhit distansya, antas ng detalye (LOD), mga lilim, reflections, full-resolution textures, MSAA 8x at isang larawan na gumuhit sa dalawang beses ang laki. Sa isang modest computer o graphic card, ang viewer ay maaaring mabagal down ng maraming, freeze o mag-crash. Ang iyong mga setting bumalik kapag i-off mo ito o isara ang window photo.
 photo-quality-warning-ok = I-on pa rin
 photo-quality-loading = Paglo-load ng mga detalye… ({ $count } texture)
-photo-quality-reduced = Kalidad nabawasan: video memory halos buong
+
 photo-quality-off-after-crash = I-off ang kalidad ng larawan pagkatapos ng isang pag-crash
 photo-quality-off-after-crash-help = Kapag Aurora crashes o ay tumigil habang Photo kalidad ay sa, ang susunod na simulan ito off at sinasabi nito sa login screen.
 photo-freeze-hint = Kinuha ngayon at pinapanatili sa screen hanggang sa nai-save
@@ -9072,8 +9072,8 @@ common-scale = Pag-scale
 demo-scale-scale-alpha-mask = Scale (SCALE), alpha mask
 ui-environment-hdr-scale = HDR scale
 ui-land-media-automatic-scaling = Awtomatikong pag-scale
-ui-options-interface-scale = Interface scale
-ui-options-interface-scale-help = I-drag upang baguhin ang laki ng interface live. Ang sentro ay ang default na laki (100%). Maaari mo ring i-type ang isang porsyento at pindutin ang Enter.
+
+
 ui-environment-personal-lighting = Personal na ilaw
 common-personal-lighting = Personal na ilaw…
 ui-options-listen = Pakinggan
@@ -9339,7 +9339,7 @@ hud-move-locked = I-lock ang mabilis na paggalaw
 hud-local-scale-reset = I-reset sa 100%
 hud-local-scale-forget = Alisin ang naka-save na laki
 hud-local-scale-help = I-hold ang HUD key: kaliwang drag upang ilipat, wheel upang baguhin ang laki, Shift para sa mas fine steps. Ang laki ay nai-save sa PC na ito sa pamamagitan ng pangalan at tagapaglikha, para sa account na ito. Habang nag-e-edit ng isang HUD, ang wheel nang walang ito key zooms ang view ng lahat ng HUDs.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9945,10 +9945,10 @@ update-title = Ang isang update ay magagamit
 update-downloading-title = Pag-download ng update
 update-ready-title = Handa na upang i-update
 update-intro = Ang isang bagong bersyon ng Aurora ay naghihintay para sa iyo.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Ano ang bago
-update-demo-notes = A new version of the .NET Framework 4.5.1, with support for the latest .Net Frameworks 5.0.••• ••• 2013-06-18• 10:09:07••·•• The following features are available:••–••
+
 update-downloading = Pag-download sa progreso…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Ang pag-download ay kumpleto.
@@ -11381,19 +11381,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Pangkalahatang-ideya
 ui-land-overview-manage-tab = Pamahalaan
-ui-land-overview-people-tab = Mga tao at mga bagay
+
 ui-land-overview-change-picture = Baguhin ang larawan
 ui-land-overview-public-land = Pampublikong lupa
-ui-land-overview-group-owner = Pinagmamalaki ng grupo
-ui-land-overview-group-word = grupo
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } libre
-       *[other] { $count } libre
-    }
-ui-land-overview-access = Pag-access
-ui-land-overview-arrival = Pagdating
-ui-land-overview-open-to-all = Bubukas sa lahat
+
+
 ui-land-overview-group-and-list = Grupo at listahan
 ui-land-overview-list-only = Listahan lamang
 ui-land-overview-arrival-blocked = Naka-block
@@ -11401,11 +11393,8 @@ ui-land-overview-arrival-fixed = Pag-aakyat
 ui-land-overview-arrival-fixed-at = Ang Landing point ({ $position })
 ui-land-overview-arrival-anywhere = Sa anumang lugar
 ui-land-overview-build = Bumuo
-ui-land-overview-build-group = Bumuo: grupo
-ui-land-overview-no-build = Walang gusali
-ui-land-overview-scripts = Mga Script
-ui-land-overview-scripts-group = Mga Script: grupo
-ui-land-overview-no-scripts = Walang mga script
+
+
 ui-land-overview-fly = Paglipad
 ui-land-overview-no-fly = Walang paglipad
 ui-land-overview-push = Pag-iikot
@@ -11415,21 +11404,20 @@ ui-land-overview-damage = Damage
 ui-land-overview-damage-tip = Damage pinahihintulutan: maaari kang maging nasugatan dito
 ui-land-overview-voice = Tinig
 ui-land-overview-no-voice = Walang boses
-ui-land-overview-object-entry = Object entry
-ui-land-overview-object-entry-group = Object entry: grupo
-ui-land-overview-no-object-entry = Walang entry ng bagay
+
+
 ui-land-overview-no-object-entry-tip = Objects mula sa iba pang mga parcels ay hindi maaaring ipasok ang isa na ito
 ui-land-overview-go-to-landing-point = Pumunta sa landing point
 ui-land-overview-go-to-parcel = Pumunta sa parcel
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Magtayo sa parcel na ito upang lumikha ng kanyang landmark.
-ui-land-overview-buy = Bumili…
+
 ui-land-overview-report = Pag-ulat
 ui-land-overview-more = Higit pang mga pagkilos
 ui-land-overview-copy-land-id = I-copy ang land ID
 ui-land-overview-description = Paglalarawan
 ui-land-overview-no-description = Walang paglalarawan.
-ui-land-overview-covenant = Estate kasunduan
+
 ui-land-overview-read-all = Basahin ang lahat ›
 ui-land-overview-read-less = Ipakita ang mas mababa ‹
 ui-land-overview-resell =
@@ -11447,22 +11435,20 @@ ui-land-overview-never-modified = Hindi kailanman binago
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Impormasyon
 ui-land-overview-estate = Estate
-ui-land-overview-region = Rehiyon
-ui-land-overview-in-search = Sa paghahanap
+
+
 ui-land-overview-traffic = Trapiko
-ui-land-overview-acquired = Nakuha sa
-ui-land-overview-sale = Pagbebenta
-ui-land-overview-for-sale-price = Para sa pagbebenta: L$ { $price }
+
+
 ui-land-overview-land-id = ID ng bansa
-ui-land-overview-click-to-copy = Mag-click upang kopyahin
-ui-land-overview-media-and-sound = Media at tunog
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Walang
-ui-land-overview-no-page = walang pahina
+
 ui-land-overview-visitor = Bisita
 ui-land-overview-officer = Opisyal
 ui-land-overview-view-as = Tingnan bilang
-ui-land-overview-view-as-tip = Tingnan ang parcel bilang isang bisita ay nakikita ito: walang maaaring baguhin habang ito ay sa
+
 region-title = Rehiyon / Estado
 region-help = Ang rehiyon na ikaw ay nasa at ang ari-arian nito: mga patakaran, simulator kalusugan, tipan
 region-people-tab = Mga tao
@@ -11948,24 +11934,20 @@ region-grid-position = Posisyon
 region-server = Server
 region-experiences-value = { $trusted } pinagkakatiwalaan · { $allowed } pinapayagan
 ui-land-manage-access = Sino ang maaaring dumating
-ui-land-manage-rules = Ano ang maaaring gawin ng mga bisita
-ui-land-manage-objects = Mga bagay at prims
-ui-land-manage-visibility = Pakikita at paghahanap
-ui-land-manage-media = Media at tunog
-ui-land-manage-environment = Kapaligiran
+
+
 ui-land-manage-experiences = Mga karanasan
-ui-land-manage-sale = Pagbebenta at pagmamay-ari
+
 ui-land-manage-build = Bumuo
 ui-land-manage-group = Grupo
 ui-land-manage-apparent-time = Makikitang oras ng araw
-ui-land-manage-home-page = Pahina ng home
+
 ui-land-manage-replace-texture = Pinalitan na texture
 ui-land-manage-avatar-sounds = Mga tunog ng Avatar
 ui-land-manage-size = Laki
 ui-land-manage-type = Uri
-ui-land-manage-xp-allowed = Pinapayagan na karanasan
-ui-land-manage-xp-blocked = Binagong karanasan
-ui-land-manage-sold-to = sa { $who }
+
+
 ui-land-scripts-parcel-tab = Ang lupaing ito
 ui-land-scripts-mine-tab = Ang aking mga attachment
 ui-land-scripts-waiting = Paghingi ng impormasyon…
@@ -11992,7 +11974,7 @@ ui-land-scripts-attachments-search = Pangalan ng Object…
 ui-land-scripts-results = Objects: { $shown } / { $total }
 ui-land-scripts-sort-tip = Mag-click upang mag-sort, pagkatapos ay mag-click muli upang baguhin ang pagkakasunud-sunod.
 ui-land-manage-choose = Pumili…
-ui-land-manage-env-custom-tip = "Mula sa imbentaryo" ay magbubukas ng mga setting picker, "Custom" ang araw cycle editor sa araw ng parcel.
+
 ui-land-picker-experience-title = Pumili ng karanasan
 ui-land-picker-experience-hint = Pangalan ng karanasan
 ui-land-picker-experience-rating = Hanggang sa
@@ -12020,62 +12002,50 @@ ui-land-manage-lock-public = Makikita mo ang mga setting nang hindi na maaaring 
 ui-land-manage-lock-group = Nakikita mo ang mga setting nang hindi na maaaring baguhin ang mga ito: lamang ang mga opisyal ng { $group } sa mga katumbas na kapangyarihan ay maaaring.
 ui-land-manage-lock-owner = Nakikita mo ang mga setting nang hindi na maaaring baguhin ang mga ito: lamang ang may-ari ng parcel ay maaaring.
 ui-land-manage-missing-power = Basahin lamang: ito ay nangangailangan ng grupo kapangyarihan "{ $power }".
-ui-land-manage-access-why = Piliin ang mga maaaring pumasok. Kung walang "Lahat", pulang linya ay lilitaw sa paligid ng parcel para sa iba.
+
 ui-land-manage-access-estate = Ang mga ito ay hindi na kailangang mag-aplay ng pahintulot.
 ui-land-manage-set-by-estate = Kinakailangan ng estate.
 ui-land-manage-see-in-region = Tingnan sa Rehiyon / Estate ›
 ui-land-manage-age = Dapat ay 18 o higit pa
 ui-land-manage-age-desc = Ang isang estate setting din: ang may-ari ng estate ay maaaring kailangan ito.
 ui-land-manage-payment = Pagbabayad ng impormasyon sa file
-ui-land-manage-group-enters = Ang grupo { $group } pumasok nang walang paghihigpit
-ui-land-manage-passes = Magbenta ng mga pass
-ui-land-manage-passes-desc = Ang isang pass ay nagbibigay ng pansamantalang access sa mga taong hindi nasa listahan.
+
+
 ui-land-manage-routing = Teleport routing
-ui-land-manage-routing-desc = Kung saan ang mga taong teleport dito dumating.
+
 ui-land-manage-landing-point = Pag-aakyat
-ui-land-manage-landing-point-at = ({ $position }), nakaharap { $heading }°. Dapat kang nasa parcel upang i-set ito.
-ui-land-manage-landing-point-none = Wala. Dapat kang nasa parcel upang itakda ito.
+
+
 ui-land-manage-clear = I-clear
-ui-land-manage-set-here = Itakda dito
-ui-land-manage-lists-elsewhere = Pag-access at ban listahan: sa "Mga tao at mga bagay"
-ui-land-manage-rules-why = "Lahat" ay kasama ang grupo. Ang ari-arian ay maaaring ipataw ang ilang mga setting (damaging, pagpindot).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Dalhin ang mga bagay sa
 ui-land-manage-run-scripts = Patakbuhin ang mga script
-ui-land-manage-use-with-care = gamitin na may pag-iingat
+
 ui-land-manage-safe = Walang pinsala (ligtas)
-ui-land-manage-safe-desc = Ang mga ito ay hindi nakikita sa kalikasan.
+
 ui-land-manage-push-desc = Ang mga script ng iba pang mga tao ay hindi maaaring i-push sa iyo.
 ui-land-manage-push-region = Ang mga patakaran ng rehiyon ay may prayoridad.
 ui-land-manage-see-avatars = Tingnan at makipag-usap mula sa kalapit na parcels
-ui-land-manage-others = Iba
-ui-land-manage-impact = Pag-iingat { $impact } / { $capacity } sa parcel · rehiyon { $used } / { $max }
-ui-land-manage-selected-sat = Napili o nakaupo sa: { $count }
+
+
 ui-land-manage-auto-return = Auto-balikan ng iba pang residente' bagay
-ui-land-manage-auto-return-desc = Pagkatapos ng pagkaantala na ito, mga bagay kaliwa sa pamamagitan ng mga non-members pumunta bumalik sa kanilang may-ari.0= hindi kailanman.
-ui-land-manage-return = Bumalik na bagay
-ui-land-manage-return-desc = Ayon sa kategorya; isang may-ari sa isang oras sa "Mga tao at mga bagay".
-ui-land-manage-return-others = Iba
-ui-land-manage-return-group = Ang grupo ng
-ui-land-manage-return-owner = Ang may-ari ng
+
+
 ui-land-manage-show-tip = I-highlight ang mga bagay na ito sa mundo
 ui-land-people-show-tip = I-highlight ang mga bagay ng may-ari sa mundo
 ui-land-manage-search-desc = L$ { $fee } isang linggo. Kategorya, rating, larawan at paglalarawan ay ginagamit para sa mga resulta.
-ui-land-manage-category-rating = Kategorya at rating
-ui-land-manage-visibility-advanced = Advanced: pangalan, paglalarawan, larawan (pangalan at larawan din sa header)
-ui-land-manage-name = Pangalan
+
+
 ui-land-manage-picture-desc = Ipinapakita sa paghahanap at sa header.
-ui-land-manage-show = Ipakita
-ui-land-manage-hide = Itago
-ui-land-manage-media-why = Musika (URL, mga paboritong), ang media ng parcel (uri, pahina, pinalitan texture, laki, loop), gesture at bagay tunog, avatar tunog (lahat / grupo), boses (sa, limitado sa parcel), itago MOAP.
-ui-land-manage-parcel-media = Media ng Parcel
+
+
 ui-land-manage-env-region = Ang rehiyon ng
 ui-land-manage-env-inventory = Mula sa imbentaryo
 ui-land-manage-env-custom = Custom
-ui-land-manage-environment-why = Ang langit, tubig at araw cycle nakikita sa parcel.
+
 ui-land-manage-environment-advanced = Advanced: haba ng araw at offset, sky altitudes
-ui-land-manage-ground-water = Lupa at tubig
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } pinapayagan
@@ -12084,12 +12054,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } na-block
        *[other] { $blocked } na-block
     }
-ui-land-manage-sale-why = Magbenta (presyo, sa kanino, sa mga bagay), cancel ng isang benta, pumili ng grupo, gawain sa grupo at kontribusyon, iwanan, muling humingi, script info.
-ui-land-manage-ownership = Pag-aari
-ui-land-manage-acquired-on = Nakuha sa { $date }
+
+
 ui-land-people-allowed = Palaging pinapayagan
 ui-land-people-banned = Ban
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } kaliwa
 ui-land-people-allowed-hint = Sila ay dumating kahit na kapag ang access ay limitado.
 ui-land-people-banned-hint = Ang mga residente ay hindi maaaring pumasok o lumipad sa ibabaw.
@@ -12099,7 +12068,7 @@ ui-land-people-selected =
        *[other] { $count } napili
     }
 ui-land-people-remove = Mag-alis
-ui-land-people-duration = Panahon ng tagal…
+
 ui-land-people-owners = Mga bagay ayon sa may-ari
 ui-land-people-owners-count =
     { $objects ->
@@ -13440,7 +13409,7 @@ water-effects-title = Tubig
 water-effects-enabled = Pinahusay na epekto ng tubig
 water-effects-help = Lokal na epekto ng tubig para sa rehiyon ng tubig. Mga bagay at avatar panatilihin ang kanilang simulator pisika.
 water-effects-quality = Epekto kalidad
-water-effects-quality-help = Controls pakikipag-ugnayan distansya, simulasyon detalye at ang bilang ng mga droplets at bubble. Individual na pagpili ay pinananatili.
+
 water-effects-waves = Heometrikong waves
 water-effects-shore = Shoreline foam
 water-effects-contact = Foam sa paligid ng mga bagay
@@ -13680,7 +13649,7 @@ poser-bone-toe = Mga daliri
 poser-mode-rotation = Paglipat
 poser-mode-position = Posisyon
 poser-mode-scale = Pag-scale
-poser-delta = Sliders ipakita lamang ang aking pagbabago (hindi nasasaktan basahin 0)
+
 poser-mirror = Mirror sa iba pang panig
 poser-flip = I-flip
 poser-symmetry-lr = Kaliwa → kanan
@@ -13800,8 +13769,8 @@ poser-options-overwrite = Magtanong bago palitan ang isang pose
 poser-show-gizmo = Ipakita ang mga handle sa napili joint
 poser-handles = Handle
 poser-values-total = Kabuuan
-poser-tip-values-total = Ang bawat slider ay nagpapakita ng buong anggulo ng joint, ang simula nito bending kasama.
-poser-tip-values-change = Ang bawat slider ay nagpapakita lamang kung ano ang iyong nagbago dahil posing nagsimula. Untouched basahin 0.
+
+
 poser-values-change = Baguhin
 poser-handles-show = Ipakita
 poser-handles-hide = Itago
@@ -14624,7 +14593,7 @@ wearable-not-worn = Magsuot ng item na ito bago i-edit ito.
 wearable-changed = Ang hitsura item na ito ay nagbago o hindi na ginagamit. Buksan muli upang i-edit ito.
 wearable-error = Ang hitsura asset na ito ay hindi maaaring basahin o i-save.
 wearable-readonly = Ang item na ito ay hindi maaaring baguhin.
-wearable-texture-inventory = Pumili ng isang texture mula sa iyong imbentaryo.
+
 wearable-local-preview = Ang pag-save ay nananatiling ang mga lokal na texture reference nang hindi nag-upload ng mga imahe.
 wearable-loading = Paglo-load hitsura item…
 wearable-saving = Pag-iimbak…
@@ -14830,7 +14799,7 @@ about-commit = Pagbuo ng commit
 about-build = Bumuo ng profile
 about-language = Wika
 about-window-size = Laki ng window
-about-ui-scale = Pag-scale ng UI
+
 about-rlva = Mga API ng RestrainedLove
 about-off = Hindi
 about-os = Bersyon ng OS
@@ -15147,7 +15116,7 @@ ui-weather-northern-lights-direction-tip = Kung saan ang aurora nakatayo, bilang
 ui-weather-northern-lights-height = Laki
 ui-weather-northern-lights-height-tip = Paano mataas ang paa nito ay nakikita: mababa sa ibabaw ng horizon, o mataas overhead
 ui-weather-northern-lights-colours = Mga kulay
-ui-weather-northern-lights-colours-tip = Green sa kabuuan, o berde sa ilalim ng violet, o sa ilalim pula tulad ng sa isang malakas na bagyo
+
 ui-weather-northern-lights-green = berde
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Pulang
@@ -16501,7 +16470,7 @@ teleport-hint-hypergrid-visitors-refused = Ang mga ito ay maaaring maglaman ng m
 teleport-hint-hypergrid-destination-gone = Ang destinasyon rehiyon ay hindi na umiiral o ay inilipat. Landmark at mga link sa iba pang mga grids ay maaaring pumunta out ng petsa.
 toolbar-edit = I-customize ang mga button at menu…
 toolbar-title = Mga pindutan at menu
-toolbar-interface-locked = Interface na naka-lock
+
 toolbar-help = I-drag ang mga button o entry sa menu sa tuktok, ibaba o gilid ng bar. I-drop muli dito ang isang button upang alisin ito. Right-click ang anumang button para baguhin ang hitsura nito.
 toolbar-help-classic = I-drag ang mga button o entry sa menu sa tuktok, ibaba o gilid ng bar. I-drop muli dito ang isang button upang alisin ito. Right-click ang anumang button para baguhin ang hitsura nito.
 toolbar-help-modes = Pumili ng mga icon, label, parehong, o ang default bar para sa bawat button. I-drag entry sa loob ng Aurora menu upang muling ayusin ito.
@@ -16592,7 +16561,7 @@ toolbar-edit-bottom = Ibabang
 toolbar-edit-left = Kaliwa
 toolbar-edit-right = Kanang
 toolbar-edit-help = I-click ang isang item upang piliin ito, i-drag upang ilipat ito, o right-click para sa mga pagpipilian sa pag-edit. Isara ang window na ito upang magtapos.
-toolbar-edit-locked = Bar ay naka-lock. Unlock ang mga ito sa ibaba upang baguhin ang interface.
+
 toolbar-edit-move = Ilipat sa
 toolbar-edit-split-before = Ibahagi bago
 toolbar-edit-split-after = Ibahagi pagkatapos
@@ -16709,7 +16678,7 @@ toolbar-notecard-help = Layout at hitsura ng toolbars, mga pindutan, drawer at m
 toolbar-notecard-saved = Interface layout nai-save sa iyong imbentaryo.
 toolbar-notecard-invalid = Ang notecard na ito ay hindi naglalaman ng isang tugma interface layout.
 toolbar-notecard-unavailable = Ang notecard na ito ay hindi na magagamit o hindi maaaring kopyahin.
-toolbar-notecard-layout-changed = Ang interface ay nagbago habang ang notecard ay loading. I-load ito muli upang ilapat ang layout nito.
+
 toolbar-notecard-demo-valid = Interface ng photographer
 toolbar-notecard-demo-invalid = Iba pang mga notecard
 toolbar-notecard-too-large = Ang configuration interface na ito ay masyadong malaki para sa isang notecard.
@@ -16725,8 +16694,7 @@ toolbar-preset-save-name = Pangalan ng interface
 toolbar-preset-save-new = Bagong personal na interface
 toolbar-preset-save-replace = Palitan ang personal na interface
 toolbar-preset-save-unavailable = Ang interface na ito ay hindi maaaring i-save dito. Pumili ng ibang pangalan o isang magagamit, editable personal interface.
-toolbar-interface-delete-unavailable = Ang personal na interface na ito ay hindi maaaring tanggalin.
-toolbar-interface-delete-confirm = Ilipat sa Basurahan ang personal na interface na “{ $name }”?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17219,3 +17187,36 @@ ao-cycle-off = Hindi
 ao-switches-every = Sumisid bawat { $time }
 ao-tile-swimming = Paglangoy
 ao-tile-water-walk = Maglakad sa tubig
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Mensahe (opsyonal)
+login-vr-start-off-back-on = I-set up ang VR sa pagsisimula
+hover-height-crouching = Pag-aakyat
+update-notes-maintenance = Pagpapanatili
+ui-land-overview-covenant = Tipan
+ui-land-covenant-none = Ang ari-ariang ito ay walang tipan.
+ui-land-facts-rating = Pagraranggo
+ui-land-facts-category = Kategorya
+ui-land-foot-create-landmark = Magdagdag ng landmark
+ui-land-m-category = Kategorya
+ui-land-m-empty = Walang laman
+ui-land-m-media-url = URL ng Media
+ui-land-m-selected = Napili
+ui-land-m-pass-price = Presyo
+ui-land-m-put-back = Ilagay muli
+ui-land-m-rating = Pagraranggo
+ui-land-m-sec-rules = Mga Panuntunan
+ui-land-m-env-source = Gamitin
+ui-land-m-sec-ownership = Pag-aari
+ui-land-m-sell-passes = Magbenta ng mga pass
+ui-land-p-nearby = Malapit
+ui-sea-tab-weather = Panahon
+ui-sea-source-mine = Itakda dito
+ui-sea-preset = Preset
+ui-sea-preset-breeze = Pag-init
+ui-sea-limits = Mga Limitasyon
+ui-sea-wet-darken = Pagdidilim
+ui-weather-fall-opacity = Opacity
+ui-weather-thickness = Densidad ng fog
+vehicle-drift = Pagkilos na may hangin
+world-ban-wall-group = Mga miyembro ng grupo lamang

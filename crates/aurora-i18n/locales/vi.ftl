@@ -1138,7 +1138,7 @@ import-explode-hulls = Nổ vỏ tàu
 import-local-free = Xem thử cục bộ miễn phí
 import-local-apply = Ứng dụng vào phần chọn
 import-local-images-only = Chọn một kết cấu hoặc vật liệu cho bản xem trước cục bộ.
-import-local-staging-busy = Chuẩn bị GPU đang bận; hãy thử lại sau.
+
 import-base-standing = Đứng
 import-base-walking = Đi bộ
 import-base-sitting = Ngồi
@@ -2015,7 +2015,7 @@ keybinds-numpad-2 = + (đóng cửa)
 keybinds-numpad-3 = - (Nụ cười)
 ui-land-dialogs-select = - Chọn
 cli-fps-limit-requires-a-value-between-1-and-500 = -- fps- limit yêu cầu một giá trị giữa 1 và 500
-cli-login-requires-three-values = -- login yêu cầu tên, họ và mật khẩu
+
 cli-unknown-grid = Không biết lưới cho -- grid: { $grid } (agni, aditi, tên mạng được lưu hoặc URI đăng nhập)
 keybinds-numpad-4 = - Được rồi, được rồi.
 keybinds-numpad-5 = / (ngắt)
@@ -3492,8 +3492,8 @@ common-debug = Gỡ lỗi
 world-mod-requesting-teleport = Đang yêu cầu chuyển...
 common-request-teleport = Yêu cầu chuyển tiếp
 ui-contacts-ask-to-teleport-you = { "Hỏi " }{ $value0 }{ " để truyền tín hiệu cho anh?" }
-ui-contacts-message-hint = Thông điệp (tự chọn)
-ui-contacts-enter-to-confirm = Nhấn Enter để xác nhận
+
+
 ui-contacts-offer-teleport-to = { "Công cụ " }{ $value0 }{ " một cuộc truyền đến vị trí của anh với thông điệp sau đây?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3508,7 +3508,7 @@ ui-environment-blue-density = Mật độ xanh
 ui-environment-haze-density = Mật độ sương mù
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Từ khi thoát ra cuối cùng
-ui-login-latest = Mới nhất
+
 ui-land-covenant-last-modified = Sửa đổi cuối: { $when }
 ui-login-last-location = Vị trí gần nhất
 ui-login-favorites = Ưu thích
@@ -4804,7 +4804,7 @@ inspect-creator-profile-tip = Hồ sơ của người tạo ban đầu đối t�
 inspect-totals-visible = Mặt hiển thị
 inspect-totals-complexity = Phức tạp
 inspect-totals-textures = Hợp chất
-ui-login-installed = Đã cài đặt
+
 world-inventory-demo-instructions = Hướng dẫn
 build-ui-features-intensity = Cường độ
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Cường độ của hiệu ứng ánh sáng như bầu trời sáng thực tế và phơi sáng động. Mặc định là 1. 0; 0 tắt nó đi; giá trị giữa 0 và 1 pha trộn ánh đèn môi trường và HDR.
@@ -5252,7 +5252,7 @@ ui-options-stream-title-announce = Gửi tiêu đề tới kênh
 ui-options-stream-title-announce-help = Và cũng thì thầm tên của kênh này, cho những kịch bản nghe nó.
 ui-options-stream-title-channel = Kênh
 ui-options-mute-when-minimized = Tắt tiếng khi thu nhỏ
-ui-options-mute-when-minimized-help = Không có âm thanh nào khi trình xem được thu nhỏ xuống thanh tác vụ (không đủ để mất tập trung). Không trên Wayland, không nói cho cửa sổ biết nó đã bị thu nhỏ
+
 ui-options-camera-smoothing = Mềm
 build-land-smooth = Mịn
 ui-bars-block-list = Danh sách chặn
@@ -6972,7 +6972,7 @@ ui-options-mouse = Chuột
 keybinds-mouse-back = Chuột quay lại
 keybinds-mouse-forward = Chuột sang phải
 keybinds-mouse = { "Chuột " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Dưới tên trong thẻ tên, bên cạnh nó trong trò chuyện
+
 ui-options-below-the-name-from-green-to-red-based-on = Dưới tên, từ xanh lá cây đến đỏ dựa trên giới hạn phức tạp (như trình xem cũ)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Dưới tên, từ xanh lá cây đến đỏ dựa trên giới hạn phức tạp (như trong trình xem cũ); xám cho bản thân
 common-subdivide = Chia nhỏ
@@ -7690,7 +7690,7 @@ build-ui-features-glass = Thép
 build-ui-object-locked = Đã khóa
 ui-options-commands-to-an-avatar = Đến một avatar
 ui-options-commands-to-a-region = Đến một vùng
-ui-login-version = Phiên bản
+
 ui-perf-compact-version = Phiên bản nén
 ui-login-development-version = Phiên bản phát triển
 ui-minimap-green = Xanh lá
@@ -8060,7 +8060,7 @@ photo-quality-warning-title = Đẩy đồ họa lên mức tối đa?
 photo-quality-warning-text = Chất lượng ảnh tăng mọi thiết lập đồ họa lên mức tối đa khi cửa sổ ảnh mở: khoảng cách vẽ, mức chi tiết (LOD), bóng tối, phản xạ, kết cấu độ phân giải đầy đủ, MSAA 8x và một bức ảnh được vẽ với kích thước gấp đôi. Trên máy tính hoặc card đồ họe bình thường, trình xem có thể chậm lại nhiều, bị kẹt hay ngừng hoạt động. Các thiết lập của bạn sẽ trở lại khi bạn tắt nó hoặc đóng cửa sập ảnh.
 photo-quality-warning-ok = Dù sao cũng bật lên
 photo-quality-loading = Tải chi tiết...{ $count } kết cấu)
-photo-quality-reduced = Giảm chất lượng: bộ nhớ video gần như đầy
+
 photo-quality-off-after-crash = Tắt chất lượng ảnh sau khi bị hỏng
 photo-quality-off-after-crash-help = Khi Aurora bị hỏng hoặc bị ngừng khi chất lượng ảnh được bật, khởi động tiếp theo tắt nó và nói vậy trên màn hình đăng nhập.
 photo-freeze-hint = Chụp ngay bây giờ và giữ trên màn hình cho đến khi lưu
@@ -9051,8 +9051,8 @@ common-scale = Tỉ lệ
 demo-scale-scale-alpha-mask = Mức độ (SCALE), mặt nạ alpha
 ui-environment-hdr-scale = Mức độ HDR
 ui-land-media-automatic-scaling = Độ lớn tự động
-ui-options-interface-scale = Mức độ giao diện
-ui-options-interface-scale-help = Kéo để thay đổi kích cỡ giao diện trực tiếp. Trung tâm là kích thước mặc định (100%). Bạn cũng có thể gõ một tỷ lệ phần trăm và nhấn Enter.
+
+
 ui-environment-personal-lighting = Ánh sáng cá nhân
 common-personal-lighting = Ánh sáng cá nhân...
 ui-options-listen = Nghe này.
@@ -9318,7 +9318,7 @@ hud-move-locked = Khoá chuyển động nhanh
 hud-local-scale-reset = Đặt lại 100%
 hud-local-scale-forget = Quên kích thước đã lưu
 hud-local-scale-help = Nhấn và giữ phím HUD: kéo trái để di chuyển, bánh xe để thay đổi kích thước, Shift cho các bước nhỏ hơn. Cỡ được lưu trên máy tính này theo tên và người tạo ra, cho tài khoản này. Khi sửa HUD, bộ bánh không có phím này sẽ phóng to toàn bộ HUD.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9924,10 +9924,10 @@ update-title = Một bản cập nhật có sẵn
 update-downloading-title = Đang tải về bản cập nhật
 update-ready-title = Sẵn sàng cập nhật
 update-intro = Một phiên bản mới của Aurora đang chờ anh.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Cái gì mới?
-update-demo-notes = Added support for the latest version of Windows 10.• Support for Windows 8.1, Windows 7, Windows Vista and Windows Server 200•• Verified installation with rollback if startup fails.• Added security features to protect your computer from malware.••• •••·••–•––••-••—•• –•–-•-–•--•–·•·–•· ••– •• •–• • ••- ••—–•—-•··• •
+
 update-downloading = Tải về...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Tải xuống hoàn tất.
@@ -11355,19 +11355,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Tổng quan
 ui-land-overview-manage-tab = Quản lý
-ui-land-overview-people-tab = Người và vật
+
 ui-land-overview-change-picture = Thay đổi hình ảnh
 ui-land-overview-public-land = Đất công
-ui-land-overview-group-owner = Được sở hữu bởi nhóm
-ui-land-overview-group-word = nhóm
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } miễn phí
-       *[other] { $count } miễn phí
-    }
-ui-land-overview-access = Truy cập
-ui-land-overview-arrival = Đến.
-ui-land-overview-open-to-all = Mở cho tất cả
+
+
 ui-land-overview-group-and-list = Nhóm và danh sách
 ui-land-overview-list-only = Chỉ danh sách
 ui-land-overview-arrival-blocked = Chặn
@@ -11375,11 +11367,8 @@ ui-land-overview-arrival-fixed = Điểm hạ cánh
 ui-land-overview-arrival-fixed-at = Điểm hạ cánh ({ $position })
 ui-land-overview-arrival-anywhere = Bất cứ đâu
 ui-land-overview-build = Tạo
-ui-land-overview-build-group = Tạo: group
-ui-land-overview-no-build = Không có tòa nhà
-ui-land-overview-scripts = Văn lệnh
-ui-land-overview-scripts-group = Tập tin
-ui-land-overview-no-scripts = Không có văn lệnh
+
+
 ui-land-overview-fly = Bay đi.
 ui-land-overview-no-fly = Không bay.
 ui-land-overview-push = Đẩy
@@ -11389,21 +11378,20 @@ ui-land-overview-damage = Thương vong
 ui-land-overview-damage-tip = Bạn có thể bị thương ở đây.
 ui-land-overview-voice = Giọng nói
 ui-land-overview-no-voice = Không có giọng nói
-ui-land-overview-object-entry = Mục nhập đối tượng
-ui-land-overview-object-entry-group = Mục nhập đối tượng:
-ui-land-overview-no-object-entry = Không có mục đối tượng
+
+
 ui-land-overview-no-object-entry-tip = Các vật từ các lô khác không thể vào đây.
 ui-land-overview-go-to-landing-point = Đi đến điểm hạ cánh
 ui-land-overview-go-to-parcel = Đi đến gói hàng.
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Đứng trên mảnh đất này để tạo ra một dấu ấn.
-ui-land-overview-buy = Mua...
+
 ui-land-overview-report = Báo cáo
 ui-land-overview-more = Thêm hành động
 ui-land-overview-copy-land-id = Sao chép ID đất
 ui-land-overview-description = Mô tả
 ui-land-overview-no-description = Không mô tả.
-ui-land-overview-covenant = Hiệp ước thừa kế.
+
 ui-land-overview-read-all = Đọc hết
 ui-land-overview-read-less = Hiển thị ít hơn
 ui-land-overview-resell =
@@ -11421,22 +11409,20 @@ ui-land-overview-never-modified = Chưa thay đổi
 ui-land-overview-date = { $day } { $month } { $year }
 ui-land-overview-info = Thông tin
 ui-land-overview-estate = Đất
-ui-land-overview-region = Vùng
-ui-land-overview-in-search = Tìm kiếm
+
+
 ui-land-overview-traffic = Giao thông
-ui-land-overview-acquired = Được thu thập vào
-ui-land-overview-sale = Bán
-ui-land-overview-for-sale-price = Để bán: L$ { $price }
+
+
 ui-land-overview-land-id = Số ID quốc gia
-ui-land-overview-click-to-copy = Nhấn để sao chép
-ui-land-overview-media-and-sound = Truyền thông và âm thanh
-ui-land-overview-media = Truyền thông
+
+
 ui-land-overview-none = Không có
-ui-land-overview-no-page = không có trang
+
 ui-land-overview-visitor = Khách
 ui-land-overview-officer = Sĩ quan.
 ui-land-overview-view-as = Xem như
-ui-land-overview-view-as-tip = Xem gói như một khách xem nó: không có gì có thể thay đổi trong khi điều này được bật
+
 region-title = Vùng/ Tỉnh
 region-help = Khu vực bạn đang ở và tài sản của nó: luật lệ, sức khỏe mô phỏng, hiệp ước
 region-people-tab = Người
@@ -11922,24 +11908,20 @@ region-grid-position = Vị trí
 region-server = Máy chủ
 region-experiences-value = { $trusted } tin tưởng · { $allowed } cho phép
 ui-land-manage-access = Ai có thể đến
-ui-land-manage-rules = Những gì khách hàng có thể làm
-ui-land-manage-objects = Đối tượng và số nguyên
-ui-land-manage-visibility = Xem và tìm kiếm
-ui-land-manage-media = Truyền thông và âm thanh
-ui-land-manage-environment = Môi trường
+
+
 ui-land-manage-experiences = Kinh nghiệm
-ui-land-manage-sale = Bán và sở hữu
+
 ui-land-manage-build = Tạo
 ui-land-manage-group = Nhóm
 ui-land-manage-apparent-time = Thời gian ban ngày
-ui-land-manage-home-page = Trang chủ
+
 ui-land-manage-replace-texture = Hình dạng thay thế
 ui-land-manage-avatar-sounds = Âm thanh Avatar
 ui-land-manage-size = Cỡ:
 ui-land-manage-type = Kiểu
-ui-land-manage-xp-allowed = Thực nghiệm được phép
-ui-land-manage-xp-blocked = Trải nghiệm bị chặn
-ui-land-manage-sold-to = hai { $who }
+
+
 ui-land-scripts-parcel-tab = Đất này
 ui-land-scripts-mine-tab = Đính kèm của tôi
 ui-land-scripts-waiting = Đang yêu cầu thông tin...
@@ -11966,7 +11948,7 @@ ui-land-scripts-attachments-search = Tên đối tượng...
 ui-land-scripts-results = Đối tượng: { $shown } / { $total }
 ui-land-scripts-sort-tip = Nhấn để sắp xếp, sau đó nhấn lại để đảo ngược thứ tự.
 ui-land-manage-choose = Chọn...
-ui-land-manage-env-custom-tip = "From inventory" mở trình chọn thiết lập, "Custom" trình biên tập chu kỳ ngày trong ngày của gói.
+
 ui-land-picker-experience-title = Chọn một trải nghiệm
 ui-land-picker-experience-hint = Experience name
 ui-land-picker-experience-rating = Tới
@@ -11994,62 +11976,50 @@ ui-land-manage-lock-public = Bạn thấy các cài đặt mà không thể thay
 ui-land-manage-lock-group = Bạn có thể xem các cài đặt mà không thể thay đổi chúng: chỉ có các sĩ quan của { $group } với sức mạnh tương đương có thể.
 ui-land-manage-lock-owner = Bạn thấy các cài đặt mà không thể thay đổi chúng: chỉ chủ sở hữu gói có thể.
 ui-land-manage-missing-power = Chỉ đọc: điều này cần quyền lực của nhóm "{ $power }".
-ui-land-manage-access-why = Chọn ai được vào. Không có "Mọi người", các đường đỏ xuất hiện xung quanh gói cho những người khác.
+
 ui-land-manage-access-estate = Đất đai không cho phép các lô đất hạn chế việc tiếp cận.
 ui-land-manage-set-by-estate = Được yêu cầu bởi gia tộc.
 ui-land-manage-see-in-region = Xem trong khu vực / đất đai ›
 ui-land-manage-age = Phải trên 18 tuổi
 ui-land-manage-age-desc = Một thiết lập tài sản cũng như vậy: chủ sở hữu tài sản có thể yêu cầu nó.
 ui-land-manage-payment = Thông tin thanh toán trong tập tin
-ui-land-manage-group-enters = Nhóm này { $group } nhập không giới hạn
-ui-land-manage-passes = Bán vé.
-ui-land-manage-passes-desc = Một vé cho phép truy cập tạm thời cho những người không nằm trong danh sách.
+
+
 ui-land-manage-routing = Đường dẫn truyền
-ui-land-manage-routing-desc = Đó là nơi những kẻ truyền thông tới đây.
+
 ui-land-manage-landing-point = Điểm hạ cánh
-ui-land-manage-landing-point-at = ({ $position }), đối diện { $heading }Bạn phải ở trên gói để đặt nó.
-ui-land-manage-landing-point-none = Không, anh phải ở trong gói để đặt nó.
+
+
 ui-land-manage-clear = Sạch
-ui-land-manage-set-here = Đặt ở đây
-ui-land-manage-lists-elsewhere = Danh sách truy cập và cấm: trong "Người và vật"
-ui-land-manage-rules-why = "Mọi người" bao gồm cả nhóm. Khu vực có thể áp đặt một số cài đặt (hư hại, đẩy).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Đưa vật thể vào
 ui-land-manage-run-scripts = Chạy văn lệnh
-ui-land-manage-use-with-care = dùng cẩn thận
+
 ui-land-manage-safe = Không bị hư hại (an toàn)
-ui-land-manage-safe-desc = Chiến đấu không lấy sức khỏe ở đây.
+
 ui-land-manage-push-desc = Kịch bản của người khác không thể thúc đẩy anh.
 ui-land-manage-push-region = Luật của khu vực sẽ được ưu tiên.
 ui-land-manage-see-avatars = Xem và nói chuyện từ các lô hàng lân cận
-ui-land-manage-others = Khác
-ui-land-manage-impact = Tấn công { $impact } / { $capacity } on the parcel · region { $used } / { $max }
-ui-land-manage-selected-sat = Đã chọn hoặc nằm trên: { $count }
+
+
 ui-land-manage-auto-return = Tự động trả lại các vật thể của cư dân khác
-ui-land-manage-auto-return-desc = Sau thời gian trì hoãn này, các đối tượng bị bỏ lại bởi những người không phải thành viên trở về với chủ sở hữu của họ. 0 = không bao giờ.
-ui-land-manage-return = Đối tượng trở lại
-ui-land-manage-return-desc = By category; one owner at a time in "People and objects" (bằng tiếng Anh).
-ui-land-manage-return-others = Những người khác
-ui-land-manage-return-group = Nhóm này...
-ui-land-manage-return-owner = Chủ nhà.
+
+
 ui-land-manage-show-tip = Đặc trưng các vật thể này trên thế giới
 ui-land-people-show-tip = Đặc trưng các đối tượng của chủ sở hữu này trên thế giới
 ui-land-manage-search-desc = L$ { $fee } 1 tuần. Danh mục, đánh giá, hình ảnh và mô tả được sử dụng cho kết quả.
-ui-land-manage-category-rating = Danh mục và đánh giá
-ui-land-manage-visibility-advanced = Cao cấp: tên, mô tả, hình ảnh (tên và hình ảnh cũng có trong đầu)
-ui-land-manage-name = Tên
+
+
 ui-land-manage-picture-desc = Hiển thị trong tìm kiếm và đầu trang.
-ui-land-manage-show = Hiện
-ui-land-manage-hide = Ẩn
-ui-land-manage-media-why = Âm nhạc (URL, ưa thích), phương tiện của gói (loại, trang, thay thế texture, kích thước, vòng tròn), cử chỉ và âm thanh đối tượng, âm nhạc avatar (tất cả / nhóm), giọng nói (bật, giới hạn trong gói), ẩn MOAP.
-ui-land-manage-parcel-media = Truyền thông gói
+
+
 ui-land-manage-env-region = Vùng này...
 ui-land-manage-env-inventory = Từ kho hàng
 ui-land-manage-env-custom = Tự chọn
-ui-land-manage-environment-why = Bầu trời, nước và chu kỳ ngày được nhìn thấy trên gói.
+
 ui-land-manage-environment-advanced = Tiến lên: chiều dài ngày và độ lệch, độ cao bầu trời
-ui-land-manage-ground-water = Đất và nước.
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } cho phép
@@ -12058,12 +12028,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } bị chặn
        *[other] { $blocked } bị chặn
     }
-ui-land-manage-sale-why = Bán (giá, cho ai, với các đối tượng), hủy bỏ bán hàng, chọn nhóm, làm việc cho nhóm và đóng góp, từ bỏ, tái khẳng định, thông tin văn bản.
-ui-land-manage-ownership = Sở hữu
-ui-land-manage-acquired-on = Được thu thập vào { $date }
+
+
 ui-land-people-allowed = Luôn cho phép
 ui-land-people-banned = Đã cấm
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } trái
 ui-land-people-allowed-hint = Họ đến ngay cả khi việc truy cập bị hạn chế.
 ui-land-people-banned-hint = Những cư dân bị cấm không được vào hay bay qua.
@@ -12073,7 +12042,7 @@ ui-land-people-selected =
        *[other] { $count } đã chọn
     }
 ui-land-people-remove = Xoá
-ui-land-people-duration = Thời gian...
+
 ui-land-people-owners = Đối tượng theo chủ sở hữu
 ui-land-people-owners-count =
     { $objects ->
@@ -13408,7 +13377,7 @@ water-effects-title = Nước.
 water-effects-enabled = Hiệu ứng nước tăng cường
 water-effects-help = Hiệu ứng nước cục bộ cho vùng nước. Các đối tượng và hình nhân giữ nguyên vật lý mô phỏng của chúng.
 water-effects-quality = Chất lượng hiệu ứng
-water-effects-quality-help = Điều khiển khoảng cách tương tác, chi tiết mô phỏng và số lượng giọt và bong bóng. Các lựa chọn cá nhân được giữ lại.
+
 water-effects-waves = Sóng hình học
 water-effects-shore = Băng bờ biển
 water-effects-contact = Bóng xung quanh vật thể
@@ -13648,7 +13617,7 @@ poser-bone-toe = Chân tay
 poser-mode-rotation = Xoay
 poser-mode-position = Vị trí
 poser-mode-scale = Tỉ lệ
-poser-delta = Chuột trượt chỉ hiển thị thay đổi của tôi (không chạm đọc 0)
+
 poser-mirror = Gương qua bên kia.
 poser-flip = Lật
 poser-symmetry-lr = Trái → phải
@@ -13768,8 +13737,8 @@ poser-options-overwrite = Hỏi trước khi thay thế tư thế
 poser-show-gizmo = Hiện các đầu nắm trên liên kết đã chọn
 poser-handles = Điều khiển
 poser-values-total = Tổng
-poser-tip-values-total = Mỗi thanh trượt cho thấy toàn bộ góc của khớp nối, bao gồm cả góc bắt đầu.
-poser-tip-values-change = Mỗi thanh trượt chỉ hiển thị những gì bạn đã thay đổi kể từ khi bắt đầu chụp ảnh. Không thay đổi là 0.
+
+
 poser-values-change = Thay đổi
 poser-handles-show = Hiện
 poser-handles-hide = Ẩn
@@ -14592,7 +14561,7 @@ wearable-not-worn = Mặc đồ này trước khi chỉnh sửa nó.
 wearable-changed = Mẫu hình này đã thay đổi hoặc không còn được mặc nữa. Mở nó lại để chỉnh sửa.
 wearable-error = Không thể đọc hay lưu tài sản bề ngoài này.
 wearable-readonly = Mục này không thể thay đổi.
-wearable-texture-inventory = Chọn một kết cấu từ kho của bạn.
+
 wearable-local-preview = Lưu giữ các tham chiếu kết cấu địa phương mà không tải lên hình ảnh.
 wearable-loading = Đang tải mục hình dạng...
 wearable-saving = Đang lưu...
@@ -14798,7 +14767,7 @@ about-commit = Đăng ký xây dựng
 about-build = Tạo hồ sơ
 about-language = Ngôn ngữ
 about-window-size = Cỡ cửa sổ
-about-ui-scale = Tăng kích thước giao diện
+
 about-rlva = API RestrainedLove
 about-off = Tắt
 about-os = Phiên bản OS
@@ -15115,7 +15084,7 @@ ui-weather-northern-lights-direction-tip = Địa điểm cực quang, như trê
 ui-weather-northern-lights-height = Cao
 ui-weather-northern-lights-height-tip = Độ cao mà chân của nó được nhìn thấy: thấp hơn đường chân trời, hoặc cao hơn trên đầu
 ui-weather-northern-lights-colours = Màu sắc
-ui-weather-northern-lights-colours-tip = Màu xanh lá cây, hay xanh lá dưới màu tím, hoặc dưới màu đỏ như trong một cơn bão mạnh.
+
 ui-weather-northern-lights-green = Xanh lá
 ui-weather-northern-lights-violet = Tím
 ui-weather-northern-lights-red = Đỏ
@@ -16465,7 +16434,7 @@ teleport-hint-hypergrid-visitors-refused = Đường dây đó chỉ cho phép c
 teleport-hint-hypergrid-destination-gone = Vùng đích không còn tồn tại hay đã được chuyển. Các điểm dừng và liên kết đến các lưới khác có thể bị lỗi thời.
 toolbar-edit = Tùy chỉnh nút và thực đơn...
 toolbar-title = Nút và thực đơn
-toolbar-interface-locked = Giao diện bị khóa
+
 toolbar-help = Kéo các nút hoặc mục thực đơn vào thanh trên, dưới hay bên. Thả một nút về đây để gỡ nó đi. Nhấn phải bất kỳ nút nào để thay đổi hình dạng của nó.
 toolbar-help-classic = Kéo các nút hoặc mục thực đơn vào thanh trên, dưới hay bên. Thả một nút về đây để gỡ nó đi. Nhấn phải bất kỳ nút nào để thay đổi hình dạng của nó.
 toolbar-help-modes = Chọn biểu tượng, nhãn, cả hai hoặc thanh mặc định cho mỗi nút. Kéo các mục vào thực đơn Aurora để sắp xếp lại nó.
@@ -16556,7 +16525,7 @@ toolbar-edit-bottom = Dưới
 toolbar-edit-left = Trái
 toolbar-edit-right = Phải.
 toolbar-edit-help = Nhấn vào một mục để chọn nó, kéo để di chuyển nó, hoặc nhấn phải để sửa đổi tùy chọn. Đóng cửa sổ này để kết thúc.
-toolbar-edit-locked = Các thanh đã được khóa. Mở khóa chúng bên dưới để thay đổi giao diện.
+
 toolbar-edit-move = Chuyển tới
 toolbar-edit-split-before = Phân tách trước
 toolbar-edit-split-after = Phân tách sau
@@ -16673,7 +16642,7 @@ toolbar-notecard-help = Bố trí và hình ảnh của thanh công cụ, nút, 
 toolbar-notecard-saved = Bố trí giao diện đã được lưu trong kho của anh.
 toolbar-notecard-invalid = Thẻ ghi chú này không chứa bảng bố trí giao diện tương thích.
 toolbar-notecard-unavailable = Bảng ghi chú này không còn sẵn hoặc không thể sao chép.
-toolbar-notecard-layout-changed = Giao diện đã thay đổi trong khi thẻ ghi chú đang được tải. Nạp lại nó để áp dụng thiết kế của nó.
+
 toolbar-notecard-demo-valid = Giao diện nhiếp ảnh gia
 toolbar-notecard-demo-invalid = Thẻ ghi chú khác
 toolbar-notecard-too-large = Cấu hình giao diện này quá lớn cho một thẻ ghi chú.
@@ -16689,8 +16658,7 @@ toolbar-preset-save-name = Tên giao diện
 toolbar-preset-save-new = Giao diện cá nhân mớiName
 toolbar-preset-save-replace = Thay thế giao diện cá nhân này
 toolbar-preset-save-unavailable = Không thể lưu giao diện này ở đây. Hãy chọn tên khác hoặc một giao diện cá nhân có sẵn, có thể chỉnh sửa.
-toolbar-interface-delete-unavailable = Không thể xóa giao diện cá nhân này.
-toolbar-interface-delete-confirm = Chuyển giao diện cá nhân “{ $name }” vào Thùng rác?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17183,3 +17151,36 @@ ao-cycle-off = Tắt
 ao-switches-every = Đổi mỗi { $time }
 ao-tile-swimming = Bơi.
 ao-tile-water-walk = Đi trên nước
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Thông điệp (tự chọn)
+login-vr-start-off-back-on = Cấu hình VR khi khởi động
+hover-height-crouching = Cúi xuống.
+update-notes-maintenance = Bảo trì
+ui-land-overview-covenant = Hiệp ước
+ui-land-covenant-none = Đất này không có hiệp ước.
+ui-land-facts-rating = Xếp hạng
+ui-land-facts-category = Danh mục
+ui-land-foot-create-landmark = Thêm điểm dừng
+ui-land-m-category = Danh mục
+ui-land-m-empty = Trống
+ui-land-m-media-url = URL phương tiện
+ui-land-m-selected = Đã chọn
+ui-land-m-pass-price = Giá
+ui-land-m-put-back = Đặt lại đi.
+ui-land-m-rating = Xếp hạng
+ui-land-m-sec-rules = Luật lệ
+ui-land-m-env-source = Dùng
+ui-land-m-sec-ownership = Sở hữu
+ui-land-m-sell-passes = Bán vé.
+ui-land-p-nearby = Gần đây
+ui-sea-tab-weather = Thời tiết
+ui-sea-source-mine = Đặt ở đây
+ui-sea-preset = Đặt trước
+ui-sea-preset-breeze = Gió
+ui-sea-limits = Giới hạn
+ui-sea-wet-darken = Đen hơn
+ui-weather-fall-opacity = Mờ
+ui-weather-thickness = Mật độ sương mù
+vehicle-drift = Di chuyển theo gió
+world-ban-wall-group = Chỉ thành viên nhóm

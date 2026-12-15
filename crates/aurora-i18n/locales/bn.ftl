@@ -1138,7 +1138,7 @@ import-explode-hulls = শিপ বিস্ফোরণ
 import-local-free = মুক্ত স্থানীয় প্রাকদর্শন
 import-local-apply = নির্বাচিত অংশে প্রয়োগ করো
 import-local-images-only = স্থানীয় প্রাকদর্শনের জন্য একটি টেক্সচার বা পদার্থ বেছে নিন ।
-import-local-staging-busy = GPU প্রস্তুতি ব্যস্ত; শীঘ্রই পুনরায় চেষ্টা করুন।
+
 import-base-standing = দাঁড়িয়ে
 import-base-walking = হাঁটাচলা
 import-base-sitting = বসে আছে
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (নম- পতাকা)
 keybinds-numpad-3 = - (নাক ঝাঁকা)
 ui-land-dialogs-select = - নির্বাচন করুন -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit এর জন্য ১ থেকে ৫০০ এর মধ্যে একটি মান আবশ্যক
-cli-login-requires-three-values = --login-এর জন্য প্রথম নাম, শেষ নাম এবং পাসওয়ার্ড প্রয়োজন
+
 cli-unknown-grid = --grid-এর জন্য অজানা গ্রিড: { $grid } (agni, aditi, সংরক্ষিত গ্রিডের নাম অথবা লগ- ইন URI)
 keybinds-numpad-4 = - আমি কি বলতে চাচ্ছি?
 keybinds-numpad-5 = / (নমপাড)
@@ -3518,8 +3518,8 @@ common-debug = ডিবাগ
 world-mod-requesting-teleport = টেলিপোর্ট অনুরোধ করা হচ্ছে...
 common-request-teleport = টেলিপোর্ট অনুরোধ করুন
 ui-contacts-ask-to-teleport-you = { "জিজ্ঞাসা করো " }{ $value0 }{ " তোমাকে টেলিপোর্ট করতে?" }
-ui-contacts-message-hint = বার্তা (অবচিত)
-ui-contacts-enter-to-confirm = নিশ্চিত করার জন্য এন্টার চাপুন
+
+
 ui-contacts-offer-teleport-to = { "টুলবার " }{ $value0 }{ " নিম্নলিখিত বার্তা সহ আপনার অবস্থানে একটি টেলিপোর্ট পাঠাতে চান?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3534,7 +3534,7 @@ ui-environment-blue-density = নীল ঘনত্ব
 ui-environment-haze-density = কুয়াশার ঘনত্ব
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = শেষ লগ- আউট হওয়ার পর
-ui-login-latest = সর্বশেষ
+
 ui-land-covenant-last-modified = শেষ পরিবর্তন: { $when }
 ui-login-last-location = শেষ অবস্থান
 ui-login-favorites = পছন্দের তালিকা
@@ -4830,7 +4830,7 @@ inspect-creator-profile-tip = উজ্জ্বলকৃত বস্তুর 
 inspect-totals-visible = দৃশ্যমান মুখ
 inspect-totals-complexity = জটিলতা
 inspect-totals-textures = টেক্সচার
-ui-login-installed = ইনস্টল করা হয়েছে
+
 world-inventory-demo-instructions = নির্দেশনা
 build-ui-features-intensity = গতি
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = আলোক প্রয়োগের প্রভাবের গভীরতা, যেমন বাস্তবসম্মত উজ্জ্বল আকাশ এবং গতিশীল এক্সপোজার। ডিফল্ট মান ১.০; ০ এটি নিষ্ক্রিয় করে; ০০ ও ১ এর মধ্যে মান পরিবেশগত এবং HDR আলোকসজ্জা মিশ্রিত করে।
@@ -5278,7 +5278,7 @@ ui-options-stream-title-announce = একটি চ্যানেলে শি�
 ui-options-stream-title-announce-help = এই চ্যানেলের শিরোনামও চুপচাপ বলুন, এটি শুনতে থাকা স্ক্রিপ্টগুলির জন্য
 ui-options-stream-title-channel = চ্যানেল
 ui-options-mute-when-minimized = ক্ষুদ্রতর করা হলে নিষ্ক্রিয় করো
-ui-options-mute-when-minimized-help = প্রদর্শককে টাস্কবার-এ সর্বনিম্ন করা হলে শব্দ হবে না (ফোকাস হারানো যথেষ্ট নয়)। Wayland-এ নয়, যা উইন্ডোকে জানায় না যে এটি সর্বনিন্ম করা হয়েছে
+
 ui-options-camera-smoothing = মসৃণ করা হচ্ছে
 build-land-smooth = মসৃণ
 ui-bars-block-list = ব্লক তালিকা
@@ -6998,7 +6998,7 @@ ui-options-mouse = মাউস
 keybinds-mouse-back = মাউস পিছনে
 keybinds-mouse-forward = মাউস সামনের দিকে
 keybinds-mouse = { "মাউস " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = নামের ট্যাগ- এ নামের নিচে, আড্ডায় এর পাশে
+
 ui-options-below-the-name-from-green-to-red-based-on = নামের নিচে, জটিলতার সীমার উপর ভিত্তি করে সবুজ থেকে লাল (Legacy Viewer- এর মত)
 ui-options-below-the-name-from-green-to-red-based-on-2 = নামের নিচে, জটিলতার সীমার উপর ভিত্তি করে সবুজ থেকে লাল (Legacy Viewer-এর মত); নিজেকে ধূসর
 common-subdivide = উপবিভাজন
@@ -7716,7 +7716,7 @@ build-ui-features-glass = গ্লাস
 build-ui-object-locked = লক করা
 ui-options-commands-to-an-avatar = একটি অ্যাভাটার
 ui-options-commands-to-a-region = একটি অঞ্চলে
-ui-login-version = সংস্করণ
+
 ui-perf-compact-version = সংক্ষিপ্ত সংস্করণ
 ui-login-development-version = ডেভেলপমেন্ট সংস্করণ
 ui-minimap-green = সবুজ
@@ -8086,7 +8086,7 @@ photo-quality-warning-title = গ্রাফিক্সকে সর্বো�
 photo-quality-warning-text = ছবির মান ফটো উইন্ডো খোলা অবস্থায় সব গ্রাফিক্স বৈশিষ্ট্য সর্বাধিকে উন্নীত করে: আঁকার দূরত্ব, বিস্তারিত বিবরণ (LOD), ছায়া, প্রতিফলন, পূর্ণ-রেজোলিউশন টেক্সচার, MSAA ৮x এবং ছবির মাপ দ্বিগুণ করা। একটি সাধারণ কম্পিউটার বা গ্রাফিক কার্ডের ক্ষেত্রে প্রদর্শক অনেক ধীর হতে পারে, ফ্রিজে পড়তে পারে অথবা ক্র্যাশ করতে পারে। আপনি এটি বন্ধ করলে বা ছবি উইণ্ডো বন্ধ করলে আপনার বৈশিষ্ঠ্য ফিরে আসবে।
 photo-quality-warning-ok = যেভাবেই হোক চালু করো
 photo-quality-loading = বিস্তারিত তথ্য লোড করা হচ্ছে...{ $count } টেক্সচার)
-photo-quality-reduced = গুণমান কমানো হয়েছে: ভিডিও মেমরি প্রায় পূর্ণ
+
 photo-quality-off-after-crash = ক্র্যাশের পর ছবির গুণমান নিষ্ক্রিয় করা হবে
 photo-quality-off-after-crash-help = যখন Aurora ক্র্যাশ করে অথবা ছবির গুণমান সক্রিয় থাকা অবস্থায় বন্ধ হয়ে যায়, পরবর্তীবার শুরু হলে এটি নিষ্ক্রিয় করা হবে এবং লগ-ইন পর্দায় তা উল্লেখ করা হবে।
 photo-freeze-hint = এখন ধারণ করা হয়েছে এবং সংরক্ষণ না করা পর্যন্ত পর্দায় রাখা হবে
@@ -9077,8 +9077,8 @@ common-scale = স্কেল
 demo-scale-scale-alpha-mask = স্কেল (SCALE), আলফা মাস্ক
 ui-environment-hdr-scale = HDR স্কেল
 ui-land-media-automatic-scaling = স্বয়ংক্রিয় স্কেলিং
-ui-options-interface-scale = ইন্টারফেস স্কেল
-ui-options-interface-scale-help = ইন্টারফেস- এর আকার পরিবর্তন করতে টেনে নিয়ে যাও । কেন্দ্রে রয়েছে ডিফল্ট আকার (১০০%) । আপনি একটি শতাংশ লিখে Enter চাপতে পারেন ।
+
+
 ui-environment-personal-lighting = ব্যক্তিগত আলোকসজ্জা
 common-personal-lighting = ব্যক্তিগত আলোকসজ্জা...
 ui-options-listen = শুনুন
@@ -9344,7 +9344,7 @@ hud-move-locked = দ্রুত চলাচল লক করো
 hud-local-scale-reset = ১০০% এ রিসেট করো
 hud-local-scale-forget = সংরক্ষিত মাপ ভুলে যাও
 hud-local-scale-help = HUD কী চাপিয়ে রাখুন: বাম দিকে সরে যাওয়ার জন্য টেনে আনুন, চাকার আকার পরিবর্তনের জন্য চাকা, আরও ভালভাবে কাজ করার জন্য Shift টিপুন। এই অ্যাকাউন্টের জন্য এই পিসিতে মাপ নাম ও নির্মাতার দ্বারা সংরক্ষিত হয়। একটি HUD সম্পাদনা করার সময়, এই কী ছাড়া চাকাটি সমস্ত HUD-এর প্রদর্শনকে বড় আকারে দেখায়।
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9950,10 +9950,10 @@ update-title = একটি আপডেট উপলব্ধ আছে
 update-downloading-title = আপডেট ডাউনলোড করা হচ্ছে
 update-ready-title = আপডেট করার জন্য প্রস্তুত
 update-intro = অরোরা-র নতুন সংস্করণ আপনার জন্য অপেক্ষা করছে।
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = নতুন কীName
-update-demo-notes = A new version of the .NET Framework 4.5.1, which includesanew version of .Net Frameworks 4,•••·•• ••• 2013-06-28 17:09•• Verified installation with rollback if startup fails•• Advanced security features•• Support for multiple devices•• Newly added support for multi-platform applications••–••
+
 update-downloading = ডাউনলোড করা হচ্ছে...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = ডাউনলোড সম্পন্ন হয়েছে ।
@@ -11381,19 +11381,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = সারসংক্ষেপ
 ui-land-overview-manage-tab = ব্যবস্থাপনা
-ui-land-overview-people-tab = মানুষ এবং বস্তু
+
 ui-land-overview-change-picture = ছবি পরিবর্তন করুন
 ui-land-overview-public-land = পাবলিক ভূমি
-ui-land-overview-group-owner = গ্রুপের মালিকানাধীন
-ui-land-overview-group-word = গ্রুপ
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } মুক্ত
-       *[other] { $count } মুক্ত
-    }
-ui-land-overview-access = অ্যাক্সেস
-ui-land-overview-arrival = আগমন
-ui-land-overview-open-to-all = সকলের জন্য উন্মুক্ত
+
+
 ui-land-overview-group-and-list = গ্রুপ এবং তালিকা
 ui-land-overview-list-only = শুধু তালিকা
 ui-land-overview-arrival-blocked = অবরোধ করা হয়েছে
@@ -11401,11 +11393,8 @@ ui-land-overview-arrival-fixed = অবতরণ বিন্দু
 ui-land-overview-arrival-fixed-at = অবতরণ বিন্দু ({ $position })
 ui-land-overview-arrival-anywhere = যেকোন জায়গা
 ui-land-overview-build = নির্মাণ
-ui-land-overview-build-group = নির্মাণ করো: group
-ui-land-overview-no-build = কোন ভবন নেই
-ui-land-overview-scripts = স্ক্রিপ্ট
-ui-land-overview-scripts-group = গ্রুপ
-ui-land-overview-no-scripts = কোন স্ক্রিপ্ট নেই
+
+
 ui-land-overview-fly = উড়ো
 ui-land-overview-no-fly = উড়তে পারবে না
 ui-land-overview-push = চাপ দিচ্ছে
@@ -11415,21 +11404,20 @@ ui-land-overview-damage = ক্ষতি
 ui-land-overview-damage-tip = ক্ষতির অনুমতি: এখানে আপনি আঘাত পেতে পারেন
 ui-land-overview-voice = শব্দ
 ui-land-overview-no-voice = কোন শব্দ নেই
-ui-land-overview-object-entry = বস্তুর এন্ট্রি
-ui-land-overview-object-entry-group = বস্তুর নাম:
-ui-land-overview-no-object-entry = কোন বস্তুর এন্ট্রি নেই
+
+
 ui-land-overview-no-object-entry-tip = অন্য প্যাকেজের বস্তু এই প্যাকেজে প্রবেশ করতে পারবে না
 ui-land-overview-go-to-landing-point = অবতরণ বিন্দুতে যাও
 ui-land-overview-go-to-parcel = প্যাকেজের দিকে যাও
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = এই জমির উপর দাঁড়াও, তার চিহ্ন তৈরি করতে।
-ui-land-overview-buy = কিনুন…
+
 ui-land-overview-report = রিপোর্ট
 ui-land-overview-more = আরও কাজ
 ui-land-overview-copy-land-id = ভূমি আই. ডি. কপি করুন
 ui-land-overview-description = বর্ণনা
 ui-land-overview-no-description = কোন বর্ণনা নেই।
-ui-land-overview-covenant = স্থল চুক্তি
+
 ui-land-overview-read-all = সব পড়ুন
 ui-land-overview-read-less = কম দেখাও
 ui-land-overview-resell =
@@ -11447,22 +11435,20 @@ ui-land-overview-never-modified = কখনো পরিবর্তন কর�
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = তথ্য
 ui-land-overview-estate = স্থল
-ui-land-overview-region = অঞ্চল
-ui-land-overview-in-search = অনুসন্ধান করা হচ্ছে
+
+
 ui-land-overview-traffic = ট্রাফিক
-ui-land-overview-acquired = প্রাপ্ত হয়েছে
-ui-land-overview-sale = বিক্রয়
-ui-land-overview-for-sale-price = বিক্রির জন্য: L$ { $price }
+
+
 ui-land-overview-land-id = দেশ আই. ডি.
-ui-land-overview-click-to-copy = অনুলিপি করতে ক্লিক করুন
-ui-land-overview-media-and-sound = মিডিয়া এবং শব্দ
-ui-land-overview-media = মিডিয়া
+
+
 ui-land-overview-none = কোনটিই নয়
-ui-land-overview-no-page = পৃষ্ঠা
+
 ui-land-overview-visitor = অতিথি
 ui-land-overview-officer = অফিসার
 ui-land-overview-view-as = এই নামে প্রদর্শন করো
-ui-land-overview-view-as-tip = যেভাবে একজন ভিজিটর প্যাকেজটি দেখতে পাচ্ছেন সেভাবেই দেখুন: এই অপশনটি চালু থাকাকালীন কিছুই পরিবর্তন করা যাবে না
+
 region-title = অঞ্চল / জমিদারি
 region-help = আপনি যে অঞ্চলে আছেন এবং এর অবস্থান: নিয়ম, সিমুলেটর স্বাস্থ্য, চুক্তি
 region-people-tab = মানুষ
@@ -11948,24 +11934,20 @@ region-grid-position = অবস্থান
 region-server = সার্ভার
 region-experiences-value = { $trusted } বিশ্বাসযোগ্য · { $allowed } অনুমোদিত
 ui-land-manage-access = কে আসতে পারে
-ui-land-manage-rules = দর্শক কি করতে পারেন
-ui-land-manage-objects = বস্তু এবং প্রাইম
-ui-land-manage-visibility = দৃশ্যমানতা এবং অনুসন্ধান
-ui-land-manage-media = মিডিয়া এবং শব্দ
-ui-land-manage-environment = পরিবেশ
+
+
 ui-land-manage-experiences = অভিজ্ঞতা
-ui-land-manage-sale = বিক্রয় এবং মালিকানা
+
 ui-land-manage-build = নির্মাণ
 ui-land-manage-group = গ্রুপ
 ui-land-manage-apparent-time = দিনের প্রতীয়মান সময়
-ui-land-manage-home-page = হোম পেজ
+
 ui-land-manage-replace-texture = প্রতিস্থাপন করা টেক্সচার
 ui-land-manage-avatar-sounds = অ্যাভাটার শব্দ
 ui-land-manage-size = মাপ
 ui-land-manage-type = ধরন
-ui-land-manage-xp-allowed = অনুমোদিত অভিজ্ঞতা
-ui-land-manage-xp-blocked = আবদ্ধ অভিজ্ঞতা
-ui-land-manage-sold-to = দুই { $who }
+
+
 ui-land-scripts-parcel-tab = এই ভূমি
 ui-land-scripts-mine-tab = অ্যাটাচমেন্ট
 ui-land-scripts-waiting = তথ্য অনুরোধ করা হচ্ছে...
@@ -11992,7 +11974,7 @@ ui-land-scripts-attachments-search = বস্তুর নাম...
 ui-land-scripts-results = বস্তু: { $shown } / { $total }
 ui-land-scripts-sort-tip = সাজানো হলে ক্লিক করুন, তারপর ক্রম পরিবর্তন করতে আবার ক্লিক করা হবে ।
 ui-land-manage-choose = নির্বাচন করুন...
-ui-land-manage-env-custom-tip = "ইনভেস্টমেন্ট থেকে" সেটিংস নির্বাচনকারী খুলবে, "স্বনির্ধারিত" দিনের চক্র সম্পাদক প্যাকেজের দিনে।
+
 ui-land-picker-experience-title = একটি অভিজ্ঞতা নির্বাচন করুন
 ui-land-picker-experience-hint = বার্তা
 ui-land-picker-experience-rating = সর্বোচ্চ
@@ -12020,62 +12002,50 @@ ui-land-manage-lock-public = আপনি সেটিংস দেখতে প
 ui-land-manage-lock-group = আপনি সেটিংস দেখতে পাবেন কিন্তু তা পরিবর্তন করতে পারবেন না: শুধুমাত্র অফিসাররা { $group } মিলস ক্ষমতার সাথে পারে.
 ui-land-manage-lock-owner = আপনি সেটিংস দেখতে পাচ্ছেন কিন্তু তা পরিবর্তন করতে পারবেন না: শুধুমাত্র প্যাকেজের মালিকই তা পরিবর্তন করে দিতে পারেন।
 ui-land-manage-missing-power = শুধু পড়া যায়: এর জন্য গ্রুপের ক্ষমতা প্রয়োজন "{ $power }".
-ui-land-manage-access-why = কে প্রবেশ করতে পারবে তা বেছে নিন। "সবাই" না থাকলে, অন্যদের জন্য প্যাকেজের চারপাশে লাল রঙের লাইন দেখা যাবে।
+
 ui-land-manage-access-estate = এই জমি তাদের পাসপোর্টের জন্য বাধা হয়ে দাঁড়ায় না।
 ui-land-manage-set-by-estate = জমির জন্য প্রয়োজনীয়।
 ui-land-manage-see-in-region = অঞ্চল/ জমির অবস্থান
 ui-land-manage-age = ১৮ বা তার বেশি বয়সী হতে হবে
 ui-land-manage-age-desc = একটি সম্পত্তি সেটিংও: সম্পত্তির মালিক এটি চান।
 ui-land-manage-payment = ফাইলে পরিশোধের তথ্য
-ui-land-manage-group-enters = গ্রুপ { $group } কোন প্রতিবন্ধকতা ছাড়া প্রবেশ করে
-ui-land-manage-passes = পাস বিক্রি করো
-ui-land-manage-passes-desc = পাস দিয়ে অস্থায়ীভাবে যাদের প্রবেশের অনুমতি দেয়া হয়, তারা তালিকায় নেই।
+
+
 ui-land-manage-routing = টেলিপোর্টের রাউটিং
-ui-land-manage-routing-desc = যেখানে যারা এখানে টেলিপোর্ট আসে.
+
 ui-land-manage-landing-point = অবতরণ বিন্দু
-ui-land-manage-landing-point-at = ({ $position }), মুখোমুখি { $heading }°. আপনি প্যাকেজ উপর এটি সেট করতে হবে.
-ui-land-manage-landing-point-none = না, এটা সেট করতে হলে আপনাকে প্যাকেজের উপরে থাকতে হবে।
+
+
 ui-land-manage-clear = পরিষ্কার করো
-ui-land-manage-set-here = এখানে নির্ধারণ করুন
-ui-land-manage-lists-elsewhere = ব্যবহার এবং নিষেধাজ্ঞা তালিকা: "ব্যক্তি ও বস্তু"-এ
-ui-land-manage-rules-why = "সবাই" গ্রুপ অন্তর্ভুক্ত করে। এই অবস্থা কিছু সেটিংস (ক্ষতি, চাপানো) প্রয়োগ করতে পারে।
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = বস্তুগুলোকে আনো
 ui-land-manage-run-scripts = স্ক্রিপ্ট চালাও
-ui-land-manage-use-with-care = সতর্কতার সাথে ব্যবহার করুন
+
 ui-land-manage-safe = ক্ষতি নেই (নিরাপদ)
-ui-land-manage-safe-desc = এখানে লড়াইয়ে কোন স্বাস্থ্য লাগে না।
+
 ui-land-manage-push-desc = অন্যের লেখা তোমাকে চাপ দিতে পারে না।
 ui-land-manage-push-region = এই অঞ্চলের নিয়মগুলোই সর্বোচ্চ গুরুত্ব পায়।
 ui-land-manage-see-avatars = প্রতিবেশী প্যাকেজ থেকে দেখুন এবং কথা বলুন
-ui-land-manage-others = অন্যান্য
-ui-land-manage-impact = প্রভাব { $impact } / { $capacity } ক্ষেত্র { $used } / { $max }
-ui-land-manage-selected-sat = নির্বাচিত বা বসানো: { $count }
+
+
 ui-land-manage-auto-return = অন্য অধিবাসীদের বস্তু স্বয়ংক্রিয়ভাবে ফিরিয়ে আনা হবে
-ui-land-manage-auto-return-desc = এই সময়ের পর, সদস্য নন এমন ব্যক্তিদের দ্বারা অবশিষ্ট বস্তুগুলি তাদের মালিকের কাছে ফিরে যাবে। ০ = কখনোই নয়।
-ui-land-manage-return = বস্তু ফিরিয়ে দাও
-ui-land-manage-return-desc = শ্রেণী অনুযায়ী; "ব্যক্তি ও বস্তু"-এ এক সময়ে একাধিক মালিক।
-ui-land-manage-return-others = অন্যান্য
-ui-land-manage-return-group = গ্রুপের
-ui-land-manage-return-owner = মালিকের
+
+
 ui-land-manage-show-tip = পৃথিবীর এই বস্তুগুলোকে উজ্জ্বল করা হবে
 ui-land-people-show-tip = পৃথিবীতে এই মালিকের বস্তুগুলোকে উজ্জ্বল করা হবে
 ui-land-manage-search-desc = L$ { $fee } প্রতি সপ্তাহে। ফলাফলগুলোর জন্য শ্রেণী, রেটিং, ছবি এবং বর্ণনা ব্যবহার করা হয়।
-ui-land-manage-category-rating = শ্রেণীবিভাগ এবং রেটিং
-ui-land-manage-visibility-advanced = উন্নত: নাম, বর্ণনা, ছবি (নাম এবং ছবিও হেডারে)
-ui-land-manage-name = নাম
+
+
 ui-land-manage-picture-desc = অনুসন্ধানে এবং শীর্ষচরণ- এ প্রদর্শিত হবে ।
-ui-land-manage-show = দেখাও
-ui-land-manage-hide = আড়াল করো
-ui-land-manage-media-why = সঙ্গীত (URL, পছন্দের), প্যাকেজের মিডিয়া (প্রকার, পৃষ্ঠা, প্রতিস্থাপন টেক্সচার, আকার, লুপ), ইঙ্গিত এবং বস্তুর শব্দ, অ্যাভাটার শব্দ (সবাই / গ্রুপ), ভয়েস (সক্রিয়, প্যাকজে সীমাবদ্ধ), MOAP লুকিয়ে রাখুন।
-ui-land-manage-parcel-media = মিডিয়া
+
+
 ui-land-manage-env-region = এই অঞ্চলের
 ui-land-manage-env-inventory = ইনভেস্টমেন্ট থেকে
 ui-land-manage-env-custom = স্বনির্বাচিত
-ui-land-manage-environment-why = এই প্যাকেজের উপর আকাশ, পানি এবং দিনের চক্র দেখা যাচ্ছে।
+
 ui-land-manage-environment-advanced = উন্নত: দিনের দৈর্ঘ্য ও অফসেট, আকাশের উচ্চতা
-ui-land-manage-ground-water = ভূমি ও পানি
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } অনুমোদিত
@@ -12084,12 +12054,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } বন্ধ করা হয়েছে
        *[other] { $blocked } বন্ধ করা হয়েছে
     }
-ui-land-manage-sale-why = বিক্রি (মূল্য, কাকে, বস্তুর সাথে), বিক্রয় বাতিল করুন, গ্রুপ নির্বাচন করুন, দল এবং অবদান, পরিত্যাগ, পুনরায় দাবি, স্ক্রিপ্ট তথ্য।
-ui-land-manage-ownership = মালিকানা
-ui-land-manage-acquired-on = প্রাপ্ত হয়েছে { $date }
+
+
 ui-land-people-allowed = সবসময় অনুমোদিত
 ui-land-people-banned = নিষিদ্ধ
-ui-land-people-ban = নিষেধাজ্ঞা
+
 ui-land-people-left = { $left } বাম
 ui-land-people-allowed-hint = তারা এমনকি যখন প্রবেশ নিষিদ্ধ তখনও আসে।
 ui-land-people-banned-hint = নিষিদ্ধ বাসিন্দারা এখানে প্রবেশ করতে পারবে না, উড়োজাহাজও উড়াতে পারবে না।
@@ -12099,7 +12068,7 @@ ui-land-people-selected =
        *[other] { $count } নির্বাচিত
     }
 ui-land-people-remove = অপসারণ করো
-ui-land-people-duration = সময়কাল...
+
 ui-land-people-owners = মালিক অনুযায়ী বস্তু
 ui-land-people-owners-count =
     { $objects ->
@@ -13439,7 +13408,7 @@ water-effects-title = পানি
 water-effects-enabled = উন্নত পানির প্রভাব
 water-effects-help = স্থানীয় পানির প্রভাব অঞ্চলের পানি। বস্তু এবং আভাটার তাদের সিমুলেটর পদার্থবিজ্ঞান রাখুন।
 water-effects-quality = এফেক্টের গুণমান
-water-effects-quality-help = মিথস্ক্রিয়ার দূরত্ব, অনুকরণ বিশদ এবং ড্রপলেট ও বুদবুদের সংখ্যা নিয়ন্ত্রণ করে । ব্যক্তিগত পছন্দ সংরক্ষিত থাকে ।
+
 water-effects-waves = জ্যামিতিক তরঙ্গ
 water-effects-shore = উপকূলীয় ফেনা
 water-effects-contact = বস্তুর চারপাশে ফেনা
@@ -13679,7 +13648,7 @@ poser-bone-toe = আঙ্গুল
 poser-mode-rotation = ঘূর্ণন
 poser-mode-position = অবস্থান
 poser-mode-scale = স্কেল
-poser-delta = স্লাইডার শুধুমাত্র আমার পরিবর্তন প্রদর্শন করে (অসম্পর্কিত পড়ে ০)
+
 poser-mirror = অন্য দিকে প্রতিফলন করো
 poser-flip = উল্টাও
 poser-symmetry-lr = বাম থেকে ডানদিকে
@@ -13799,8 +13768,8 @@ poser-options-overwrite = একটি পোজ প্রতিস্থাপ�
 poser-show-gizmo = নির্বাচিত সংযোগের উপর হ্যান্ডল প্রদর্শন করো
 poser-handles = হ্যান্ডেল
 poser-values-total = মোট
-poser-tip-values-total = প্রতিটি স্লাইডার জুট- এর সমগ্র কোণ দেখায়, যার মধ্যে রয়েছে শুরুর দিকের ঝুঁকি।
-poser-tip-values-change = প্রতিটি স্লাইডার শুধুমাত্র পোজ দেওয়া শুরু হওয়ার পর আপনি যা পরিবর্তন করেছেন তা প্রদর্শন করে। অস্পর্শিত হলে ০ দেখানো হয়।
+
+
 poser-values-change = পরিবর্তন
 poser-handles-show = দেখাও
 poser-handles-hide = আড়াল করো
@@ -14623,7 +14592,7 @@ wearable-not-worn = সম্পাদনার আগে এই বস্তু
 wearable-changed = এই আকৃতির বস্তুটি পরিবর্তন করা হয়েছে অথবা এখন আর ব্যবহার করা হয় না । সম্পাদন করতে এটি আবার খুলুন ।
 wearable-error = এই আকৃতি সম্পদ পড়া অথবা সংরক্ষণ করা যায়নি।
 wearable-readonly = এই বস্তুটি পরিবর্তন করা যাবে না ।
-wearable-texture-inventory = আপনার ইনভেস্টমেন্ট থেকে একটি টেক্সচার বেছে নিন।
+
 wearable-local-preview = সংরক্ষণের সময় ছবি আপলোড না করে স্থানীয় টেক্সচার রেফারেন্স রাখা হবে।
 wearable-loading = প্রদর্শন আইটেম লোড করা হচ্ছে...
 wearable-saving = সংরক্ষণ করা হচ্ছে…
@@ -14829,7 +14798,7 @@ about-commit = বিল্ড কমিট
 about-build = প্রোফাইল নির্মাণ করো
 about-language = ভাষা
 about-window-size = উইন্ডোর আকার
-about-ui-scale = ইউ- আই স্কেলিং
+
 about-rlva = RestrainedLove API
 about-off = বন্ধ
 about-os = অপারেটিং সিস্টেম সংস্করণ
@@ -15146,7 +15115,7 @@ ui-weather-northern-lights-direction-tip = কম্পাসের মত, য�
 ui-weather-northern-lights-height = উচ্চতা
 ui-weather-northern-lights-height-tip = কত উঁচুতে তার পা দেখা যায়: দিগন্তের নিচে, অথবা মাথার উপরে
 ui-weather-northern-lights-colours = রং
-ui-weather-northern-lights-colours-tip = সবুজ, বা লালচে রঙের নিচে সবুজের মতো, অথবা লাল রঙে ঝড়ের মত
+
 ui-weather-northern-lights-green = সবুজ
 ui-weather-northern-lights-violet = বাদামী
 ui-weather-northern-lights-red = লাল
@@ -16497,7 +16466,7 @@ teleport-hint-hypergrid-visitors-refused = যে গ্রিড শুধু�
 teleport-hint-hypergrid-destination-gone = গন্তব্য অঞ্চলটি বর্তমানে অস্তিত্বহীন অথবা স্থানান্তর করা হয়েছে। অন্যান্য গ্রিডের দিকের চিহ্ন এবং লিঙ্কগুলি পুরোনো হয়ে যেতে পারে।
 toolbar-edit = বাটন এবং মেনু স্বনির্বাচিত করুন...
 toolbar-title = বাটন এবং মেনু
-toolbar-interface-locked = ইন্টারফেস লক করা হয়েছে
+
 toolbar-help = বাটন অথবা মেনু এন্ট্রি উপরে, নীচে অথবা পার্শ্ববর্তী বার- এ টেনে নিয়ে যাও । একটি বাটন সরিয়ে ফেলার জন্য এটি এখানে ফেলে দাও । যে কোন বাটন পরিবর্তন করার জন্য ডান ক্লিক করো ।
 toolbar-help-classic = বাটন অথবা মেনু এন্ট্রি উপরে, নীচে অথবা পার্শ্ববর্তী বার- এ টেনে নিয়ে যাও । একটি বাটন সরিয়ে ফেলার জন্য এটি এখানে ফেলে দাও । যে কোন বাটন পরিবর্তন করার জন্য ডান ক্লিক করো ।
 toolbar-help-modes = প্রতিটি বাটন- এর জন্য আইকন, লেবেল, উভয়ই অথবা বার ডিফল্ট বেছে নিন। এন্ট্রিগুলির মধ্যে টেনে আনুন Aurora এটি পুনরায় সাজানোর জন্য মেনু ।
@@ -16588,7 +16557,7 @@ toolbar-edit-bottom = নিচের অংশ
 toolbar-edit-left = বাম
 toolbar-edit-right = ডানদিকে
 toolbar-edit-help = একটি বস্তু নির্বাচন করার জন্য ক্লিক করুন, এটি সরানোর জন্য টেনে আনুন অথবা সম্পাদন অপশনের জন্য ডান-ক্লিক করুন। শেষ করতে এই উইন্ডোটি বন্ধ করুন।
-toolbar-edit-locked = বারগুলি লক করা আছে । ইন্টারফেস পরিবর্তনের জন্য নিচে তা আনলক করুন ।
+
 toolbar-edit-move = এখানে সরাও
 toolbar-edit-split-before = এর আগে বিভক্ত করো
 toolbar-edit-split-after = বিভাজনের পরে
@@ -16705,7 +16674,7 @@ toolbar-notecard-help = টুলবার, বাটন, ড্রয়ার এ
 toolbar-notecard-saved = ইন্টারফেস বিন্যাস আপনার তালিকায় সংরক্ষণ করা হয়েছে।
 toolbar-notecard-invalid = এই নোটকার্ডে কোন সুসংগত ইন্টারফেস বিন্যাস নেই।
 toolbar-notecard-unavailable = এই নোটকার্ডটি আর উপলব্ধ নেই অথবা অনুলিপি করা সম্ভব নয়।
-toolbar-notecard-layout-changed = নোটকার্ড লোড করার সময় ইন্টারফেস পরিবর্তন করা হয়েছে। এর বিন্যাস প্রয়োগ করতে পুনরায় লোড করুন।
+
 toolbar-notecard-demo-valid = ফটোগ্রাফার ইন্টারফেস
 toolbar-notecard-demo-invalid = অন্যান্য নোটকার্ড
 toolbar-notecard-too-large = এই ইন্টারফেস কনফিগারেশন একটি নোটকার্ডের জন্য খুব বড়।
@@ -16721,8 +16690,7 @@ toolbar-preset-save-name = ইন্টারফেস নাম
 toolbar-preset-save-new = নতুন ব্যক্তিগত ইন্টারফেসName
 toolbar-preset-save-replace = এই ব্যক্তিগত ইন্টারফেসটি প্রতিস্থাপন করুন
 toolbar-preset-save-unavailable = এই ইন্টারফেসটি এখানে সংরক্ষণ করা যাবে না । অন্য নাম বা একটি উপলব্ধ, সম্পাদনযোগ্য ব্যক্তিগত ইন্টারফেস বেছে নিন ।
-toolbar-interface-delete-unavailable = এই ব্যক্তিগত ইন্টারফেসটি মুছে ফেলা যাবে না।
-toolbar-interface-delete-confirm = ব্যক্তিগত ইন্টারফেস “{ $name }” ট্র্যাশে সরাবেন?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17215,3 +17183,36 @@ ao-cycle-off = বন্ধ
 ao-switches-every = প্রতি { $time }
 ao-tile-swimming = সাঁতার কাটা
 ao-tile-water-walk = পানির উপর হাঁট
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = বার্তা (অবচিত)
+login-vr-start-off-back-on = আরম্ভকালে VR কনফিগার করুন
+hover-height-crouching = ঝুলে থাকা
+update-notes-maintenance = রক্ষণাবেক্ষণ
+ui-land-overview-covenant = চুক্তি
+ui-land-covenant-none = এই জমি কোন চুক্তির অধীনে নেই।
+ui-land-facts-rating = রেটিং
+ui-land-facts-category = শ্রেণীবিভাগ
+ui-land-foot-create-landmark = ভূমি চিহ্ন যোগ করো
+ui-land-m-category = শ্রেণীবিভাগ
+ui-land-m-empty = ফাঁকা
+ui-land-m-media-url = মিডিয়া ইউ- আর- এল
+ui-land-m-selected = নির্বাচিত
+ui-land-m-pass-price = মূল্য
+ui-land-m-put-back = ফিরিয়ে দাও
+ui-land-m-rating = রেটিং
+ui-land-m-sec-rules = নিয়ম
+ui-land-m-env-source = ব্যবহার
+ui-land-m-sec-ownership = মালিকানা
+ui-land-m-sell-passes = পাস বিক্রি করো
+ui-land-p-nearby = নিকটবর্তী
+ui-sea-tab-weather = আবহাওয়াComment
+ui-sea-source-mine = এখানে নির্ধারণ করুন
+ui-sea-preset = প্রাক- নির্ধারিত
+ui-sea-preset-breeze = বাতাস
+ui-sea-limits = সীমাবদ্ধতা
+ui-sea-wet-darken = অন্ধকার
+ui-weather-fall-opacity = অস্বচ্ছতা
+ui-weather-thickness = কুয়াশা
+vehicle-drift = বাতাসের সাথে চলাচল
+world-ban-wall-group = শুধুমাত্র গ্রুপের সদস্য

@@ -1138,7 +1138,7 @@ import-explode-hulls = Räjäytä runko
 import-local-free = Ilmainen paikallinen esikatselu
 import-local-apply = Sovelletaan valintaan
 import-local-images-only = Valitse paikallisen esikatselun pintakuviointi tai materiaali.
-import-local-staging-busy = Näytönohjaimen valmistelu on kiireistä, yritä pian uudelleen.
+
 import-base-standing = Seisomassa
 import-base-walking = Kävely
 import-base-sitting = Istuma
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (numped)
 keybinds-numpad-3 = - (Näpistelee)
 ui-land-dialogs-select = - Valitse -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit vaatii arvon välillä 1 ja 500
-cli-login-requires-three-values = --login vaatii etu- ja sukunimen sekä salasanan
+
 cli-unknown-grid = Tuntematon grid varten --grid: { $grid } (agni, aditi, tallennettu grid-nimi tai kirjautumis URI)
 keybinds-numpad-4 = - Mitä?
 keybinds-numpad-5 = - Ei.
@@ -3511,8 +3511,8 @@ common-debug = Virheenkorjaus
 world-mod-requesting-teleport = Pyydetään teleporttia...
 common-request-teleport = Pyydä teleporttia
 ui-contacts-ask-to-teleport-you = { "Kysy " }{ $value0 }{ " Teleporttaamaan sinut?" }
-ui-contacts-message-hint = Viesti (ei pakollinen)
-ui-contacts-enter-to-confirm = Paina Enter vahvistaaksesi
+
+
 ui-contacts-offer-teleport-to = { "Tarjous " }{ $value0 }{ " Haluatko teleportin sijaintiisi seuraavan viestin kanssa?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3527,7 +3527,7 @@ ui-environment-blue-density = Sininen tiheys
 ui-environment-haze-density = Sumun tiheys
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Viimeisestä kirjautumisesta lähtien
-ui-login-latest = Viimeisin
+
 ui-land-covenant-last-modified = Viimeksi muokattu: 2016 { $when }
 ui-login-last-location = Viimeinen sijainti
 ui-login-favorites = Suosikit
@@ -4823,7 +4823,7 @@ inspect-creator-profile-tip = Koristellun kohteen alkuperäisen luojan profiili
 inspect-totals-visible = Näkyvät kasvot
 inspect-totals-complexity = Monimutkaisuus
 inspect-totals-textures = Tekstuuri
-ui-login-installed = Asennettu
+
 world-inventory-demo-instructions = Ohjeet
 build-ui-features-intensity = Intensiteetti
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Valotehosteiden, kuten realististen kirkkaiden taivaan ja dynaamisen valotuksen, voimakkuus. Oletus on 1.0; 0 poistaa sen käytöstä. Arvot 0–1 yhdistävät ympäristön valaistuksen ja HDR-valaistuksen.
@@ -5271,7 +5271,7 @@ ui-options-stream-title-announce = Lähetä otsikko kanavalle
 ui-options-stream-title-announce-help = Kuiskaa myös otsikko tällä kanavalla, jotta skriptit kuuntelevat sitä
 ui-options-stream-title-channel = Kanava
 ui-options-mute-when-minimized = Mykistys pienennettynä
-ui-options-mute-when-minimized-help = Ei ääntä lainkaan, kun katseluohjelma on pienennetty tehtäväpalkkiin (kohdistuksen menettäminen ei riitä).Ei Waylandissa, joka ei kerro ikkunalle, että se on pienennetty
+
 ui-options-camera-smoothing = Tasoittaminen
 build-land-smooth = Tasainen
 ui-bars-block-list = Estä luettelo
@@ -6993,7 +6993,7 @@ ui-options-mouse = Hiiri
 keybinds-mouse-back = Hiiri takaisin
 keybinds-mouse-forward = Hiiri eteenpäin
 keybinds-mouse = { "Hiiri " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Nimen alla nimimerkeissä, sen vieressä chatissa
+
 ui-options-below-the-name-from-green-to-red-based-on = Nimen alapuolella vihreästä punaiseen monimutkaisuusrajan mukaan (kuten Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Nimen alla vihreästä punaiseen monimutkaisuusrajan mukaan (kuten Legacy Viewerissa); harmaa itsellesi
 common-subdivide = Jaa
@@ -7711,7 +7711,7 @@ build-ui-features-glass = Lasi
 build-ui-object-locked = Lukitus
 ui-options-commands-to-an-avatar = Avatarille
 ui-options-commands-to-a-region = Alueelle
-ui-login-version = Versio
+
 ui-perf-compact-version = Kompakti versio
 ui-login-development-version = Kehitysversio
 ui-minimap-green = Vihreä
@@ -8081,7 +8081,7 @@ photo-quality-warning-title = Työnnä grafiikkaa maksimiin?
 photo-quality-warning-text = Valokuvan laatu nostaa kaikki grafiikka-asetukset maksimiin, kun kuvaikkuna on auki: piirtoetäisyys, yksityiskohtien taso (LOD), varjot, heijastukset, täyden resoluution tekstuurit, MSAA 8x ja kaksinkertaisella koolla piirretty kuva. Huonolaatuisella tietokoneella tai näytönohjaimella katseluohjelma voi hidastua huomattavasti, jäätyä tai kaatua. Asetukset palautuvat, kun sammutat sen tai suljet kuvaikkunan.
 photo-quality-warning-ok = Kytke päälle joka tapauksessa
 photo-quality-loading = Ladataan yksityiskohtia… ({ $count } Tekstiilit (textures)
-photo-quality-reduced = Laatu heikentynyt: videomuisti lähes täynnä
+
 photo-quality-off-after-crash = Kuvanlaadun poistaminen käytöstä kaatumisen jälkeen
 photo-quality-off-after-crash-help = Kun Aurora kaatuu tai pysäytetään, kun valokuvalaatu on käytössä, seuraava käynnistys poistaa sen käytöstä ja ilmoittaa siitä kirjautumisnäytössä.
 photo-freeze-hint = Otettu nyt ja pidetty näytöllä kunnes tallennetaan
@@ -9072,8 +9072,8 @@ common-scale = Skaalaus
 demo-scale-scale-alpha-mask = Skaalaus (SCALE), alfamaski
 ui-environment-hdr-scale = HDR-asteikko
 ui-land-media-automatic-scaling = Automaattinen skaalaus
-ui-options-interface-scale = Liitäntäasteikko
-ui-options-interface-scale-help = Muuta live-käyttöliittymän kokoa vetämällä. Keskellä on oletuskoko (100 %). Voit myös kirjoittaa prosenttiarvon ja painaa Enter-näppäintä.
+
+
 ui-environment-personal-lighting = Henkilökohtainen valaistus
 common-personal-lighting = Henkilökohtainen valaistus…
 ui-options-listen = Kuuntele.
@@ -9339,7 +9339,7 @@ hud-move-locked = Lukitse nopea liike
 hud-local-scale-reset = Palauta 100 %:iin
 hud-local-scale-forget = Unohda tallennettu koko
 hud-local-scale-help = Pidä HUD-näppäintä painettuna: vasen veto siirtääksesi, pyörä muuttaaksesi kokoa, Shift hienovaraisempaan askeltamiseen. Koko tallennetaan tällä tietokoneella nimen ja luojan mukaan, tälle tilille. Kun muokkaat HUD:ia, pyöriä ilman tätä näppäinttä zoomataan kaikkien HUD'ien näkymää.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9945,10 +9945,10 @@ update-title = Päivitys on saatavilla
 update-downloading-title = Päivityksen lataaminen
 update-ready-title = Valmis päivittämään
 update-intro = Auroran uusi versio odottaa sinua.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Mitä uutta on
-update-demo-notes = A new version of the .NET Framework 4.5.1, with a new interface and a new set of features for the operating system.••• ••• 2013-06-18• 19:07:00•• Verified installation with rollback if startup fails••Verified installation without rollback.• Verify installation without Rollback without roll back.• •·••·•· Verified install with roll back if startup failure.• More security features••
+
 update-downloading = Lataus käynnissä...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Lataus on valmis.
@@ -11381,19 +11381,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Yleiskatsaus
 ui-land-overview-manage-tab = Hallinta
-ui-land-overview-people-tab = Ihmiset ja esineet
+
 ui-land-overview-change-picture = Vaihda kuva
 ui-land-overview-public-land = Julkinen maa
-ui-land-overview-group-owner = Konsernin omistama
-ui-land-overview-group-word = ryhmä
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } vapaa
-       *[other] { $count } vapaa
-    }
-ui-land-overview-access = Pääsy
-ui-land-overview-arrival = Saapuminen
-ui-land-overview-open-to-all = Avoin kaikille
+
+
 ui-land-overview-group-and-list = Ryhmä ja luettelo
 ui-land-overview-list-only = Vain luettelo
 ui-land-overview-arrival-blocked = Estetty
@@ -11401,11 +11393,8 @@ ui-land-overview-arrival-fixed = Laskeutumispaikka
 ui-land-overview-arrival-fixed-at = Laskeutumispaikka ({ $position })
 ui-land-overview-arrival-anywhere = Missä tahansa
 ui-land-overview-build = Rakenna
-ui-land-overview-build-group = Luo: ryhmä
-ui-land-overview-no-build = Ei rakennusta
-ui-land-overview-scripts = Komentosarjat
-ui-land-overview-scripts-group = Kirjaudu sisään: ryhmä
-ui-land-overview-no-scripts = Ei skriptejä
+
+
 ui-land-overview-fly = Lentää.
 ui-land-overview-no-fly = Ei lentämistä
 ui-land-overview-push = Työnnä
@@ -11415,21 +11404,20 @@ ui-land-overview-damage = Vaurio
 ui-land-overview-damage-tip = Vahinko sallittu: voit loukkaantua täällä
 ui-land-overview-voice = Ääni
 ui-land-overview-no-voice = Ei ääntä
-ui-land-overview-object-entry = Objektin syöttö
-ui-land-overview-object-entry-group = Kohdemerkintä: ryhmä
-ui-land-overview-no-object-entry = Ei objektimerkintää
+
+
 ui-land-overview-no-object-entry-tip = Muista paketeista tulevat tavarat eivät pääse tähän pakettiin
 ui-land-overview-go-to-landing-point = Siirry laskeutumiskohtaan
 ui-land-overview-go-to-parcel = Siirry pakettiin
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Seiso tällä tontilla luodaksesi sen maamerkin.
-ui-land-overview-buy = Osta nyt...
+
 ui-land-overview-report = Kertomus
 ui-land-overview-more = Lisää toimintoja
 ui-land-overview-copy-land-id = Kopioi maa-alueen tunnus
 ui-land-overview-description = Kuvaus
 ui-land-overview-no-description = Kuvausta ei ole.
-ui-land-overview-covenant = Estate covenant -sopimus
+
 ui-land-overview-read-all = Lue kaikki ›
 ui-land-overview-read-less = Näytä vähemmän ‹
 ui-land-overview-resell =
@@ -11447,22 +11435,20 @@ ui-land-overview-never-modified = Ei koskaan muutettu
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Kiinteistö
-ui-land-overview-region = Alue
-ui-land-overview-in-search = Hakuprosessissa
+
+
 ui-land-overview-traffic = Liikenne
-ui-land-overview-acquired = Hankittu
-ui-land-overview-sale = Myynti
-ui-land-overview-for-sale-price = Myytävänä: L$ { $price }
+
+
 ui-land-overview-land-id = Maatunnus
-ui-land-overview-click-to-copy = Kopioi klikkaamalla
-ui-land-overview-media-and-sound = Media ja ääni
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Ei mitään
-ui-land-overview-no-page = Ei sivua löytynyt
+
 ui-land-overview-visitor = Vierailija
 ui-land-overview-officer = Virkailija
 ui-land-overview-view-as = Näytä muodossa
-ui-land-overview-view-as-tip = Näe paketti vierailijan näkökulmasta: mitään ei voi muuttaa, kun tämä on käytössä
+
 region-title = Alue / alue
 region-help = Alue, jolla olet ja sen alue: säännöt, simulaattorin terveys, liitto
 region-people-tab = Ihmiset
@@ -11948,24 +11934,20 @@ region-grid-position = Asema
 region-server = Palvelin
 region-experiences-value = { $trusted } Luotettu · { $allowed } sallittu
 ui-land-manage-access = Kuka voi tulla
-ui-land-manage-rules = Mitä vierailijat voivat tehdä
-ui-land-manage-objects = Objektit ja prims
-ui-land-manage-visibility = Näkyvyys ja haku
-ui-land-manage-media = Media ja ääni
-ui-land-manage-environment = Ympäristö
+
+
 ui-land-manage-experiences = Kokemukset
-ui-land-manage-sale = Myynti ja omistus
+
 ui-land-manage-build = Rakenna
 ui-land-manage-group = Ryhmä
 ui-land-manage-apparent-time = Näkyvä kellonaika
-ui-land-manage-home-page = Etusivu »
+
 ui-land-manage-replace-texture = Korvattu tekstuuri
 ui-land-manage-avatar-sounds = Avatar-äänet
 ui-land-manage-size = Koko
 ui-land-manage-type = Tyyppi
-ui-land-manage-xp-allowed = Sallitut kokemukset
-ui-land-manage-xp-blocked = Estetyt kokemukset
-ui-land-manage-sold-to = to { $who }
+
+
 ui-land-scripts-parcel-tab = Tämä maa
 ui-land-scripts-mine-tab = Omat liitteet
 ui-land-scripts-waiting = Pyydetään tietoja...
@@ -11992,7 +11974,7 @@ ui-land-scripts-attachments-search = Kohteen nimi…
 ui-land-scripts-results = Objektit: { $shown } / { $total }
 ui-land-scripts-sort-tip = Lajittele osoittamalla ja käännä järjestys osoittamatta uudelleen.
 ui-land-manage-choose = Valitse...
-ui-land-manage-env-custom-tip = "Varastosta" avaa asetusten valitsimen, "Muokkaa" päivittäisen kierron editorin paketin päivänä.
+
 ui-land-picker-experience-title = Valitse kokemus
 ui-land-picker-experience-hint = Elämys nimi
 ui-land-picker-experience-rating = Enintään
@@ -12020,62 +12002,50 @@ ui-land-manage-lock-public = Näet asetukset, mutta et voi muuttaa niitä: julki
 ui-land-manage-lock-group = Näet asetukset, mutta et voi muuttaa niitä: vain poliisin virkamiehet voivat nähdä ne. { $group } Vastaavilla valtuuksilla voi.
 ui-land-manage-lock-owner = Näet asetukset, mutta et voi muuttaa niitä: vain paketin omistaja voi tehdä muutoksia.
 ui-land-manage-missing-power = Vain luku: tämä vaatii ryhmän valtaa "{ $power }".
-ui-land-manage-access-why = Jos "Kaikki" -vaihtoehtoa ei ole valittu, paketin ympärille ilmestyy punaisia viivoja muiden pakettien osalta.
+
 ui-land-manage-access-estate = Kiinteistö ei anna pakettien rajoittaa niiden pääsyä.
 ui-land-manage-set-by-estate = Kiinteistö vaatii.
 ui-land-manage-see-in-region = Katso alueella / maatilalla ›
 ui-land-manage-age = Täytyy olla 18 tai yli
 ui-land-manage-age-desc = Myös kiinteistöasetus: kiinteistön omistaja voi vaatia sitä.
 ui-land-manage-payment = Maksutiedot tiedostossa
-ui-land-manage-group-enters = Ryhmästä { $group } Tulee rajoituksetta
-ui-land-manage-passes = Myy lippuja
-ui-land-manage-passes-desc = Passi antaa tilapäisen pääsyn niille, jotka eivät ole listalla.
+
+
 ui-land-manage-routing = Teleport-reititys
-ui-land-manage-routing-desc = Mihin tänne teleporttaavat saapuvat.
+
 ui-land-manage-landing-point = Laskeutumispaikka
-ui-land-manage-landing-point-at = ({ $position }), suunnattu kohti { $heading }°. Sinun täytyy olla paketin päällä asettaaksesi sen.
-ui-land-manage-landing-point-none = Sinun on oltava paketissa, jotta voit asettaa sen.
+
+
 ui-land-manage-clear = Tyhjennä
-ui-land-manage-set-here = Aseta tähän
-ui-land-manage-lists-elsewhere = Käyttöoikeus- ja kieltolistat: kohdassa "Henkilöt ja kohteet"
-ui-land-manage-rules-why = "Kaikki" sisältää ryhmän. Kiinteistö voi asettaa joitakin asetuksia (vahinko, työntäminen).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Esineiden tuominen sisään
 ui-land-manage-run-scripts = Suorita komentosarjoja
-ui-land-manage-use-with-care = Käytä varoen
+
 ui-land-manage-safe = Ei vahinkoa (turvallinen)
-ui-land-manage-safe-desc = Taistelut eivät vie terveyttä täällä.
+
 ui-land-manage-push-desc = Muiden ihmisten käsikirjoitukset eivät voi työntää sinua.
 ui-land-manage-push-region = Alueen säännöt ovat etusijalla.
 ui-land-manage-see-avatars = Näe ja puhu naapurialueilta
-ui-land-manage-others = Muut
-ui-land-manage-impact = Vaikutus { $impact } / { $capacity } Paketissa · alue { $used } / { $max }
-ui-land-manage-selected-sat = Valittu tai istui: { $count }
+
+
 ui-land-manage-auto-return = Muiden asukkaiden esineiden automaattinen palautus
-ui-land-manage-auto-return-desc = Tämän viiveen jälkeen muiden kuin jäsenten jättämät kohteet palautetaan omistajalle. 0 = ei koskaan.
-ui-land-manage-return = Palautusobjektit
-ui-land-manage-return-desc = Luokittain; yksi omistaja kerrallaan "Ihmiset ja esineet" -osiossa.
-ui-land-manage-return-others = Muut
-ui-land-manage-return-group = Ryhmän jäsenet
-ui-land-manage-return-owner = Omistajan kotisivu
+
+
 ui-land-manage-show-tip = Korosta näitä kohteita maailmassa
 ui-land-people-show-tip = Korosta tämän omistajan kohteita maailmassa
 ui-land-manage-search-desc = L$ { $fee } Tuloksissa käytetään kategoriaa, luokitusta, kuvaa ja kuvausta.
-ui-land-manage-category-rating = Luokka ja luokitus
-ui-land-manage-visibility-advanced = Edistynyt: nimi, kuvaus, kuva (nimi ja kuva myös otsikossa)
-ui-land-manage-name = Nimi
+
+
 ui-land-manage-picture-desc = Näytetään haussa ja otsikossa.
-ui-land-manage-show = Näytä
-ui-land-manage-hide = Piilota
-ui-land-manage-media-why = Musiikki (URL, suosikit), paketin media (tyyppi, sivu, korvaava tekstuuri, koko, silmukka), ele- ja esineäänet, avatarin äänet (kaikki / ryhmä), ääni (päällä, rajoitettu pakettiin), piilota MOAP.
-ui-land-manage-parcel-media = Pakettimedia
+
+
 ui-land-manage-env-region = Alueen kulttuurihistoria
 ui-land-manage-env-inventory = Varastosta
 ui-land-manage-env-custom = Mukautettu
-ui-land-manage-environment-why = Taivas, vesi ja päiväkierron näkymä paketissa.
+
 ui-land-manage-environment-advanced = Edistynyt: päivän pituus ja poikkeama, taivaan korkeudet
-ui-land-manage-ground-water = Maa ja vesi
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } sallittu
@@ -12084,12 +12054,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } estetty
        *[other] { $blocked } estetty
     }
-ui-land-manage-sale-why = Myy (hinta, kenelle, esineillä), peru myynti, valitse ryhmä, asiakirja ryhmään ja osallistuminen, hylkääminen, palautus, skripti info.
-ui-land-manage-ownership = Omistajuus
-ui-land-manage-acquired-on = Hankittu { $date }
+
+
 ui-land-people-allowed = Aina sallittu
 ui-land-people-banned = Kiellettyä
-ui-land-people-ban = Kielto
+
 ui-land-people-left = { $left } vasemmalle
 ui-land-people-allowed-hint = He tulevat sisään, vaikka pääsy on rajoitettu.
 ui-land-people-banned-hint = Kielletyt asukkaat eivät voi tulla maahan eivätkä lentää sen yli.
@@ -12099,7 +12068,7 @@ ui-land-people-selected =
        *[other] { $count } valittu
     }
 ui-land-people-remove = Poista
-ui-land-people-duration = Kesto…
+
 ui-land-people-owners = Kohteet omistajan mukaan
 ui-land-people-owners-count =
     { $objects ->
@@ -13435,7 +13404,7 @@ water-effects-title = Vesi
 water-effects-enabled = Parannetut vesitehosteet
 water-effects-help = Paikalliset vesiefektit alueen veteen. Esineet ja avatarit säilyttävät simulaattorin fysiikan.
 water-effects-quality = Tehosteiden laatu
-water-effects-quality-help = Säätää vuorovaikutusetäisyyttä, simulaation yksityiskohtia ja pisaroiden ja kuplien määrää. Yksilölliset valinnat säilyvät.
+
 water-effects-waves = Geometriset aallot
 water-effects-shore = Rannikkovaahto
 water-effects-contact = Vaahtoa esineiden ympärille
@@ -13675,7 +13644,7 @@ poser-bone-toe = Varpaat
 poser-mode-rotation = Kierto
 poser-mode-position = Asema
 poser-mode-scale = Skaalaus
-poser-delta = Liukusäätimet näyttävät vain muutokseni (koskematon lukee 0)
+
 poser-mirror = Peili toiselle puolelle
 poser-flip = Käännä
 poser-symmetry-lr = Vasen → oikea
@@ -13795,8 +13764,8 @@ poser-options-overwrite = Kysy ennen asennon vaihtamista
 poser-show-gizmo = Näytä valitun nivelen kahvat
 poser-handles = Kahvat
 poser-values-total = Yhteensä
-poser-tip-values-total = Jokainen liukusäädin näyttää nivelen koko kulman, mukaan lukien sen alkukäyrän.
-poser-tip-values-change = Jokainen liukusäädin näyttää vain sen, mitä olet muuttanut poseerauksen aloittamisen jälkeen.
+
+
 poser-values-change = Muuta
 poser-handles-show = Näytä
 poser-handles-hide = Piilota
@@ -14619,7 +14588,7 @@ wearable-not-worn = Käytä tätä tuotetta ennen sen muokkaamista.
 wearable-changed = Tämä ulkonäkö muuttui tai sitä ei enää käytetä. Avaa se uudelleen muokataksesi sitä.
 wearable-error = Tätä ulkoasuominaisuutta ei voitu lukea tai tallentaa.
 wearable-readonly = Tätä kohdetta ei voi muokata.
-wearable-texture-inventory = Valitse pintakuvio inventaariosta.
+
 wearable-local-preview = Tallennus säilyttää paikalliset tekstuuriviittaukset ilman kuvien lataamista.
 wearable-loading = Ladataan ulkonäkökohdetta...
 wearable-saving = Tallennetaan...
@@ -14825,7 +14794,7 @@ about-commit = Rakenne
 about-build = Rakenna profiili
 about-language = Kieli
 about-window-size = Ikkunan koko
-about-ui-scale = UI-skaalaus
+
 about-rlva = RestrainedLove API -ohjelmisto
 about-off = Pois
 about-os = Käyttöjärjestelmän versio
@@ -15142,7 +15111,7 @@ ui-weather-northern-lights-direction-tip = Missä revontuli sijaitsee, kuten kom
 ui-weather-northern-lights-height = Korkeus
 ui-weather-northern-lights-height-tip = Kuinka korkealla sen jalka näkyy: matala horisontin yläpuolella tai korkea pään yläpuolinen
 ui-weather-northern-lights-colours = Värit
-ui-weather-northern-lights-colours-tip = Vihreä kokonaan, tai vihreä violetin alla, tai punaisen alla kuin voimakkaassa myrskyssä
+
 ui-weather-northern-lights-green = Vihreä
 ui-weather-northern-lights-violet = Violetti
 ui-weather-northern-lights-red = Punainen
@@ -16493,7 +16462,7 @@ teleport-hint-hypergrid-visitors-refused = Se ruudukko päästää sisään vain
 teleport-hint-hypergrid-destination-gone = Kohdealuetta ei ole enää olemassa tai se on siirretty.Maamerkit ja linkit muihin ruudukkoihin voivat olla vanhentuneita.
 toolbar-edit = Painikkeiden ja valikoiden muokkaaminen…
 toolbar-title = Painikkeet ja valikot
-toolbar-interface-locked = Liitäntä lukittu
+
 toolbar-help = Vedä painikkeita tai valikkokohtia ylä-, ala- tai sivupalkkeihin. Voit poistaa painikkeen vetämällä sen takaisin tähän kohtaan ja muuttaa sen ulkoasua hiiren kakkospainikkeella.
 toolbar-help-classic = Vedä painikkeita tai valikkokohtia ylä-, ala- tai sivupalkkeihin. Voit poistaa painikkeen vetämällä sen takaisin tähän kohtaan ja muuttaa sen ulkoasua hiiren kakkospainikkeella.
 toolbar-help-modes = Voit valita jokaiselle painikkeelle kuvakkeita, nimiöitä, molempia tai palkin oletusasetuksen.Vedä kohteita Aurora-valikon sisällä järjestääksesi sen uudelleen.
@@ -16584,7 +16553,7 @@ toolbar-edit-bottom = Alaosassa
 toolbar-edit-left = Vasen
 toolbar-edit-right = Oikea
 toolbar-edit-help = Valitse kohde napsauttamalla sitä, siirrä se vetämällä tai napsauta hiiren kakkospainikkeella saadaksesi muokkausvaihtoehdot.Sulje tämä ikkuna, kun olet valmis.
-toolbar-edit-locked = Palkit ovat lukittuja. Avaa ne alla muuttaaksesi käyttöliittymää.
+
 toolbar-edit-move = Siirrä
 toolbar-edit-split-before = Split ennen
 toolbar-edit-split-after = Split jälkeen
@@ -16701,7 +16670,7 @@ toolbar-notecard-help = Työkalurivien, painikkeiden, laatikoiden ja valikkojen 
 toolbar-notecard-saved = Käyttöliittymän ulkoasu tallennetaan tavaraluetteloon.
 toolbar-notecard-invalid = Tämä muistikortti ei sisällä yhteensopivaa käyttöliittymän asettelua.
 toolbar-notecard-unavailable = Tämä muistikortti ei ole enää saatavilla tai sitä ei voi kopioida.
-toolbar-notecard-layout-changed = Käyttöliittymä muuttui muistikortin lataamisen aikana. Lataa se uudelleen, jotta sen asettelu otetaan käyttöön.
+
 toolbar-notecard-demo-valid = Valokuvaajan käyttöliittymä
 toolbar-notecard-demo-invalid = Muu muistikortti
 toolbar-notecard-too-large = Tämä liitäntäkokoonpano on liian suuri muistikortille.
@@ -16717,8 +16686,7 @@ toolbar-preset-save-name = Liitäntänimi
 toolbar-preset-save-new = Uusi henkilökohtainen käyttöliittymä
 toolbar-preset-save-replace = Korvaa tämä henkilökohtainen käyttöliittymä
 toolbar-preset-save-unavailable = Tätä käyttöliittymää ei voi tallentaa tänne. Valitse toinen nimi tai käytettävissä oleva, muokattavissa oleva henkilökohtainen käyttöliitto.
-toolbar-interface-delete-unavailable = Tätä henkilökohtaista käyttöliittymää ei voi poistaa.
-toolbar-interface-delete-confirm = Siirretäänkö oma käyttöliittymä ”{ $name }” roskakoriin?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17211,3 +17179,36 @@ ao-cycle-off = Pois
 ao-switches-every = Kytkimet joka { $time }
 ao-tile-swimming = Uinti
 ao-tile-water-walk = Kävele veden päällä
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Viesti (ei pakollinen)
+login-vr-start-off-back-on = Määritä VR käynnistyksen yhteydessä
+hover-height-crouching = Kyykyssä
+update-notes-maintenance = Huolto
+ui-land-overview-covenant = Sopimus
+ui-land-covenant-none = Tällä tilalla ei ole liittoa.
+ui-land-facts-rating = Luokitus
+ui-land-facts-category = Luokka
+ui-land-foot-create-landmark = Lisää maamerkki
+ui-land-m-category = Luokka
+ui-land-m-empty = Tyhjä
+ui-land-m-media-url = Media URL
+ui-land-m-selected = Valittu
+ui-land-m-pass-price = Hinta
+ui-land-m-put-back = Laita takaisin.
+ui-land-m-rating = Luokitus
+ui-land-m-sec-rules = Säännöt
+ui-land-m-env-source = Käyttö
+ui-land-m-sec-ownership = Omistajuus
+ui-land-m-sell-passes = Myy lippuja
+ui-land-p-nearby = Lähellä
+ui-sea-tab-weather = Sää
+ui-sea-source-mine = Aseta tähän
+ui-sea-preset = Esimääritetty
+ui-sea-preset-breeze = Tuuli
+ui-sea-limits = Rajat
+ui-sea-wet-darken = Tummennus
+ui-weather-fall-opacity = Peittävyys
+ui-weather-thickness = Sumun tiheys
+vehicle-drift = Liikettä tuulen kanssa
+world-ban-wall-group = Vain ryhmän jäsenet

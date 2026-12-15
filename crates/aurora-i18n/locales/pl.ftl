@@ -16580,7 +16580,7 @@ teleport-hint-hypergrid-visitors-refused = Ta siatka wpuszcza tylko mieszkańcó
 teleport-hint-hypergrid-destination-gone = Region docelowy nie istnieje już lub został przeniesiony. Punkty orientacyjne i linki do innych siatki mogą być nieaktualne.
 toolbar-edit = Dostosowywanie przycisków i menu…
 toolbar-title = Przyciski i menu
-toolbar-interface-locked = Interfejs zablokowany
+
 toolbar-help = Przeciągnij przyciski lub elementy menu do górnego, dolnego lub bocznego paska. Upuść przycisk z powrotem tutaj, aby go usunąć. Kliknij prawym przyciskiem myszy dowolny przycisku, aby zmienić jego wygląd.
 toolbar-help-classic = Przeciągnij przyciski lub elementy menu do górnego, dolnego lub bocznego paska. Upuść przycisk z powrotem tutaj, aby go usunąć. Kliknij prawym przyciskiem myszy dowolny przycisku, aby zmienić jego wygląd.
 toolbar-help-modes = Wybierz ikony, etykiety, obie opcje lub domyślny pasek dla każdego przycisku.Przeciągnij wpisy wewnątrz menu Aurora, aby zmienić jego układ.
@@ -16671,7 +16671,7 @@ toolbar-edit-bottom = Dół
 toolbar-edit-left = W lewo
 toolbar-edit-right = W prawo
 toolbar-edit-help = Kliknij element, aby go zaznaczyć, przeciągnij, aby przenieść lub kliknij prawym przyciskiem myszy, aby uzyskać opcje edycji.
-toolbar-edit-locked = Bary są zablokowane. Odblokuj je poniżej, aby zmienić interfejs.
+
 toolbar-edit-move = Przenieś do
 toolbar-edit-split-before = Podziel przed tym elementem
 toolbar-edit-split-after = Podziel za tym elementem
@@ -16788,7 +16788,7 @@ toolbar-notecard-help = Układ i wygląd pasków narzędzi, przycisków, szuflad
 toolbar-notecard-saved = Układ interfejsu zapisany w ekwipunku.
 toolbar-notecard-invalid = Ta notatka nie zawiera zgodnego układu interfejsu.
 toolbar-notecard-unavailable = Ta notatka nie jest już dostępna lub nie można jej skopiować.
-toolbar-notecard-layout-changed = Interfejs zmienił się podczas ładowania karty. Załaduj ją ponownie, aby zastosować jej układ.
+
 toolbar-notecard-demo-valid = Interfejs fotografa
 toolbar-notecard-demo-invalid = Inne notecard
 toolbar-notecard-too-large = Ta konfiguracja interfejsu jest zbyt duża dla karty pamięci.
@@ -16804,8 +16804,7 @@ toolbar-preset-save-name = Interfejs
 toolbar-preset-save-new = Nowy osobisty interfejs
 toolbar-preset-save-replace = Zastąp ten osobisty interfejs
 toolbar-preset-save-unavailable = Ten interfejs nie może być tutaj zapisany. Wybierz inną nazwę lub dostępny, edytowalny osobisty interfejsu.
-toolbar-interface-delete-unavailable = Tego osobistego interfejsu nie można usunąć.
-toolbar-interface-delete-confirm = Przenieść interfejs osobisty „{ $name }” do kosza?
+
 
 ### Weather, graphics, chat and contacts refresh
 

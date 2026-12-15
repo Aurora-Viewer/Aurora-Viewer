@@ -1138,7 +1138,7 @@ import-explode-hulls = Explodeer de rompen
 import-local-free = Gratis lokale preview
 import-local-apply = Toepassen op selectie
 import-local-images-only = Kies een textuur of materiaal voor de lokale voorvertoning.
-import-local-staging-busy = GPU-voorbereiding is druk; probeer het binnenkort opnieuw.
+
 import-base-standing = Staand
 import-base-walking = Wandelen
 import-base-sitting = Zitting
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (gedrukt)
 keybinds-numpad-3 = - (Snuffelt)
 ui-land-dialogs-select = - Selecteer een -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit vereist een waarde tussen 1 en 500
-cli-login-requires-three-values = --login vereist een voornaam, een achternaam en een wachtwoord
+
 cli-unknown-grid = Onbekend grid voor --grid: { $grid } (agni, aditi, een opgeslagen gridnaam of een login URI)
 keybinds-numpad-4 = . (nummelt)
 keybinds-numpad-5 = / (gemutst)
@@ -3518,8 +3518,8 @@ common-debug = Foutopsporing
 world-mod-requesting-teleport = Teleport aanvragen...
 common-request-teleport = Teleport aanvragen
 ui-contacts-ask-to-teleport-you = { "Vragen " }{ $value0 }{ " Om je te teleporteren?" }
-ui-contacts-message-hint = Bericht (optioneel) *
-ui-contacts-enter-to-confirm = Druk op Enter om te bevestigen
+
+
 ui-contacts-offer-teleport-to = { "Aanbod " }{ $value0 }{ " Wilt u een teleport naar uw locatie met het volgende bericht?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3534,7 +3534,7 @@ ui-environment-blue-density = De blauwe dichtheid
 ui-environment-haze-density = De dichtheid van de haze
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Sinds laatste uitloggen
-ui-login-latest = Laatste
+
 ui-land-covenant-last-modified = Laatst gewijzigd op: { $when }
 ui-login-last-location = Laatste locatie
 ui-login-favorites = Favorieten
@@ -4830,7 +4830,7 @@ inspect-creator-profile-tip = Profiel van de oorspronkelijke maker van het gemar
 inspect-totals-visible = De zichtbare gezichten
 inspect-totals-complexity = Complexiteit
 inspect-totals-textures = Texturen
-ui-login-installed = Geïnstalleerd
+
 world-inventory-demo-instructions = Gebruiksaanwijzing
 build-ui-features-intensity = Intensiteit
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensiteit van lichteffecten, zoals realistische heldere luchten en dynamische belichting. Standaardwaarde is 1.0; 0 schakelt deze uit. Waarden tussen 0 en 1 combineren omgevings- en HDR-verlichting
@@ -5278,7 +5278,7 @@ ui-options-stream-title-announce = De titel naar een kanaal verzenden
 ui-options-stream-title-announce-help = Fluister ook de titel op dit kanaal, voor de scripts die ernaar luisteren
 ui-options-stream-title-channel = Kanaal
 ui-options-mute-when-minimized = Dempen wanneer geminimaliseerd
-ui-options-mute-when-minimized-help = Helemaal geen geluid wanneer de viewer is geminimaliseerd naar de taakbalk (het verliezen van de focus is niet voldoende) Niet op Wayland, dat een venster niet vertelt dat het is geminimaliseerd
+
 ui-options-camera-smoothing = Gladmaken
 build-land-smooth = Glad
 ui-bars-block-list = Lijst met blokken
@@ -6998,7 +6998,7 @@ ui-options-mouse = Muis
 keybinds-mouse-back = De muis terug
 keybinds-mouse-forward = Muis vooruit
 keybinds-mouse = { "Muis " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Onder de naam in naamlabels, ernaast in chat
+
 ui-options-below-the-name-from-green-to-red-based-on = Onder de naam, van groen naar rood op basis van de complexiteitslimiet (zoals de Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Onder de naam, van groen naar rood op basis van de complexiteitslimiet (zoals de Legacy Viewer); grijs voor jezelf
 common-subdivide = Onderverdelen
@@ -7716,7 +7716,7 @@ build-ui-features-glass = Glas
 build-ui-object-locked = Vergrendeld
 ui-options-commands-to-an-avatar = Naar een avatar
 ui-options-commands-to-a-region = Naar een regio
-ui-login-version = Versie
+
 ui-perf-compact-version = Compacte uitvoering
 ui-login-development-version = De ontwikkelingsversie
 ui-minimap-green = Groen
@@ -8086,7 +8086,7 @@ photo-quality-warning-title = De graphics naar het maximum duwen?
 photo-quality-warning-text = Fotokwaliteit verhoogt elke grafische instelling tot het maximum terwijl het fotovenster geopend is: tekenafstand, detailniveau (LOD), schaduwen, reflecties, texturen met volledige resolutie, MSAA 8x en een afbeelding die op twee keer de grootte wordt getekend. Op een bescheiden computer of grafische kaart kan de viewer veel trager worden, bevriezen of crashen.
 photo-quality-warning-ok = Toch inschakelen
 photo-quality-loading = De details worden geladen...{ $count } Texturen)
-photo-quality-reduced = Kwaliteit verlaagd: videogeheugen bijna vol
+
 photo-quality-off-after-crash = Fotokwaliteit uitschakelen na een crash
 photo-quality-off-after-crash-help = Wanneer Aurora vastloopt of wordt gestopt terwijl Fotokwaliteit is ingeschakeld, wordt het bij de volgende start uitgeschakeld en wordt dit vermeld op het aanmeldingsscherm.
 photo-freeze-hint = Nu genomen en op het scherm gehouden tot opgeslagen
@@ -9077,8 +9077,8 @@ common-scale = Schaal
 demo-scale-scale-alpha-mask = Schaal (SCALE), alfamasker
 ui-environment-hdr-scale = HDR-schaal
 ui-land-media-automatic-scaling = Automatische schaalverdeling
-ui-options-interface-scale = Schaal van de interface
-ui-options-interface-scale-help = Sleep om het formaat van de interface live te wijzigen. Het midden is de standaardgrootte (100%). U kunt ook een percentage invoeren en op Enter drukken.
+
+
 ui-environment-personal-lighting = Persoonlijke verlichting
 common-personal-lighting = Persoonlijke verlichting…
 ui-options-listen = Luister.
@@ -9344,7 +9344,7 @@ hud-move-locked = Vergrendel snelle beweging
 hud-local-scale-reset = Reset naar 100%
 hud-local-scale-forget = Vergeet opgeslagen maat
 hud-local-scale-help = Houd de HUD-toets ingedrukt: links slepen om te verplaatsen, wieltje om het formaat aan te passen, Shift voor fijnere stappen. De grootte wordt op deze PC opgeslagen door naam en maker, voor dit account. Tijdens het bewerken van een HUD zoomt het wiel zonder deze toets in op de weergave van alle HUD's.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9950,10 +9950,10 @@ update-title = Er is een update beschikbaar
 update-downloading-title = De update downloaden
 update-ready-title = Klaar om te updaten
 update-intro = Een nieuwe versie van Aurora wacht op u.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Wat is nieuw?
-update-demo-notes = Added support for the latest version of Windows 10.• Support for Windows 8.1, Windows 7 and Windows Server 2012.••• ••• Verified installation with rollback if startup fails.• Added security features for Windows Vista.•·••··•· ••·–•–••– ••––• •–•-••—••- ••-–•·“••”••“•” ••“–•”–•“-•”-• •·• • •• •\t••\t–•\tavailable.• Verification improvements••
+
 update-downloading = Download in uitvoering…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = De download is voltooid.
@@ -11386,19 +11386,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Overzicht
 ui-land-overview-manage-tab = Beheren
-ui-land-overview-people-tab = Mensen en objecten
+
 ui-land-overview-change-picture = De foto wijzigen
 ui-land-overview-public-land = Openbare grond
-ui-land-overview-group-owner = Eigendom van de groep
-ui-land-overview-group-word = groep
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } vrij
-       *[other] { $count } vrij
-    }
-ui-land-overview-access = Toegang
-ui-land-overview-arrival = Aankomst
-ui-land-overview-open-to-all = Open voor iedereen
+
+
 ui-land-overview-group-and-list = Groep en lijst
 ui-land-overview-list-only = Alleen de lijst
 ui-land-overview-arrival-blocked = Geblokkeerd
@@ -11406,11 +11398,8 @@ ui-land-overview-arrival-fixed = Het landingspunt
 ui-land-overview-arrival-fixed-at = Landingspunt ({ $position })
 ui-land-overview-arrival-anywhere = Overal
 ui-land-overview-build = Bouw
-ui-land-overview-build-group = Bouw: groep
-ui-land-overview-no-build = Geen gebouw te zien
-ui-land-overview-scripts = Scripts
-ui-land-overview-scripts-group = Scripts: Groep
-ui-land-overview-no-scripts = Geen scripts
+
+
 ui-land-overview-fly = Vlieg
 ui-land-overview-no-fly = Geen vliegen meer
 ui-land-overview-push = Duwen
@@ -11420,21 +11409,20 @@ ui-land-overview-damage = Schade
 ui-land-overview-damage-tip = Schade toegestaan: je kunt hier gewond raken
 ui-land-overview-voice = Stem
 ui-land-overview-no-voice = Geen stem meer
-ui-land-overview-object-entry = Invoer van object
-ui-land-overview-object-entry-group = Objectinvoer: groep
-ui-land-overview-no-object-entry = Geen objectinvoer
+
+
 ui-land-overview-no-object-entry-tip = Objecten van andere pakketten kunnen deze niet binnenkomen
 ui-land-overview-go-to-landing-point = Ga naar het landingspunt
 ui-land-overview-go-to-parcel = Ga naar het pakket
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Sta op dit perceel om zijn landmark te creëren.
-ui-land-overview-buy = Koop nu…
+
 ui-land-overview-report = Verslag
 ui-land-overview-more = Meer acties bekijken
 ui-land-overview-copy-land-id = Kopieer de land ID
 ui-land-overview-description = Beschrijving
 ui-land-overview-no-description = Geen beschrijving beschikbaar.
-ui-land-overview-covenant = Het Estate Covenant
+
 ui-land-overview-read-all = Lees alles ›
 ui-land-overview-read-less = Toon minder ‹
 ui-land-overview-resell =
@@ -11452,22 +11440,20 @@ ui-land-overview-never-modified = Nooit gewijzigd
 ui-land-overview-date = { $day } { $month } { $year }
 ui-land-overview-info = Info
 ui-land-overview-estate = Onroerend goed
-ui-land-overview-region = Regio
-ui-land-overview-in-search = In het zoeken
+
+
 ui-land-overview-traffic = Verkeer
-ui-land-overview-acquired = Verworven op
-ui-land-overview-sale = Verkoop
-ui-land-overview-for-sale-price = Te koop: L$ { $price }
+
+
 ui-land-overview-land-id = Land ID
-ui-land-overview-click-to-copy = Klik om te kopiëren
-ui-land-overview-media-and-sound = Media en geluid
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Geen
-ui-land-overview-no-page = Geen pagina gevonden
+
 ui-land-overview-visitor = Bezoeker
 ui-land-overview-officer = Officer
 ui-land-overview-view-as = Bekijk als PDF
-ui-land-overview-view-as-tip = Bekijk het pakket zoals een bezoeker het ziet: niets kan worden gewijzigd terwijl dit aan staat
+
 region-title = Regio / landgoed
 region-help = De regio waarin je je bevindt en het landgoed: regels, simulatorgezondheid, verbond
 region-people-tab = Mensen
@@ -11953,24 +11939,20 @@ region-grid-position = Positie
 region-server = Server
 region-experiences-value = { $trusted } Zeer vertrouwd · { $allowed } toegestaan
 ui-land-manage-access = Wie kan komen
-ui-land-manage-rules = Wat bezoekers kunnen doen
-ui-land-manage-objects = Objecten en prims
-ui-land-manage-visibility = Zichtbaarheid en zoeken
-ui-land-manage-media = Media en geluid
-ui-land-manage-environment = Milieu
+
+
 ui-land-manage-experiences = Ervaringen
-ui-land-manage-sale = Verkoop en eigendom
+
 ui-land-manage-build = Bouw
 ui-land-manage-group = Groep
 ui-land-manage-apparent-time = Schijnbare tijd van de dag
-ui-land-manage-home-page = Startpagina »
+
 ui-land-manage-replace-texture = Textuur vervangen
 ui-land-manage-avatar-sounds = Avatar geluiden
 ui-land-manage-size = Grootte
 ui-land-manage-type = Type
-ui-land-manage-xp-allowed = De Toegestane ervaringen
-ui-land-manage-xp-blocked = Geblokkeerde ervaringen verwijderen
-ui-land-manage-sold-to = naar { $who }
+
+
 ui-land-scripts-parcel-tab = Op dit land
 ui-land-scripts-mine-tab = Mijn bijlagen
 ui-land-scripts-waiting = De informatie wordt opgevraagd…
@@ -11997,7 +11979,7 @@ ui-land-scripts-attachments-search = Naam van het object…
 ui-land-scripts-results = Objecten: { $shown } / { $total }
 ui-land-scripts-sort-tip = Klik om te sorteren en klik nogmaals om de volgorde om te draaien.
 ui-land-manage-choose = Kies een...
-ui-land-manage-env-custom-tip = "Uit inventaris" opent de instellingenkiezer, "Aangepast" de dagcyclus editor op de dag van het pakket.
+
 ui-land-picker-experience-title = Kies een ervaring
 ui-land-picker-experience-hint = Naam van ervaring
 ui-land-picker-experience-rating = Tot maximaal
@@ -12025,62 +12007,50 @@ ui-land-manage-lock-public = Je ziet de instellingen zonder ze te kunnen wijzige
 ui-land-manage-lock-group = U ziet de instellingen zonder ze te kunnen wijzigen: alleen de functionarissen van { $group } Met de bijbehorende bevoegdheden kan.
 ui-land-manage-lock-owner = U ziet de instellingen zonder ze te kunnen wijzigen: alleen de eigenaar van het pakket kan dat.
 ui-land-manage-missing-power = Alleen-lezen: hiervoor is de groepsmacht nodig "{ $power }".
-ui-land-manage-access-why = Zonder "Iedereen" verschijnen er rode lijnen rond het pakket voor de anderen, die niet in het veld mogen komen.
+
 ui-land-manage-access-estate = Het landgoed laat zich niet beperken door percelen.
 ui-land-manage-set-by-estate = Vereist door het landgoed.
 ui-land-manage-see-in-region = Bekijk in Regio / Landgoed ›
 ui-land-manage-age = Moet 18 jaar of ouder zijn
 ui-land-manage-age-desc = Een landgoed instelling ook: de eigenaar van het landgoed kan het vereisen.
 ui-land-manage-payment = Betalingsinformatie op bestand
-ui-land-manage-group-enters = Over de groep { $group } Komt zonder beperking binnen
-ui-land-manage-passes = Verkoop van pasjes
-ui-land-manage-passes-desc = Een pas geeft tijdelijk toegang aan degenen die niet op de lijst staan.
+
+
 ui-land-manage-routing = Teleport routing
-ui-land-manage-routing-desc = Waar degenen die hier teleporteren aankomen.
+
 ui-land-manage-landing-point = Het landingspunt
-ui-land-manage-landing-point-at = ({ $position }), met uitzicht op zee { $heading }°. U moet op het pakket zijn om het in te stellen.
-ui-land-manage-landing-point-none = Geen. Je moet op het pakket zijn om het in te stellen.
+
+
 ui-land-manage-clear = Duidelijk
-ui-land-manage-set-here = Hier instellen
-ui-land-manage-lists-elsewhere = Toegangs- en banlijsten: in "Mensen en objecten"
-ui-land-manage-rules-why = "Iedereen" omvat de groep. Het landgoed kan bepaalde instellingen opleggen (schade, duwen).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Objecten binnenbrengen
 ui-land-manage-run-scripts = Scripts uitvoeren
-ui-land-manage-use-with-care = Gebruik met zorg
+
 ui-land-manage-safe = Geen schade (veilig)
-ui-land-manage-safe-desc = Gevechten nemen hier geen gezondheid.
+
 ui-land-manage-push-desc = De scripts van andere mensen kunnen je niet pushen.
 ui-land-manage-push-region = De regels van de regio hebben voorrang.
 ui-land-manage-see-avatars = Zien en praten vanuit de naburige percelen
-ui-land-manage-others = Anderen
-ui-land-manage-impact = Impact { $impact } / { $capacity } Op het pakket · regio { $used } / { $max }
-ui-land-manage-selected-sat = Geselecteerd of gezeten op: { $count }
+
+
 ui-land-manage-auto-return = Automatische teruggave van objecten van andere bewoners
-ui-land-manage-auto-return-desc = Na deze vertraging gaan objecten die door niet-leden zijn achtergelaten terug naar hun eigenaar. 0 = nooit.
-ui-land-manage-return = Objecten retourneren
-ui-land-manage-return-desc = Per categorie; één eigenaar per keer in "Mensen en objecten".
-ui-land-manage-return-others = Anderen
-ui-land-manage-return-group = De groep van
-ui-land-manage-return-owner = De eigenaar van de woning
+
+
 ui-land-manage-show-tip = Markeer deze objecten in de wereld
 ui-land-people-show-tip = Markeer de objecten van deze eigenaar in de wereld
 ui-land-manage-search-desc = L$ { $fee } Categorie, beoordeling, foto en beschrijving worden gebruikt voor de resultaten.
-ui-land-manage-category-rating = Categorie en beoordeling
-ui-land-manage-visibility-advanced = Geavanceerd: naam, beschrijving, foto (naam en foto ook in de header)
-ui-land-manage-name = Naam
+
+
 ui-land-manage-picture-desc = Getoond in zoeken en in de header.
-ui-land-manage-show = Tonen
-ui-land-manage-hide = Verbergen
-ui-land-manage-media-why = Muziek (URL, favorieten), de media van het pakket (type, pagina, vervangen textuur, grootte, lus), gebaar en object geluiden, avatar gelueden (iedereen / groep), stem (aan, beperkt tot het pakken), verbergen MOAP.
-ui-land-manage-parcel-media = Pakketmedia
+
+
 ui-land-manage-env-region = De regio van de regio
 ui-land-manage-env-inventory = Vanuit de inventaris
 ui-land-manage-env-custom = Aangepast
-ui-land-manage-environment-why = De lucht, water en dag cyclus gezien op het perceel.
+
 ui-land-manage-environment-advanced = Geavanceerd: daglengte en offset, hemelhoogte
-ui-land-manage-ground-water = Grond en water
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } toegestaan
@@ -12089,12 +12059,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } geblokkeerd
        *[other] { $blocked } geblokkeerd
     }
-ui-land-manage-sale-why = Verkoop (prijs, aan wie, met de objecten), annuleer een verkoop, kies de groep, akte aan de groep en bijdrage, verlaten, claim, script info.
-ui-land-manage-ownership = Eigendom
-ui-land-manage-acquired-on = Verworven op { $date }
+
+
 ui-land-people-allowed = Altijd toegestaan
 ui-land-people-banned = Verboden
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } links
 ui-land-people-allowed-hint = Ze komen binnen, zelfs als de toegang beperkt is.
 ui-land-people-banned-hint = Verboden bewoners mogen niet binnenkomen of overvliegen.
@@ -12104,7 +12073,7 @@ ui-land-people-selected =
        *[other] { $count } geselecteerd
     }
 ui-land-people-remove = Verwijderen
-ui-land-people-duration = Duur van…
+
 ui-land-people-owners = Objecten per eigenaar
 ui-land-people-owners-count =
     { $objects ->
@@ -13445,7 +13414,7 @@ water-effects-title = Water
 water-effects-enabled = Verbeterde watereffecten
 water-effects-help = Lokale water effecten voor regio water. objecten en avatars behouden hun simulator physics.
 water-effects-quality = Kwaliteit van effecten
-water-effects-quality-help = Hiermee kunt u de interactieafstand, simulatiedetails en het aantal druppeltjes en bellen instellen.
+
 water-effects-waves = De geometrische golven
 water-effects-shore = Shoreline schuim
 water-effects-contact = Schuim rond objecten
@@ -13685,7 +13654,7 @@ poser-bone-toe = Tenen
 poser-mode-rotation = Draaien
 poser-mode-position = Positie
 poser-mode-scale = Schaal
-poser-delta = Sliders tonen alleen mijn wijziging (onaangetast leest 0)
+
 poser-mirror = Spiegel naar de andere kant
 poser-flip = Draaien
 poser-symmetry-lr = Links → rechts
@@ -13805,8 +13774,8 @@ poser-options-overwrite = Vraag voordat je een pose vervangt
 poser-show-gizmo = De handgrepen op de geselecteerde verbinding weergeven
 poser-handles = Handgrepen
 poser-values-total = Totaal
-poser-tip-values-total = Elke schuifregelaar toont de gehele hoek van de verbinding, inclusief de beginhoek.
-poser-tip-values-change = Elke schuifregelaar toont alleen wat u hebt gewijzigd sinds het poseren is begonnen.
+
+
 poser-values-change = Wijzigen
 poser-handles-show = Tonen
 poser-handles-hide = Verbergen
@@ -14629,7 +14598,7 @@ wearable-not-worn = Draag dit item voordat je het bewerkt.
 wearable-changed = Dit item is veranderd of wordt niet meer gedragen. Open het opnieuw om het te bewerken.
 wearable-error = Dit uiterlijk asset kon niet worden gelezen of opgeslagen.
 wearable-readonly = Dit item kan niet worden gewijzigd.
-wearable-texture-inventory = Kies een textuur uit je inventaris.
+
 wearable-local-preview = Bij het opslaan blijven de lokale textuurverwijzingen behouden zonder dat de afbeeldingen worden geüpload.
 wearable-loading = Laden van verschijningsitem…
 wearable-saving = Bezig met opslaan…
@@ -14835,7 +14804,7 @@ about-commit = Build commit
 about-build = Profiel opbouwen
 about-language = Taal
 about-window-size = De grootte van het venster
-about-ui-scale = Schalen van UI
+
 about-rlva = De RestrainedLove API
 about-off = Uit
 about-os = OS-versie
@@ -15152,7 +15121,7 @@ ui-weather-northern-lights-direction-tip = Waar het noorderlicht staat, zoals op
 ui-weather-northern-lights-height = Hoogte
 ui-weather-northern-lights-height-tip = Hoe hoog zijn voet wordt gezien: laag boven de horizon of hoog boven het hoofd
 ui-weather-northern-lights-colours = Kleuren
-ui-weather-northern-lights-colours-tip = Groen overal, of groen onder violet, of onder rood als in een sterke storm
+
 ui-weather-northern-lights-green = Groen
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Rood
@@ -16502,7 +16471,7 @@ teleport-hint-hypergrid-visitors-refused = Dat rooster laat alleen bewoners van 
 teleport-hint-hypergrid-destination-gone = De bestemmingsregio bestaat niet meer of is verplaatst, de oriëntatiepunten en links naar andere grids kunnen verouderd zijn.
 toolbar-edit = Knoppen en menu's aanpassen…
 toolbar-title = Knoppen en menu's
-toolbar-interface-locked = Interface vergrendeld
+
 toolbar-help = Sleep knoppen of menu-items naar de bovenste, onderste of zijbalk en zet een knop hier neer om deze te verwijderen. Klik met de rechtermuisknop op een willekeurige knop om het uiterlijk ervan te wijzigen.
 toolbar-help-classic = Sleep knoppen of menu-items naar de bovenste, onderste of zijbalk en zet een knop hier neer om deze te verwijderen. Klik met de rechtermuisknop op een willekeurige knop om het uiterlijk ervan te wijzigen.
 toolbar-help-modes = Kies iconen, labels, beide of de standaardbalk voor elke knop.Sleep items in het Aurora menu om het te herschikken.
@@ -16593,7 +16562,7 @@ toolbar-edit-bottom = Onderkant
 toolbar-edit-left = Links
 toolbar-edit-right = Rechts
 toolbar-edit-help = Klik op een item om het te selecteren, sleep het om te verplaatsen of klik met de rechtermuisknop voor bewerkingsopties.Sluit dit venster om te voltooien.
-toolbar-edit-locked = Bars zijn vergrendeld. Ontgrendel ze hieronder om de interface te veranderen.
+
 toolbar-edit-move = Verplaatsen naar
 toolbar-edit-split-before = Split voorafgaand aan
 toolbar-edit-split-after = Splitsen na
@@ -16710,7 +16679,7 @@ toolbar-notecard-help = Lay-out en uiterlijk van werkbalken, knoppen, laden en m
 toolbar-notecard-saved = Interface lay-out opgeslagen in uw inventaris.
 toolbar-notecard-invalid = Deze notecard bevat geen compatibele interface lay-out.
 toolbar-notecard-unavailable = Deze notitiekaart is niet meer beschikbaar of kan niet worden gekopieerd.
-toolbar-notecard-layout-changed = De interface veranderde terwijl de notitiekaart werd geladen. Laad deze opnieuw om de lay-out toe te passen.
+
 toolbar-notecard-demo-valid = Interface voor fotografen
 toolbar-notecard-demo-invalid = Overige notecard
 toolbar-notecard-too-large = Deze interface configuratie is te groot voor een notecard.
@@ -16726,8 +16695,7 @@ toolbar-preset-save-name = Naam van interface
 toolbar-preset-save-new = Nieuwe persoonlijke interface
 toolbar-preset-save-replace = Vervang deze persoonlijke interface
 toolbar-preset-save-unavailable = Deze interface kan hier niet worden opgeslagen. Kies een andere naam of een beschikbare, bewerkbare persoonlijke interface.
-toolbar-interface-delete-unavailable = Deze persoonlijke interface kan niet worden verwijderd.
-toolbar-interface-delete-confirm = De persoonlijke interface ‘{ $name }’ naar de prullenbak verplaatsen?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17220,3 +17188,36 @@ ao-cycle-off = Uit
 ao-switches-every = Schakelt elke { $time }
 ao-tile-swimming = Zwemmen
 ao-tile-water-walk = Loop op water
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Bericht (optioneel) *
+login-vr-start-off-back-on = VR instellen bij het opstarten
+hover-height-crouching = Gekruist
+update-notes-maintenance = Onderhoud
+ui-land-overview-covenant = Covenant
+ui-land-covenant-none = Dit landgoed heeft geen verbond.
+ui-land-facts-rating = Beoordeling
+ui-land-facts-category = CategoryName
+ui-land-foot-create-landmark = Voeg landmark toe
+ui-land-m-category = CategoryName
+ui-land-m-empty = Leeg
+ui-land-m-media-url = Media URL
+ui-land-m-selected = Geselecteerd
+ui-land-m-pass-price = Prijs
+ui-land-m-put-back = Terugzetten
+ui-land-m-rating = Beoordeling
+ui-land-m-sec-rules = Regels
+ui-land-m-env-source = Gebruik
+ui-land-m-sec-ownership = Eigendom
+ui-land-m-sell-passes = Verkoop van pasjes
+ui-land-p-nearby = In de buurt
+ui-sea-tab-weather = Weer
+ui-sea-source-mine = Hier instellen
+ui-sea-preset = Vooraf ingesteld
+ui-sea-preset-breeze = Breeze
+ui-sea-limits = Limieten
+ui-sea-wet-darken = Verduistering
+ui-weather-fall-opacity = Dekking
+ui-weather-thickness = De dichtheid van de mist
+vehicle-drift = Beweging met wind
+world-ban-wall-group = Alleen groepsleden
