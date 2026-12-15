@@ -1931,7 +1931,12 @@ mod tests {
             for (local_id, x, scale) in [(2, 20.0, wide), (3, 236.0, wide), (4, 128.0, deep)] {
                 world.objects.upsert(region, prim(local_id, Vec3::new(x, 128.0, 22.0), scale, 0));
             }
-            let sea = prim(5, Vec3::new(128.0, 128.0, 20.0), Vec3::new(256.0, 256.0, 0.5), FLAGS_OBJECT_YOU_OWNER);
+            let sea = prim(
+                5,
+                Vec3::new(128.0, 128.0, 20.0),
+                Vec3::new(256.0, 256.0, 0.5),
+                FLAGS_OBJECT_YOU_OWNER,
+            );
             world.objects.upsert(region, sea);
             world.objects.refresh_labelled();
             let around = Vec2::new(128.0, 128.0);
