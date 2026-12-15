@@ -52,7 +52,7 @@ pub(crate) fn set_running(on: bool) {
 
 /// Whether the window frame counts frame generation running: on it
 /// (`on`), and neither held for video memory or waiting for a reading of
-/// it (`no_feature`: none made) nor owed a resize's release (its evaluate
+/// it (`no_feature`: none made) nor owed a release (its evaluate
 /// skipped, the frame as drawn).
 pub(crate) fn runs_on_frame(on: bool, no_feature: bool, resize_owed: bool) -> bool {
     on && !no_feature && !resize_owed
@@ -1174,7 +1174,7 @@ mod tests {
         assert!(state.will_retry());
     }
 
-    /// A frame held for video memory, or owed a resize's release, does not
+    /// A frame held for video memory, or owed a release, does not
     /// count frame generation running (the crash report's `dlss-fg`).
     #[test]
     fn running_not_while_held_or_owed() {

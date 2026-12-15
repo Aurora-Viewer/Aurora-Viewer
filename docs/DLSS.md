@@ -335,8 +335,8 @@ is tried once more 5 seconds later; a second stall keeps the fallback.
 generation fails on turn it off, as if its setting were: NGX's feature is
 let go, the presenter stops, its images are let go and the vsync setting's
 mode comes back. When Reflex is chosen, the presenter keeps running for
-Reflex alone, with its images and under Fifo. It is tried once more 5
-seconds later, or when the window is next in front. Failing again, it stays
+Reflex alone, with its images and under Fifo. It is tried once more, at
+least 5 seconds later and with the window in front. Failing again, it stays
 off until the window takes another size, or its setting is turned off and
 on; 600 generations in a row without a failure give it that try again.
 Preferences says so under the switch, and the log says why. A frame held

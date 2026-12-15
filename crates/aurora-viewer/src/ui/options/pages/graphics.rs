@@ -2702,9 +2702,12 @@ mod reflex_note_tests {
         };
         let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp));
         assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
-        // paused only (the window behind): Off stays greyed
-        let paused = fg_with_reflex(true, &status(DlssFgShown::Off));
-        assert_eq!(reflex_shown(R::Off, paused, true), (R::On, true));
+        // Reflex chosen Off and not to be had: no note that it is missing,
+        // as frame generation wants it no longer
+        assert_eq!(reflex_note(R::Off, gave_up, false, false), None);
+        // on and not running yet, frame generation still wants it
+        let waiting = fg_with_reflex(true, &status(DlssFgShown::Off));
+        assert_eq!(reflex_note(R::Off, waiting, false, false), Some(ReflexNote::Unavailable));
         assert!(!fg_with_reflex(false, &status(DlssFgShown::Off)));
     }
 

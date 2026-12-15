@@ -2076,8 +2076,8 @@ mod imp {
     /// locked, once given back. Never from a renderer on a lost device.
     /// A hold for video memory goes with it, but for a resize
     /// ([`super::FG_RESIZED`]). False when Streamline's lock was busy:
-    /// nothing was done, and the caller asks again next frame (a resize,
-    /// renderer.rs `fg_resize_owed`).
+    /// nothing was done, and the caller asks again next frame (renderer.rs
+    /// `fg_release_owed`).
     pub(crate) fn fg_let_go(device: &wgpu::Device, queue: &wgpu::Queue, why: &'static str) -> bool {
         // (a hold for video memory kept through a resize, `fg_hold_kept`)
         let keep_hold = super::fg_hold_kept(why);
