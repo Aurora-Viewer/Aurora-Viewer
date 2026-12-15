@@ -175,7 +175,9 @@ the same name), where Mirror on / off (Alt+Shift+M) and the joint markers shown 
 hidden (Alt+Shift+J) have their shortcuts too, active while the Poser is
 open. Elsewhere, and once the window is closed or the interface hidden,
 the keys walk the avatar and
-fly the camera as before; Ctrl+Q stays Quit, Ctrl+Z and Ctrl+Y stay Undo
+fly the camera as before. Over the window, Ctrl with a turn key is its
+slow step and not the shortcut of that chord (Ctrl+W does not close the
+window there); Ctrl+Q stays Quit, Ctrl+Z and Ctrl+Y stay Undo
 and Redo, and Alt and Ctrl+Shift
 chords keep their shortcuts.
 Aurora's own, after Anamnesis's joint keys.

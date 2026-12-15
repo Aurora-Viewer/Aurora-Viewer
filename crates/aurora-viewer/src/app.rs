@@ -15204,6 +15204,9 @@ impl App {
         let mut windows_ms = 0.0;
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
+            // first of all: the Poser's turn keys, under the hold that kept
+            // them from walking, so that Ctrl+W is its slow step
+            self.ik_editor.take_turn_presses(ui.ctx(), &self.settings.keybinds);
             // before any field reads its keys: Ctrl+W is the frontmost window's
             ui::close_key::begin(ui.ctx());
             // before any window scrolls: a web page holding the pointer keeps
@@ -28290,7 +28293,11 @@ impl ApplicationHandler for App {
             && !egui::Popup::is_any_open(&self.egui_ctx)
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
-        let lens_shortcut = matches!(bound_key, Some(code)
+        // a turn key the Poser holds goes to it through egui, a lens
+        // shortcut's chord included (a turn rebound to 8, then Ctrl+8)
+        let poser_key = matches!(bound_key, Some(code) if self.ik_editor.poser_takes_key(&self.settings.keybinds, code, key_mods));
+        let lens_shortcut = !poser_key
+            && matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
                 && (!(self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx))
@@ -28324,7 +28331,7 @@ impl ApplicationHandler for App {
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
                     // the Poser reads its turn keys from egui: Ctrl+S is its
                     // slow step there, not the shortcut of the same chord
-                    && !matches!(bound_key, Some(code) if self.ik_editor.poser_takes_key(&self.settings.keybinds, code, key_mods))
+                    && !poser_key
                     && matches!(bound_key, Some(code)
                         if shortcut_claims_focus(
                             &self.egui_ctx,
@@ -28627,7 +28634,10 @@ impl ApplicationHandler for App {
                     // Command+Shift+W). Both keys are mods.ctrl. Reserve
                     // the physical key before gestures or movement can
                     // keep it held.
-                    if pressed && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
+                    // Not a turn key the Poser holds (Ctrl+W, its slow
+                    // step): that one is handed over below.
+                    let poser_key = pressed && self.ik_editor.poser_takes_key(&self.settings.keybinds, code, mods);
+                    if pressed && !poser_key && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
                         self.check_temp_run();
                         return;
                     }
@@ -28660,7 +28670,7 @@ impl ApplicationHandler for App {
                     }
                     // the Poser's Q / E, A / D, W / S turn its joint while the
                     // pointer is over its window, and do not walk
-                    if pressed && self.ik_editor.poser_takes_key(&self.settings.keybinds, code, mods) {
+                    if poser_key {
                         self.down.remove(&Input::key(code));
                         return;
                     }

@@ -195,6 +195,9 @@ pub(super) struct State {
     /// pointer over the window: its repeats go into that undo step
     /// (`turn_keys::joins`).
     turned: Option<egui::Key>,
+    /// The turn key presses taken from this frame's events
+    /// (`take_turn_presses`), for `turn_keys` to apply.
+    presses: Vec<turn_keys::Press>,
     /// The Mirror shortcut was pressed (`poser_mirror_shortcut`): the side
     /// switches at the next frame, and `side_kept` is the one Mirror took
     /// the place of.
