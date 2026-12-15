@@ -1242,13 +1242,16 @@ mod raw {
                 let free = d.wait_for_fences(&[self.acquired], true, 1_000_000_000);
                 let generation = self.generation;
                 let p = self.images.get_mut(index as usize)?;
-                p.uses += 1;
                 let free = free.and_then(|()| d.wait_for_fences(&[p.fence], true, 1_000_000_000));
                 if let Err(e) = free {
                     // (a lost device: nothing more is presented anyway)
                     log::warn!("frame gen: swapchain image {index} not free ({e:?})");
                     return None;
                 }
+                // (counted once the last copy into it is through: counted
+                // before, a copy still queued read as through, `finished`,
+                // and its frame's images went back to the render thread)
+                p.uses += 1;
                 self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
                 d.reset_fences(&[p.fence]).ok()?;
                 d.reset_command_buffer(p.command, vk::CommandBufferResetFlags::empty()).ok()?;
@@ -1388,7 +1391,10 @@ mod raw {
         /// the render thread, which joins it (`Presenter::drop`), is not
         /// held until the GPU answers: frame generation goes off with the
         /// setting, a minimised window or video memory refused, and the
-        /// window is then to show the frames as they are drawn.
+        /// window is then to show the frames as they are drawn. Where no
+        /// thread can be made for it, the objects are kept for good
+        /// rather than waited for here, and the second queue stays theirs
+        /// (`ENDING`).
         pub(super) fn retire(mut self, last: Option<Copy>) {
             use std::sync::atomic::Ordering;
             let through = last.is_none_or(|copy| {
@@ -1402,14 +1408,29 @@ mod raw {
                 log::warn!("frame gen: a copy is still queued on the second queue, its end is waited for apart");
             }
             ENDING.fetch_add(1, Ordering::AcqRel);
+            // handed over once the thread runs: moved into its closure, a
+            // thread that cannot be made would drop it here, and wait for
+            // the queue on this thread after all
+            let (hand, taken) = std::sync::mpsc::sync_channel::<RawPresent>(1);
             let ended = std::thread::Builder::new().name("frame gen end".into()).spawn(move || {
-                drop(self);
+                if let Ok(raw) = taken.recv() {
+                    drop(raw);
+                }
                 ENDING.fetch_sub(1, Ordering::AcqRel);
             });
-            if let Err(e) = ended {
-                // (dropped with the closure, here: waited for after all)
-                log::warn!("frame gen: no thread to wait for the second queue ({e})");
-                ENDING.fetch_sub(1, Ordering::AcqRel);
+            match ended {
+                Ok(_) => {
+                    let _ = hand.send(self);
+                }
+                // (the queue is idle: nothing to wait for)
+                Err(_) if through => {
+                    drop(self);
+                    ENDING.fetch_sub(1, Ordering::AcqRel);
+                }
+                Err(e) => {
+                    log::warn!("frame gen: no thread to wait for the second queue ({e}), its objects are kept");
+                    std::mem::forget(self);
+                }
             }
         }
     }
