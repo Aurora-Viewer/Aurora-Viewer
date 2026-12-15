@@ -412,6 +412,7 @@ impl World {
                 return self.derender.sound_blocked(asset, owner, 0);
             }
             let mut worn = false;
+            let mut unresolved = false;
             for _ in 0..64 {
                 let Some(o) = idx.and_then(|i| self.objects.get(i)) else {
                     break;
@@ -426,13 +427,19 @@ impl World {
                 idx = self.objects.parent_of(o);
                 if idx.is_none() {
                     // the ancestry leaves the store (a parent not arrived
-                    // yet at a crossing): fail closed as worn, so a
-                    // worn-only sound block still silences it
-                    worn = true;
+                    // yet at a crossing): fail closed for both worn-only
+                    // and rezzed-only sound blocks, until it resolves
+                    unresolved = true;
                     break;
                 }
             }
-            if worn { 1 } else { 2 }
+            if unresolved {
+                3
+            } else if worn {
+                1
+            } else {
+                2
+            }
         };
         self.derender.sound_blocked(asset, owner, flag)
     }
@@ -692,6 +699,20 @@ mod tests {
         let idx = w.objects.index_of_uuid(&child).unwrap();
         w.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
         assert!(w.sound_blacklisted(asset, child, owner), "worn while the ancestry is unresolved");
+        // a rezzed-only block from another owner (so only it can
+        // match) also fails closed while the ancestry is unresolved
+        let other = Uuid::from_u128(72);
+        w.derender.add_sound(
+            other,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(2),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(w.sound_blacklisted(asset, child, other), "rezzed while the ancestry is unresolved");
     }
 
     #[test]
