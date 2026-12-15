@@ -18176,6 +18176,11 @@ impl App {
             if let Some(old) = crate::scene::impostors::alternate_poses(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
+            // AURORA_UI_STEADY=alt: the interface's lookups the old way one
+            // second in three (ui_steady.rs)
+            if let Some(old) = crate::ui_steady::alternate(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
             // AURORA_MAP_PRIMS=alt: the objects of the mini-maps handed to
             // egui as shapes one second in three
             if let Some(old) = ui::minimap::alternate_prims(self.sync_alt) {
