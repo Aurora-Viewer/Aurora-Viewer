@@ -4839,16 +4839,20 @@ impl World {
                 None
             }
             NetEvent::Names(list) => {
+                let arrived: Vec<Uuid> = list.iter().map(|(id, _, _)| *id).collect();
                 for (id, first, last) in list {
                     self.social.avatar_names.on_legacy(id, &first, &last);
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
                 self.refresh_task_inventory_offers();
+                self.resolve_history_senders(&arrived);
                 None
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
                 self.refresh_task_inventory_offers();
+                let arrived: Vec<Uuid> = names.iter().map(|n| n.id).collect();
+                self.resolve_history_senders(&arrived);
                 None
             }
             NetEvent::DisplayNamesFailed(ids) => {
