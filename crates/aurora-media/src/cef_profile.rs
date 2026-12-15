@@ -43,8 +43,10 @@
 //!   exits or crashes lets its locks go while its plugins may still run for
 //!   a moment, and the sweep leaves the folder of a plugin whose pid still
 //!   runs, as the start-up purge of the shared folder does
-//!   (`media/cef_cache.rs`), and a folder whose lock holds no pid it can
-//!   read;
+//!   (`media/cef_cache.rs`), and a folder whose lock cannot be read. An
+//!   empty lock beside a folder is no viewer's (a viewer writes the pid
+//!   before it makes the folder): one a sweep made, or one left by a sweep
+//!   that was stopped, and the next sweep finishes the work;
 //! - once the end of the process is seen (the process reaped), the folder is
 //!   deleted off the UI thread, tried again while Chromium's helper
 //!   processes still hold files in it, then its lock let go for the next
@@ -312,11 +314,28 @@ fn claim(path: &Path) -> Option<(File, bool)> {
     }
 }
 
-/// The plugin pid noted in a held lock. None when it cannot be read.
-fn plugin_of(lock: &mut File) -> Option<u32> {
+/// What a held lock says of the plugin of its folder.
+#[derive(Debug, PartialEq)]
+enum Noted {
+    /// Nothing: a lock a sweep made, never a viewer's (its pid is written
+    /// before its folder is made).
+    Nothing,
+    /// The plugin's pid.
+    Plugin(u32),
+    /// Something else, or a read that failed: the folder is kept.
+    Unreadable,
+}
+
+fn noted(lock: &mut File) -> Noted {
     let mut text = String::new();
-    lock.read_to_string(&mut text).ok()?;
-    text.trim().parse().ok()
+    if lock.read_to_string(&mut text).is_err() {
+        return Noted::Unreadable;
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Noted::Nothing;
+    }
+    text.parse().map_or(Noted::Unreadable, Noted::Plugin)
 }
 
 /// Whether a process of this id runs.
@@ -402,10 +421,15 @@ pub fn sweep(root: &Path) {
         let Some((mut lock, made)) = claim(&lock_path) else {
             continue;
         };
-        // a folder without a lock was made by no viewer this way; otherwise
         // its viewer has let it go, but its plugin may still run for a
-        // moment: left for the next start, as when its pid cannot be read
-        let free = made || plugin_of(&mut lock).is_some_and(|pid| !process_runs(pid));
+        // moment: left for the next start, as when the lock cannot be read.
+        // A lock without a pid (made now, or left by a sweep that was
+        // stopped or that lost it to this one) is no viewer's.
+        let free = match noted(&mut lock) {
+            Noted::Nothing => true,
+            Noted::Plugin(pid) => !process_runs(pid),
+            Noted::Unreadable => false,
+        };
         if !free {
             continue;
         }
@@ -560,7 +584,11 @@ mod tests {
         // a lock whose plugin cannot be told: kept
         let unknown = root.join("999999-3");
         std::fs::create_dir_all(&unknown).expect("unknown");
-        std::fs::write(root.join("999999-3.lock"), b"").expect("empty lock");
+        std::fs::write(root.join("999999-3.lock"), b"not a pid").expect("unreadable lock");
+        // an empty lock, left by a sweep that was stopped: no viewer's
+        let stopped = root.join("999999-4");
+        std::fs::create_dir_all(stopped.join("cef_cache")).expect("stopped");
+        std::fs::write(root.join("999999-4.lock"), b"").expect("empty lock");
         // a running plugin's folder, of this viewer or of another one
         let mut live = Profile::create(&cache_path(&root), NO_PROCESS).expect("live");
         write_profile(&live);
@@ -580,6 +608,7 @@ mod tests {
         );
         assert!(!root.join("999999-2.lock").exists());
         assert!(unknown.is_dir() && root.join("999999-3.lock").is_file());
+        assert!(!stopped.exists() && !root.join("999999-4.lock").exists());
         assert!(live.dir.join("cef_cache").is_dir() && held(&live), "a folder in use is left alone");
         assert!(shared.is_dir() && other.is_dir() && root.join("12-34").is_file());
         live.ended();
@@ -704,6 +733,30 @@ mod tests {
         assert!(launched.dir.is_dir() && held(&launched));
         launched.ended();
         drop(launched);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two sweeps on a folder without a lock: the first makes the lock and
+    /// loses it to the second before it holds it. The second, finding the
+    /// lock empty, finishes the work, and the first gives up.
+    #[test]
+    fn a_sweep_that_loses_the_lock_it_made_leaves_the_work_to_the_other() {
+        let root = root("lost-claim");
+        let name = "7-0";
+        let dir = root.join(name);
+        let lock = lock_path(&root, name);
+        std::fs::create_dir_all(dir.join("cef_cache")).expect("folder");
+        // the first sweep makes the lock, not yet held
+        let first = new_lock(&lock).expect("made");
+        // the second sweep
+        sweep(&root);
+        assert!(!dir.exists() && !lock.exists());
+        assert!(hold(first, &lock).is_none());
+        // stopped after making the lock: the next sweep finishes the work
+        std::fs::create_dir_all(dir.join("cef_cache")).expect("folder");
+        drop(new_lock(&lock).expect("made"));
+        sweep(&root);
+        assert!(!dir.exists() && !lock.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
