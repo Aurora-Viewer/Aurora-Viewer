@@ -351,6 +351,8 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// No water or snow marked in any of this frame's joint palettes.
+const FOLD_AVATAR_DRY: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;

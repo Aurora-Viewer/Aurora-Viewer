@@ -317,7 +317,7 @@ impl Status {
         let before = self.invisible.give_back.len();
         let mut given = 0;
         self.invisible.give_back.retain(|id| {
-            let hidden = social.friends.iter().find(|f| f.id == *id).is_some_and(|f| !sees_us(f));
+            let hidden = social.friends.get(id).is_some_and(|f| !sees_us(f));
             if hidden {
                 // stays listed until the server confirms it
                 show_online_to(social, out, *id, true);
@@ -400,7 +400,7 @@ impl Status {
 
 impl World {
     pub(super) fn is_friend(&self, id: &Uuid) -> bool {
-        self.social.friends.iter().any(|f| f.id == *id)
+        self.social.friends.has(id)
     }
 
     /// The automatic response `from` gets, if any: the text of their
@@ -699,7 +699,7 @@ mod tests {
         let path = dir.join(INVISIBLE_FILE);
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         // online + map + modify, online only, map without online, nothing
-        world.social.friends = vec![friend(1, 7), friend(2, 1), friend(3, 2), friend(4, 0)];
+        *world.social.friends = vec![friend(1, 7), friend(2, 1), friend(3, 2), friend(4, 0)];
         world.status.invisible = Invisible::load(path.clone());
         assert!(!world.status.invisible.on);
         let id = Uuid::from_u128;
@@ -736,7 +736,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-invisible-{}", Uuid::new_v4()));
         let path = dir.join(INVISIBLE_FILE);
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        world.social.friends = vec![friend(1, 1), friend(2, 3)];
+        *world.social.friends = vec![friend(1, 1), friend(2, 3)];
         world.status.invisible = Invisible::load(path.clone());
         let id = Uuid::from_u128;
         world.set_invisible(true);
@@ -964,13 +964,13 @@ mod tests {
     }
 
     fn given(world: &World, friend: Uuid) -> i32 {
-        world.social.friends.iter().find(|f| f.id == friend).map_or(-1, |f| f.rights_given)
+        world.social.friends.get(&friend).map_or(-1, |f| f.rights_given)
     }
 
     fn invisible_world(friends: Vec<Friend>) -> (World, PathBuf) {
         let dir = std::env::temp_dir().join(format!("aurora-invisible-{}", Uuid::new_v4()));
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        world.social.friends = friends;
+        *world.social.friends = friends;
         world.status.invisible = Invisible::load(dir.join(INVISIBLE_FILE));
         (world, dir)
     }
@@ -1091,7 +1091,7 @@ mod tests {
     /// The next login: the saved status and the buddy list the server sends.
     fn next_login(dir: &std::path::Path, friends: Vec<Friend>) -> (Status, Social, Vec<NetCommand>) {
         let mut social = Social::default();
-        social.friends = friends;
+        social.friends = friends.into();
         let status = Status {
             invisible: Invisible::load(dir.join(INVISIBLE_FILE)),
             ..Status::default()
