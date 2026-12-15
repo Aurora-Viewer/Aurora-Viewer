@@ -15836,8 +15836,11 @@ What the inventory must show with these scenarios:
   that counts its glass is faintly white, its colours solid. With
   `,<seconds>` four views follow each other, each that long: what stopped
   the ray, how far along it (red within four times the lift its ray
-  starts at, yellow 16 m, green 128 m, blue beyond), which object (a
-  colour an object), then the bare picture. With `AURORA_RT_NOISE=1`
+  starts at, or within 1 m for a pane that dims the ray; yellow 16 m,
+  green 128 m, blue beyond), which object (a colour an object), then the
+  bare picture. A contact shadow's brown carries no distance and no
+  object: its pixels read red and orange in those two views. With
+  `AURORA_RT_NOISE=1`
   beside it, the meter's `extra-rays` reads 0: the view's note stands
   where the frame's ray count does. In the demo of `AURORA_DEMO_DOME=500,pbr` with
   `AURORA_DEMO_DOME_VIEW=290,20`, no colour stands on the dome's wall.
@@ -15892,7 +15895,9 @@ What the inventory must show with these scenarios:
     `AURORA_DEMO_DOME=500`).
   - `lying` (ray tracing or not): a blended layer lying on the surface
     behind it (within 3 cm or a hundredth of its distance, turned as the
-    surface, its texture not opaque throughout) stays out of the depth
+    surface, its texture not opaque throughout; never a rigged face, which
+    keeps its own rules, nor an Aurora portal's surface) stays out of the
+    depth
     the occlusion, the contact shadows and the traced receivers read
     (object.wgsl `texel_lies`), then stands in it where it is opaque to
     the eye, as it did (and as it still does with ray tracing alone, the
