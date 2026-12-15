@@ -6216,7 +6216,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_DOME=<radius>[,shells\|pbr\|clouds\|pbrclouds[,<opacity>]]` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895); `shells`, `pbr`, `clouds` or `pbrclouds`: a second, blended shell inside it (Details) |
 | `AURORA_DEMO_DOME_GAP=<share>` | How far inside the first shell the second lies, as a share of the radius (0.03) |
-| `AURORA_DEMO_DOME_SHAPE=<height>[,<map side>]` | That dome's height as a share of its width (1) and the side of its sculpt map in texels (a power of two from 4 to 256; 64): a flattened dome, a dome of a few wide facets |
+| `AURORA_DEMO_DOME_SHAPE=<height>[,<map side>]` | That dome's height as a share of its width (1) and the side of its sculpt map in texels (a power of two from 8 to 256; 64): a flattened dome, a dome of a few wide facets |
 | `AURORA_DEMO_DOME_VIEW=<azimuth>,<elevation>` | With that dome, the camera 40 m above the plaza's centre (lower in a dome too small for that) looks at the dome's wall that way (degrees) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |

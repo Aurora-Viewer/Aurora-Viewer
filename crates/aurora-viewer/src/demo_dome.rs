@@ -22,14 +22,18 @@ fn map(side: u32) -> Uuid {
 /// (64; 16 gives a few wide facets, as a megaprim dome's), for a dome
 /// scaled unevenly, as residents flatten theirs.
 fn dome_shape() -> (f32, u32) {
-    let value = std::env::var("AURORA_DEMO_DOME_SHAPE").unwrap_or_default();
+    shape_of(&std::env::var("AURORA_DEMO_DOME_SHAPE").unwrap_or_default())
+}
+
+fn shape_of(value: &str) -> (f32, u32) {
     let mut parts = value.split(',').map(str::trim);
     let height = parts.next().and_then(|h| h.parse::<f32>().ok()).filter(|h| *h > 0.0).unwrap_or(1.0);
     let side = parts
         .next()
         .and_then(|s| s.parse::<u32>().ok())
-        // (a power of two: the encoder of the map takes no other side)
-        .filter(|s| (4..=256).contains(s) && s.is_power_of_two())
+        // (a power of two: the encoder of the map takes no other side;
+        // 8 at least: a smaller map's mesh is one column, pinched)
+        .filter(|s| (8..=256).contains(s) && s.is_power_of_two())
         .unwrap_or(64);
     (height, side)
 }
@@ -225,4 +229,26 @@ pub fn events() -> Vec<NetEvent> {
         objects.len()
     );
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A map side the option takes makes a dome: a power of two (the
+    /// encoder's), and a mesh of four rows and columns at least (a map of
+    /// 4 texels a side gives one column, pinched to its poles).
+    #[test]
+    fn a_dome_shapes_map_side_makes_a_mesh() {
+        for side in 0..=512u32 {
+            let taken = shape_of(&format!("0.4,{side}")).1;
+            assert!(taken == side || taken == 64, "{side} gave {taken}");
+            assert!(taken.is_power_of_two(), "{side}");
+            let (s, t) = aurora_prim::sculpt::sculpt_calc_mesh_resolution(taken, taken, 4.0);
+            assert!(s >= 4 && t >= 4, "a map of {side} gives a mesh of {s} x {t}");
+        }
+        assert_eq!(shape_of("0.4,16"), (0.4, 16));
+        assert_eq!(shape_of("0.4,8"), (0.4, 8));
+        assert_eq!(shape_of(""), (1.0, 64));
+    }
 }
