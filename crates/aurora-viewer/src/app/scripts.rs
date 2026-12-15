@@ -824,6 +824,7 @@ impl App {
                 });
             }
             Action::Running { target, running } => {
+                self.script_editors.request_running(target, running);
                 if let Some(info) = self.script_info(target).filter(|i| i.can_edit) {
                     self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
                         handle: info.handle,
