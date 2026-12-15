@@ -29024,7 +29024,7 @@ impl ApplicationHandler for App {
             // until the focus comes back (Firestorm,
             // indra/newview/llviewerwindow.cpp).
             let headset = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
-            if !effective_window_state(self.focused, false, headset).0 {
+            if !self.focused && !headset {
                 return;
             }
             let dy = if self.settings.invert_mouse { -delta.1 } else { delta.1 };
