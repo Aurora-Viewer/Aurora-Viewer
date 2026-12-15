@@ -7546,7 +7546,18 @@ impl Scene {
             // world is drawn again (Firestorm leaves an avatar it does not
             // draw, never ours, to a hidden update of its motions,
             // LLVOAvatar::updateCharacter).
+            let paused = self.pause_all_skeletons
+                || self.paused_skeletons.contains(&owner)
+                || (owner == world.agent_id && self.ik_edit.active)
+                || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
             if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
+                // a pause that starts or ends while it is not posed (an Inspect
+                // window closed after the camera left it) takes effect now, so
+                // that the time after the release is not counted as paused
+                // (the hidden update still runs LLMotionController's clock)
+                if let Some(motions) = self.motions.get_mut(&owner) {
+                    motions.set_paused(paused, now);
+                }
                 continue;
             }
             // where it looks (LLHUDEffectLookAt::update / calcTargetPosition)
@@ -7607,13 +7618,7 @@ impl Scene {
             motions.set_synchronized(self.synchronize_animations);
             // The static layer freezes the displayed pose, while normal motion
             // clocks keep running so Stop restores the current animation phase.
-            motions.set_paused(
-                self.pause_all_skeletons
-                    || self.paused_skeletons.contains(&owner)
-                    || (owner == world.agent_id && self.ik_edit.active)
-                    || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active),
-                now,
-            );
+            motions.set_paused(paused, now);
             motions.ik.edit = if owner == world.agent_id {
                 self.ik_edit.clone()
             } else {
