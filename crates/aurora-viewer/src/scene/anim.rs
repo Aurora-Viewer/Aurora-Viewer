@@ -945,6 +945,11 @@ pub struct Controller {
     /// Default motion joint states of the last frame, held during a pause
     /// (LLMotionController::updateIdleActiveMotions does not run them).
     held_procedural: Vec<ProceduralState>,
+    /// Which legs foot placement may correct, as of the last unpaused frame.
+    /// A held pose has no joint states to ask, and answering "none protect
+    /// the legs" put foot placement back on legs that a priority animation
+    /// owns, so freezing the scene moved the avatar (#6213).
+    held_feet_allowed: Option<[bool; 2]>,
     /// Sitting on an object: no body noise (LLVOAvatar::sitOnObject).
     pub sitting: bool,
     /// An aiming animation is signalled: no body noise either.
@@ -1275,6 +1280,20 @@ fn eye_pair(eyes: Option<(Vec3, Vec3)>, alt: Option<(Vec3, Vec3)>) -> Option<(Ve
 /// head and its Bento eyes stay in the hull (#4606).
 fn camera_eye(left: Option<Vec3>, head: Option<(Quat, Vec3)>) -> Option<Vec3> {
     left.or_else(|| head.map(|(r, p)| p + r * EYES_FROM_HEAD))
+}
+
+/// The legs foot placement may correct this frame. A running pose asks the
+/// joint states and remembers the answer; a held pose has none to ask and
+/// repeats the last one, so a freeze changes nothing on screen (#6213).
+fn feet_allowed(held: &mut Option<[bool; 2]>, hold_pose: bool, fresh: impl FnOnce() -> [bool; 2]) -> [bool; 2] {
+    if hold_pose && let Some(answer) = *held {
+        return answer;
+    }
+    let answer = fresh();
+    if !hold_pose {
+        *held = Some(answer);
+    }
+    answer
 }
 
 /// Rotation facing `dir` with Z up (LLQuaternion(at, left, up)).
@@ -2369,7 +2388,9 @@ impl Controller {
             })
         };
         let pelvis_free = !protected(rig.pose_joints.pelvis);
-        let allowed = rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected));
+        let allowed = feet_allowed(&mut self.held_feet_allowed, hold_pose, || {
+            rig.pose_joints.legs.map(|leg| pelvis_free && !leg.into_iter().any(protected))
+        });
         for joint in &mut states {
             joint.clear();
         }
@@ -2855,6 +2876,23 @@ impl AnimStreamer {
 mod tests {
     use super::*;
     use aurora_assets::Animation;
+
+    /// Freezing the scene must not hand a leg that a priority animation
+    /// owns back to foot placement (#6213), and a thaw asks again.
+    #[test]
+    fn a_held_pose_keeps_the_last_foot_placement_answer() {
+        let mut held = None;
+        // Never asked while running: a held pose has only the fresh answer.
+        assert_eq!(feet_allowed(&mut held, true, || [true, true]), [true, true]);
+        assert_eq!(held, None);
+        // Running: the answer is used and remembered.
+        assert_eq!(feet_allowed(&mut held, false, || [false, true]), [false, true]);
+        // Frozen: the joint states are gone, the answer stays.
+        assert_eq!(feet_allowed(&mut held, true, || [true, true]), [false, true]);
+        assert_eq!(feet_allowed(&mut held, true, || [true, true]), [false, true]);
+        // Thawed: asked again.
+        assert_eq!(feet_allowed(&mut held, false, || [true, true]), [true, true]);
+    }
 
     #[test]
     fn gesture_animation_preload_waits_past_a_cache_miss() {

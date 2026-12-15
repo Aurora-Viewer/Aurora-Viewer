@@ -276,6 +276,57 @@ fn paused_native_pose_keeps_its_correction_without_querying_or_baking_it() {
     assert!(edited[f.rig.names["mAnkleLeft"]].w_axis.z < 0.15);
 }
 
+/// #6213: a standing pose of priority 5 owns the legs, so Aurora foot
+/// placement leaves them alone; freezing the world must not hand them back
+/// to it (the held pose has no joint states to say who owns the legs).
+#[test]
+fn a_frozen_priority_pose_keeps_its_legs_from_aurora_foot_placement() {
+    let f = Fixture::new();
+    let mut pose = stand();
+    pose.base_priority = 5;
+    for track in &mut pose.joints {
+        for key in &mut track.rot_keys {
+            key.rotation = Quat::from_rotation_y(0.08);
+        }
+    }
+    let mut controller = f.controller(&[(Uuid::from_u128(6213), pose)]);
+    controller.legacy_ground = None;
+    controller.ground = Some(f.frame);
+    controller.aurora_feet = true;
+    let render = |controller: &mut Controller, elapsed: f32| {
+        let mut output = vec![Mat4::IDENTITY.to_cols_array_2d(); f.rig.len()];
+        controller.evaluate_with_support(
+            &f.rig,
+            f.at + Duration::from_secs_f32(elapsed),
+            Some(&f.base),
+            &mut output,
+            support,
+            support,
+        );
+        output.iter().map(Mat4::from_cols_array_2d).collect::<Vec<_>>()
+    };
+    let running = render(&mut controller, 1.0);
+    controller.set_paused(true, f.at + Duration::from_secs(1));
+    for elapsed in [1.1, 1.5, 3.0] {
+        let frozen = render(&mut controller, elapsed);
+        for name in [
+            "mPelvis",
+            "mHipLeft",
+            "mKneeLeft",
+            "mAnkleLeft",
+            "mHipRight",
+            "mKneeRight",
+            "mAnkleRight",
+        ] {
+            let j = f.rig.names[name];
+            assert!(
+                running[j].abs_diff_eq(frozen[j], 1e-5),
+                "{name} moved after the freeze ({elapsed} s)"
+            );
+        }
+    }
+}
+
 #[test]
 fn toggles_interpolate_independent_corrections_and_allow_immediate_reversal() {
     let f = Fixture::new();
