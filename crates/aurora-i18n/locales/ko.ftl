@@ -17214,3 +17214,27 @@ ui-options-aurora-ground-sit-experimental = 손, 무릎, 등을 지면에 맞추
 ui-options-aurora-ground-sit-experimental-help = Aurora 전용 실험 기능입니다. ‘지면에 맞춰 앉기’에 더해 손이 지면에 닿게 하고, 들린 무릎을 펴서 발을 내리고, 등을 대고 누운 자세를 경사에 맞춥니다. 일부 자세에는 어색하게 보일 수 있습니다. 상체를 세우거나 등을 대고 누운 자세에만 적용됩니다. 기본적으로 꺼져 있습니다.
 ui-options-aurora-ground-sit-height = 최대 높이 보정
 ui-options-aurora-ground-sit-height-help = ‘지면에 맞춰 앉기’와 ‘앉은 높이 자동 조정’에서 위아래로 보정할 수 있는 최대 높이입니다. 기본값은 0.25 m이며, 최댓값은 0.5 m입니다.
+
+app-gpu-software-title = 그래픽 카드 대신 CPU로 뷰어를 렌더링하고 있습니다
+app-gpu-software-dismiss = 확인
+app-gpu-software-reason = 이유: { $why }
+app-gpu-software-no-gpu = Vulkan이 그래픽 카드를 찾지 못해 CPU가 모든 프레임을 렌더링합니다. 뷰어가 매우 느려지거나 응답하지 않을 수 있습니다. 그래픽 드라이버가 없거나 로드되지 않았을 수 있습니다. 드라이버를 다시 설치한 다음 컴퓨터를 재시작하세요.
+app-gpu-software-lacks-storage-buffers = 그래픽 드라이버는 셰이더 단계당 저장 버퍼를 { $found }개 지원합니다. Aurora에는 { $needed }개가 필요합니다.
+app-gpu-stall-software-title = Aurora Viewer의 렌더링이 매우 느립니다
+ui-options-mesh-optimization = 메시 최적화
+ui-options-lod-lighten = 멀리 있는 복잡한 메시 간소화
+ui-options-lod-repair = 품질이 낮은 세부 묘사 단계(LOD) 보정
+ui-options-lod-test-bar = 최적화 테스트 표시줄 표시
+ui-options-lod-worn-distance = 아바타의 원본 메시 표시 거리
+ui-options-lod-worn-distance-hint = 이 거리보다 가까이 있으면 아바타가 착용한 물체를 업로드된 원본 메시로 그립니다. 기본값은 2.5 m입니다. 확대하면 가까이 다가온 것으로 계산합니다.
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-failed = 현재 창 크기 또는 품질 모드에서는 MetalFX로 해상도를 높일 수 없습니다. 자세한 이유는 로그를 참조하세요.
+ui-options-metalfx-fallback = MetalFX로 렌더링할 수 없어 FSR로 전환했습니다. 이유: { $why }
+ui-options-metalfx-no-device = 이 Mac의 그래픽 하드웨어 또는 macOS 버전은 MetalFX 업스케일링을 지원하지 않습니다.
+ui-options-metalfx-reactive = MetalFX 반응형 마스크
+ui-options-metalfx-reactive-needs = MetalFX 반응형 마스크에는 macOS 14.4 이상이 필요합니다.
+ui-options-object-chat-bubbles = 물체 위에 말풍선으로 채팅 표시
+ui-options-object-chat-bubbles-hint = 주변 물체가 말한 내용을 물체 위에 24초 동안 표시합니다. 글자색은 모양 › 메시지의 개체 색상을 따릅니다. Aurora 전용 기능입니다.
+
+ui-options-power-saving-heat = 컴퓨터 온도가 높아 프레임 속도를 { $fps } FPS로 제한했습니다.
+ui-options-power-saving-low-power = 저전력 모드가 켜져 있어 프레임 속도를 { $fps } FPS로 제한했습니다.
