@@ -521,6 +521,10 @@ struct Readback {
     bgra: bool,
     state: Arc<AtomicU8>,
     mapping: bool,
+    /// Its copy's commands were taken for the frame's submit
+    /// (`take_commands`); not so, the frame was skipped and nothing was
+    /// copied.
+    taken: bool,
 }
 
 const WAITING: u8 = 0;
@@ -973,7 +977,8 @@ impl FrameGen {
             return None;
         }
         // The pacing thread ended by itself (a copy failed on its queue,
-        // `RawPresent::failed`): the frames handed to it would be shown by
+        // `RawPresent::failed`) or releases nothing any more (a copy the
+        // GPU never ends): the frames handed to it would be shown by
         // nobody, the window keeping its last image. The window presents
         // its own, and frame generation stays off a while (`presents`).
         if self.presenter.as_ref().is_some_and(|p| p.ended()) {
@@ -1019,7 +1024,8 @@ impl FrameGen {
         if target.is_none() {
             if self.presenter.as_ref().is_some_and(|p| p.ended()) {
                 // (the pacing thread ended while this frame waited for its
-                // image, which a copy still queued may read)
+                // image, which a copy still queued may read, or released
+                // nothing through two waits)
                 self.pacing_ended();
             }
             // (or its image still held by a hung GPU, and no memory for
@@ -1106,12 +1112,16 @@ impl FrameGen {
             bgra,
             state: Arc::new(AtomicU8::new(WAITING)),
             mapping: false,
+            taken: false,
         });
     }
 
     /// Interpolate with this frame: called after the post-processing,
     /// before the interface is drawn over the scene.
     pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, f: FrameInputs) {
+        // (the pictures of a frame the renderer did not submit, its
+        // commands dropped: their copies never ran)
+        self.readbacks.retain(|r| r.taken);
         self.harvest();
         self.generated = None;
         if !self.enabled {
@@ -1340,8 +1350,13 @@ impl FrameGen {
 
     /// MetalFX's command buffer of the frame just encoded, then the
     /// generated frame's readback for the files, to submit in this order
-    /// after the frame's encoders and before `present`.
+    /// after the frame's encoders and before `present`. Taken once the
+    /// frame is to be submitted, by every generator: the pictures asked
+    /// for while it was encoded are read from then on (`Readback::taken`).
     pub(crate) fn take_commands(&mut self) -> impl Iterator<Item = wgpu::CommandBuffer> + use<> {
+        for r in &mut self.readbacks {
+            r.taken = true;
+        }
         let m = self.metalfx.as_mut();
         let (commands, read) = m.map_or((None, None), |m| (m.commands.take(), m.read.take()));
         commands.into_iter().chain(read)
@@ -1862,6 +1877,21 @@ mod tests {
     /// One frame of a still camera over a scene of one colour.
     #[cfg(target_os = "macos")]
     fn frame_of(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32, colour: wgpu::Color) {
+        let commands = frame_encoded(fg, device, queue, index, side, colour);
+        let commands: Vec<_> = std::iter::once(commands).chain(fg.take_commands()).collect();
+        queue.submit(commands);
+    }
+
+    /// The frame's own commands, encoded and not submitted.
+    #[cfg(target_os = "macos")]
+    fn frame_encoded(
+        fg: &mut FrameGen,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        index: u64,
+        side: u32,
+        colour: wgpu::Color,
+    ) -> wgpu::CommandBuffer {
         let texture = |format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -1920,8 +1950,7 @@ mod tests {
                 fov_y: 1.0,
             },
         );
-        let commands: Vec<_> = std::iter::once(encoder.finish()).chain(fg.take_commands()).collect();
-        queue.submit(commands);
+        encoder.finish()
     }
 
     /// Still frames until one generates: its number.
@@ -2017,6 +2046,33 @@ mod tests {
             [(128, 128)],
             "live_{made} read again, from the result made after it was turned off"
         );
+    }
+
+    /// A frame the renderer does not submit (an encoder thread failed: it
+    /// drops the frame's commands and takes none of these) leaves no
+    /// picture to read: its copies never ran, and the next frame's submit
+    /// would map buffers nothing was written to.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_frame_never_submitted_leaves_no_picture_to_read_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue, mut fg)) = metalfx_gen() else {
+            return;
+        };
+        let pictures = |fg: &FrameGen, n: u64| -> usize {
+            let names = [format!("real_{n}"), format!("live_{n}")];
+            fg.readbacks.iter().filter(|r| names.contains(&r.name)).count()
+        };
+        let mut next = 0;
+        let made = until_made(&mut fg, &device, &queue, &mut next, 256);
+        assert_eq!(pictures(&fg, made), 2, "the frame's and the generated one's");
+        // encoded, then dropped with MetalFX's commands and the readback's
+        let skipped = next;
+        drop(frame_encoded(&mut fg, &device, &queue, skipped, 256, SCENE.0));
+        assert_eq!(pictures(&fg, skipped), 2, "asked for while it was encoded");
+        still_frame(&mut fg, &device, &queue, skipped + 1, 256);
+        assert_eq!(pictures(&fg, skipped), 0, "pictures of a frame whose copies never ran");
+        assert_eq!(pictures(&fg, made), 2, "a submitted frame's pictures stay");
     }
 
     /// Sizes the viewer refused are asked again once frame generation was

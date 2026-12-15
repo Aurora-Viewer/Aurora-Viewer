@@ -222,6 +222,8 @@ pub(crate) struct Presenter {
     ending: Arc<std::sync::atomic::AtomicBool>,
     done: Done,
     held: Held,
+    /// The waits for an image, in a row, that reached `TARGET_WAIT_LIMIT`.
+    held_waits: u32,
     /// Where a frame is drawn while the pacing thread still holds its
     /// image past `TARGET_WAIT_LIMIT`; made at the first such frame.
     spare: Option<wgpu::Texture>,
@@ -471,6 +473,7 @@ impl Presenter {
             ending,
             done,
             held: Held::default(),
+            held_waits: 0,
             spare: None,
             waited_ms,
             added_us,
@@ -480,11 +483,13 @@ impl Presenter {
     /// The image frame `frame` is drawn into, once the pacing thread is
     /// through with it. Still held past `TARGET_WAIT_LIMIT` (the GPU hung
     /// short of a loss), the frame is drawn aside, into a spare image, and
-    /// is not presented (`present`): the window does not freeze, and the
-    /// copy still queued does not read an image being drawn again. `None`
-    /// when the image is held and video memory refuses the spare, or when
-    /// the pacing thread ended without releasing it: no image can be drawn
-    /// into, and the caller ends this presenter.
+    /// is not presented (`present`): the copy still queued does not read
+    /// an image being drawn again, and a queue that recovers goes on.
+    /// `None` when the image is held and video memory refuses the spare,
+    /// when the next frame's wait reaches the limit too (`STALL_WAITS`: a
+    /// copy that never ends would hold every frame that long, shown by
+    /// nobody), or when the pacing thread ended without releasing it: no
+    /// image can be drawn into, and the caller ends this presenter.
     pub(crate) fn target(&mut self, device: &wgpu::Device, frame: u64) -> Option<wgpu::Texture> {
         let slot = (frame % SLOTS as u64) as usize;
         if let Some(wanted) = self.held.before(frame) {
@@ -508,7 +513,8 @@ impl Presenter {
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
-            let image = image_after_wait(*done, wanted, held);
+            self.held_waits = if held { self.held_waits + 1 } else { 0 };
+            let image = image_after_wait(*done, wanted, self.held_waits);
             drop(done);
             *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()) += t.elapsed().as_secs_f32() * 1000.0;
             match image {
@@ -518,9 +524,17 @@ impl Presenter {
                     self.held.aside(frame);
                     return Some(spare);
                 }
-                // (the pacing thread ended with the image unreleased: a
-                // copy still queued behind the one that failed can read it)
-                ImageFor::None => return None,
+                // (the pacing thread ended with the image unreleased, or
+                // releases nothing: a copy still queued can read it)
+                ImageFor::None => {
+                    if stalled(self.held_waits) {
+                        log::warn!(
+                            "frame gen: the pacing thread released no image through {} waits of {TARGET_WAIT_LIMIT:?}, it ends",
+                            self.held_waits
+                        );
+                    }
+                    return None;
+                }
             }
         }
         Some(self.real[slot].clone())
@@ -605,10 +619,11 @@ impl Presenter {
         self.jobs.is_some()
     }
 
-    /// The pacing thread ended by itself: nothing shows the frames handed
-    /// to it any more.
+    /// The pacing thread ended by itself, or releases nothing any more (a
+    /// copy the GPU never ends, `stalled`): nothing shows the frames handed
+    /// to it.
     pub(crate) fn ended(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| t.is_finished())
+        stalled(self.held_waits) || self.thread.as_ref().is_some_and(|t| t.is_finished())
     }
 
     /// What frame generation adds to the input's way to the screen (ms).
@@ -757,16 +772,34 @@ enum ImageFor {
     None,
 }
 
+/// The waits in a row at their limit after which the pacing queue is
+/// taken for stalled.
+const STALL_WAITS: u32 = 2;
+
+/// Whether the pacing thread released nothing through `held_waits` waits
+/// in a row, each to its limit.
+fn stalled(held_waits: u32) -> bool {
+    held_waits >= STALL_WAITS
+}
+
 /// `done`: the last frame the pacing thread released; `wanted`: the one
-/// whose release frees the image; `held`: the wait reached its limit.
-fn image_after_wait(done: Option<u64>, wanted: u64, held: bool) -> ImageFor {
+/// whose release frees the image; `held_waits`: the waits in a row that
+/// reached their limit, this one counted (0: it did not).
+fn image_after_wait(done: Option<u64>, wanted: u64, held_waits: u32) -> ImageFor {
     if done.is_some_and(|d| d >= wanted) {
         ImageFor::Frame
-    } else if held {
+    } else if held_waits > 0 && !stalled(held_waits) {
         ImageFor::Aside
     } else {
         ImageFor::None
     }
+}
+
+/// Whether the pacing thread's wait for the GPU goes on after `waited`:
+/// not past `GPU_WAIT_LIMIT`, and not once the presenter goes, whose drop
+/// joins this thread on the render thread.
+fn wait_goes_on(waited: Duration, ending: bool) -> bool {
+    !ending && waited <= GPU_WAIT_LIMIT
 }
 
 /// What the pacing thread does next.
@@ -898,8 +931,11 @@ impl Pacer {
             if let Some(at) = done.get() {
                 break Some(at);
             }
-            if t.elapsed() > GPU_WAIT_LIMIT {
-                log::warn!("frame gen: a frame not through after {GPU_WAIT_LIMIT:?}, not shown");
+            let waited = t.elapsed();
+            if !wait_goes_on(waited, self.ending.load(std::sync::atomic::Ordering::Relaxed)) {
+                if waited > GPU_WAIT_LIMIT {
+                    log::warn!("frame gen: a frame not through after {GPU_WAIT_LIMIT:?}, not shown");
+                }
                 break None;
             }
             if !self.poll() {
@@ -1167,6 +1203,11 @@ impl Pacer {
                     }
                 }
                 self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
+                // (the presenter went meanwhile: no second drawable asked
+                // for, as on the second queue)
+                if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
                 if let Some(index) = self.show(false, job.slot)
                     && crate::frame_gen::mode().is_some()
                 {
@@ -2104,14 +2145,46 @@ mod tests {
     #[test]
     fn a_frame_is_given_no_image_the_ended_pacing_thread_never_released() {
         // released: drawn into
-        assert_eq!(image_after_wait(Some(4), 4, false), ImageFor::Frame);
-        assert_eq!(image_after_wait(Some(7), 4, false), ImageFor::Frame);
+        assert_eq!(image_after_wait(Some(4), 4, 0), ImageFor::Frame);
+        assert_eq!(image_after_wait(Some(7), 4, 0), ImageFor::Frame);
         // still held past the wait's limit: drawn aside
-        assert_eq!(image_after_wait(Some(3), 4, true), ImageFor::Aside);
-        assert_eq!(image_after_wait(None, 4, true), ImageFor::Aside);
+        assert_eq!(image_after_wait(Some(3), 4, 1), ImageFor::Aside);
+        assert_eq!(image_after_wait(None, 4, 1), ImageFor::Aside);
         // the thread ended first
-        assert_eq!(image_after_wait(Some(3), 4, false), ImageFor::None);
-        assert_eq!(image_after_wait(None, 0, false), ImageFor::None);
+        assert_eq!(image_after_wait(Some(3), 4, 0), ImageFor::None);
+        assert_eq!(image_after_wait(None, 0, 0), ImageFor::None);
+    }
+
+    /// A copy the GPU never ends (hung short of a loss) releases no image:
+    /// every frame would wait `TARGET_WAIT_LIMIT` and be drawn aside, shown
+    /// by nobody, for good. After a second wait in a row the frame is given
+    /// no image and the presenter counts as ended: the window presents its
+    /// own frames.
+    #[test]
+    fn a_pacing_queue_that_releases_nothing_ends_after_two_waits() {
+        // the first wait to its limit: drawn aside, the queue may recover
+        assert_eq!(image_after_wait(Some(3), 4, 1), ImageFor::Aside);
+        assert!(!stalled(1));
+        // the next frame's too: no image, and the presenter has ended
+        assert_eq!(image_after_wait(Some(3), 5, 2), ImageFor::None);
+        assert_eq!(image_after_wait(None, 5, 3), ImageFor::None);
+        assert!(stalled(2) && stalled(3));
+        // released in between (a wait that did not reach its limit counts
+        // none): drawn into as ever
+        assert_eq!(image_after_wait(Some(5), 5, 0), ImageFor::Frame);
+        assert!(!stalled(0));
+    }
+
+    /// The frame the pacing thread is on when the presenter goes: its wait
+    /// for the GPU, up to `GPU_WAIT_LIMIT`, ends at once, since the render
+    /// thread waits for this one.
+    #[test]
+    fn a_wait_for_the_gpu_ends_when_the_presenter_goes() {
+        assert!(wait_goes_on(Duration::ZERO, false));
+        assert!(wait_goes_on(GPU_WAIT_LIMIT, false));
+        assert!(!wait_goes_on(GPU_WAIT_LIMIT + Duration::from_millis(1), false));
+        assert!(!wait_goes_on(Duration::ZERO, true));
+        assert!(!wait_goes_on(Duration::from_millis(500), true));
     }
 
     /// The render thread joins the pacing thread when the presenter goes:
