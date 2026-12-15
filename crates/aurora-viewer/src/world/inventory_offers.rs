@@ -38,6 +38,7 @@
 //! Legacy Viewer), keeping an offer, a resident's or an object's, opens the
 //! inventory on what it gave once it is there (`World::take_inventory_reveal`).
 
+use super::chat_log::service::message::LiveContext;
 use super::dialog_names;
 use super::inventory::actions;
 use super::names::NameScope;
@@ -523,6 +524,9 @@ impl World {
         };
         let title = aurora_i18n::tr!("world-mod-gives-you", from = giver, what = item_label(&im.message));
         self.add_card(im, ChatKind::InventoryOffer(offer), title);
+        // the service keeps the offer, its item's name as the body: its
+        // copy pairs with the card (#4891)
+        self.direct_offer_received(im, ChatKind::InventoryOffer(offer));
         let line = self.notice_line(aurora_i18n::tr!(
             "world-inventory-offers-received",
             name = logged,
@@ -543,7 +547,10 @@ impl World {
     /// with their profile shown, is only told in the nearby chat, with
     /// their stand-in and without the item ("inventory_item_offered_rlv"):
     /// their conversation and their transcript would name them.
-    pub fn inventory_offer_sent(&mut self, to: Uuid, name: &str, folder: bool, in_session: bool) {
+    ///
+    /// `context`: the Chat Service boundary taken before the offer left
+    /// ([`World::inventory_offer_context`]), for its capture.
+    pub fn inventory_offer_sent(&mut self, to: Uuid, name: &str, folder: bool, in_session: bool, context: Option<LiveContext>) {
         if !in_session
             && self.rlva.enabled()
             && !self.rlva_can_name(to)
@@ -560,7 +567,20 @@ impl World {
         } else {
             aurora_i18n::tr!("world-inventory-offers-item-sent", item = item)
         };
+        // the service keeps the offer, its name as the body
+        // (`Inventory::begin_offer`): its copy pairs with this notice
+        // (#4891)
         self.note_with(to, text);
+        self.direct_offer_sent(to, context, name);
+    }
+
+    /// The Chat Service boundary of an inventory offer to `to`, taken
+    /// before it is sent (History::outgoingContext, as for an IM): a
+    /// history refresh before the server confirms the offer cannot then
+    /// move it past the offer's own row (#4891). `None` outside a direct
+    /// conversation under the service.
+    pub fn inventory_offer_context(&self, to: Uuid) -> Option<LiveContext> {
+        self.direct_outgoing_context(to)
     }
 
     /// A kept offer (its Accept, never its closing: "we simply won't
@@ -1658,8 +1678,8 @@ mod tests {
         hello.binary_bucket.clear();
         w.on_im(hello);
         w.social.ims[0].unread = 0;
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
-        w.inventory_offer_sent(JANE, "Outfits", true, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
+        w.inventory_offer_sent(JANE, "Outfits", true, false, None);
         let s = &w.social.ims[0];
         assert_eq!(s.unread, 0);
         let notes: Vec<_> = s
@@ -1690,17 +1710,17 @@ mod tests {
         around(&mut w);
         w.social.session_mut(JANE);
         let stand_in = w.rlva_anonymous(JANE).display_name.clone();
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         let said: Vec<String> = w.chat.iter().map(|l| l.text.clone()).collect();
         assert_eq!(said, [aurora_i18n::tr!("world-inventory-offers-sent-anonymous", name = stand_in)]);
         assert!(!said[0].contains("Welcome note"), "the item is not told either");
         assert!(w.social.ims[0].lines.is_empty(), "nothing in their conversation");
         // dropped on their conversation, then with their profile shown: as
         // without the restriction
-        w.inventory_offer_sent(JANE, "Welcome note", false, true);
+        w.inventory_offer_sent(JANE, "Welcome note", false, true, None);
         assert_eq!(w.social.ims[0].lines.len(), 1);
         w.rlva.open_profiles.insert(JANE);
-        w.inventory_offer_sent(JANE, "Outfits", true, false);
+        w.inventory_offer_sent(JANE, "Outfits", true, false, None);
         assert_eq!(w.social.ims[0].lines.len(), 2);
         assert_eq!(w.chat.len(), 1);
         clean(&w, &root);
@@ -1708,7 +1728,7 @@ mod tests {
         let root = temp();
         let mut w = hiding_names(&root);
         w.social.session_mut(JANE);
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         assert!(w.chat.is_empty());
         assert_eq!(w.social.ims[0].lines.len(), 1);
         clean(&w, &root);
@@ -1718,7 +1738,7 @@ mod tests {
     fn our_offer_without_a_conversation_goes_to_the_transcript_only() {
         let root = temp();
         let mut w = world(&root);
-        w.inventory_offer_sent(JANE, "Welcome note", false, false);
+        w.inventory_offer_sent(JANE, "Welcome note", false, false, None);
         assert!(w.social.ims.is_empty());
         assert!(w.chat.is_empty());
         let log = transcript(&mut w);

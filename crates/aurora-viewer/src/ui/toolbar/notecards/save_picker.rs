@@ -1,9 +1,11 @@
 //! A preset can be named or chosen explicitly for replacement before saving.
-use super::library::Catalog;
-use crate::{theme::Palette, ui::widgets};
+use crate::{
+    theme::Palette,
+    ui::{toolbar::saved::Library, widgets},
+};
 use uuid::Uuid;
 
-pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &Catalog, name: &mut String, selected: &mut Option<Uuid>) -> (bool, bool) {
+pub(super) fn show(ctx: &egui::Context, p: &Palette, library: &Library, name: &mut String, selected: &mut Option<Uuid>) -> (bool, bool) {
     let mut close = false;
     let mut save = false;
     let modal = widgets::Modal::new(egui::Id::unique("toolbar_notecard_save")).show(ctx, |ui| {
@@ -16,32 +18,26 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &Catalog, name: &m
         if field.changed() {
             *selected = None;
         }
-        if catalog.loading {
-            ui.label(aurora_i18n::tr!("common-loading"));
-        } else if !catalog.entries.is_empty() {
+        if !library.entries().is_empty() {
             egui::ScrollArea::vertical()
                 .id_salt("toolbar_save_presets")
                 .max_height(180.0)
                 .show(ui, |ui| {
-                    for entry in &catalog.entries {
+                    for entry in library.entries() {
                         let active = *selected == Some(entry.id) && name.trim() == entry.name;
-                        let response = ui
-                            .add_enabled_ui(entry.writable, |ui| {
-                                let width = ui.available_width();
-                                widgets::action_button(
-                                    ui,
-                                    p,
-                                    "file-text-filled",
-                                    &entry.name,
-                                    if active {
-                                        widgets::ActionKind::Primary
-                                    } else {
-                                        widgets::ActionKind::Flat
-                                    },
-                                    egui::vec2(width, 30.0),
-                                )
-                            })
-                            .inner;
+                        let width = ui.available_width();
+                        let response = widgets::action_button(
+                            ui,
+                            p,
+                            "file-text-filled",
+                            &entry.name,
+                            if active {
+                                widgets::ActionKind::Primary
+                            } else {
+                                widgets::ActionKind::Flat
+                            },
+                            egui::vec2(width, 30.0),
+                        );
                         #[cfg(test)]
                         ctx.data_mut(|data| data.insert_temp(egui::Id::unique(("toolbar_save_preset", entry.id)), response.rect));
                         if response.clicked() {
@@ -51,7 +47,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &Catalog, name: &m
                     }
                 });
         }
-        let target = catalog.target(name, *selected);
+        let target = library.target(name, *selected);
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             match &target {
@@ -61,7 +57,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &Catalog, name: &m
                 Ok(None) => {
                     ui.label(aurora_i18n::tr!("toolbar-preset-save-new"));
                 }
-                Err(reason) if !name.trim().is_empty() && !catalog.loading => {
+                Err(reason) if !name.trim().is_empty() => {
                     ui.label(egui::RichText::new(reason).color(p.muted));
                 }
                 _ => {}

@@ -826,7 +826,13 @@ impl App {
         let live = self.director_live();
         let (rows, _) = self.photo_isolate_rows();
         let mut isolate = Vec::new();
-        self.director_refresh_choices();
+        // The animations a keyframe can start are read from the whole
+        // inventory: ~30 ms on an account of 300,000 items, at every change
+        // of the inventory (each wear, each folder read). Only the open
+        // window lists them.
+        if self.panels.director {
+            self.director_refresh_choices();
+        }
         let (ffmpeg, formats) = match &self.director.ffmpeg {
             Ffmpeg::Ready(tool) => (
                 Some(Some(tool.path.as_path())),

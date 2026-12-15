@@ -715,7 +715,7 @@ impl Scene {
             .filter_map(|&i| world.objects.get(i).map(|o| o.full_id))
             .collect();
         if !ids.is_empty() {
-            self.particles.drop_clouds(&mut self.textures, &ids);
+            self.particles.drop_clouds(&ids);
         }
     }
 
