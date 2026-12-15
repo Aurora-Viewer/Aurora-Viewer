@@ -4102,7 +4102,7 @@ impl Session<'_> {
         tokio::spawn(async move {
             let count = if children.is_empty() { 1 } else { children.len() };
             let result = if let Some(cap) = ais {
-                crate::inventory::ais::fetch_tree(&http, &cap, owner, parent, &children, depth, pacer).await
+                crate::inventory::ais::fetch_tree_with_pacing(&http, &cap, owner, parent, &children, depth, pacer).await
             } else if let Some(url) = legacy {
                 let folders = if children.is_empty() { vec![parent] } else { children };
                 let body = crate::inventory::fetch_request_body(&folders, owner);

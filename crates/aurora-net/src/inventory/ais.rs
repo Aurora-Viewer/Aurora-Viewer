@@ -297,7 +297,18 @@ fn embedded_categories(doc: &Llsd) -> impl Iterator<Item = (Uuid, &Llsd)> {
 /// (`children` of `parent`, a batch of its folders): whole subtrees in one
 /// read. A requested child missing from a subset reply is left unfetched;
 /// the caller sees it still is.
-pub(crate) async fn fetch_tree(
+pub async fn fetch_tree(
+    http: &reqwest::Client,
+    cap: &str,
+    owner: Uuid,
+    parent: Uuid,
+    children: &[Uuid],
+    depth: i32,
+) -> Result<Vec<FolderContents>, FetchError> {
+    fetch_tree_with_pacing(http, cap, owner, parent, children, depth, None).await
+}
+
+pub(crate) async fn fetch_tree_with_pacing(
     http: &reqwest::Client,
     cap: &str,
     owner: Uuid,
@@ -1159,7 +1170,7 @@ mod tests {
             }
             seen
         });
-        let contents = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0, None)
+        let contents = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0)
             .await
             .expect("a throttled or unavailable AIS read is retried");
         assert_eq!(fetched(&contents), [id(1)]);
@@ -1264,7 +1275,7 @@ mod tests {
                 .expect("response");
             1
         });
-        let error = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0, None)
+        let error = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0)
             .await
             .expect_err("a folder over the limit is refused");
         assert_eq!(error.kind, FetchFailure::TooBig);
