@@ -1196,6 +1196,8 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
+    // (`texel_lies` measures the face's turn from the surface behind it)
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     return out;

@@ -1703,6 +1703,15 @@ fn the_lighting_depth_passes_leave_out_the_lying_texels() {
             "{entry}"
         );
     }
+    // (the rule measures the face's turn from the surface behind it: a
+    // vertex stage that leaves the normal out hands it none, and no texel
+    // then lies)
+    for stage in ["vs_main", "vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+        assert!(
+            body(&object, stage).contains("out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);"),
+            "{stage} feeds a pass that reads the face's normal"
+        );
+    }
     assert!(
         !body(&object, "fs_depth_rr_face").contains("texel_lies"),
         "Ray Reconstruction's guides keep the face"
