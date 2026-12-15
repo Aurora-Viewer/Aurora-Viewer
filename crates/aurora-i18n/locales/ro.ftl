@@ -17238,3 +17238,27 @@ ui-options-bar-scale = Scara barelor
 ui-options-aurora-ground-sit = Așezare adaptată la sol
 ui-options-aurora-ground-sit-experimental = Potrivește mâinile, genunchii și spatele la sol (experimental)
 ui-options-aurora-ground-sit-height = Ajustare maximă a înălțimii
+
+app-gpu-software-title = Procesorul redă interfața în locul plăcii video
+app-gpu-software-dismiss = Am înțeles
+app-gpu-software-reason = Motiv: { $why }
+app-gpu-software-no-gpu = Vulkan nu găsește nicio placă video, așa că procesorul (CPU) redă fiecare cadru. Vizualizatorul va funcționa foarte lent și poate să nu mai răspundă. Driverul video poate să lipsească sau să nu fie încărcat. Reinstalați driverul, apoi reporniți computerul.
+app-gpu-software-lacks-storage-buffers = Driverul video acceptă { $found } buffere de stocare pe etapă de shader. Aurora are nevoie de { $needed }.
+app-gpu-stall-software-title = Aurora Viewer redă cadrele foarte lent
+ui-options-mesh-optimization = Optimizarea plaselor 3D
+ui-options-lod-lighten = Simplifică plasele 3D dense văzute de la distanță
+ui-options-lod-repair = Corectează nivelurile de detaliu slabe
+ui-options-lod-test-bar = Afișează bara de testare a optimizărilor
+ui-options-lod-worn-distance = Distanță pentru afișarea avatarurilor de aproape
+ui-options-lod-worn-distance-hint = Sub această distanță, plasele 3D purtate de avataruri se redau în forma încărcată. Valoarea implicită este 2,5 m. Mărirea imaginii echivalează cu apropierea.
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-failed = MetalFX nu a putut mări rezoluția pentru această dimensiune a ferestrei sau acest mod de calitate. Motivul apare în jurnal.
+ui-options-metalfx-fallback = MetalFX nu poate reda imaginea, așa că vizualizatorul folosește FSR. Motiv: { $why }
+ui-options-metalfx-no-device = Hardware-ul grafic al acestui Mac sau versiunea instalată de macOS nu acceptă mărirea rezoluției prin MetalFX.
+ui-options-metalfx-reactive = Mască reactivă MetalFX
+ui-options-metalfx-reactive-needs = Masca reactivă MetalFX necesită macOS 14.4 sau o versiune ulterioară.
+ui-options-object-chat-bubbles = Afișează conversația în bule deasupra obiectelor
+ui-options-object-chat-bubbles-hint = Afișează timp de 24 de secunde mesajele obiectelor din apropiere deasupra lor, în culoarea Obiecte din Aspect › Mesaje. Funcția este disponibilă numai în Aurora.
+
+ui-options-power-saving-heat = Computerul se încălzește. Rata cadrelor este limitată la { $fps } FPS.
+ui-options-power-saving-low-power = Modul Consum redus este activ. Rata cadrelor este limitată la { $fps } FPS.
