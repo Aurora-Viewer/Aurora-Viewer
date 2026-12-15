@@ -54,6 +54,8 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+#[cfg(all(feature = "dlss", windows))]
+mod dlss_unlock;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -281,14 +283,46 @@ pub fn dlss_fg_frames_wanted(setting: u32) -> u32 {
     dlss::fg_frames_wanted(setting)
 }
 /// The most frames per frame drawn this card can be asked for, as
-/// Streamline reported it (0 before it was read): what Preferences
+/// Streamline reported it (0 before it was read), or the multi-frame
+/// unlock's where it is in (dlss.rs, dlss_unlock.rs): what Preferences
 /// greys the multiplier choices by.
 pub fn dlss_fg_max() -> u32 {
     dlss::fg_max()
 }
-/// The most frames per frame drawn Preferences offers: [`dlss_fg_max`].
+/// The most frames per frame drawn Preferences offers: [`dlss_fg_max`],
+/// or the multi-frame unlock's 3 where Streamline reports 1, the
+/// `dlss_fg_unlock` debug opt-in is on, it would apply and no
+/// refusal settled (Windows, dlss_unlock.rs).
 pub fn dlss_fg_limit() -> u32 {
     dlss::fg_limit_offered()
+}
+/// The multi-frame unlock's patches are in (Windows, dlss_unlock.rs).
+pub fn dlss_fg_unlocked() -> bool {
+    dlss::fg_unlocked()
+}
+/// The multi-frame unlock is opted into for this launch: only by the
+/// `dlss_fg_unlock` debug setting (dlss.rs).
+pub fn dlss_fg_unlock_wanted() -> bool {
+    dlss::fg_unlock_current()
+}
+/// The unlock is opted into now but was not patched in before this
+/// start's Streamline start, and a restart with it opted in would patch
+/// it (Windows, dlss.rs): what Preferences says a restart applies,
+/// under the multiplier.
+pub fn dlss_fg_unlock_restart() -> bool {
+    dlss::fg_unlock_restart()
+}
+/// The unlock settled refused this start (dlss_unlock.rs): no patch is
+/// in, the reported most stands, and Preferences says so instead of
+/// prescribing the same unsuccessful restart.
+pub fn dlss_fg_unlock_refused() -> bool {
+    dlss::fg_unlock_refused()
+}
+/// More frames are chosen than this start's Streamline was patched for,
+/// and restarting the viewer would patch it (Windows, dlss.rs): what
+/// Preferences says a restart applies, under the multiplier.
+pub fn dlss_fg_frames_restart() -> bool {
+    dlss::fg_frames_restart()
 }
 /// Why DLSS frame generation cannot be chosen, when Streamline said why
 /// (dlss.rs): what Preferences says under it. None while it can, and in a
@@ -301,6 +335,13 @@ pub fn dlss_fg_unavailable() -> Option<DlssFgUnavailable> {
 /// at its start only when it is wanted then.
 pub fn dlss_fg_at_start(setting: bool) {
     dlss::set_fg_at_start(setting);
+}
+/// The multi-frame unlock opt-in (`dlss_fg_unlock` debug setting) as the
+/// renderer is about to be made: on Windows, where it is on and frame
+/// generation is wanted, the unlock's patches go in before Streamline
+/// initialises (dlss.rs).
+pub fn dlss_fg_unlock_at_start(setting: bool) {
+    dlss::set_fg_unlock(setting);
 }
 /// The DLSS frame generation setting `setting` takes effect only after a
 /// restart: on Windows, Streamline loaded frame generation, or not, at its

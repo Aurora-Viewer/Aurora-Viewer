@@ -1718,8 +1718,9 @@ fn image(cx: &mut Cx) {
             }
             // The multiplier (Windows, Streamline's present): generated
             // frames per drawn frame, greyed above the most offered
-            // (`dlss_fg_limit`: the card's most; not read yet, every choice
-            // stands and the ask
+            // (`dlss_fg_limit`: the card's most, or the unlock's where it
+            // would apply and the debug opt-in is on; not read yet, every
+            // choice stands and the ask
             // is capped). The
             // list shows what runs under `AURORA_DLSS_FG_FRAMES`, as the
             // Reflex list does; a pick saves the setting, which the
@@ -1763,6 +1764,15 @@ fn image(cx: &mut Cx) {
                         }
                     },
                 );
+                if aurora_render::dlss_fg_unlocked() {
+                    cx.note(tr!("ui-options-dlss-fg-frames-unlocked"));
+                }
+                if aurora_render::dlss_fg_unlock_wanted() && aurora_render::dlss_fg_unlock_refused() {
+                    cx.note(tr!("ui-options-dlss-fg-frames-refused"));
+                }
+                if aurora_render::dlss_fg_frames_restart() || aurora_render::dlss_fg_unlock_restart() {
+                    cx.note(tr!("ui-options-dlss-fg-restart"));
+                }
             });
             // what runs once it is on, in a line (`fg_status_line`)
             if on && ready && !restart {

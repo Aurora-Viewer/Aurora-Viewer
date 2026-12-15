@@ -14437,6 +14437,7 @@ impl Backend {
                 self.publish_fg_gave_up();
                 crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
                 crate::dlss::set_fg_frames(self.settings.dlss_fg_frames);
+                crate::dlss::set_fg_unlock(self.settings.dlss_fg_unlock);
             }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
             // its frame's token and first markers (Reflex's sleep is the

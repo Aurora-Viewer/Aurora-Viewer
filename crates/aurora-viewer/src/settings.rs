@@ -2095,6 +2095,11 @@ pub struct Settings {
     /// drawn (1 for 2x, at most 5; `AURORA_DLSS_FG_FRAMES` overrides it for
     /// a run). Like `dlss`, this computer's.
     pub dlss_fg_frames: u8,
+    /// The experimental RTX 40 multi-frame unlock (Windows, off by
+    /// default): opted into only by this debug setting, toggled in the
+    /// Debug Settings window (no row in Preferences; the same settings
+    /// store). Like `dlss`, this computer's.
+    pub dlss_fg_unlock: bool,
     /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
     /// (`aurora_render::DlssReflex`; off by default; frame generation runs
     /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
@@ -3389,6 +3394,7 @@ impl Default for Settings {
             dlss_rr: false,
             dlss_fg: false,
             dlss_fg_frames: 1,
+            dlss_fg_unlock: false,
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
@@ -4929,6 +4935,7 @@ impl Settings {
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
             dlss_fg_frames: u32::from(self.dlss_fg_frames),
+            dlss_fg_unlock: self.dlss_fg_unlock,
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,
