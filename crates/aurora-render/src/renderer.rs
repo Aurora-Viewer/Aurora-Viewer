@@ -1079,6 +1079,13 @@ fn fsr_blend_motion() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
 }
 
+/// What an impostor card writes of the mesh normals' target where TAA reads
+/// its motion (`sprite_motion`): the motion alone (zw). The normal (xy) stays
+/// the prepass's, which the traced reflections read after it
+/// (rt_reflect.wgsl `kept_above`): Ray Reconstruction clears both, in a copy
+/// of its own (`sprite_still`).
+pub(crate) const CARDS_MOTION_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::BLUE.union(wgpu::ColorWrites::ALPHA);
+
 /// `AURORA_TAA_BLEND_MOTION=0`: the blended faces give TAA no depth and no
 /// motion of their own, as before (read once).
 fn taa_blend_motion() -> bool {
@@ -5516,8 +5523,12 @@ struct Impostors {
     /// The blended faces' fainter texels, blended over the picture.
     capture_faint: wgpu::RenderPipeline,
     sprite: wgpu::RenderPipeline,
-    /// The cards' depth alone, single sample (contact shadows, TAA).
+    /// The cards' depth alone, single sample (contact shadows, and TAA
+    /// without the mesh normals' target).
     sprite_depth: wgpu::RenderPipeline,
+    /// Their depth, and no motion in the mesh normals' target where they
+    /// are drawn (TAA; `CARDS_MOTION_WRITES`).
+    sprite_motion: wgpu::RenderPipeline,
     /// No motion where the cards are drawn, into Ray Reconstruction's copy
     /// of the motion (`RrInputs`); made with its guides' pipelines.
     sprite_still: Option<wgpu::RenderPipeline>,
@@ -5595,8 +5606,10 @@ mod impostor_ab_tests {
 }
 
 /// The impostors' capture (opaque, blended, the blended faces' fainter
-/// texels) and card (colour, depth alone, still) pipelines.
+/// texels) and card (colour, depth alone, depth and no motion, still)
+/// pipelines.
 type ImpostorPipelines = (
+    wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
@@ -5607,6 +5620,7 @@ type ImpostorPipelines = (
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -5758,7 +5772,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5774,6 +5788,7 @@ impl Impostors {
             capture_faint,
             sprite,
             sprite_depth,
+            sprite_motion,
             sprite_still,
         }
     }
@@ -5865,6 +5880,7 @@ impl Impostors {
             self.capture_faint,
             self.sprite,
             self.sprite_depth,
+            self.sprite_motion,
             self.sprite_still,
         ) = p;
     }
@@ -5987,6 +6003,18 @@ impl Impostors {
                 ..desc("impostor cards depth", "vs_impostor", "fs_impostor_depth", Vb::Sprite, 1, None)
             },
         );
+        // their depth and no motion of their own, in the mesh normals'
+        // target, for TAA: the motion's channels alone, the normal stays
+        let sprite_motion = batch.add(
+            &parts.module,
+            &parts.layout,
+            PipeDesc {
+                format: Some(crate::gtao::NORMAL_FORMAT),
+                write_mask: CARDS_MOTION_WRITES,
+                depth_compare: wgpu::CompareFunction::Greater,
+                ..desc("impostor cards motion", "vs_impostor", "fs_impostor_still", Vb::Sprite, 1, None)
+            },
+        );
         // no motion of their own, into Ray Reconstruction's copy of the
         // motion, where a card is nearer than the prepass's depth (tested,
         // not written); the normal cleared too, so the motion input takes
@@ -6003,7 +6031,15 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
+        (
+            capture_opaque,
+            capture_blend,
+            capture_faint,
+            sprite,
+            sprite_depth,
+            sprite_motion,
+            sprite_still,
+        )
     }
 }
 
@@ -9536,13 +9572,14 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_motion, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
             capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
             sprite_depth.resolve(&mut done),
+            sprite_motion.resolve(&mut done),
             sprite_still.resolve(&mut done),
         );
         (pipelines, impostors)
@@ -17809,38 +17846,15 @@ impl Backend {
         // TAA moves a pixel without motion by the camera, through the
         // occlusion's depth: the impostor cards, drawn in scene pass A, have
         // no prepass, so their depth is drawn here (as for the contact
-        // shadows). Before the blended faces' motion below: a blended face
-        // behind a card fails the depth test there and leaves the card's
-        // pixel without its motion. (Not what was drawn before the cards:
-        // a moving prepass surface behind one, or with the occlusion or ray
-        // tracing on a blended face from `SCREEN_BLEND_ALPHA`, still gives
-        // that pixel its motion)
-        if let (Some((_, view)), true, true) = (
-            &self.targets.ao_depth,
-            n_sprites > 0 && taa_blend_motion(),
-            self.taa.as_ref().is_some_and(|t| t.fsr.is_none()),
-        ) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("taa impostor cards depth"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            pass.set_pipeline(&self.impostors.sprite_depth);
-            pass.set_bind_group(3, &self.impostors.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
-            pass.draw(0..6, 0..n_sprites as u32);
-        }
+        // shadows), and with it no motion where a card covers what the
+        // prepass drew (`sprite_motion`): a moving surface behind a card
+        // gave the card's pixel its motion, and TAA moved the card's
+        // history with that surface. The mesh normal there stays the
+        // prepass's, for the traced reflections that read it after
+        // (`CARDS_MOTION_WRITES`). First in the blended faces' pass below:
+        // a blended face behind a card fails the depth test there and
+        // leaves the card's pixel without motion, one in front gives its own
+        let cards_motion = n_sprites > 0 && taa_blend_motion() && self.taa.as_ref().is_some_and(|t| t.fsr.is_none());
         // ---- FSR and TAA: the blended faces drawn over what lies behind
         // them, even faint glass, give their own depth and motion, so they
         // keep their history (the occlusion and the contact shadows have read
@@ -17850,16 +17864,15 @@ impl Backend {
         // depth is FSR's (`encode_depth`), which DOF and the other passes
         // at the display size read; Ray Reconstruction's depth, motion and
         // guides are its own copies, taken before (`RrInputs`)
-        if let (pipe, Some((_, view)), true, true) = (
-            &self.pipelines.fsr_blend_normal,
-            &self.targets.ao_depth,
-            normals.is_some() && n_blend > 0,
-            self.taa
+        let blend_motion = normals.is_some()
+            && n_blend > 0
+            && self
+                .taa
                 .as_ref()
-                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() }),
-        ) {
+                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() });
+        if let (Some((_, view)), true) = (&self.targets.ao_depth, cards_motion || blend_motion) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("fsr blended faces motion"),
+                label: Some("impostor cards and blended faces motion"),
                 color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view,
@@ -17874,8 +17887,27 @@ impl Backend {
                 multiview_mask: None,
             });
             bind_mesh(&mut pass, &self.groups.a);
-            draw_sided(&mut pass, pipe, rg.blend, 0);
-            draw_under(&mut pass, pipe, rg.blend_under);
+            if cards_motion {
+                // (without the normals' target the pass has no color: their
+                // depth alone)
+                pass.set_pipeline(if normals.is_some() {
+                    &self.impostors.sprite_motion
+                } else {
+                    &self.impostors.sprite_depth
+                });
+                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+                pass.draw(0..6, 0..n_sprites as u32);
+            }
+            if blend_motion {
+                if cards_motion {
+                    // (the cards took the first vertex buffer)
+                    bind_mesh(&mut pass, &self.groups.a);
+                }
+                let pipe = &self.pipelines.fsr_blend_normal;
+                draw_sided(&mut pass, pipe, rg.blend, 0);
+                draw_under(&mut pass, pipe, rg.blend_under);
+            }
         }
         self.water_effects.encode(&mut encoder);
         // ---- planar reflections
