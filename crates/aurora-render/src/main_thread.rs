@@ -281,6 +281,39 @@ impl Drop for ExitDevice {
     }
 }
 
+/// Only the two header marks read by `avatar_snowed` and `avatar_water`.
+/// Track what actually reached the palette buffer, even on a device with
+/// no ray tracing. A partial pose upload may touch neither header, or just
+/// one. In particular a dry sky says nothing about snow or water still
+/// on an avatar, its clothes or an attached animesh.
+#[derive(Default)]
+struct AvatarWeather {
+    marks: Vec<[bool; 2]>,
+}
+
+impl AvatarWeather {
+    fn write(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let end = b.div_ceil(stride);
+        if self.marks.len() < end {
+            self.marks.resize(end, [false; 2]);
+        }
+        for (slot, marks) in self.marks[..end].iter_mut().enumerate().skip(a / stride) {
+            for (mark, offset) in marks.iter_mut().zip([AVATAR_SNOW, AVATAR_WATER]) {
+                let i = slot * stride + offset as usize;
+                if (a..b).contains(&i) {
+                    *mark = mats[i][3][3] == AVATAR_SNOW_MARK;
+                }
+            }
+        }
+    }
+
+    fn dry(&self) -> bool {
+        !self.marks.as_flattened().contains(&true)
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -290,11 +323,13 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
+    dry_avatars: bool,
     bind_generation: u64,
 ) -> SceneGpu {
     debug_assert!(prev_palettes.size() >= palettes.size());
     let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
+        dry_avatars,
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
@@ -357,6 +392,7 @@ pub struct Renderer {
     /// (`motion_history.rs`). The same size, unless video memory was full
     /// when the palettes grew.
     prev_palette_buffer: wgpu::Buffer,
+    avatar_weather: AvatarWeather,
     /// What `palette_buffer` holds, kept when the device traces: the
     /// ray-traced shadows build a skeleton again only when it moved
     /// (rt_shadows.rs).
@@ -1019,6 +1055,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
+                true,
                 0,
             ),
             anim_clock,
@@ -1077,6 +1114,7 @@ impl Renderer {
             rt_followed: 0,
             palettes_uploaded: 0,
             rt_palettes: Vec::new(),
+            avatar_weather: AvatarWeather::default(),
             rt_written: Vec::new(),
             rt_poses: Default::default(),
             rt_waiting: (0, 0.0),
@@ -1176,6 +1214,7 @@ impl Renderer {
                 &self.prev_palette_buffer
             },
             &self.skin_bind_buffer,
+            self.avatar_weather.dry(),
             self.bind_generation,
         )
     }
@@ -1311,11 +1350,14 @@ impl Renderer {
         self.rt_made != 0
     }
 
-    /// Keeps `mats[a..b]`, just written to the palettes, for the ray-traced
-    /// shadows (`rt_palettes`).
+    /// Remember the weather headers and, for ray tracing, the pose itself.
     fn mirror_palettes(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
         let b = b.min(mats.len());
-        if a >= b || !self.device.features().contains(crate::rt_shadows::FEATURES) {
+        if a >= b {
+            return;
+        }
+        self.avatar_weather.write(mats, a, b);
+        if !self.device.features().contains(crate::rt_shadows::FEATURES) {
             return;
         }
         if self.rt_palettes.len() < b {
@@ -1323,6 +1365,20 @@ impl Renderer {
         }
         self.rt_palettes[a..b].copy_from_slice(&mats[a..b]);
         self.rt_written.push(a..b);
+    }
+
+    /// On logout no pose batch follows. Clear the retired headers in the
+    /// existing allocation. The next owners seed their own motion history.
+    pub fn clear_palette_headers(&mut self, mats: &[[[f32; 4]; 4]], headers: &[usize]) {
+        let end = mats.len().min((self.palette_buffer.size() / 64) as usize);
+        for &i in headers {
+            if i < end {
+                self.writes
+                    .write_buffer(&self.palette_buffer, (i * 64) as u64, bytemuck::bytes_of(&mats[i]));
+                self.palettes_uploaded += 64;
+                self.mirror_palettes(mats, i, i + 1);
+            }
+        }
     }
 
     /// Upload the final matrices of this frame in one batch. Each posed
@@ -1349,6 +1405,9 @@ impl Renderer {
                 "joint palettes",
                 bytes,
             );
+        if grew {
+            self.avatar_weather.marks.clear();
+        }
         // History can fail to grow independently. Retry it even when the
         // current poses already fit. Reading both samples from the same
         // palette meanwhile avoids bogus motion from an out-of-range read.
@@ -3180,6 +3239,33 @@ mod tests {
         assert_eq!(ui_texture_bytes(&delta), (8 + 1 + 4) * 4);
         // (a delta dropped unapplied fails a debug assertion of epaint)
         delta.clear();
+    }
+
+    #[test]
+    fn dry_avatars_follow_only_uploaded_headers_in_each_palette() {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let mut mats = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 3 * stride];
+        let snow = AVATAR_SNOW as usize;
+        let water = stride + AVATAR_WATER as usize;
+        let mut weather = AvatarWeather::default();
+        weather.write(&mats, 0, mats.len());
+        assert!(weather.dry());
+        mats[snow][3][3] = AVATAR_SNOW_MARK;
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, 0, snow);
+        assert!(weather.dry());
+        weather.write(&mats, snow, water + 1);
+        assert!(!weather.dry());
+        mats.fill([[0.0; 4]; 4]);
+        weather.write(&mats, water, water + 1);
+        assert!(!weather.dry(), "another slot still carries snow");
+        weather.write(&mats, snow, snow + 1);
+        assert!(weather.dry());
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, water, water + 1);
+        weather.write(&mats, stride, water);
+        assert!(!weather.dry(), "a partial pose must keep the wet memory");
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.

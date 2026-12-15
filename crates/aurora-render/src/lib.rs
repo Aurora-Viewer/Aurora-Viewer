@@ -1442,6 +1442,54 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         assert_eq!(position_steps(src, "vs_depth_normal"), scene);
         // and its masked, portal-clipped and contact faces
         assert_eq!(position_steps(src, "vs_depth_mask_normal"), scene);
+        assert_eq!(position_steps(src, "vs_fiber_depth"), scene);
+        assert_eq!(position_steps(src, "vs_fiber_depth_normal"), scene);
+    }
+
+    /// Exercise the Vulkan writer even on CI machines without a GPU.
+    /// The ordinary scene test uses the default overrides (no depth cull).
+    #[test]
+    fn material_passes_translate_to_spirv_with_depth_culling_and_dry_avatars() {
+        use naga::ShaderStage::{Compute, Fragment, Vertex};
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let features = crate::blend_exact::EARLY_TEST | crate::blend_exact::TWO_SOURCES;
+        let src = crate::renderer::scene_shader_source(features, crate::shader_paths::ShaderPaths::ALL);
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        for (stage, entry) in [
+            (Compute, "cs_depth_commands"),
+            (Vertex, "vs_fiber_depth"),
+            (Vertex, "vs_fiber_depth_normal"),
+            (Fragment, "fs_opaque"),
+            (Fragment, "fs_blend_once"),
+            (Fragment, "fs_blend_over"),
+            (Fragment, "fs_blend_glow"),
+            (Fragment, "fs_blend_both"),
+        ] {
+            let constants = [("DEPTH_FACE_CULL", 1.0), ("FOLD_AVATAR_DRY", 1.0)];
+            crate::shader_prune::staged(&module, &info, stage, entry, &constants);
+        }
+    }
+
+    #[test]
+    fn fiber_depth_needs_both_entries_and_a_vertex_location_table() {
+        let src = crate::object_wgsl();
+        let fallback = ("vs_main", "vs_depth_mask_normal");
+        let mut limits = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 7,
+            ..Default::default()
+        };
+        assert_eq!(crate::renderer::fiber_depth_vertices(&limits, src), fallback);
+        limits.max_storage_buffers_per_shader_stage = 8;
+        assert_eq!(
+            crate::renderer::fiber_depth_vertices(&limits, src),
+            ("vs_fiber_depth", "vs_fiber_depth_normal")
+        );
+        for older in ["", "fn vs_fiber_depth(", "fn vs_fiber_depth_normal("] {
+            assert_eq!(crate::renderer::fiber_depth_vertices(&limits, older), fallback);
+        }
     }
 
     /// Equal operations give equal depths only if the compiler may not
@@ -1563,11 +1611,13 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
         // PBR face, animated or not, through te_uv / pbr_uv
-        has_line(
-            &fn_lines(src, "vs_depth_mask_normal"),
-            "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
-            "vs_depth_mask_normal uv",
-        );
+        for name in ["vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+            has_line(
+                &fn_lines(src, name),
+                "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+                name,
+            );
+        }
         let vs_main = fn_lines(src, "vs_main");
         has_line(&vs_main, "st = tex_anim_st(st, rec, frame.anim_clock.zw);", "vs_main animation");
         has_line(&vs_main, "out.uv = vec2<f32>(st.x, 1.0 - st.y);", "vs_main animated legacy uv");

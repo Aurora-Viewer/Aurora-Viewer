@@ -2705,6 +2705,8 @@ Suggested order (1, 2, 5, 7, 8, 10, 11, 13 and 15 are done): 17 and 19, then the
 
 ## Rendering
 
+- 🟡 Reduce the cost of layered materials and avatar hair (2026-12-13, no issue, task `material-transparency`). Aurora filters blended depth commands, composes short Exact lists in place, skips inactive avatar weather and specialises the colour pipelines by transparency mode. Rendering rules and settings stay the same.
+
 - ✅ Avatar rendering at full detail (2026-12-13, no issue, task `avatar-pose-scratch`). Dense rigged attachments share joint products across faces and passes for the current and previous poses. Reuse animation cursors, prepare attachment matrices on pose workers and update the wearers affected by mesh changes. Keep the existing animation rate, mesh detail and transparency order. On Windows with an RTX 3090, the 52-dancer demo at 1280 × 720 on High gained 4.01% in FPS across both orders of an A–B–B–A comparison against `ed78bde7d` (12,597 matched frames). The online sessions differed too much in geometry to establish a frame rate gain.
 
 - ✅ Reuse one ray query per screen bounce for ray-traced indirect light (2026-12-11, task `gi-native-full-shade`, no issue). The scene, avatars, opposite faces, probe visibility and direct shadows share the query. A grid comparison in a light scene, a crowd and a room with layered curtains showed faster tracing with no visible regression.
