@@ -218,6 +218,8 @@ pub(crate) struct Presenter {
     uniform: wgpu::Buffer,
     jobs: Option<SyncSender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Set when the presenter goes, on a Mac (`Drop`).
+    ending: Arc<std::sync::atomic::AtomicBool>,
     done: Done,
     held: Held,
     /// Where a frame is drawn while the pacing thread still holds its
@@ -424,6 +426,7 @@ impl Presenter {
         let done: Done = Arc::new((Mutex::new(None), Condvar::new()));
         let waited_ms = Arc::new(Mutex::new(0.0));
         let added_us = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ending = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pacer = Pacer {
             device: device.clone(),
             queue: queue.clone(),
@@ -443,6 +446,7 @@ impl Presenter {
             in_flight: std::collections::VecDeque::new(),
             rate_since: Instant::now(),
             rate_counts: (0, 0),
+            ending: ending.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("frame gen pacing".into())
@@ -464,6 +468,7 @@ impl Presenter {
             uniform,
             jobs: thread.is_some().then_some(tx),
             thread,
+            ending,
             done,
             held: Held::default(),
             spare: None,
@@ -592,6 +597,12 @@ impl Presenter {
         self.jobs.is_some()
     }
 
+    /// The pacing thread ended by itself: nothing shows the frames handed
+    /// to it any more.
+    pub(crate) fn ended(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.is_finished())
+    }
+
     /// What frame generation adds to the input's way to the screen (ms).
     pub(crate) fn added_ms(&self) -> f32 {
         self.added_us.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
@@ -600,6 +611,15 @@ impl Presenter {
 
 impl Drop for Presenter {
     fn drop(&mut self) {
+        // On a Mac the pacing thread shows none of the frames still queued
+        // (`next_job`): each asked for its drawables, a second's wait each
+        // where the layer had none to give, and this thread, the render
+        // thread, joins it below. (Elsewhere they are still shown, as
+        // before: the wait for a swapchain image is short there,
+        // `acquire_timeout`.)
+        if cfg!(target_os = "macos") {
+            self.ending.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.jobs = None;
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -630,6 +650,28 @@ struct Stats {
 /// not `through` by then.
 fn late_learnt(late_ms: f32, delay: f32, through: bool) -> f32 {
     if through { late_ms * 0.8 + delay * 0.2 } else { late_ms }
+}
+
+/// How late a real frame's copy ended after its aim (ms): it took `delay`
+/// from its start, and was started `lead` before the aim.
+/// Not from the mean as the copy's own time has just moved it
+/// (`late_learnt`): that gave 80 % of the lateness, and none where a copy
+/// came later than the mean alone.
+fn late_by(delay: f32, lead: f32) -> f32 {
+    (delay - lead).max(0.0)
+}
+
+/// How long after its start a copy ended on the GPU (ms): `elapsed_ms` to
+/// the call of its completed handler at the host time `now` (s), less what
+/// that call came after the end Metal gives for the copy (`gpu_end`, the
+/// same clock; 0 when it gives none), so that a handler called late does
+/// not start the next copies earlier.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn copy_delay(elapsed_ms: f32, now: f64, gpu_end: f64) -> f32 {
+    if gpu_end <= 0.0 || gpu_end > now {
+        return elapsed_ms;
+    }
+    (elapsed_ms - ((now - gpu_end) * 1000.0) as f32).max(0.0)
 }
 
 impl Stats {
@@ -695,6 +737,27 @@ fn mean_sd(v: &[f32]) -> (f32, f32) {
     (m, (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt())
 }
 
+/// What the pacing thread does next.
+enum Next<T> {
+    Job(T),
+    /// Nothing handed over for a millisecond.
+    Idle,
+    End,
+}
+
+/// The next frame handed over, waited for a millisecond. None once the
+/// presenter is `ending`: the frames still queued are not shown.
+fn next_job<T>(jobs: &Receiver<T>, ending: &std::sync::atomic::AtomicBool) -> Next<T> {
+    if ending.load(std::sync::atomic::Ordering::Relaxed) {
+        return Next::End;
+    }
+    match jobs.recv_timeout(Duration::from_millis(1)) {
+        Ok(job) => Next::Job(job),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Next::Idle,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Next::End,
+    }
+}
+
 struct Pacer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -719,6 +782,8 @@ struct Pacer {
     /// The presents counted for `rates` since `rate_since`: real, generated.
     rate_since: Instant,
     rate_counts: (u32, u32),
+    /// The presenter is going (`Presenter`'s `Drop`).
+    ending: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The frames shown and drawn a second over the last second, and when
@@ -906,14 +971,14 @@ impl Pacer {
         let fifo = matches!(self.config.present_mode, wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed);
         let stats = crate::frame_gen::mode().is_some();
         loop {
-            let job = match jobs.recv_timeout(Duration::from_millis(1)) {
-                Ok(job) => job,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let job = match next_job(&jobs, &self.ending) {
+                Next::Job(job) => job,
+                Next::Idle => {
                     self.poll();
                     self.release();
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Next::End => break,
             };
             let Some(done) = self.wait(&job.submitted) else {
                 // (its images back to the render thread, never copied)
@@ -924,6 +989,8 @@ impl Pacer {
             self.release();
             let Some(raw) = self.raw.as_mut() else { break };
             let mut generated_copy = None;
+            // (how long before its aim the real frame's copy is started)
+            let mut lead = 0.0;
             if job.generated {
                 generated_copy = raw.show(true, job.slot);
                 if generated_copy.is_some() {
@@ -944,7 +1011,8 @@ impl Pacer {
                 // busy first queue delays it
                 // (from the GPU's own completion time: a thread that
                 // looked late does not push the aim later still)
-                let start = aim - Duration::from_secs_f32(self.late_ms.clamp(0.0, half * 0.8) / 1000.0);
+                lead = self.late_ms.clamp(0.0, half * 0.8);
+                let start = aim - Duration::from_secs_f32(lead / 1000.0);
                 let t = Instant::now();
                 while let Some(left) = start.checked_duration_since(Instant::now()) {
                     self.poll();
@@ -959,6 +1027,10 @@ impl Pacer {
             } else {
                 self.last_done = None;
             }
+            // (the presenter went meanwhile: no second drawable asked for)
+            if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             let Some(raw) = self.raw.as_mut() else { break };
             // how long the copy takes behind the first queue, learnt from a
             // copy now and then (every one in the test modes)
@@ -967,7 +1039,7 @@ impl Pacer {
             // committed: its time is taken once it has come, below)
             #[cfg(target_os = "macos")]
             if timed {
-                raw.time_next();
+                raw.time_next(lead);
             }
             #[cfg(not(target_os = "macos"))]
             let started = Instant::now();
@@ -983,16 +1055,16 @@ impl Pacer {
                 let delay = started.elapsed().as_secs_f32() * 1000.0;
                 self.late_ms = late_learnt(self.late_ms, delay, through);
                 if stats && through {
-                    self.stats.late(delay - self.late_ms.min(delay), stats_logged());
+                    self.stats.late(late_by(delay, lead), stats_logged());
                 }
             }
             // (nothing waited for: the times of the copies that ended since
             // the last frame, a copy that never ends teaching nothing)
             #[cfg(target_os = "macos")]
-            for delay in self.raw.as_mut().map(|raw| raw.take_times()).unwrap_or_default() {
+            for (delay, lead) in self.raw.as_mut().map(|raw| raw.take_times()).unwrap_or_default() {
                 self.late_ms = late_learnt(self.late_ms, delay, true);
                 if stats {
-                    self.stats.late(delay - self.late_ms.min(delay), stats_logged());
+                    self.stats.late(late_by(delay, lead), stats_logged());
                 }
             }
             // (the second queue runs its copies in order: the real one
@@ -1001,6 +1073,13 @@ impl Pacer {
             self.in_flight.push_back((job.frame, copy.or(generated_copy)));
             self.release();
             self.log();
+            // (a copy Metal ended with an error: nothing of it is shown,
+            // and the render thread, which finds this thread ended, has the
+            // window present its own frames, `FrameGen::present_target`)
+            #[cfg(target_os = "macos")]
+            if self.raw.as_mut().is_some_and(|raw| raw.failed()) {
+                break;
+            }
         }
         // ended: the second queue's objects go once it is idle, waited for
         // on a thread of its own where a copy is still queued
@@ -1016,13 +1095,13 @@ impl Pacer {
             return self.run_raw(jobs);
         }
         loop {
-            let job = match jobs.recv_timeout(Duration::from_millis(1)) {
-                Ok(job) => job,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let job = match next_job(&jobs, &self.ending) {
+                Next::Job(job) => job,
+                Next::Idle => {
                     self.poll();
                     continue;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Next::End => break,
             };
             if job.generated {
                 self.show(true, job.slot);
@@ -1638,9 +1717,22 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
 "#;
 
     /// How long copies took from their start to their end on the GPU
-    /// (ms): Metal says so itself as each ends, on a thread of its own
-    /// ([`time_end`]), and the pacing thread takes what has come.
-    pub(super) type Times = Arc<Mutex<Vec<f32>>>;
+    /// (ms), each with the lead it was started with: Metal says so itself
+    /// as each ends, on a thread of its own ([`time_end`]), and the pacing
+    /// thread takes what has come.
+    pub(super) type Times = Arc<Mutex<Vec<(f32, f32)>>>;
+
+    /// The host time (s): the clock of Metal's `GPUEndTime`.
+    /// 0 if the clock cannot be read: the handler's own time stands then
+    /// (`copy_delay`).
+    fn host_now() -> f64 {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: reads a clock into a local value.
+        if unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut t) } != 0 {
+            return 0.0;
+        }
+        t.tv_sec as f64 + t.tv_nsec as f64 * 1e-9
+    }
 
     /// A copy committed on the second queue, to check later without
     /// blocking: its number.
@@ -1672,9 +1764,11 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         shown: Option<Arc<Mutex<Vec<(bool, f64)>>>>,
         /// Time spent getting drawables (ms), for the statistics.
         pub(super) acquire_ms: f32,
-        /// The next copy is timed (`time_next`), and the timed copies'
-        /// times not taken yet.
-        timed: bool,
+        /// A copy ended with an error (`failed`).
+        failed: bool,
+        /// The next copy is timed (`time_next`, with its lead), and the
+        /// timed copies' times not taken yet.
+        timed: Option<f32>,
         times: Times,
     }
 
@@ -1688,19 +1782,37 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         status == MTLCommandBufferStatus::Completed || status == MTLCommandBufferStatus::Error
     }
 
+    /// Of the copies' states, oldest first: how many at the front are
+    /// through, and whether one of those failed.
+    pub(super) fn retired(copies: impl IntoIterator<Item = MTLCommandBufferStatus>) -> (usize, bool) {
+        let (mut through, mut failed) = (0, false);
+        for status in copies {
+            match status {
+                MTLCommandBufferStatus::Completed => {}
+                MTLCommandBufferStatus::Error => failed = true,
+                _ => break,
+            }
+            through += 1;
+        }
+        (through, failed)
+    }
+
     /// `commands`, not committed yet, say into `times` how long after
     /// `started` the GPU ended them: nobody waits for them (Metal's own
     /// wait, `waitUntilCompleted`, has no limit, and a copy the GPU never
     /// finishes held the pacing thread there for good; a wait with a limit
     /// still held it for that long). Commands that fail, or never end,
     /// give no time.
-    pub(super) fn time_end(commands: &Commands, started: std::time::Instant, times: &Times) {
+    pub(super) fn time_end(commands: &Commands, started: std::time::Instant, lead: f32, times: &Times) {
         let times = times.clone();
         let handler = block2::RcBlock::new(move |commands: std::ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
             // SAFETY: Metal calls the handler with its command buffer.
-            let completed = unsafe { commands.as_ref() }.status() == MTLCommandBufferStatus::Completed;
+            let commands = unsafe { commands.as_ref() };
+            let completed = commands.status() == MTLCommandBufferStatus::Completed;
             if completed && let Ok(mut times) = times.lock() {
-                times.push(started.elapsed().as_secs_f32() * 1000.0);
+                // (to the GPU's own end, not to this call)
+                let elapsed = started.elapsed().as_secs_f32() * 1000.0;
+                times.push((super::copy_delay(elapsed, host_now(), commands.GPUEndTime()), lead));
             }
         });
         // SAFETY: the command buffer copies the block, and is not committed
@@ -1785,19 +1897,22 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                 logged: false,
                 shown: super::stats_logged().then(Default::default),
                 acquire_ms: 0.0,
-                timed: false,
+                failed: false,
+                timed: None,
                 times: Times::default(),
             })
         }
 
-        /// The next copy (`show`) is timed from now to its end on the GPU;
-        /// its time comes with `take_times` once it has ended.
-        pub(super) fn time_next(&mut self) {
-            self.timed = true;
+        /// The next copy (`show`), started `lead` ms before its aim, is
+        /// timed from its start to its end on the GPU; its time comes with
+        /// `take_times` once it has ended.
+        pub(super) fn time_next(&mut self, lead: f32) {
+            self.timed = Some(lead);
         }
 
-        /// The times of the timed copies that ended since the last call (ms).
-        pub(super) fn take_times(&mut self) -> Vec<f32> {
+        /// The times of the timed copies that ended since the last call
+        /// (ms), each with its lead.
+        pub(super) fn take_times(&mut self) -> Vec<(f32, f32)> {
             self.times.lock().map(|mut times| std::mem::take(&mut *times)).unwrap_or_default()
         }
 
@@ -1805,14 +1920,12 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
         /// the second queue; its copy's number.
         pub(super) fn show(&mut self, generated: bool, slot: usize) -> Option<Copy> {
             // (asked for this copy alone, shown or not)
-            let timed = std::mem::take(&mut self.timed).then(std::time::Instant::now);
+            let timed = self.timed.take().map(|lead| (std::time::Instant::now(), lead));
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
             if crate::present::main_size() != self.size {
                 return None;
             }
-            while self.copies.front().is_some_and(|(_, commands)| through(commands)) {
-                self.copies.pop_front();
-            }
+            self.pop_through();
             // (covered or on no screen, the layer gives no drawable back and
             // the next one would be waited for; the window's thread says so,
             // AppKit's state being its to read)
@@ -1872,14 +1985,39 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&handler)) };
                 }
                 commands.presentDrawable(&drawable);
-                if let Some(started) = timed {
-                    time_end(&commands, started, &self.times);
+                if let Some((started, lead)) = timed {
+                    time_end(&commands, started, lead, &self.times);
                 }
                 commands.commit();
                 self.count += 1;
                 self.copies.push_back((self.count, commands));
                 Some(Copy(self.count))
             })
+        }
+
+        /// The copies that are through leave the list; one that ended
+        /// with an error is said once (`failed`).
+        fn pop_through(&mut self) {
+            let (through, failed) = retired(self.copies.iter().map(|(_, commands)| commands.status()));
+            if failed && !self.failed {
+                let why = self
+                    .copies
+                    .iter()
+                    .take(through)
+                    .find_map(|(_, commands)| commands.error())
+                    .map_or_else(|| "no reason given".to_string(), |e| e.localizedDescription().to_string());
+                log::warn!("frame gen: a copy failed on the second queue ({why})");
+                self.failed = true;
+            }
+            self.copies.drain(..through);
+        }
+
+        /// A copy ended with an error since this queue was made: Metal
+        /// shows nothing of such a frame, and the pacing thread ends
+        /// (`Presenter::ended`).
+        pub(super) fn failed(&mut self) -> bool {
+            self.pop_through();
+            self.failed
         }
 
         /// Whether the copy is through, without blocking.
@@ -1920,6 +2058,55 @@ mod tests {
         // the wait's limit is no copy's time: a stalled GPU would start
         // the next copies as early as they can be
         assert_eq!(late_learnt(1.0, 1000.0, false), 1.0);
+    }
+
+    /// The render thread joins the pacing thread when the presenter goes:
+    /// each frame still queued then asked for its drawables, a second's
+    /// wait each where the layer had none to give.
+    #[test]
+    fn a_presenter_that_ends_shows_none_of_the_frames_still_queued() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(SLOTS);
+        let ending = std::sync::atomic::AtomicBool::new(false);
+        for frame in 1..=3 {
+            tx.send(frame).expect("room for a frame");
+        }
+        assert!(matches!(next_job(&rx, &ending), Next::Job(1)));
+        ending.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(matches!(next_job(&rx, &ending), Next::End), "frames 2 and 3 are not taken");
+        // (while it runs, a quiet moment is no end, and the frames sent
+        // before the sender went are still shown: `ending` is set where
+        // they must not be)
+        let (tx, rx) = std::sync::mpsc::sync_channel(SLOTS);
+        let ending = std::sync::atomic::AtomicBool::new(false);
+        assert!(matches!(next_job(&rx, &ending), Next::Idle));
+        tx.send(7).expect("room for a frame");
+        drop(tx);
+        assert!(matches!(next_job(&rx, &ending), Next::Job(7)));
+        assert!(matches!(next_job(&rx, &ending), Next::End));
+    }
+
+    #[test]
+    fn a_copys_lateness_is_counted_from_the_lead_it_was_started_with() {
+        // started 3 ms before its aim, through after 5: 2 ms late, whatever
+        // the mean has become since (it gave 80 % of that, and nothing for
+        // a copy later than the mean alone)
+        assert!((late_by(5.0, 3.0) - 2.0).abs() < 1e-6);
+        // through before its aim: not late
+        assert_eq!(late_by(2.0, 3.0), 0.0);
+        assert_eq!(late_by(4.0, 0.0), 4.0);
+    }
+
+    #[test]
+    fn a_copys_time_ends_when_the_gpu_ended_it_not_when_its_handler_ran() {
+        // the handler ran 6 ms after the copy's start, 1.5 ms after the GPU
+        // said it ended (host times in seconds)
+        assert!((copy_delay(6.0, 100.0105, 100.009) - 4.5).abs() < 1e-3);
+        // no end time from Metal, or one after the handler's own: the
+        // handler's time stands
+        assert_eq!(copy_delay(6.0, 100.0105, 0.0), 6.0);
+        assert_eq!(copy_delay(6.0, 100.0105, 100.02), 6.0);
+        // never before its start
+        assert_eq!(copy_delay(6.0, 100.5, 100.0), 0.0);
     }
 
     /// A frame whose image the pacing thread still held past the wait's
@@ -1991,6 +2178,22 @@ mod tests {
         }
     }
 
+    /// A copy Metal ended with an error is through, like one it completed
+    /// (its images go back), and says that the second queue failed: the
+    /// pacing thread ends then, and the window presents its own frames. It
+    /// was retired like the others, and a queue that kept failing left the
+    /// last image shown on the window.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_that_failed_is_through_and_says_so() {
+        use objc2_metal::MTLCommandBufferStatus as S;
+        assert_eq!(raw::retired([S::Completed, S::Error, S::Committed, S::Error]), (2, true));
+        assert_eq!(raw::retired([S::Completed, S::Completed, S::Scheduled]), (2, false));
+        // (a copy behind one still running is not looked at yet)
+        assert_eq!(raw::retired([S::Committed, S::Error]), (0, false));
+        assert_eq!(raw::retired([]), (0, false));
+    }
+
     /// Metal says itself when a copy ended, and how long after its start:
     /// the pacing thread waits for none (its wait for one in sixteen held
     /// it for up to a second behind a stalled GPU). A copy the GPU never
@@ -2015,10 +2218,10 @@ mod tests {
         let queue = hal.raw_device().newCommandQueue().expect("a command queue");
         let times = raw::Times::default();
         let never = queue.commandBuffer().expect("a command buffer");
-        raw::time_end(&never, Instant::now(), &times);
+        raw::time_end(&never, Instant::now(), 0.0, &times);
         let committed = queue.commandBuffer().expect("a command buffer");
         let started = Instant::now();
-        raw::time_end(&committed, started, &times);
+        raw::time_end(&committed, started, 2.5, &times);
         committed.commit();
         // (the test waits for the time to come; the pacing thread reads
         // what has come by its next frame)
@@ -2028,7 +2231,8 @@ mod tests {
         let waited = started.elapsed().as_secs_f32() * 1000.0;
         let times = std::mem::take(&mut *times.lock().expect("the times"));
         assert_eq!(times.len(), 1, "one time, the ended copy's: {times:?}");
-        assert!((0.0..=waited).contains(&times[0]), "{times:?} within {waited} ms");
+        assert!((0.0..=waited).contains(&times[0].0), "{times:?} within {waited} ms");
+        assert_eq!(times[0].1, 2.5, "with the lead it was started with");
     }
 
     #[test]

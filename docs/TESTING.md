@@ -16488,9 +16488,12 @@ What the inventory must show with these scenarios:
   generated … ms (sd …), generated to real … ms (sd …), <n> never shown`:
   the gaps between the times Metal says the frames were shown, from each
   drawable's `presentedTime`. Even gaps and none never shown are what to
-  look for. In a window that fills the screen the times are the screen's
-  refreshes; in a smaller one without vertical sync they follow the
-  presents.
+  look for. That line is the second queue's only: with
+  `AURORA_FG_PRESENT_QUEUE=0` the frames are wgpu's to present and only
+  the `frame gen present (…)` line is written, so the two are compared by
+  the gaps asked for and by eye. In a window that fills the screen the
+  times are the screen's refreshes; in a smaller one without vertical sync
+  they follow the presents.
   - Measured on an Apple M5 Pro (120 Hz screen, a 1920x1080 window: 3840x1884
     pixels, the world at 1920x942; demo plaza, High): 108 frames a second
     without it, 60 drawn and 60 generated with it (the window fills the

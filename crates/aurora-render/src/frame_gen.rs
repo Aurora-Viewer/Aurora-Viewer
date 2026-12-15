@@ -587,6 +587,17 @@ fn camera_jumped(before: (glam::Vec3, Mat4), now: (glam::Vec3, Mat4)) -> bool {
     before.0.distance(now.0) > JUMP_METRES || forward(before.1).dot(forward(now.1)) < JUMP_COS
 }
 
+/// How long frame generation stays off after its pacing thread ended by
+/// itself (a copy failed on its queue): a queue that keeps failing is not
+/// made again, with its images, at every frame.
+const PRESENT_HOLD: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether the pacing thread has not ended by itself for a while
+/// (`failed`: the last time it did).
+pub(crate) fn present_settled(failed: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    failed.is_none_or(|t| now.saturating_duration_since(t) >= PRESENT_HOLD)
+}
+
 /// How long frame generation stays off after video memory refused
 /// something: long enough not to take its memory again, and be refused
 /// again, every few seconds.
@@ -689,6 +700,8 @@ pub(crate) struct FrameGen {
     /// Frames are generated now (`set_enabled`).
     enabled: bool,
     presenter: Option<crate::frame_gen_present::Presenter>,
+    /// When the pacing thread last ended by itself (`present_settled`).
+    present_failed: Option<std::time::Instant>,
 }
 
 fn compute(device: &wgpu::Device, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
@@ -789,6 +802,7 @@ impl FrameGen {
             had_motion: None,
             generated: None,
             presenter: None,
+            present_failed: None,
             present: true,
             enabled: true,
         }
@@ -905,6 +919,7 @@ impl FrameGen {
             had_motion: None,
             generated: None,
             presenter: None,
+            present_failed: None,
             present,
             enabled: true,
         }
@@ -957,6 +972,21 @@ impl FrameGen {
         if !self.present || !self.enabled {
             return None;
         }
+        // The pacing thread ended by itself (a copy failed on its queue,
+        // `RawPresent::failed`): the frames handed to it would be shown by
+        // nobody, the window keeping its last image. The window presents
+        // its own, and frame generation stays off a while (`presents`).
+        if self.presenter.as_ref().is_some_and(|p| p.ended()) {
+            log::warn!("frame gen: the pacing thread ended, off for {PRESENT_HOLD:?} (the window presents its own frames)");
+            self.presenter = None;
+            self.generated = None;
+            self.present_failed = Some(std::time::Instant::now());
+        }
+        // (asked here too: the renderer turns it off for that while, but
+        // not the test modes)
+        if !self.presents(std::time::Instant::now()) {
+            return None;
+        }
         let size = (config.width, config.height);
         // (a vsync change too: the pacing thread paces by the present mode)
         if self
@@ -997,6 +1027,13 @@ impl FrameGen {
             self.presenter = None;
         }
         target
+    }
+
+    /// Whether its frames can be shown at `now`: not for a while after the
+    /// pacing thread ended by itself (`present_settled`). The renderer
+    /// turns frame generation off meanwhile, its memory given back.
+    pub(crate) fn presents(&self, now: std::time::Instant) -> bool {
+        present_settled(self.present_failed, now)
     }
 
     /// What frame generation adds to the input's way to the screen (ms):
@@ -2027,6 +2064,16 @@ mod tests {
         // a teleport in the region, a camera turned round
         assert!(camera_jumped(at(0.0, 0.0), at(200.0, 0.0)));
         assert!(camera_jumped(at(0.0, 0.0), at(0.0, 2.5)));
+    }
+
+    #[test]
+    fn a_pacing_thread_that_ended_holds_it_off_a_while() {
+        let t = std::time::Instant::now();
+        assert!(present_settled(None, t));
+        assert!(!present_settled(Some(t), t));
+        assert!(!present_settled(Some(t), t + PRESENT_HOLD / 2));
+        assert!(present_settled(Some(t), t + PRESENT_HOLD));
+        assert!(!present_settled(Some(t + PRESENT_HOLD), t));
     }
 
     #[test]

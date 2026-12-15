@@ -14561,7 +14561,9 @@ impl Backend {
                     && !self.external
                     && !self.vr.state().engaged()
                     && !surface.minimised
-                    && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
+                    && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now())
+                    // (nor for a while after its pacing thread ended by itself)
+                    && self.frame_gen.as_ref().is_none_or(|fg| fg.presents(std::time::Instant::now()));
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
                 if setting && memory == self.frame_gen_memory_full {
@@ -18169,7 +18171,14 @@ impl Backend {
         // none): it gave a blended pixel the motion of what is behind it,
         // and moving hair or glass smeared in the frames it made. Nothing
         // else reads that depth after this point then; the motion blur and
-        // the traced reflections read the motion as they do under TAA
+        // the traced reflections read the motion as they do under TAA.
+        // The normal goes with the motion: the upscalers and the frame
+        // interpolation take a pixel for drawn by it (dlss_motion.wgsl
+        // `motion_of`), so a blended face before the sky must write it for
+        // its motion to count. The traced reflections, which read it later
+        // for the opaque surface behind, take the triangle's normal from
+        // the depth where the two differ (rt_history.wgsl `smooth_normal`,
+        // rt_reflect.wgsl `kept_above`)
         if let (pipe, Some(view), true) = (&self.pipelines.fsr_blend_normal, motion_depth, blend_faces) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fsr blended faces motion"),
