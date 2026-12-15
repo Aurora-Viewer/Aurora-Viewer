@@ -16607,9 +16607,13 @@ What the inventory must show with these scenarios:
     `AURORA_FG_PROTO_FRAMES=626-636`, the cards of the crowd's rows are
     whole in `live_631` as in `real_631`; before, their outlines were
     doubled and broken there. A card whose picture is retaken between two
-    frames can still look soft in the one made between them. With
-    ray-traced reflections the surface behind a card is then mirrored by
-    its triangles' normal, as under the blended faces.
+    frames can still look soft in the one made between them.
+  - For frame interpolation alone, both passes (the cards', then the
+    blended faces') are drawn once the traced reflections have read the
+    mesh normals (`BlendMotionReader::after_reflections`): the surface
+    behind a card or a blended face is mirrored as with frame
+    interpolation off. Ray tracing needs `AURORA_RT_SHADOWS=1` beside
+    `AURORA_RT_REFLECTIONS=1` (the log then says `ray tracing on:`).
   - `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
     viewer runs (without `AURORA_METALFX_FG`, which holds it either way):
     off, the pacing thread ends and wgpu presents again;

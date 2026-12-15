@@ -1121,10 +1121,9 @@ impl BlendMotionSwitches {
 /// normal is not 0 (dlss_motion.wgsl `motion_of`): with the normal left, a
 /// card in front of the ground read as a thing that moves with the camera.
 /// Cleared, the pixel is moved by the camera through the card's depth. The
-/// traced reflections of the surface behind that card then find a normal
-/// that is not its own and take the triangle's from the depth, as they do
-/// wherever the prepass's is another face's (rt_history.wgsl
-/// `smooth_normal`, rt_reflect.wgsl `kept_above`).
+/// pass is drawn once the traced reflections have read the normals
+/// (`BlendMotionReader::after_reflections`): they mirror the surface behind
+/// a card as with the interpolation off.
 pub(crate) const CARDS_CLEARED_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::ALL;
 
 /// What the blended faces' own depth and motion are drawn for this frame
@@ -1170,6 +1169,16 @@ impl BlendMotionReader {
     /// motion input would take the card's pixel for the surface behind it.
     /// TAA moves a pixel by its motion alone.
     fn cards_cleared(self) -> bool {
+        self == BlendMotionReader::FrameGen
+    }
+
+    /// The cards' and the blended faces' passes are drawn once the traced
+    /// reflections have read the normals: frame interpolation reads them
+    /// at the frame's end only, and the reflections of the opaque surface
+    /// behind a blended face or a card then find that surface's own
+    /// normal, as with the interpolation off. Under TAA and FSR the passes
+    /// keep their place, before the scene.
+    fn after_reflections(self) -> bool {
         self == BlendMotionReader::FrameGen
     }
 
@@ -18186,77 +18195,92 @@ impl Backend {
         };
         // (which frame generation then reads, `frame_gen_depth`)
         let fg_depth_drawn = self.targets.ao_depth.is_none() && motion_depth.is_some();
-        if let (Some(view), true) = (motion_depth, cards_depth) {
-            // (frame interpolation alone: the motion and the normal under
-            // a card cleared with it, `BlendMotionReader::cards_cleared`)
-            let cleared = normals.is_some() && blend_motion.is_some_and(BlendMotionReader::cards_cleared);
-            let (pipe, target) = if cleared {
-                (&self.impostors.sprite_cleared, normal_target(wgpu::LoadOp::Load))
-            } else {
-                (&self.impostors.sprite_depth, None)
-            };
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("taa impostor cards depth"),
-                color_attachments: target.as_slice(),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+        // Both passes, the cards' then the blended faces': drawn here for
+        // TAA and FSR, and after the traced reflections for frame
+        // interpolation alone (`BlendMotionReader::after_reflections`). The
+        // copy of the prepass above is made here in every case: without
+        // MSAA, scene pass A draws into that depth
+        let draw_blend_motion = |encoder: &mut wgpu::CommandEncoder| {
+            if let (Some(view), true) = (motion_depth, cards_depth) {
+                // (frame interpolation alone: the motion and the normal under
+                // a card cleared with it, `BlendMotionReader::cards_cleared`)
+                let cleared = normals.is_some() && blend_motion.is_some_and(BlendMotionReader::cards_cleared);
+                let (pipe, target) = if cleared {
+                    (&self.impostors.sprite_cleared, normal_target(wgpu::LoadOp::Load))
+                } else {
+                    (&self.impostors.sprite_depth, None)
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("taa impostor cards depth"),
+                    color_attachments: target.as_slice(),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            pass.set_pipeline(pipe);
-            pass.set_bind_group(3, &self.impostors.bind_group, &[]);
-            pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
-            pass.draw(0..6, 0..n_sprites as u32);
-        }
-        // ---- FSR and TAA: the blended faces drawn over what lies behind
-        // them, even faint glass, give their own depth and motion, so they
-        // keep their history (the occlusion and the contact shadows have read
-        // that depth; GTAO those normals). Without them TAA moved a blended
-        // pixel as the surface behind it, and blended hair trailed beside
-        // the head while the camera turned (#5681). Under DLSS too: its display
-        // depth is FSR's (`encode_depth`), which DOF and the other passes
-        // at the display size read; Ray Reconstruction's depth, motion and
-        // guides are its own copies, taken before (`RrInputs`). And for
-        // MetalFX's frame interpolation without TAA or FSR (SMAA, FXAA,
-        // MSAA, whose prepass, depth and motion are single-sampled too, or
-        // none): it gave a blended pixel the motion of what is behind it,
-        // and moving hair or glass smeared in the frames it made. Nothing
-        // else reads that depth after this point then; the motion blur and
-        // the traced reflections read the motion as they do under TAA.
-        // The normal goes with the motion: the upscalers and the frame
-        // interpolation take a pixel for drawn by it (dlss_motion.wgsl
-        // `motion_of`), so a blended face before the sky must write it for
-        // its motion to count. The traced reflections, which read it later
-        // for the opaque surface behind, take the triangle's normal from
-        // the depth where the two differ (rt_history.wgsl `smooth_normal`,
-        // rt_reflect.wgsl `kept_above`)
-        if let (pipe, Some(view), true) = (&self.pipelines.fsr_blend_normal, motion_depth, blend_faces) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("fsr blended faces motion"),
-                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+                pass.draw(0..6, 0..n_sprites as u32);
+            }
+            // ---- FSR and TAA: the blended faces drawn over what lies behind
+            // them, even faint glass, give their own depth and motion, so they
+            // keep their history (the occlusion and the contact shadows have read
+            // that depth; GTAO those normals). Without them TAA moved a blended
+            // pixel as the surface behind it, and blended hair trailed beside
+            // the head while the camera turned (#5681). Under DLSS too: its display
+            // depth is FSR's (`encode_depth`), which DOF and the other passes
+            // at the display size read; Ray Reconstruction's depth, motion and
+            // guides are its own copies, taken before (`RrInputs`). And for
+            // MetalFX's frame interpolation without TAA or FSR (SMAA, FXAA,
+            // MSAA, whose prepass, depth and motion are single-sampled too, or
+            // none): it gave a blended pixel the motion of what is behind it,
+            // and moving hair or glass smeared in the frames it made. Nothing
+            // else reads that depth then, and the pass is drawn after the
+            // traced reflections, which find the opaque surface's own normal
+            // and motion (`after_reflections`); the motion blur reads the
+            // motion as it does under TAA.
+            // The normal goes with the motion: the upscalers and the frame
+            // interpolation take a pixel for drawn by it (dlss_motion.wgsl
+            // `motion_of`), so a blended face before the sky must write it for
+            // its motion to count. Under TAA and FSR the traced reflections
+            // read it later for the opaque surface behind: they take the
+            // triangle's normal from the depth where the two differ by more
+            // than 45°, a mirror ray already above the stored one left as it
+            // is (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl
+            // `kept_above`)
+            if let (pipe, Some(view), true) = (&self.pipelines.fsr_blend_normal, motion_depth, blend_faces) {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("fsr blended faces motion"),
+                    color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            draw_sided(&mut pass, pipe, rg.blend, 0);
-            draw_under(&mut pass, pipe, rg.blend_under);
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                draw_sided(&mut pass, pipe, rg.blend, 0);
+                draw_under(&mut pass, pipe, rg.blend_under);
+            }
+        };
+        let blend_motion_late = blend_motion.is_some_and(BlendMotionReader::after_reflections);
+        if !blend_motion_late {
+            draw_blend_motion(&mut encoder);
         }
         self.water_effects.encode(&mut encoder);
         // ---- planar reflections
@@ -19385,6 +19409,11 @@ impl Backend {
                 _ => false,
             };
 
+        // (the cards' and the blended faces' depth and motion for frame
+        // interpolation alone: the reflections have read the normals)
+        if blend_motion_late {
+            draw_blend_motion(&mut encoder);
+        }
         mark(&mut encoder, MARK_COPY_END);
 
         // the copy of the depth `RiggedBlendDepth::Layered` and `Layers`
@@ -23346,6 +23375,14 @@ mod tests {
         // TAA moves a pixel by its motion alone, FSR reads no card
         assert!(!BlendMotionReader::Taa.cards_cleared());
         assert!(!BlendMotionReader::Fsr.cards_cleared());
+    }
+
+    #[test]
+    fn frame_interpolation_alone_draws_its_motion_after_the_traced_reflections() {
+        assert!(BlendMotionReader::FrameGen.after_reflections());
+        // TAA and FSR: the order `main` has
+        assert!(!BlendMotionReader::Taa.after_reflections());
+        assert!(!BlendMotionReader::Fsr.after_reflections());
     }
 
     #[test]
