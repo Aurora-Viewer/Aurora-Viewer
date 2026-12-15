@@ -16101,9 +16101,8 @@ What the inventory must show with these scenarios:
   list, as before, instead of an index by id built at the first lookup and
   dropped at any change of the list (`world::social::Friends`); the
   mini-map and the map of People › Near you each gather the avatars' places
-  for themselves instead of once a frame; and People › Near you builds the
-  badges of the rows out of view. The picture is the same. `alt`: the old
-  way one second in three, `xmode=old` / `xmode=new` at the end of the
+  for themselves instead of once a frame. The picture is the same. `alt`:
+  the old way one second in three, `xmode=old` / `xmode=new` at the end of the
   `perf summary` lines. Compare `u_maps`, `u_people`, `u_tags` and
   `u_chat` with the mini-map, People and Conversations open: the walk
   costs most with many friends and many avatars around. Scene in demo:

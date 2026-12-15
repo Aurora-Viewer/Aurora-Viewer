@@ -59,7 +59,7 @@ fn exception(name: &str) -> bool {
 
 impl World {
     fn rlva_im_reply(&mut self, to: Uuid, message: &str, busy: bool) {
-        let offline = self.social.friends.get(&to).is_some_and(|f| !f.online);
+        let offline = self.social.friends.any_entry(&to, |f| !f.online);
         // RlvUtil::sendIMMessage (rlvcommon.cpp): utf8str_split on '\n'
         for chunk in super::chat::utf8_split(message, b'\n') {
             if self.rlva.out.len() >= 256 {

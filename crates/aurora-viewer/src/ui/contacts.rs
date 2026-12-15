@@ -1443,7 +1443,7 @@ fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {
 fn friend_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let sel = &st.friends_sel;
     let n = sel.len();
-    let all_online = sel.iter().all(|id| world.social.friends.get(id).is_some_and(|f| f.online));
+    let all_online = sel.iter().all(|id| world.social.friends.any_entry(id, |f| f.online));
     // FSFloaterContacts::onImButtonClicked: one friend, an IM; several, a
     // conference, only when all are online (refreshRightsChangeList: an
     // offline friend would be dropped from the session without a word).
@@ -1902,7 +1902,7 @@ fn sets_tab(
             .or_else(|| social.names.get(id).cloned())
             .unwrap_or_else(|| "…".into())
     };
-    let online = |id: &Uuid| social.friends.get(id).is_some_and(|f| f.online);
+    let online = |id: &Uuid| social.friends.any_entry(id, |f| f.online);
     let count = members.len();
     let filter = st.set_filter.trim().to_lowercase();
     members.retain(|id| super::people::matches_name(world, NameScope::Roster, id, &name_of(id), &filter));

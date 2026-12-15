@@ -47,24 +47,55 @@ pub struct Friend {
 #[derive(Default)]
 pub struct Friends {
     list: Vec<Friend>,
-    by_id: std::sync::OnceLock<HashMap<Uuid, usize>>,
+    by_id: std::sync::OnceLock<FriendIndex>,
+}
+
+/// Where each friend is first listed, and whether one is listed more than
+/// once (the login's list is kept as it comes, `Social::from_login`).
+struct FriendIndex {
+    first: HashMap<Uuid, usize>,
+    twice: bool,
 }
 
 impl Friends {
+    fn index(&self) -> &FriendIndex {
+        self.by_id.get_or_init(|| {
+            let mut first = HashMap::with_capacity(self.list.len());
+            let mut twice = false;
+            // from the end: the first one listed is the one kept
+            for (at, f) in self.list.iter().enumerate().rev() {
+                twice |= first.insert(f.id, at).is_some();
+            }
+            FriendIndex { first, twice }
+        })
+    }
+
     /// The friend `id`, the first one listed should it be listed twice.
     pub fn get(&self, id: &Uuid) -> Option<&Friend> {
         // AURORA_UI_STEADY=0|alt: the whole list walked, to compare
         if crate::ui_steady::old() {
             return self.list.iter().find(|f| f.id == *id);
         }
-        let index = self.by_id.get_or_init(|| {
-            let mut index = HashMap::with_capacity(self.list.len());
-            for (at, f) in self.list.iter().enumerate() {
-                index.entry(f.id).or_insert(at);
-            }
-            index
-        });
-        index.get(id).and_then(|&at| self.list.get(at))
+        self.index().first.get(id).and_then(|&at| self.list.get(at))
+    }
+
+    /// Whether an entry of the friend `id` passes `test`: any of them should
+    /// the friend be listed twice (each with the rights the login gave it),
+    /// as the walk of the list answered.
+    pub fn any_entry(&self, id: &Uuid, test: impl Fn(&Friend) -> bool) -> bool {
+        let listed = |f: &&Friend| f.id == *id;
+        // AURORA_UI_STEADY=0|alt: the whole list walked, to compare
+        if crate::ui_steady::old() {
+            return self.list.iter().filter(listed).any(test);
+        }
+        let index = self.index();
+        let Some(&at) = index.first.get(id) else {
+            return false;
+        };
+        if !index.twice {
+            return self.list.get(at).is_some_and(test);
+        }
+        self.list.get(at..).is_some_and(|rest| rest.iter().filter(listed).any(test))
     }
 
     pub fn has(&self, id: &Uuid) -> bool {
@@ -294,8 +325,7 @@ impl Social {
     /// never the permissions we grant the other resident.
     pub fn can_map_friend(&self, id: Uuid) -> bool {
         self.friends
-            .get(&id)
-            .is_some_and(|f| f.online && f.rights_has & rights::MAP_LOCATION != 0)
+            .any_entry(&id, |f| f.online && f.rights_has & rights::MAP_LOCATION != 0)
     }
 
     /// LLAvatarTracker::formFriendship: a new friend sees the other online
@@ -433,6 +463,8 @@ mod tests {
         let mut friends = Friends::from(vec![friend(1, true), friend(2, false), friend(1, false)]);
         assert!(friends.get(&id(1)).is_some_and(|f| f.online), "the first one listed");
         assert!(friends.has(&id(2)) && !friends.has(&id(3)));
+        assert!(friends.any_entry(&id(1), |f| !f.online), "any of its entries");
+        assert!(!friends.any_entry(&id(2), |f| f.online) && !friends.any_entry(&id(3), |_| true));
         friends.push(friend(3, true));
         assert!(friends.has(&id(3)), "pushed");
         friends.retain(|f| f.id != id(2));
@@ -444,6 +476,7 @@ mod tests {
         assert!(friends.get(&id(3)).is_some_and(|f| !f.online), "changed in place");
         *friends = vec![friend(4, true)];
         assert!(friends.has(&id(4)) && !friends.has(&id(1)), "replaced");
+        assert!(friends.any_entry(&id(4), |f| f.online), "listed once");
         friends.clear();
         assert!(!friends.has(&id(4)), "cleared");
     }
