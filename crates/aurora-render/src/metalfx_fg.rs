@@ -152,8 +152,9 @@ mod imp {
     /// What the device that opened last allows ([`support_on`]): 0 unknown,
     /// 1 ready, 2 not on this GPU or macOS.
     static DEVICE: AtomicU8 = AtomicU8::new(0);
-    /// The last interpolator asked for could not be made. Cleared by the
-    /// next one made.
+    /// The last interpolator asked for could not be made. Cleared when
+    /// MetalFX is asked for another (`Maker::interpolator`) and by the next
+    /// interpolation made.
     static FAILED: AtomicBool = AtomicBool::new(false);
 
     pub(crate) fn support_on(device: &wgpu::Device) -> crate::MetalFxSupport {
@@ -201,8 +202,9 @@ mod imp {
 
     /// The MetalFX object, reached only through `&mut` or by value: its
     /// setters are not thread-safe. Made on the [`Maker`]'s worker thread,
-    /// then used by the renderer's thread.
-    pub(crate) struct Interpolator(Retained<ProtocolObject<dyn MTLFXFrameInterpolator>>);
+    /// then used by the renderer's thread. With it, the pipeline of the
+    /// inputs' pass, made by the same worker ([`inputs_pipeline`]).
+    pub(crate) struct Interpolator(Retained<ProtocolObject<dyn MTLFXFrameInterpolator>>, wgpu::RenderPipeline);
 
     // SAFETY: a Metal object may be used from any thread, one at a time;
     // `Interpolator` gives the object out only through `&mut self`, so a
@@ -214,7 +216,57 @@ mod imp {
 
     impl Interpolator {
         fn share(&self) -> Interpolator {
-            Interpolator(self.0.clone())
+            Interpolator(self.0.clone(), self.1.clone())
+        }
+    }
+
+    /// The pipeline of the inputs' pass (dlss_motion.wgsl), its fragment
+    /// entry named, or why the device refused it. The driver compiles it:
+    /// 105 to 152 ms on an Apple M5 Pro the first time Metal sees the
+    /// shader, under a millisecond once it is in Metal's cache, so the
+    /// [`Maker`]'s worker makes it, not a frame. The device's refusals of
+    /// the shader and the pipeline count (Metal's compiler among them): a
+    /// pipeline it refused, set in the frame's encoder, has the whole frame
+    /// rejected, a black window, where only the generated frames are to be
+    /// left out.
+    fn inputs_pipeline(device: &wgpu::Device, entry: &str) -> Result<wgpu::RenderPipeline, String> {
+        let (pipeline, refused) = crate::gpu_alloc::scoped_error(device, || {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("MetalFX frame interpolation inputs"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
+            });
+            use crate::pipeline_cache::CachedPipelines as _;
+            device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+                label: Some("MetalFX frame interpolation inputs"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(MOTION_FORMAT.into())],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        match refused {
+            Some(why) => Err(why),
+            None => Ok(pipeline),
         }
     }
 
@@ -226,6 +278,7 @@ mod imp {
     /// 430 ms for each new size or format on an Apple M5 Pro (the first
     /// time, while it compiles its kernels; a few ms after), which on the
     /// render thread would hold a frame at every step of a window's resize.
+    /// The pipeline of the inputs' pass is made there with it.
     /// No frame is generated until it is there. One is made at a time; the
     /// last one made is kept, and serves again when the targets are made
     /// anew at its sizes.
@@ -235,6 +288,9 @@ mod imp {
         /// its request is left since it started: other sizes asked, or
         /// frame generation off
         working: Option<(Sizes, std::sync::mpsc::Receiver<Option<Interpolator>>, bool)>,
+        /// the fragment entry of the inputs' pass, when it is not the
+        /// shader's own (tests)
+        inputs: Option<&'static str>,
         made: Option<(Sizes, Interpolator)>,
         /// sizes MetalFX or the viewer refused: not asked again until
         /// other sizes are
@@ -253,6 +309,7 @@ mod imp {
             format: wgpu::TextureFormat,
         ) -> Option<Interpolator> {
             let sizes = (render, display, format);
+            let mut stopped = false;
             if let Some((at, rx, left)) = &mut self.working {
                 *left |= *at != sizes;
                 let (at, left) = (*at, *left);
@@ -269,7 +326,10 @@ mod imp {
                         self.refused = Some(at);
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => failed("its worker thread stopped"),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        failed("its worker thread stopped");
+                        stopped = true;
+                    }
                 }
                 self.working = None;
             }
@@ -290,6 +350,14 @@ mod imp {
                 return Some(made.share());
             }
             if super::support() != crate::MetalFxSupport::NoDevice {
+                // MetalFX is asked anew (other sizes, or the same once
+                // frame generation was off): this request has not failed,
+                // and Preferences said it had while it was made. Not the
+                // retry after a worker that stopped, said to have failed
+                // until an interpolation is made.
+                if !stopped {
+                    FAILED.store(false, Ordering::Relaxed);
+                }
                 self.start(device, sizes);
             }
             None
@@ -312,6 +380,16 @@ mod imp {
             // makes is kept all the same)
             if let Some((_, _, left)) = &mut self.working {
                 *left = true;
+            }
+        }
+
+        /// A maker whose inputs' pass has the fragment entry named: one
+        /// the shader lacks stands for a pipeline the device refuses.
+        #[cfg(test)]
+        pub(crate) fn with_inputs(entry: &'static str) -> Self {
+            Self {
+                inputs: Some(entry),
+                ..Self::default()
             }
         }
 
@@ -346,6 +424,7 @@ mod imp {
                 return;
             };
             let (tx, rx) = std::sync::mpsc::channel();
+            let (device, entry) = (device.clone(), self.inputs.unwrap_or("fs_depth_motion"));
             let spawned = std::thread::Builder::new().name("aurora-metalfx-fg".into()).spawn(move || {
                 let started = std::time::Instant::now();
                 // SAFETY: a descriptor of plain numbers and formats the
@@ -367,19 +446,28 @@ mod imp {
                     d.setOutputHeight(display.1 as usize);
                     d.newFrameInterpolatorWithDevice(&raw)
                 };
-                match &made {
-                    Some(_) => log::info!(
-                        "MetalFX frame interpolation: interpolator {}x{} to {}x{} {format:?} made in {} ms",
+                if made.is_none() {
+                    warn(&format!("no interpolator for {render:?} to {display:?}"));
+                }
+                let made = made.and_then(|made| match inputs_pipeline(&device, entry) {
+                    Ok(pipeline) => Some(Interpolator(made, pipeline)),
+                    Err(why) => {
+                        warn(&format!("the device refused its inputs' pass ({why})"));
+                        None
+                    }
+                });
+                if made.is_some() {
+                    log::info!(
+                        "MetalFX frame interpolation: interpolator {}x{} to {}x{} {format:?} and its inputs' pass made in {} ms",
                         render.0,
                         render.1,
                         display.0,
                         display.1,
                         started.elapsed().as_millis()
-                    ),
-                    None => warn(&format!("no interpolator for {render:?} to {display:?}")),
+                    );
                 }
                 // (the renderer gone meanwhile: nobody to receive it)
-                let _ = tx.send(made.map(Interpolator));
+                let _ = tx.send(made);
             });
             match spawned {
                 Ok(_) => self.working = Some((sizes, rx, false)),
@@ -424,20 +512,7 @@ mod imp {
             display: (u32, u32),
             usages: (wgpu::TextureUsages, wgpu::TextureUsages),
         ) -> Option<Self> {
-            Self::with_inputs(device, queue, interpolator, render, display, usages, "fs_depth_motion")
-        }
-
-        /// [`Self::new`] with the fragment entry of the inputs' pass named:
-        /// one the shader lacks stands for a pipeline the device refuses.
-        pub(super) fn with_inputs(
-            device: &wgpu::Device,
-            queue: &wgpu::Queue,
-            interpolator: Interpolator,
-            render: (u32, u32),
-            display: (u32, u32),
-            (scene, output): (wgpu::TextureUsages, wgpu::TextureUsages),
-            entry: &str,
-        ) -> Option<Self> {
+            let (scene, output) = usages;
             let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             // SAFETY: plain reads of the interpolator's properties
             let needs = unsafe {
@@ -482,59 +557,22 @@ mod imp {
                 failed("the video memory refused its textures");
                 return None;
             }
-            // the device's refusals of the pass's shader, pipeline and
-            // buffer count too (Metal's compiler among them): a pipeline it
-            // refused, set in the frame's encoder, has the whole frame
-            // rejected, a black window, where only the generated frames
-            // are to be left out
-            let ((pipeline, buffer), refused) = crate::gpu_alloc::scoped_error(device, || {
-                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("MetalFX frame interpolation inputs"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
-                });
-                let pipeline = {
-                    use crate::pipeline_cache::CachedPipelines as _;
-                    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-                        label: Some("MetalFX frame interpolation inputs"),
-                        layout: None,
-                        vertex: wgpu::VertexState {
-                            module: &shader,
-                            entry_point: Some("vs_main"),
-                            compilation_options: Default::default(),
-                            buffers: &[],
-                        },
-                        fragment: Some(wgpu::FragmentState {
-                            module: &shader,
-                            entry_point: Some(entry),
-                            compilation_options: Default::default(),
-                            targets: &[Some(MOTION_FORMAT.into())],
-                        }),
-                        primitive: Default::default(),
-                        depth_stencil: Some(wgpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(true),
-                            depth_compare: Some(wgpu::CompareFunction::Always),
-                            stencil: Default::default(),
-                            bias: Default::default(),
-                        }),
-                        multisample: Default::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    })
-                };
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            // (the device's refusal of the pass's buffer counts too: set
+            // in the frame's encoder, it has the whole frame rejected)
+            let (buffer, refused) = crate::gpu_alloc::scoped_error(device, || {
+                device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("MetalFX frame interpolation inputs"),
                     size: std::mem::size_of::<MotionU>() as u64,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
-                });
-                (pipeline, buffer)
+                })
             });
             if let Some(why) = refused {
-                failed(&format!("the device refused its inputs' pass ({why})"));
+                failed(&format!("the device refused its inputs' buffer ({why})"));
                 return None;
             }
             FAILED.store(false, Ordering::Relaxed);
+            let pipeline = interpolator.1.clone();
             Some(Self {
                 raw: interpolator,
                 queue: queue.clone(),
@@ -887,6 +925,42 @@ mod tests {
         );
     }
 
+    /// A failure is shown (Preferences reads [`support`]) while its sizes
+    /// are asked and nothing new is: once MetalFX is asked again, for other
+    /// sizes or for the same after frame generation was off, that request
+    /// has not failed, and the note said it had while it was being made.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failure_is_shown_until_metalfx_is_asked_again_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let failed = || support() == crate::MetalFxSupport::Failed;
+        let refused_at_256 = |device: &wgpu::Device| {
+            let (mut maker, tx) = Maker::making((256, 256), (256, 256), format);
+            tx.send(None).expect("the maker listens");
+            assert!(maker.interpolator(device, (256, 256), (256, 256), format).is_none());
+            maker
+        };
+        // the window resized
+        let mut maker = refused_at_256(&device);
+        assert!(failed(), "MetalFX refused the sizes asked");
+        assert!(maker.interpolator(&device, (256, 256), (256, 256), format).is_none());
+        assert!(failed(), "still the sizes asked: still shown");
+        assert!(maker.interpolator(&device, (128, 128), (128, 128), format).is_none());
+        assert!(!failed(), "shown as failed at sizes MetalFX is only now asked for");
+        assert!(made(&mut maker, &device, 128).is_some());
+        // frame generation off, then on
+        let mut maker = refused_at_256(&device);
+        maker.ask_again();
+        assert!(failed(), "off: the last request failed and none is made");
+        assert!(maker.interpolator(&device, (256, 256), (256, 256), format).is_none());
+        assert!(!failed(), "shown as failed while MetalFX is asked again");
+        assert!(made(&mut maker, &device, 256).is_some());
+    }
+
     /// A refusal that comes for sizes left while they were being made is
     /// not kept, were they come back to in the meantime: they are asked
     /// again, as after any other sizes.
@@ -967,27 +1041,38 @@ mod tests {
         );
     }
 
-    /// A pipeline the device refuses gives no interpolation: drawn in the
+    /// The inputs' pass is made with the interpolator, on the worker: the
+    /// first frame that had the interpolator compiled the pass itself (105
+    /// to 152 ms on an Apple M5 Pro the first time Metal sees the shader).
+    /// A pass the device refuses gives no interpolator: drawn in the
     /// frame's encoder, it had the whole frame rejected, a black window,
     /// where frame generation alone is to be left out.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_refused_inputs_pipeline_gives_no_interpolation_gpu() {
+    fn a_refused_inputs_pass_gives_no_interpolator_gpu() {
         let _gpu = crate::test_gpu::lock();
-        let Some((device, queue)) = metalfx_device() else {
+        let Some((device, _queue)) = metalfx_device() else {
             return;
         };
         // (a refusal nothing checks goes to the device's handler, which
         // panics unless told otherwise)
         device.on_uncaptured_error(std::sync::Arc::new(|_| {}));
-        let mut maker = Maker::default();
-        let interpolator = made(&mut maker, &device, 256).expect("no interpolator after 10 s");
-        let scene = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
-        let output = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
-        let size = (256, 256);
-        let refused = Interpolation::with_inputs(&device, &queue, interpolator, size, size, (scene, output), "fs_missing");
-        assert!(refused.is_none(), "an interpolation with a pipeline the device refused");
-        assert_eq!(support(), crate::MetalFxSupport::Failed, "Preferences says so");
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let mut maker = Maker::with_inputs("fs_missing");
+        let started = std::time::Instant::now();
+        while support() != crate::MetalFxSupport::Failed {
+            assert!(
+                maker.interpolator(&device, (256, 256), (256, 256), format).is_none(),
+                "an interpolator whose inputs' pass the device refused"
+            );
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "no refusal after 10 s");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            maker.interpolator(&device, (256, 256), (256, 256), format).is_none(),
+            "sizes whose pass was refused are asked again at once"
+        );
+        assert!(support() == crate::MetalFxSupport::Failed, "Preferences says so");
     }
 
     /// The square of the tests above, its depth and motion `render` pixels
