@@ -261,6 +261,7 @@ struct Depths {
     rim: Vec<u8>,
     prior_legs: Option<Body>,
     travel: f32,
+    speed: f32,
     coverage: Vec<f32>,
     extension: Vec<f32>,
     blocks: Vec<SkinBind>,
@@ -275,6 +276,7 @@ impl Depths {
             rim: vec![4; WIDTH * HEIGHT],
             prior_legs: None,
             travel: 0.0,
+            speed: 0.0,
             coverage: vec![0.0; WIDTH * HEIGHT],
             extension: vec![0.0; WIDTH * HEIGHT],
             blocks: vec![EMPTY; DEPTH_BLOCKS],
@@ -297,7 +299,7 @@ impl Depths {
         // Ignore small joint noise. A lifted knee can still clear the panel
         // on the current frame even if its neighbours are uncovered.
         self.travel = self.prior_legs.replace(*body).map_or(0.0, |old| {
-            old.0[..2]
+            old.0[..4]
                 .iter()
                 .zip(&body.0)
                 .map(|(a, b)| a.a.distance(b.a).max(a.b.distance(b.b)))
@@ -416,15 +418,25 @@ impl Depths {
         // convert that change of source into a one-frame cloth impulse.
         let continuous = (0.0001..=0.16).contains(&dt) && self.previous.iter().any(|p| p[0] > MISS);
         let alpha = if continuous { 1.0 - (-17.0 * dt).exp() } else { 1.0 };
-        let stride = ramp(0.007, 0.024, self.travel);
-        let travel = stride * self.travel;
+        // Shins can travel farther than knees. Keep extrapolated depths
+        // moving with the measured surface, including at high frame rates.
+        // A sleeping field can accumulate a few millimetres of motion.
+        // Estimate speed over several samples so waking on a short frame
+        // cannot look like a sudden stride. Large steps clear immediately.
+        if continuous {
+            self.speed += (self.travel / dt - self.speed) * (1.0 - (-28.0 * dt).exp());
+        } else {
+            self.speed = 0.0;
+        }
+        let stride = ramp(0.16, 0.46, self.speed).max(ramp(0.010, 0.025, self.travel));
+        let response = alpha + (1.0 - alpha) * stride;
+
         for (i, cell) in self.scratch.iter_mut().enumerate() {
             let last = self.previous[i];
             let valid = self.rim[i] < 4;
             let target = if valid { 1.0 - ramp(0.6, 4.7, f32::from(self.rim[i])) } else { 0.0 };
             let confidence = &mut self.coverage[i];
             let measured = self.rim[i] == 0;
-            let response = if measured { alpha + (1.0 - alpha) * stride } else { alpha };
             *confidence += response * (target - *confidence);
             if !valid {
                 // Fade the last depth into limb contact instead of abruptly
@@ -439,7 +451,7 @@ impl Depths {
                     let delta = cell[k] - last[k];
                     // Coherent pressure can advance immediately. Isolated
                     // changes get a bounded approach speed even on long frames.
-                    // A receding, measured surface has the usual short release.
+                    // A receding surface has the usual short release.
                     let mut advance = 0.0_f32;
                     if delta > 0.0 && measured && i >= WIDTH && i + WIDTH < WIDTH * HEIGHT && i % WIDTH != 0 && i % WIDTH != WIDTH - 1 {
                         let push = |j: usize| {
@@ -455,7 +467,15 @@ impl Depths {
                         // Spend only part of the 7 mm contact margin on noise.
                         advance = pressure - 0.0025_f32.min(pressure) * (1.0 - ramp(0.006, 0.015, pressure));
                     }
-                    let change = (delta * response).clamp(-0.40 * dt - travel, 0.18 * dt + travel);
+                    let quiet = (delta * alpha).clamp(-0.40 * dt, 0.18 * dt);
+                    // Keep the short outward envelope behind a retreating leg.
+                    // On approach, move a whole stride even on extrapolated rays.
+                    let moving = if delta < 0.0 {
+                        delta + (-delta).min(0.022) * (1.0 - alpha)
+                    } else {
+                        delta.min(0.004 + 2.0 * self.travel)
+                    };
+                    let change = quiet + stride * (moving - quiet);
                     cell[k] = last[k] + if delta > 0.0 { change.max(advance) } else { change };
                 }
             }
@@ -466,7 +486,7 @@ impl Depths {
             } else {
                 0.0
             };
-            self.extension[i] += alpha * (extended - self.extension[i]);
+            self.extension[i] += response * (extended - self.extension[i]);
             let excess = if measured {
                 self.extension[i].min(extended)
             } else {
@@ -2332,6 +2352,35 @@ mod tests {
         assert!(depths.finish(0.0));
         assert_eq!(depths.contact(p, p, 1.0, 1.0), p);
         assert_eq!(depths.blocks[i / 16].inverse_bind[i / 4 % 4][i % 4], 0.0);
+    }
+
+    #[test]
+    fn a_continued_slope_keeps_up_with_a_moving_shin_at_high_frame_rates() {
+        for dt in [1.0 / 60.0, 1.0 / 144.0] {
+            let mut depths = Depths::new();
+            let sections = LegFit::default().finish(&body(0.0, 0.0, 0.0));
+            let i = 25 * WIDTH + 32;
+            for step in 0..36 {
+                let mut legs = body(0.0, 0.0, 0.0);
+                // A shin can travel quickly while the knee stays planted.
+                let x = step as f32 * dt * 0.62;
+                legs.0[2].b.x += x;
+                depths.rays.fill([MISS; 2]);
+                depths.complete_legs(&legs, &sections);
+                depths.rays.fill([MISS; 2]);
+                for row in 18..30 {
+                    depths.rays[row * WIDTH + 29..row * WIDTH + 33].fill([0.10 + x, 0.10 - x]);
+                }
+                assert!(depths.finish(if step == 0 { 0.0 } else { dt }));
+                if step > 8 {
+                    let extended = depths.scratch[i + 1][0];
+                    assert!(
+                        (extended - (0.10 + x - 0.019)).abs() < 0.004,
+                        "lost moving silhouette at {dt}, {step}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
