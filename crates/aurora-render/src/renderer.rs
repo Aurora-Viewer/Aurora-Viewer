@@ -12757,7 +12757,7 @@ impl Backend {
     /// taken back once it stops; turned off after failures in a row, said
     /// as it turns off (`publish_fg_gave_up`).
     fn publish_fg_status(&mut self, on: bool) {
-        use crate::dlss_fg::{FgShown, FgStatus, Meter};
+        use crate::dlss_fg::{FgStatus, Meter};
         self.publish_fg_gave_up();
         let gave_up = self.fg_gave_up.is_off();
         // (the frame it turned off on still counts as `on`: a meter made
@@ -12790,6 +12790,7 @@ impl Backend {
         };
         #[cfg(target_os = "linux")]
         {
+            use crate::dlss_fg::FgShown;
             status.shown = FgShown::TwoPresents(None);
             #[cfg(feature = "dlss")]
             match &self.fg_presenter {
@@ -12812,7 +12813,7 @@ impl Backend {
         // the viewer holds it.)
         #[cfg(windows)]
         {
-            use crate::dlss_fg::FgHeld;
+            use crate::dlss_fg::{FgHeld, FgShown};
             let size = wgpu::Extent3d {
                 width: self.config.width,
                 height: self.config.height,
