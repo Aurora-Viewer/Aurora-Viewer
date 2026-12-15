@@ -4221,6 +4221,18 @@ A general walk taken by the human on Agni on 2026-12-13 (release build of `main`
 - ⬜ **C. Single spikes** (no issue): `stream` 13 to 15 ms (twice at KB), the inventory's opening 11.5 ms (`u_inventory`), `social` 9.5 ms, `hover` 4 to 6 ms. The `slow frame` line does not name the parts (`s_*`, `p_*`, `e_*`, `u_*`) yet: add them first.
 - ⬜ **D. The interface's steady cost** (no issue): 0.9 to 1.4 ms of the main thread a frame (`u_bars` 0.4 to 0.5, `u_tags` 0.25 to 0.37); a third of the frame in the store (2.8 ms at 355 fps), hidden behind the GPU at KB.
 
+## Code audit — 2026-12-15
+
+A reading of the code asked by the human (no build, no viewer run), 20 readers. Five small fixes, sure of their result, are grouped in one task.
+
+- 🔧 **Five small fixes from the audit** (task `audit-small-fixes`, no issue):
+  - Voice: the avatar's head height is added once. `listening_positions` raised the avatar 1 m and `aurora-voice` added another metre, so the position sent was 2 m above the avatar's centre; the Second Life viewer adds 1 m once and hears the "avatar" ear from that raised point (`LLWebRTCVoiceClient::updatePosition`, `enforceTether`).
+  - Inventory: the startup repair (`repair_lost_hierarchy`) sorts every list once; the folder repair it calls sorted them all a first time, and the item lists of that sort were rebuilt and sorted again right after. Same order, ties included.
+  - Settings: a `settings.json` another program holds is read again for up to 1 s (Windows), and one still refused is no longer taken for a first launch: the session runs on the defaults and never writes over the player's file (`atomic_file::read_published`). Only an absent file is a new profile.
+  - Mute list and avatar name caches are published whole (`atomic_file::publish`): a write cut short left a truncated mute list (people muted came back until the server answered) or a truncated name cache, which the next start removed.
+  - Download connections: only an AQtion or Aquantia adapter whose link may carry the downloads limits them (#1545); one Windows reports down or not present, such as an unplugged second port of the motherboard, no longer holds every download at 24 requests.
+  - ⬜ Later (no issue): an AQtion adapter whose link comes up after the start is not limited until the next start; the route (an AQtion connected but without the default route) is not read yet. Settings: a lock between viewers that save at once, so that each keeps the other's changes.
+
 ## Caches
 
 - 🟡 A killed object's cached glTF override goes with it ([#4994](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/4994); task `objcache-kill-override-4994`, 2026-11-27; [PR #5353](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5353)): the object cache (`aurora-net` objcache.rs) kept an object's entry and its glTF material override when the simulator killed the object, so the override outlived it and was replayed on a later cache hit, onto a new object at the same local id too (a mesh house's floor drawn cream instead of its green tint until the cache was cleared). `KillObject` now removes the killed objects' entries with their overrides, and those of a killed root's children (`RegionObjectCache::kill`, `objects::compressed_parent`), as the Legacy Viewer's process_kill_object → LLViewerRegion::killCacheEntry does ("Kill the associated overrides", llviewermessage.cpp, llviewerregion.cpp) while it asks for the whole region's cacheable objects (RequestFullRegionCache on by default; Aurora's `SEND_ALL_CACHEABLE`). An override still survives a CRC change of its object's entry, as in LLViewerRegion::cacheFullUpdate. Test `a_killed_object_takes_its_override_and_its_children_with_it` (also in the file written and read back).
