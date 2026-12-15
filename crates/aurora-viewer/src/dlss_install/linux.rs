@@ -310,8 +310,8 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        64547,
-        "6f9a0c9c2c6685b0f5239654def819e93f1566cff1eed7ff07e6721b297630de",
+        70995,
+        "a14b3ba8c66f98d7a05a43695ebda9024cccdbd2754c8b73afb034a56e897b13",
     ),
     remote(
         "src/presenter.cpp",
