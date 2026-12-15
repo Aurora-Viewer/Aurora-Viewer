@@ -852,9 +852,12 @@ fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bo
     }
 }
 
-/// The width of a chevron's coloured stroke for a dot of radius `r`.
+/// The width of a chevron's coloured stroke for a dot of radius `r`: the
+/// reference viewers' images are a thick arrowhead that fills the dot's
+/// square, and a thinner V read smaller than the dot beside it. The human
+/// chose this width among three, seen at their real size, on 2026-12-15.
 fn chevron_width(r: f32) -> f32 {
-    (r * 0.6).max(2.2)
+    r.max(MIN_DOT_RADIUS)
 }
 
 /// The points of the V around `c` for a dot of radius `r`: a right angle
@@ -2945,6 +2948,13 @@ mod mark_tests {
                 assert!((hi.x - lo.x - 2.0 * reach).abs() < 0.05, "r {r}: {lo:?} {hi:?}");
                 assert!(hi.y - lo.y <= 2.0 * reach, "r {r}: {lo:?} {hi:?}");
                 assert!(((hi.y + lo.y) * 0.5 - c.y).abs() < 0.05, "r {r}: centred");
+                // thick as it is, the colour stays a V: the inner corner of
+                // its left arm's end stops short of the middle
+                let [end, tip, _] = chevron(c, r, up, 0.0);
+                let along = (end - tip).normalized();
+                let across = vec2(-along.y, along.x) * chevron_width(r) * 0.5;
+                let inner = (end + across).x.max((end - across).x);
+                assert!(inner < c.x - 0.5, "r {r}: the notch closed at {inner}");
             }
         }
     }
