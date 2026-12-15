@@ -3185,6 +3185,9 @@ impl App {
         ) {
             let show_progress = self.world.tp_show_progress;
             self.world.teleport_access.sent(&cmd, actor, self.tp_dest.clone(), show_progress);
+            // the request a full region's wait sends again, or a teleport
+            // that takes over from the wait (teleport_wait.rs)
+            self.world.teleport_wait_sent(&cmd, actor);
         }
         // AURORA_DEMO_EXPERIENCE: the simulator and the capabilities
         if self.demo
@@ -3232,6 +3235,18 @@ impl App {
             let result = crate::demo::maturity_reply(maturity);
             log::info!("demo maturity: asked {maturity}, answer {result:?}");
             self.world.apply(NetEvent::MaturityPreference(result));
+            return;
+        }
+        // AURORA_DEMO_TELEPORT_FULL: a neighbour refuses as a full region
+        // for a while (teleport_wait.rs)
+        if self.demo
+            && let NetCommand::TeleportTo { handle, .. } = &cmd
+            && Some(*handle) != self.world.main_region
+            && crate::demo::teleport_full::refuse(crate::world::teleport_wait::grid_of(*handle), Instant::now())
+        {
+            log::info!("demo teleport refused: region full");
+            self.world.apply(NetEvent::TeleportStarted { flags: 0 });
+            self.world.apply(crate::demo::teleport_full::failure());
             return;
         }
         // AURORA_DEMO_TELEPORT_ACCESS: the adult neighbour refuses the
@@ -5637,6 +5652,7 @@ impl App {
                 }
             }
             NetEvent::LoggedOut => {
+                self.world.teleport_wait_stop(crate::world::teleport_wait::Stop::SessionLost);
                 self.session_ended();
                 self.back_to_login(None);
             }
@@ -11888,6 +11904,23 @@ impl App {
         if let Some(restart) = self.world.teleport_access.take_restart() {
             let dest = restart.dest.unwrap_or_default();
             self.begin_teleport(dest, restart.show_progress);
+        }
+        // a full region's wait for a spot (teleport_wait.rs): its map
+        // requests, and its one teleport with the teleport screen, through
+        // the resident's own checks (RLVa may have locked teleports since)
+        for c in self.world.teleport_wait_tick() {
+            if matches!(c, NetCommand::TeleportTo { .. } | NetCommand::TeleportHome) {
+                let dest = self
+                    .world
+                    .teleport_wait
+                    .status(Instant::now())
+                    .map(|s| s.region)
+                    .unwrap_or_default();
+                self.begin_teleport(dest, true);
+                self.send_deferred_teleport(c, uuid::Uuid::nil());
+            } else {
+                self.send(c);
+            }
         }
         for (actor, c) in self.world.maturity.take_commands() {
             if matches!(

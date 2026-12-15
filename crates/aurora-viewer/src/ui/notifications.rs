@@ -731,6 +731,14 @@ pub(super) fn card(
                         buttons.push((aurora_i18n::tr!("common-cancel").into(), Response::Decline, false));
                     }
                 }
+                // a full region (world/teleport_wait.rs): Wait, then only
+                // Cancel while it waits
+                Data::TeleportWait { waiting } => {
+                    if !waiting {
+                        buttons.push((aurora_i18n::tr!("world-teleport-wait-button").into(), Response::Accept, true));
+                    }
+                    buttons.push((aurora_i18n::tr!("common-cancel").into(), Response::Decline, false));
+                }
                 // TeleportRequest: Yes offers a teleport, No sends nothing
                 Data::TeleportRequest { .. } => {
                     buttons.push((aurora_i18n::tr!("common-yes").into(), Response::Accept, true));
