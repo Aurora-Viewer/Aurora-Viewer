@@ -17843,72 +17843,6 @@ impl Backend {
             soft.encode(&mut encoder, t, blend_in_ao_depth);
         }
         mark(&mut encoder, MARK_SOFT_END);
-        // TAA moves a pixel without motion by the camera, through the
-        // occlusion's depth: the impostor cards, drawn in scene pass A, have
-        // no prepass, so their depth is drawn here (as for the contact
-        // shadows), and with it no motion where a card covers what the
-        // prepass drew (`sprite_motion`): a moving surface behind a card
-        // gave the card's pixel its motion, and TAA moved the card's
-        // history with that surface. The mesh normal there stays the
-        // prepass's, for the traced reflections that read it after
-        // (`CARDS_MOTION_WRITES`). First in the blended faces' pass below:
-        // a blended face behind a card fails the depth test there and
-        // leaves the card's pixel without motion, one in front gives its own
-        let cards_motion = n_sprites > 0 && taa_blend_motion() && self.taa.as_ref().is_some_and(|t| t.fsr.is_none());
-        // ---- FSR and TAA: the blended faces drawn over what lies behind
-        // them, even faint glass, give their own depth and motion, so they
-        // keep their history (the occlusion and the contact shadows have read
-        // that depth; GTAO those normals). Without them TAA moved a blended
-        // pixel as the surface behind it, and blended hair trailed beside
-        // the head while the camera turned (#5681). Under DLSS too: its display
-        // depth is FSR's (`encode_depth`), which DOF and the other passes
-        // at the display size read; Ray Reconstruction's depth, motion and
-        // guides are its own copies, taken before (`RrInputs`)
-        let blend_motion = normals.is_some()
-            && n_blend > 0
-            && self
-                .taa
-                .as_ref()
-                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() });
-        if let (Some((_, view)), true) = (&self.targets.ao_depth, cards_motion || blend_motion) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("impostor cards and blended faces motion"),
-                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            if cards_motion {
-                // (without the normals' target the pass has no color: their
-                // depth alone)
-                pass.set_pipeline(if normals.is_some() {
-                    &self.impostors.sprite_motion
-                } else {
-                    &self.impostors.sprite_depth
-                });
-                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
-                pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
-                pass.draw(0..6, 0..n_sprites as u32);
-            }
-            if blend_motion {
-                if cards_motion {
-                    // (the cards took the first vertex buffer)
-                    bind_mesh(&mut pass, &self.groups.a);
-                }
-                let pipe = &self.pipelines.fsr_blend_normal;
-                draw_sided(&mut pass, pipe, rg.blend, 0);
-                draw_under(&mut pass, pipe, rg.blend_under);
-            }
-        }
         self.water_effects.encode(&mut encoder);
         // ---- planar reflections
         let refl_passes = [
@@ -18194,6 +18128,76 @@ impl Backend {
                     depth_or_array_layers: 1,
                 },
             );
+        }
+        // TAA moves a pixel without motion by the camera, through the
+        // occlusion's depth: the impostor cards, drawn in scene pass A, have
+        // no prepass, so their depth is drawn here (as for the contact
+        // shadows), and with it no motion where a card covers what the
+        // prepass drew (`sprite_motion`): a moving surface behind a card
+        // gave the card's pixel its motion, and TAA moved the card's
+        // history with that surface. The mesh normal there stays the
+        // prepass's, for the traced reflections that read it after
+        // (`CARDS_MOTION_WRITES`). First in the blended faces' pass below:
+        // a blended face behind a card fails the depth test there and
+        // leaves the card's pixel without motion, one in front gives its own
+        // (after the pictures above: a tile refreshed in this frame is the
+        // one scene pass A draws, and a texel it cleared keeps the motion
+        // of what shows through; nothing reads this depth or this motion
+        // between the contact shadows and here)
+        let cards_motion = n_sprites > 0 && taa_blend_motion() && self.taa.as_ref().is_some_and(|t| t.fsr.is_none());
+        // ---- FSR and TAA: the blended faces drawn over what lies behind
+        // them, even faint glass, give their own depth and motion, so they
+        // keep their history (the occlusion and the contact shadows have read
+        // that depth; GTAO those normals). Without them TAA moved a blended
+        // pixel as the surface behind it, and blended hair trailed beside
+        // the head while the camera turned (#5681). Under DLSS too: its display
+        // depth is FSR's (`encode_depth`), which DOF and the other passes
+        // at the display size read; Ray Reconstruction's depth, motion and
+        // guides are its own copies, taken before (`RrInputs`)
+        let blend_motion = normals.is_some()
+            && n_blend > 0
+            && self
+                .taa
+                .as_ref()
+                .is_some_and(|t| if t.fsr.is_some() { fsr_blend_motion() } else { taa_blend_motion() });
+        if let (Some((_, view)), true) = (&self.targets.ao_depth, cards_motion || blend_motion) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("impostor cards and blended faces motion"),
+                color_attachments: normal_target(wgpu::LoadOp::Load).as_slice(),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            if cards_motion {
+                // (without the normals' target the pass has no color: their
+                // depth alone)
+                pass.set_pipeline(if normals.is_some() {
+                    &self.impostors.sprite_motion
+                } else {
+                    &self.impostors.sprite_depth
+                });
+                pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+                pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+                pass.draw(0..6, 0..n_sprites as u32);
+            }
+            if blend_motion {
+                if cards_motion {
+                    // (the cards took the first vertex buffer)
+                    bind_mesh(&mut pass, &self.groups.a);
+                }
+                let pipe = &self.pipelines.fsr_blend_normal;
+                draw_sided(&mut pass, pipe, rg.blend, 0);
+                draw_under(&mut pass, pipe, rg.blend_under);
+            }
         }
 
         prof.mark("impostors");
