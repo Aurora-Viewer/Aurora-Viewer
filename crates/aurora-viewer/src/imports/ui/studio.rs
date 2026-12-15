@@ -1522,6 +1522,10 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
         if add {
             add_buttons(ui, p, imports, can_choose, actions);
             ui.add_space(10.0);
+        } else {
+            // the type strip is the top row: centred on Add files' line, the
+            // first card's title and the preview's tools (round 14 grid test)
+            ui.add_space((ADD_ROW - CATEGORY_STRIP) / 2.0);
         }
         category_switch(ui, p, imports);
     }
@@ -1736,6 +1740,8 @@ fn rail_heading(ui: &mut egui::Ui, p: &Palette, group: &Group) {
 /// The height of the Add files row, at the queue's top: the preview's tool
 /// bar is centred on the same line.
 pub(super) const ADD_ROW: f32 = 44.0;
+/// The height of the type strip under it.
+const CATEGORY_STRIP: f32 = 36.0;
 
 fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bool, actions: &mut Vec<Action>) {
     // as tall as the window's other rows of controls (human request,
@@ -1758,6 +1764,8 @@ fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bo
     // separate Upload entries of Firestorm's File menu
     let split_width = 26.0;
     let (row, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_queue_top_row"), row));
     let main = egui::Rect::from_min_size(row.min, Vec2::new(width - folder_width - gap, height));
     let split = main.with_min_x(main.right() - split_width);
     let radius = ui.visuals().window_corner_radius;
@@ -1943,7 +1951,9 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports) {
             options.push((Category::Type(choice), icon, choice.label().to_owned(), count));
         }
     }
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), egui::Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CATEGORY_STRIP), egui::Sense::hover());
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_category_strip"), bar));
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(bar, radius, p.field);
     let inner = bar.shrink(2.0);

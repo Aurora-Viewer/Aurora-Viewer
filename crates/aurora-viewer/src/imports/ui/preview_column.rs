@@ -129,6 +129,8 @@ fn paint_caption(ui: &egui::Ui, p: &Palette, rect: egui::Rect, top: f32, caption
 /// by side (the preview at its narrowest), the icons go to a second row.
 fn top_tools(ui: &mut egui::Ui, rect: egui::Rect, salt: &str, left: impl FnOnce(&mut egui::Ui), right: impl FnOnce(&mut egui::Ui)) {
     let bar = egui::Rect::from_min_size(rect.min + Vec2::new(INSET, BAR_TOP), Vec2::new(rect.width() - INSET * 2.0, BAR));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_preview_tools"), bar));
     let wrap_key = egui::Id::unique(("import_tools_wrap", salt));
     let wrap = ui.data(|data| data.get_temp::<bool>(wrap_key)).unwrap_or(false);
     let mut left_ui = ui.new_child(
