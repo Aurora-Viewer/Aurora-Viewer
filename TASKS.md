@@ -4278,7 +4278,10 @@ A general walk taken by the human on Agni on 2026-12-13 (release build of `main`
 - 🔧 **First openings without a hitch** (task `first-open-spikes`, no issue; follows point C): at KB on 2026-12-14 the first opening of the Preferences took 48 to 53 ms (`options_page` about 45 ms, 33 of them off the processor), the inventory's 23.5 to 28.8 ms (`inventory::show`), and the name plates 26.5 ms once (`tags_plates_paint`).
   - Cause of the Preferences': the table of their "Copy link to setting" links ([#5150](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5150), merged on 2026-12-14), two passes of every page in an egui context of their own, was built by the first row that asked for its link, on the frame that opened the window. The same opening took 8.7 ms on 2026-12-13, before it.
   - Done: the table is built once per language on a background thread when the viewer starts (`ui::options::prepare_setting_links`) and shared by the threads; a frame that needs it during that build waits for it instead of making a second one.
-  - Done, to read the other two: the inventory's frame and the plates' paint name their parts (`inv_*`, `plates_face`, `plates_surface`), and a font atlas egui empties writes `font atlas emptied` (docs/TESTING.md, Profiling).
+  - Measured at KB on 2026-12-15 with that change: the Preferences' first opening 4.7 ms (`u_options`, 48.8 before), its slowest frame 11.1 ms (52.7 before).
+  - Done, to read the other two: the inventory's frame and the plates' paint name their parts (`inv_*`, `view_*`, `plates_face`, `plates_surface`), and a font atlas egui empties writes `font atlas emptied` (docs/TESTING.md, Profiling).
+  - Cause of the inventory's: its first opening sorted the whole inventory (`inv_view`, 9.5 of a 34 ms frame in the demo's `aurora-big:40000`; at KB on 2026-12-15 `inv_list` 13.4 of a 20.9 ms frame), which later openings only follow where it changed.
+  - Done: while a loading or teleport screen hides the world and the window is closed, the inventory is sorted ahead for it, at most twice a second (`ui::inventory::prepare_ahead`); its first opening then only follows the changes since. Not for the sorts by type, rights, creator, worn or count, which every change sorts again.
 
 ## Code audit — 2026-12-15
 

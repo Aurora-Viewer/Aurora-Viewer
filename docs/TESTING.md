@@ -18933,7 +18933,17 @@ parts, against the scene without weather. `--scenes` picks some,
     names), `inv_prepare` (fetches and copied folders), `inv_window`
     (the window itself, in which `inv_counts` counts its sidebar's
     places, `inv_scope` chooses and searches what the list shows and
-    `inv_list` draws the list), then its dialogs and other windows;
+    `inv_list` draws the list: `inv_view` sorts the inventory again
+    where it changed, `inv_tree` lists the open folders), then its
+    dialogs and other windows; a sort of the whole inventory, at the
+    window's first opening or after a change too large to follow, names
+    its parts inside `inv_view`: `view_scopes` (Trash and outfits),
+    `view_dates` (the folders' dates), `view_entries`, `view_shapes`,
+    `view_keys` (a column's sort keys), `view_sort` and `view_index`;
+    `inventory_ahead`, behind a loading or teleport screen with the
+    window closed: the same sort made ahead, so that the first opening
+    has only the changes since to follow (it also writes `inventory
+    sorted ahead behind the loading screen in <ms> ms` from 1 ms);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
