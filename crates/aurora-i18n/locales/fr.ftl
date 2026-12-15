@@ -1248,8 +1248,6 @@ import-everyone-copy = Autoriser tout le monde à copier
 import-total = Coût total : { $cost } L$
 import-upload = Importer
 import-cancel-remaining = Annuler les suivants
-import-confirm-title = Confirmer l’import
-import-confirm-price = Ces imports coûteront { $cost } L$.
 import-confirm-sound-pieces = { $count ->
     [one] 1 morceau audio sera importé.
    *[other] { $count } morceaux audio seront importés.
@@ -1322,7 +1320,7 @@ import-image-size-limit = Taille max. des images
 import-image-size-single = Taille max. de l'image
 import-image-size-inherit = Réglage global ({ $size } px)
 import-image-size-pixels = { $size } px
-import-image-size-inherit-help = « Réglage global » utilise la limite choisie en bas, à côté du bouton Importer. Sa valeur actuelle est indiquée entre parenthèses. Les images plus grandes sont réduites automatiquement à la limite sélectionnée.
+import-image-size-options-help = « Réglage global » suit la taille max. des images choisie dans les Options de la fenêtre Importer. Sa valeur actuelle est indiquée entre parenthèses. Les images plus grandes sont réduites automatiquement à la limite sélectionnée.
 import-image-size-global-help = Taille maximale des images importées. Les choix individuels des images et des matériaux sont prioritaires. Les images plus grandes sont réduites automatiquement.
 import-texture-size = Taille à l’envoi : { $width } × { $height } px
 import-lossless = Compression sans perte

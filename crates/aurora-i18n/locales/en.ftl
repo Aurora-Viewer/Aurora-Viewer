@@ -1248,8 +1248,6 @@ import-everyone-copy = Everyone can copy
 import-total = Total cost: L${ $cost }
 import-upload = Upload
 import-cancel-remaining = Cancel remaining
-import-confirm-title = Confirm upload
-import-confirm-price = These uploads will cost L${ $cost }.
 import-confirm-sound-pieces = { $count ->
     [one] 1 sound clip will be uploaded.
    *[other] { $count } sound clips will be uploaded.
@@ -1322,7 +1320,7 @@ import-image-size-limit = Maximum image size
 import-image-size-single = Maximum image size
 import-image-size-inherit = Global setting ({ $size } px)
 import-image-size-pixels = { $size } px
-import-image-size-inherit-help = Global setting follows the limit beside Upload at the bottom. Its current value appears in parentheses. Larger images are automatically reduced to the selected limit.
+import-image-size-options-help = Global setting follows the Maximum image size in the import window's Options. Its current value appears in parentheses. Larger images are automatically reduced to the selected limit.
 import-image-size-global-help = Maximum image size for imports. Individual image and material choices take priority. Larger images are reduced automatically.
 import-texture-size = Upload size: { $width } × { $height } px
 import-lossless = Lossless compression

@@ -2491,7 +2491,16 @@ fn footer_bar(
             ui.vertical(|ui| {
                 let cost = total.unwrap_or(0);
                 ui.label(RichText::new(aurora_i18n::tr!("import-pay-question", cost = cost, count = count)).strong());
+                // the sounds cut in pieces, each paid (the quick question
+                // says it too)
+                let pieces = imports
+                    .estimate(prices)
+                    .and_then(|estimate| estimate.sound_pieces)
+                    .map(|count| aurora_i18n::tr!("import-confirm-sound-pieces", count = count));
                 let mut notes = Vec::new();
+                if let Some(pieces) = &pieces {
+                    notes.push(pieces.as_str());
+                }
                 if imports.has_shared_textures() {
                     notes.push(aurora_i18n::tr!("import-confirm-shared-textures"));
                 }

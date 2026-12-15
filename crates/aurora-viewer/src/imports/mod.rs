@@ -680,7 +680,7 @@ pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
     pub tab: ui::Tab,
-    pub preview_zoom: Option<(Uuid, Option<usize>)>,
+    pub preview_zoom: Option<(Uuid, usize)>,
     pub mesh_permission_account: Uuid,
     pub mesh_permission_denied: bool,
     pub choice: Choice,
@@ -1630,7 +1630,7 @@ impl Imports {
                 Worker::MaterialLargePreview(id, generation, slot, key, pixels) => {
                     if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
                         entry.material_large_pending[slot] = false;
-                        if self.preview_zoom == Some((id, Some(slot)))
+                        if self.preview_zoom == Some((id, slot))
                             && entry.preview_generation == generation
                             && matches!(&entry.source, Some(Source::Material { images, .. }) if images[slot].as_ref().is_some_and(|image| image.key == key))
                             && let Some(pixels) = pixels

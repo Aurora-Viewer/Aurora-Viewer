@@ -34,7 +34,7 @@ pub(super) fn cards(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &P
                 };
                 // the AO's menu button, not a box (coherence mockup, board 3)
                 let button = super::type_cards::menu_button(ui, p, Some("arrows-maximize"), &label(entry.image_size_limit))
-                    .on_hover_text(aurora_i18n::tr!("import-image-size-inherit-help"));
+                    .on_hover_text(aurora_i18n::tr!("import-image-size-options-help"));
                 crate::ui::menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                     ui.set_min_width(200.0);
                     for limit in [
@@ -179,7 +179,7 @@ fn map_tile(
         widgets::local_texture::paint(ui, p, picture.rect);
     }
     if texture.is_some() && picture.on_hover_text(aurora_i18n::tr!("import-preview-enlarge")).clicked() {
-        actions.push(Action::Zoom(id, Some(slot)));
+        actions.push(Action::Zoom(id, slot));
     }
     if let Some(target) = crate::ui::resource_drop::Target::hovered(ui, rect, false, true) {
         actions.push(Action::MapDrop(id, slot, target));

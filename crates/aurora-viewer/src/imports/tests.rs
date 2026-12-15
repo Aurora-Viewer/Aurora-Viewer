@@ -1430,7 +1430,7 @@ fn enlarged_maps_keep_resolution_and_reject_replaced_or_closed_previews() {
     let id = entry.id;
     let mut imports = Imports {
         entries: vec![entry],
-        preview_zoom: Some((id, Some(0))),
+        preview_zoom: Some((id, 0)),
         ..Default::default()
     };
     imports.request_large_map(id, 0, &jobs, &ctx);

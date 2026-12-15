@@ -289,26 +289,27 @@ fn advanced_sound_piece_count_matches_the_selected_sounds_and_the_price() {
     skipped.selected = false;
     f.imports.entries = vec![track, tone, skipped];
     f.imports.demo_started = true;
-    f.imports.open = false;
+    // the window's inline confirmation, in its footer
     f.imports.confirm = true;
-    f.imports.confirm_choice = Some(Choice::Sound);
     let output = f.settle();
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
     for label in [
-        aurora_i18n::tr!("import-confirm-price", cost = 40),
+        aurora_i18n::tr!("import-pay-and-upload", cost = 40),
         aurora_i18n::tr!("import-confirm-sound-pieces", count = 4),
     ] {
-        assert!(
-            output
-                .shapes
-                .iter()
-                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)),
-            "missing label: {label}"
-        );
+        assert!(texts.iter().any(|text| text.contains(&label)), "missing label: {label}");
     }
 }
 
 #[test]
-fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_reuses_them() {
+fn confirmation_mentions_shared_textures_only_when_a_checked_material_reuses_them() {
     let mut f = Fixture::new();
     let map = LocalImage {
         path: None,
@@ -337,17 +338,18 @@ fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_re
         Entry::new("shared.gltf".into(), Ok(material), Default::default()),
     ];
     f.imports.demo_started = true;
-    f.imports.open = false;
-    f.imports.confirm = true;
-    for (choice, selected, shared) in [
-        (Choice::Sound, true, false),
-        (Choice::Material, true, true),
-        (Choice::Material, false, false),
-    ] {
-        f.imports.confirm_choice = Some(choice);
+    // the window's inline confirmation: the note only while the material
+    // that reuses the picture is checked
+    for (selected, shared) in [(true, true), (false, false)] {
+        f.imports.confirm = true;
         f.imports.entries[1].selected = selected;
         let output = f.settle();
-        assert_eq!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-confirm-shared-textures"))), shared);
+        assert!(f.imports.confirm, "the confirmation stays open");
+        assert_eq!(
+            output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text().contains(aurora_i18n::tr!("import-confirm-shared-textures")))),
+            shared
+        );
     }
 }
 

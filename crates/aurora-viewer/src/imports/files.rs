@@ -580,7 +580,8 @@ pub(super) fn load(
 }
 
 /// Paid mixed-file imports use the type choices captured when Add files opens.
-/// Explicit type windows and local previews retain their dedicated loaders.
+/// A typed picker (a toolbar's typed button) and local previews retain their
+/// dedicated loaders.
 fn load_selected(
     path: &Path,
     choice: Choice,

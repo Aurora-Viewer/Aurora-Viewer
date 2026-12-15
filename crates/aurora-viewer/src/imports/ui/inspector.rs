@@ -1,9 +1,10 @@
-//! Unified and type-specific windows share the existing per-asset inspectors.
+//! The selected row's settings, by its type: the body of the import window's
+//! settings column.
 
 use super::*;
 
-/// The selected entry's settings, by its type: the body of the details
-/// column, shared by the import window and the type windows.
+/// The selected entry's settings, by its type: the body of the settings
+/// column.
 pub(super) fn details(
     ui: &mut egui::Ui,
     p: &Palette,

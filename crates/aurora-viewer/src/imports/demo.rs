@@ -162,20 +162,15 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
         | "quick-texture-free"
         | "quick-texture-preview"
         | "quick-texture-preview-free" => Choice::Texture,
-        "material"
-        | "material-cube"
-        | "material-maps"
-        | "material-zoom"
-        | "material-texture-zoom"
-        | "material-loading"
-        | "material-confirm" => Choice::Material,
+        "material" | "material-cube" | "material-maps" | "material-texture-zoom" | "material-loading" | "material-confirm" => {
+            Choice::Material
+        }
         "mesh"
         | "mesh-low"
         | "mesh-error"
         | "mesh-physics"
         | "mesh-degenerate"
         | "mesh-options"
-        | "mesh-zoom"
         | "mesh-normals"
         | "mesh-colors"
         | "mesh-avatar"
@@ -363,7 +358,7 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                             }
                             if matches!(
                                 mode.as_str(),
-                                "material-maps" | "material-zoom" | "material-texture-zoom" | "material-loading" | "material-confirm"
+                                "material-maps" | "material-texture-zoom" | "material-loading" | "material-confirm"
                             ) {
                                 for entry in &mut loaded {
                                     if let Some(Source::Material { images, .. }) = &mut entry.source {
@@ -373,14 +368,11 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                                     }
                                 }
                             }
-                            if matches!(mode.as_str(), "mesh-zoom" | "material-zoom" | "material-texture-zoom") {
+                            if mode == "material-texture-zoom" {
                                 // The ordinary UI reads this one-shot request after Loaded arrives.
                                 if let Some(entry) = loaded.first() {
                                     wake.data_mut(|data| {
-                                        data.insert_temp(
-                                            egui::Id::unique("import_demo_zoom"),
-                                            (entry.id, (mode == "material-texture-zoom").then_some(0usize)),
-                                        );
+                                        data.insert_temp(egui::Id::unique("import_demo_zoom"), (entry.id, 0usize));
                                     });
                                 }
                             }

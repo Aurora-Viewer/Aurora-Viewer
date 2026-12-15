@@ -150,11 +150,6 @@ impl App {
         }
         if self.demo && self.frame_count == 500 && matches!(self.imports.demo_mode.as_str(), "sound-confirm" | "material-confirm") {
             self.imports.confirm = true;
-            self.imports.confirm_choice = Some(if self.imports.demo_mode == "sound-confirm" {
-                crate::imports::Choice::Sound
-            } else {
-                crate::imports::Choice::Material
-            });
         }
         if self.demo && self.imports.demo_mode == "folders-lods" && !self.imports.entries.is_empty() {
             let key = egui::Id::unique("import_demo_lod_family_shown");
@@ -441,9 +436,7 @@ impl App {
                 .map(|a| a.id)
                 .collect();
             for entry in &mut self.imports.entries {
-                let mesh_visible = active_before.contains(&entry.id)
-                    || self.imports.preview_zoom.is_some_and(|(id, slot)| id == entry.id && slot.is_none());
-                if mesh_visible
+                if active_before.contains(&entry.id)
                     && let Some(Source::Mesh(draft)) = &entry.source
                     && entry
                         .mesh_player

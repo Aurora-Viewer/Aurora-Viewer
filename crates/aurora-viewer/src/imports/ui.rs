@@ -172,7 +172,7 @@ pub enum Action {
     MapFile(Uuid, usize),
     MapInventory(Uuid, usize),
     MapDrop(Uuid, usize, crate::ui::resource_drop::Target),
-    Zoom(Uuid, Option<usize>),
+    Zoom(Uuid, usize),
     LargeMap(Uuid, usize),
     Remove(Uuid),
     Resume,
@@ -371,51 +371,9 @@ pub fn show(
             }
         }
     }
-    // The import window asks inline, in its footer; the type windows keep
-    // the dialog.
-    if imports.confirm
-        && imports
-            .confirm_choice
-            .is_some_and(|choice| choice != Choice::Bulk && choice != Choice::Local)
-    {
-        let choice = imports.confirm_choice.unwrap_or(imports.choice);
-        imports.with_choice(choice, |imports| {
-            let modal = widgets::Modal::new(egui::Id::unique("import_confirmation")).show(ctx, |ui| {
-                ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
-                widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("import-confirm-title"));
-                // A free upload only gets here for its folders: no price to confirm.
-                if let Some(estimate) = imports.estimate(&prices).filter(|estimate| estimate.cost != 0) {
-                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = estimate.cost));
-                    show_sound_pieces(ui, estimate.sound_pieces);
-                    if imports.has_shared_textures() {
-                        ui.label(aurora_i18n::tr!("import-confirm-shared-textures"));
-                    }
-                }
-                if imports.folders.active() && !imports.folder_plan_ready(world) {
-                    ui.label(aurora_i18n::tr!("import-folders-auto-create"));
-                }
-                ui.horizontal(|ui| {
-                    let size = Vec2::new(0.0, 26.0);
-                    let upload = aurora_i18n::tr!("import-upload");
-                    let start = action_button(ui, p, "file-upload-filled", upload, ActionKind::Primary, size);
-                    #[cfg(test)]
-                    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("import_confirm_upload"), start.rect));
-                    if start.clicked() {
-                        actions.push(start_action(choice));
-                        imports.confirm = false;
-                    }
-                    if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
-                        imports.confirm = false;
-                    }
-                });
-            });
-            if modal.should_close() {
-                imports.confirm = false;
-            }
-        });
-        if !imports.confirm {
-            imports.confirm_choice = None;
-        }
+    // the window asks inline, in its footer (studio::footer_bar)
+    if !imports.confirm {
+        imports.confirm_choice = None;
     }
     quick_question(ctx, p, imports, prefs, world, &prices, &mut actions);
     zoom::show(ctx, p, imports, &mut actions);
@@ -774,7 +732,7 @@ fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
                 }
             })
             .response
-            .on_hover_text(aurora_i18n::tr!("import-image-size-inherit-help"));
+            .on_hover_text(aurora_i18n::tr!("import-image-size-options-help"));
         #[cfg(test)]
         ui.ctx().data_mut(|data| {
             data.insert_temp(egui::Id::unique(("import_image_size_limit", entry.id)), response.rect);
@@ -898,9 +856,6 @@ fn map_label(slot: usize) -> &'static str {
         2 => aurora_i18n::tr!("import-metallic-roughness"),
         _ => aurora_i18n::tr!("import-emissive"),
     }
-}
-fn camera_hint(ui: &mut egui::Ui, p: &Palette) {
-    ui.label(RichText::new(aurora_i18n::tr!("import-preview-gestures")).color(p.muted));
 }
 fn preview_camera_controls(ui: &mut egui::Ui, p: &Palette, view: &mut aurora_render::preview::View) -> egui::Response {
     let response = action_button(
