@@ -1,8 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   newview/llselectmgr.cpp, newview/llselectmgr.h,
-//   newview/llviewerobject.cpp, newview/llviewerobject.h,
-//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llpanelobject.cpp, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, newview/llviewerobject.cpp,
+//     newview/llviewerobject.h, newview/llviewerwindow.cpp,
+//     newview/llviewerwindow.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
@@ -893,4 +894,20 @@ fn a_worn_prims_pasted_position_keeps_its_signs_and_a_child_stays_within_reach()
     let (shown, _) = worn_edit_values(&world, child).unwrap();
     assert!((shown.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{shown}");
     assert!(shown.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4));
+}
+
+/// A pasted position whose length overflows f32 still comes to
+/// MAX_ATTACHMENT_DIST along its direction, as LLVector3::clampLength
+/// salvages it, instead of the zero an f32 length would give.
+#[test]
+fn a_worn_prims_huge_pasted_position_keeps_its_direction() {
+    let mut world = world();
+    let (root, _) = worn(&world);
+    let s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<1e38, 1e38, 0>");
+    let at = world.objects.get(root).unwrap().position;
+    assert!((at.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{at}");
+    assert!(at.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4), "{at}");
 }

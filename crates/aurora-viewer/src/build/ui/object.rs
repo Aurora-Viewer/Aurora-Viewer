@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer, Firestorm and Alchemy sources (indra/):
-//   newview/llpanelobject.cpp, newview/llpanelobject.h,
-//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llpanelobject.cpp, newview/llpanelobject.h,
+//     llprimitive/llprimitive.h, newview/llselectmgr.cpp,
+//     newview/llselectmgr.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
@@ -956,7 +957,7 @@ fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
     use crate::build::SelectType;
     match crate::build::select_type(world, idx) {
         SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
-        SelectType::Attachment => v.clamp_length_max(crate::build::MAX_ATTACHMENT_DIST),
+        SelectType::Attachment => clamp_length(v, crate::build::MAX_ATTACHMENT_DIST),
         SelectType::World => {
             let (w, h) = world
                 .objects
@@ -967,6 +968,21 @@ fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
             Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)
         }
     }
+}
+
+/// LLVector3::clampLength (llmath/v3math.cpp): a vector longer than `max` is
+/// brought to `max` along its direction. One whose length overflows f32 (a
+/// paste of `<1e38,1e38,0>`, where glam's `clamp_length_max` gives zero) is
+/// first divided by its largest component, as clampLength salvages it.
+fn clamp_length(v: Vec3, max: f32) -> Vec3 {
+    if v.length().is_finite() {
+        return v.clamp_length_max(max);
+    }
+    let largest = v.abs().max_element();
+    if !largest.is_finite() || largest <= 0.0 {
+        return Vec3::ZERO;
+    }
+    (v / largest).normalize_or_zero() * max
 }
 
 /// Show a dash only on axes whose selected objects have different values.
