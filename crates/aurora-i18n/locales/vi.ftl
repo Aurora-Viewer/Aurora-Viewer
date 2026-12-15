@@ -17184,3 +17184,12 @@ ui-weather-fall-opacity = Mờ
 ui-weather-thickness = Mật độ sương mù
 vehicle-drift = Di chuyển theo gió
 world-ban-wall-group = Chỉ thành viên nhóm
+
+ui-options-far-terrain = Địa hình ở xa
+ui-options-far-terrain-distance = Khoảng cách hiển thị địa hình ở xa
+ui-options-far-objects = Vật thể trên địa hình ở xa
+ui-options-far-regions = Khu vực đã lưu
+ui-options-chat-usernames = Hiện tên người dùng trong trò chuyện
+ui-options-bar-scale = Tỷ lệ thanh công cụ và thanh giao diện
+ui-options-aurora-ground-sit = Ngồi theo bề mặt địa hình
+ui-options-aurora-ground-sit-height = Mức điều chỉnh độ cao tối đa
