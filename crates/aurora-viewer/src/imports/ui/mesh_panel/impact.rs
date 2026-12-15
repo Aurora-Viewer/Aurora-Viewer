@@ -205,9 +205,14 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
             // borders hold it) is not offered again: the press would change
             // nothing (round 14 grid test)
             let fix = fix.filter(|fix| match (fix, applied.last()) {
-                (Fix::Level { level, .. }, Some(Applied::Level { level: was, kept: Some(kept), .. })) if level == was => {
-                    level_triangles(draft, *level, triangles).is_none_or(|now| (now as f64) < *kept as f64 * 0.9)
-                }
+                (
+                    Fix::Level { level, .. },
+                    Some(Applied::Level {
+                        level: was,
+                        kept: Some(kept),
+                        ..
+                    }),
+                ) if level == was => level_triangles(draft, *level, triangles).is_none_or(|now| (now as f64) < *kept as f64 * 0.9),
                 _ => true,
             });
             // the same fix again, while the figures still call for it,

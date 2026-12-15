@@ -515,7 +515,6 @@ impl Entry {
         true
     }
 
-
     pub fn invalidate_preview(&mut self) -> Option<String> {
         self.preview_generation += 1;
         // Keep the last model on screen while a worker prepares its replacement.

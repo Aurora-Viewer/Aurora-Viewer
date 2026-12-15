@@ -16,9 +16,9 @@ const CHECKER: f32 = 16.0;
 const INSET: f32 = 12.0;
 const BAR: f32 = 28.0;
 /// The tools' top: centred on the Add files row and the first card's title,
-/// which start at the columns' 12-point top margin (human request, round 14
-/// grid test)
-const BAR_TOP: f32 = 12.0 + (super::studio::ADD_ROW - BAR) / 2.0;
+/// which start at the columns' top margin (human request, round 14 grid
+/// test)
+const BAR_TOP: f32 = super::studio::COLUMN_TOP as f32 + (super::studio::ADD_ROW - BAR) / 2.0;
 /// The room kept over the model for those tools.
 const TOOLS_ROOM: f32 = BAR_TOP + BAR + 12.0;
 /// The stage's bar of buttons at its foot, and its distance from the edges

@@ -163,10 +163,22 @@ pub(super) fn show(
         };
         // the window's own glass under every column (human request,
         // 2026-12-04): no background of its own
+        // no top margin: the queue's top row and the first card start where
+        // the preview's panel does (human request, round 14 grid test)
         let margin = if queue_target <= QUEUE_RAIL {
-            egui::Margin::symmetric(6, 12)
+            egui::Margin {
+                left: 6,
+                right: 6,
+                top: COLUMN_TOP,
+                bottom: 12,
+            }
         } else {
-            egui::Margin::symmetric(10, 12)
+            egui::Margin {
+                left: 10,
+                right: 10,
+                top: COLUMN_TOP,
+                bottom: 12,
+            }
         };
         // laid out at the width it is going to, cut at the width it has, and
         // fading in while it slides (`queue_slide`)
@@ -182,44 +194,55 @@ pub(super) fn show(
         queue(&mut child, p, imports, prices, busy, !prefs.use_import_bar, actions);
         // close to the columns beside it (human request, 2026-12-04), the
         // queue's top margin
-        column(ui, "import_settings_column", middle, egui::Margin::symmetric(8, 12), |ui| {
-            let height = ui.available_height();
-            if imports.tab == Tab::Permissions {
-                defaults_page(ui, p, imports, prefs, busy);
-            } else {
-                let mut scroll = egui::ScrollArea::vertical()
-                    .id_salt("import_settings")
-                    .auto_shrink([false, false])
-                    .max_height(height);
-                // demo captures of the lower cards (docs/TESTING.md)
-                if imports.demo_started
-                    && let Some(offset) = std::env::var("AURORA_DEMO_IMPORT_SCROLL")
-                        .ok()
-                        .and_then(|value| value.parse::<f32>().ok())
-                {
-                    scroll = scroll.vertical_scroll_offset(offset);
-                }
-                // a card that asked to keep its place (hold_place): this
-                // pass starts scrolled by what moved it
-                let scroll_key = egui::Id::unique("import_settings_scroll");
-                if let Some(moved) = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::unique(SETTINGS_HOLD)))
-                    && let Some(state) = ui
-                        .data(|data| data.get_temp::<egui::Id>(scroll_key))
-                        .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
-                {
-                    scroll = scroll.vertical_scroll_offset((state.clamped_offset().y - moved).max(0.0));
-                }
-                let output = scroll.show(ui, |ui| {
-                    ui.set_max_width((ui.available_width() - ui.spacing().item_spacing.x).max(0.0));
-                    // nothing chosen: the window's one message (`empty_message`)
-                    if imports.active.is_some() {
-                        inspector::details(ui, p, imports, prefs, prices, actions, busy);
-                        destination(ui, p, imports, prefs, world, inventory_prefs, busy);
+        column(
+            ui,
+            "import_settings_column",
+            middle,
+            egui::Margin {
+                left: 8,
+                right: 8,
+                top: COLUMN_TOP,
+                bottom: 12,
+            },
+            |ui| {
+                let height = ui.available_height();
+                if imports.tab == Tab::Permissions {
+                    defaults_page(ui, p, imports, prefs, busy);
+                } else {
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt("import_settings")
+                        .auto_shrink([false, false])
+                        .max_height(height);
+                    // demo captures of the lower cards (docs/TESTING.md)
+                    if imports.demo_started
+                        && let Some(offset) = std::env::var("AURORA_DEMO_IMPORT_SCROLL")
+                            .ok()
+                            .and_then(|value| value.parse::<f32>().ok())
+                    {
+                        scroll = scroll.vertical_scroll_offset(offset);
                     }
-                });
-                ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
-            }
-        });
+                    // a card that asked to keep its place (hold_place): this
+                    // pass starts scrolled by what moved it
+                    let scroll_key = egui::Id::unique("import_settings_scroll");
+                    if let Some(moved) = ui.data_mut(|data| data.remove_temp::<f32>(egui::Id::unique(SETTINGS_HOLD)))
+                        && let Some(state) = ui
+                            .data(|data| data.get_temp::<egui::Id>(scroll_key))
+                            .and_then(|id| egui::scroll_area::State::load(ui.ctx(), id))
+                    {
+                        scroll = scroll.vertical_scroll_offset((state.clamped_offset().y - moved).max(0.0));
+                    }
+                    let output = scroll.show(ui, |ui| {
+                        ui.set_max_width((ui.available_width() - ui.spacing().item_spacing.x).max(0.0));
+                        // nothing chosen: the window's one message (`empty_message`)
+                        if imports.active.is_some() {
+                            inspector::details(ui, p, imports, prefs, prices, actions, busy);
+                            destination(ui, p, imports, prefs, world, inventory_prefs, busy);
+                        }
+                    });
+                    ui.data_mut(|data| data.insert_temp(scroll_key, output.id));
+                }
+            },
+        );
         // the preview's figures, in the footer while it is hidden
         let figures = (!with_preview)
             .then(|| imports.active.and_then(|id| imports.entries.iter().find(|e| e.id == id)))
@@ -243,6 +266,8 @@ pub(super) fn show(
             footer_bar(ui, p, imports, world, prices, figures, summary_width, actions);
         });
         if with_preview {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(egui::Id::unique("import_preview_column"), right));
             column(ui, "import_preview_column", right, egui::Margin::ZERO, |ui| {
                 preview_column::show(ui, p, imports, prefs, prices, actions);
             });
@@ -273,10 +298,7 @@ pub(super) fn show(
 fn empty_message(ui: &mut egui::Ui, p: &Palette, imports: &Imports, rect: egui::Rect) {
     let nothing = imports.entries.iter().all(|e| !Imports::listed(e)) && imports.pending_files.is_none();
     let (title, body) = if nothing {
-        (
-            Some(aurora_i18n::tr!("import-empty-title")),
-            aurora_i18n::tr!("import-empty-add"),
-        )
+        (Some(aurora_i18n::tr!("import-empty-title")), aurora_i18n::tr!("import-empty-add"))
     } else if imports.visible_indices().is_empty() {
         (None, aurora_i18n::tr!("import-queue-empty"))
     } else {
@@ -285,7 +307,9 @@ fn empty_message(ui: &mut egui::Ui, p: &Palette, imports: &Imports, rect: egui::
     let width = (rect.width() - 48.0).clamp(160.0, 340.0);
     // centred on its height, measured the frame before (first frame: a guess)
     let key = egui::Id::unique("import_empty_message_height");
-    let height = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(if title.is_some() { 90.0 } else { 20.0 });
+    let height = ui
+        .data(|d| d.get_temp::<f32>(key))
+        .unwrap_or(if title.is_some() { 90.0 } else { 20.0 });
     let top = rect.center().y - height / 2.0;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -301,7 +325,11 @@ fn empty_message(ui: &mut egui::Ui, p: &Palette, imports: &Imports, rect: egui::
         widgets::glyph(&mut child, "file-upload-filled", p.violet_light, 32.0);
         child.label(RichText::new(title).size(15.0).strong().color(p.ink));
     }
-    child.add(egui::Label::new(RichText::new(body).size(12.5).color(p.muted)).halign(egui::Align::Center).wrap());
+    child.add(
+        egui::Label::new(RichText::new(body).size(12.5).color(p.muted))
+            .halign(egui::Align::Center)
+            .wrap(),
+    );
     let used = child.min_rect().height();
     if (used - height).abs() > 0.5 {
         ui.data_mut(|d| d.insert_temp(key, used));
@@ -1739,6 +1767,9 @@ fn rail_heading(ui: &mut egui::Ui, p: &Palette, group: &Group) {
 /// The height of the Add files row, at the queue's top: the preview's tool
 /// bar is centred on the same line.
 pub(super) const ADD_ROW: f32 = 44.0;
+/// The queue's and the settings' top margin: none, their first row starts
+/// on the preview panel's top.
+pub(super) const COLUMN_TOP: i8 = 0;
 /// The height of the type strip under it (Add files' when it is the top row).
 const CATEGORY_STRIP: f32 = 36.0;
 

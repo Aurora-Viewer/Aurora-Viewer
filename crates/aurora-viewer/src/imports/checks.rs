@@ -65,15 +65,24 @@ pub struct Check {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Undo {
     /// The collision source and its Exact fit before Use the Lowest.
-    Physics { source: i32, decompose: bool },
+    Physics {
+        source: i32,
+        decompose: bool,
+    },
     /// Joint positions on, and Lock scale as it was, before Turn it off.
-    Joints { lock_scale: bool },
+    Joints {
+        lock_scale: bool,
+    },
     SizeLimit(ImageSizeLimit),
     AlphaMode(aurora_assets::AlphaMode),
     Start(f32),
     End(Option<f32>),
     Segment(Option<f32>),
-    Loop { looping: bool, loop_in: f32, loop_out: f32 },
+    Loop {
+        looping: bool,
+        loop_in: f32,
+        loop_out: f32,
+    },
     Decompose(bool),
 }
 

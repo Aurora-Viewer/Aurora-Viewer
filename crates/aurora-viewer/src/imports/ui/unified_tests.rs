@@ -1015,7 +1015,10 @@ fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
             panic!("mesh fixture");
         };
         assert!(!draft.auto_quote, "asked once");
-        assert!(draft.fix_baseline.is_some_and(|before| before > 2.0), "the land impact before the fix");
+        assert!(
+            draft.fix_baseline.is_some_and(|before| before > 2.0),
+            "the land impact before the fix"
+        );
         // Second Life answers: the collision weighs less now
         draft.quote = Some(quote_with(0.4));
     }
@@ -1163,7 +1166,10 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
     text_position(&output, &aurora_i18n::tr!("import-li-failed-fix", error = "no hull"));
     text_position(&output, aurora_i18n::tr!("import-check-undo"));
     assert!(
-        !output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-li-fix-done"))),
+        !output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-li-fix-done"))),
         "no Calculate price again"
     );
     {
@@ -1174,7 +1180,10 @@ fn the_same_fix_again_sits_right_of_undo_and_each_undo_takes_back_one() {
     }
     f.imports.entries[0].preview_not_before = None;
     let output = f.settle();
-    text_position(&output, &aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(3.0, 2)));
+    text_position(
+        &output,
+        &aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(3.0, 2)),
+    );
     // one Undo takes back the second fix only
     press(&mut f, text_position(&output, aurora_i18n::tr!("import-check-undo")));
     let (source, triangles, baseline) = lowest(&f);
@@ -1487,7 +1496,11 @@ fn a_tip_fix_asks_for_the_price_and_its_undo_puts_exact_fit_back() {
     let Some(Source::Mesh(draft)) = &entry.source else {
         panic!("mesh fixture");
     };
-    assert_eq!((draft.options.physics_source, draft.options.decompose), (-1, true), "Exact fit is back");
+    assert_eq!(
+        (draft.options.physics_source, draft.options.decompose),
+        (-1, true),
+        "Exact fit is back"
+    );
     assert!(draft.auto_quote && draft.fix_baseline.is_none());
 }
 
@@ -1532,7 +1545,10 @@ fn joint_positions_that_move_bones_offer_to_turn_them_off_and_undo_puts_them_bac
     let mut entry = rigged_entry();
     let prices = Default::default();
     let open = checks::open(&entry, 30, &prices);
-    let check = *open.iter().find(|c| c.kind == Kind::JointPositions).expect("the joint positions tip");
+    let check = *open
+        .iter()
+        .find(|c| c.kind == Kind::JointPositions)
+        .expect("the joint positions tip");
     assert_eq!(check.value, 1.0, "one bone moved");
     let mut actions = Vec::new();
     checks::fix(&mut entry, check, false, &mut actions);
@@ -1540,7 +1556,10 @@ fn joint_positions_that_move_bones_offer_to_turn_them_off_and_undo_puts_them_bac
         let Some(Source::Mesh(draft)) = &entry.source else {
             panic!("mesh fixture");
         };
-        assert!(!draft.options.joints && !draft.options.lock_scale, "both off: lock scale needs joints");
+        assert!(
+            !draft.options.joints && !draft.options.lock_scale,
+            "both off: lock scale needs joints"
+        );
         assert!(draft.auto_quote, "the new price is asked for");
     }
     assert!(
@@ -1744,7 +1763,10 @@ fn the_import_block_shortcut_follows_the_floating_bar_setting() {
     f.imports.open = false;
     f.imports.launcher_open = true;
     f.imports.import_block_pressed(&f.ctx, false);
-    assert!(f.imports.open && !f.imports.launcher_open, "the window's own buttons: the window alone");
+    assert!(
+        f.imports.open && !f.imports.launcher_open,
+        "the window's own buttons: the window alone"
+    );
     f.imports.import_block_pressed(&f.ctx, false);
     assert!(!f.imports.open);
     let items = std::mem::take(&mut f.imports.entries);
@@ -1785,9 +1807,7 @@ fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line()
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-checks") => {
-                    Some(t.pos.y + t.galley.size().y / 2.0)
-                }
+                egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-checks") => Some(t.pos.y + t.galley.size().y / 2.0),
                 _ => None,
             })
             .expect("Checked for you");
@@ -1797,10 +1817,19 @@ fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line()
             f.rect("import_queue_top_row")
         });
         let tools = f.rect("import_preview_tools").center().y;
-        assert!((queue - title).abs() <= 1.0, "queue {queue} and card title {title} (floating bar {floating_bar})");
-        assert!((tools - title).abs() <= 1.0, "preview tools {tools} and card title {title} (floating bar {floating_bar})");
+        assert!(
+            (queue - title).abs() <= 1.0,
+            "queue {queue} and card title {title} (floating bar {floating_bar})"
+        );
+        assert!(
+            (tools - title).abs() <= 1.0,
+            "preview tools {tools} and card title {title} (floating bar {floating_bar})"
+        );
     }
     assert_eq!(rows[1].top(), rows[0].top(), "the strip starts where Add files does");
+    let mut f = Fixture::new();
+    f.settle();
+    assert_eq!(rows[0].top(), f.rect("import_preview_column").top(), "on the preview panel's top");
     assert_eq!(rows[1].height(), rows[0].height(), "and is as tall");
 }
 

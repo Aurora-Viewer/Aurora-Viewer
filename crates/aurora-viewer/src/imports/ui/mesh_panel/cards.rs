@@ -173,18 +173,10 @@ pub(in crate::imports::ui) fn show(
     } else {
         ("import_collision_open", aurora_i18n::tr!("import-collision-note"), true)
     };
-    changed |= super::super::type_cards::fold_frame(
-        ui,
-        p,
-        fold_id,
-        aurora_i18n::tr!("import-collision"),
-        note,
-        open,
-        |ui, unfolded| {
-            ui.add_space(8.0);
-            physics(ui, p, id, draft, actions, preparing, preset, unfolded)
-        },
-    );
+    changed |= super::super::type_cards::fold_frame(ui, p, fold_id, aurora_i18n::tr!("import-collision"), note, open, |ui, unfolded| {
+        ui.add_space(8.0);
+        physics(ui, p, id, draft, actions, preparing, preset, unfolded)
+    });
     super::super::type_cards::fold_card(
         ui,
         p,
@@ -1557,10 +1549,8 @@ fn count_pill(ui: &mut egui::Ui, p: &Palette, text: &str) {
         .painter()
         .layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), p.muted);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 20.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2.0, galley, p.muted);
+    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.field);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.muted);
 }
 
 /// The pelvis offset as a value to drag sideways (double click: back to the

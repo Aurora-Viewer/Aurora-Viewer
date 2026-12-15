@@ -1034,8 +1034,7 @@ pub(super) fn tip_text_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> eg
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width + 16.0, 26.0), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let color = if response.hovered() { p.ink } else { p.muted };
-    ui.painter()
-        .text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
     response
 }
 
