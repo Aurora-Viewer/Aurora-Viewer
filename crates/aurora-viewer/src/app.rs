@@ -9628,6 +9628,21 @@ impl App {
     /// Send what the build tools queued.
     fn flush_build(&mut self) {
         for mut c in std::mem::take(&mut self.build.out) {
+            if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+                object_id,
+                item_id,
+                running,
+                ..
+            }) = &c
+            {
+                self.script_editors.request_running(
+                    aurora_net::scripts::ScriptTarget {
+                        object: *object_id,
+                        item: *item_id,
+                    },
+                    *running,
+                );
+            }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",
             // permissions_out.accumulate in can_use_objects_material).
