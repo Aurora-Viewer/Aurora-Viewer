@@ -16596,6 +16596,20 @@ What the inventory must show with these scenarios:
     in `real_641` and `real_642`; with `0` they are torn and shifted
     there. Off, frame interpolation costs and draws nothing more than
     before: no pass, and no depth copy.
+  - Under those anti-aliasings a far avatar's impostor card also clears
+    the motion and the mesh normal under it, in the pass that draws its
+    depth (`sprite_cleared`, `BlendMotionReader::cards_cleared`): the
+    motion input takes a pixel for drawn by its normal (dlss_motion.wgsl
+    `motion_of`), so a card in front of the ground was moved as the ground
+    and torn in the frames made. With `AURORA_AA=6`,
+    `AURORA_DEMO_CROWD=40`, `AURORA_MAX_AVATARS=1`,
+    `AURORA_DEMO_CAMERA=alt,640,400`, `AURORA_FPS_LIMIT=60` and
+    `AURORA_FG_PROTO_FRAMES=626-636`, the cards of the crowd's rows are
+    whole in `live_631` as in `real_631`; before, their outlines were
+    doubled and broken there. A card whose picture is retaken between two
+    frames can still look soft in the one made between them. With
+    ray-traced reflections the surface behind a card is then mirrored by
+    its triangles' normal, as under the blended faces.
   - `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
     viewer runs (without `AURORA_METALFX_FG`, which holds it either way):
     off, the pacing thread ends and wgpu presents again;

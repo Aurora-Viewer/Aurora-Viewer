@@ -1113,6 +1113,20 @@ impl BlendMotionSwitches {
     }
 }
 
+/// What an impostor card writes of the mesh normals' target where MetalFX's
+/// frame interpolation alone reads the motion (`sprite_cleared`,
+/// `BlendMotionReader::cards_cleared`): the motion (zw) and the normal
+/// (xy), both to 0. Its motion input takes a pixel for drawn by the
+/// prepass, and its stored motion for its own, a 0 included, when its
+/// normal is not 0 (dlss_motion.wgsl `motion_of`): with the normal left, a
+/// card in front of the ground read as a thing that moves with the camera.
+/// Cleared, the pixel is moved by the camera through the card's depth. The
+/// traced reflections of the surface behind that card then find a normal
+/// that is not its own and take the triangle's from the depth, as they do
+/// wherever the prepass's is another face's (rt_history.wgsl
+/// `smooth_normal`, rt_reflect.wgsl `kept_above`).
+pub(crate) const CARDS_CLEARED_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::ALL;
+
 /// What the blended faces' own depth and motion are drawn for this frame
 /// (`fsr_blend_normal`), each reader by its switch. Frame generation reads
 /// them beside TAA or FSR; alone, MetalFX's has them drawn for itself:
@@ -1149,6 +1163,14 @@ impl BlendMotionReader {
     /// is.
     fn cards_depth(self) -> bool {
         self != BlendMotionReader::Fsr
+    }
+
+    /// With their depth, the cards clear the motion and the normal under
+    /// them (`CARDS_CLEARED_WRITES`): for frame interpolation alone, whose
+    /// motion input would take the card's pixel for the surface behind it.
+    /// TAA moves a pixel by its motion alone.
+    fn cards_cleared(self) -> bool {
+        self == BlendMotionReader::FrameGen
     }
 
     /// The pass draws over a depth of the reader's own, a copy of the
@@ -5635,6 +5657,10 @@ struct Impostors {
     sprite: wgpu::RenderPipeline,
     /// The cards' depth alone, single sample (contact shadows, TAA).
     sprite_depth: wgpu::RenderPipeline,
+    /// Their depth, and no motion nor normal in the mesh normals' target
+    /// where they are drawn (frame interpolation alone,
+    /// `CARDS_CLEARED_WRITES`).
+    sprite_cleared: wgpu::RenderPipeline,
     /// No motion where the cards are drawn, into Ray Reconstruction's copy
     /// of the motion (`RrInputs`); made with its guides' pipelines.
     sprite_still: Option<wgpu::RenderPipeline>,
@@ -5719,11 +5745,13 @@ type ImpostorPipelines = (
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
     Option<wgpu::RenderPipeline>,
 );
 
 /// [`ImpostorPipelines`] in the batch that makes them.
 type ImpostorSlots = (
+    pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
@@ -5875,7 +5903,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = pipelines;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_cleared, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5891,6 +5919,7 @@ impl Impostors {
             capture_faint,
             sprite,
             sprite_depth,
+            sprite_cleared,
             sprite_still,
         }
     }
@@ -5982,6 +6011,7 @@ impl Impostors {
             self.capture_faint,
             self.sprite,
             self.sprite_depth,
+            self.sprite_cleared,
             self.sprite_still,
         ) = p;
     }
@@ -6104,6 +6134,18 @@ impl Impostors {
                 ..desc("impostor cards depth", "vs_impostor", "fs_impostor_depth", Vb::Sprite, 1, None)
             },
         );
+        // their depth with the motion and the normal cleared, in the mesh
+        // normals' target (frame interpolation alone)
+        let sprite_cleared = batch.add(
+            &parts.module,
+            &parts.layout,
+            PipeDesc {
+                format: Some(crate::gtao::NORMAL_FORMAT),
+                write_mask: CARDS_CLEARED_WRITES,
+                depth_compare: wgpu::CompareFunction::Greater,
+                ..desc("impostor cards cleared", "vs_impostor", "fs_impostor_still", Vb::Sprite, 1, None)
+            },
+        );
         // no motion of their own, into Ray Reconstruction's copy of the
         // motion, where a card is nearer than the prepass's depth (tested,
         // not written); the normal cleared too, so the motion input takes
@@ -6120,7 +6162,15 @@ impl Impostors {
                 },
             )
         });
-        (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still)
+        (
+            capture_opaque,
+            capture_blend,
+            capture_faint,
+            sprite,
+            sprite_depth,
+            sprite_cleared,
+            sprite_still,
+        )
     }
 }
 
@@ -9671,13 +9721,14 @@ impl Backend {
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
         };
-        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_still) = impostors;
+        let (capture_opaque, capture_blend, capture_faint, sprite, sprite_depth, sprite_cleared, sprite_still) = impostors;
         let impostors = (
             capture_opaque.resolve(&mut done),
             capture_blend.resolve(&mut done),
             capture_faint.resolve(&mut done),
             sprite.resolve(&mut done),
             sprite_depth.resolve(&mut done),
+            sprite_cleared.resolve(&mut done),
             sprite_still.resolve(&mut done),
         );
         (pipelines, impostors)
@@ -18136,9 +18187,17 @@ impl Backend {
         // (which frame generation then reads, `frame_gen_depth`)
         let fg_depth_drawn = self.targets.ao_depth.is_none() && motion_depth.is_some();
         if let (Some(view), true) = (motion_depth, cards_depth) {
+            // (frame interpolation alone: the motion and the normal under
+            // a card cleared with it, `BlendMotionReader::cards_cleared`)
+            let cleared = normals.is_some() && blend_motion.is_some_and(BlendMotionReader::cards_cleared);
+            let (pipe, target) = if cleared {
+                (&self.impostors.sprite_cleared, normal_target(wgpu::LoadOp::Load))
+            } else {
+                (&self.impostors.sprite_depth, None)
+            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("taa impostor cards depth"),
-                color_attachments: &[],
+                color_attachments: target.as_slice(),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view,
                     depth_ops: Some(wgpu::Operations {
@@ -18152,7 +18211,7 @@ impl Backend {
                 multiview_mask: None,
             });
             bind_mesh(&mut pass, &self.groups.a);
-            pass.set_pipeline(&self.impostors.sprite_depth);
+            pass.set_pipeline(pipe);
             pass.set_bind_group(3, &self.impostors.bind_group, &[]);
             pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
             pass.draw(0..6, 0..n_sprites as u32);
@@ -23279,6 +23338,14 @@ mod tests {
         assert!(BlendMotionReader::FrameGen.cards_depth());
         // FSR reads the occlusion's depth without the cards, as before
         assert!(!BlendMotionReader::Fsr.cards_depth());
+    }
+
+    #[test]
+    fn the_cards_clear_what_is_under_them_for_frame_interpolation_alone() {
+        assert!(BlendMotionReader::FrameGen.cards_cleared());
+        // TAA moves a pixel by its motion alone, FSR reads no card
+        assert!(!BlendMotionReader::Taa.cards_cleared());
+        assert!(!BlendMotionReader::Fsr.cards_cleared());
     }
 
     #[test]
