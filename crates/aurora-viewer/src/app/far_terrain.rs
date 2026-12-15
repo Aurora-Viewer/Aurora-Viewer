@@ -215,7 +215,10 @@ impl App {
         // (the objects walked only while a square in range is still to be
         // compared this visit, or the squares in range changed: most of the
         // time, nothing)
-        if whole && far.prints_due(std::time::Instant::now()) {
+        // (not while the grid's name is not sure, `keep`: a print adopted
+        // then would be saved with a picture kept under the login grid's
+        // name, for a region that may be another grid's)
+        if whole && keep && far.prints_due(std::time::Instant::now()) {
             let reach = self.scene.draw_distance * 0.9;
             if let Some(places) = squares_in_reach(&self.world, self.camera.position, reach)
                 && far.prints_needed(&places)
