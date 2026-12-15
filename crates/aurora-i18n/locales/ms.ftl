@@ -913,7 +913,7 @@ omnifilter-remove-set-tip = Buang set peraturan Omnifilter semasa.
 omnifilter-remove-default = Set peraturan default tidak boleh dibuang.
 omnifilter-new-set-prompt = Nama bagi set peraturan baru
 omnifilter-clone-set-prompt = Nama set peraturan yang diklon
-omnifilter-new-set-name = NEW RULE SET
+omnifilter-new-set-name = Set peraturan baharu
 omnifilter-clone-set-name = CLONED RULE SET
 omnifilter-name-blank = Nama kosong tidak dibenarkan. Sila cuba lagi dengan nama.
 omnifilter-name-duplicate = Nama duplikat tidak dibenarkan. Sila cuba lagi dengan nama lain.
@@ -990,7 +990,7 @@ demo-omnifilter-rule-off = Peraturan dilumpuhkan
 demo-omnifilter-ad-word = SALE
 demo-omnifilter-ad = Besar { $word } di pusat membeli-belah, mari sekarang!
 demo-omnifilter-ad-hidden = (Iklan tersembunyi)
-demo-omnifilter-shout = THIS LINE IS HIDDEN BY THE OMNIFILTER
+demo-omnifilter-shout = BARIS INI DISEMBUNYIKAN OLEH OMNIFILTER
 demo-omnifilter-hello = Baris ini melepasi semua peraturan.
 demo-omnifilter-greeter = Awak nak tempat letak kereta?
 toolbar-command-avatar-align = Jajaran Avatar
@@ -1306,7 +1306,7 @@ import-preview-background = Latar belakang
 import-preview-physics-fill = Isian Fizik
 import-preview-physics-edges = Tepi Fizik
 import-preview-degenerate-fill = Isian segitiga degenerate
-import-preview-degenerate-edges = Degenerate triangle edges
+import-preview-degenerate-edges = Tepi segi tiga tidak sah
 import-degenerate-physics =
     { $count ->
         [one] Fisika perlu diperbaiki: { $count } segitiga terlalu kecil, sempit atau terkoyak untuk berlanggar.
@@ -3258,7 +3258,7 @@ app-demo-content = { "Kandungan demo: " }{ $value0 }
 common-object-contents = Kandungan objek
 demo-contents-simulated-offline = Kandungan disimulasikan luar talian.
 build-ui-general-contents = Kandungan
-ui-land-mod-mainland-full-region = Mainland / Full Region
+ui-land-mod-mainland-full-region = Tanah besar / Seluruh wilayah
 build-ui-floaters-continue = Teruskan
 world-notifications-control-your-camera = Kawal kamera anda
 ui-options-controls = Kawalan
@@ -3532,7 +3532,7 @@ build-shapes-half-cone = Separuh kerucut
 build-shapes-half-sphere = Separuh bola
 ui-environment-blue-density = Ketumpatan biru
 ui-environment-haze-density = Ketumpatan Kabus
-build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
+build-ui-features-density-in-100-kg-m-3 = { "Ketumpatan dalam\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Sejak log keluar terakhir
 
 ui-land-covenant-last-modified = Diubahsuai terakhir: { $when }
@@ -3676,7 +3676,7 @@ build-ui-floaters-divide = Bahagi
 build-ui-floaters-divide-land-the-selection-will-become-a-new-parcel = Pemilihan akan menjadi lot baru.
 app-document-saved = Dokumen disimpan.
 ui-land-access-must-be-over-18 = Mesti lebih dari 18{ $value0 }
-ui-land-mod-estate-full-region = Estate / Full Region
+ui-land-mod-estate-full-region = Estet / Seluruh wilayah
 ui-land-covenant-estate = Keadaan:
 common-home = Rumah
 ui-profile-give = Beri:
@@ -4898,7 +4898,7 @@ ui-sound-male-avatar-hurt = Avatar lelaki cedera
 ui-sound-chat-mention = Sembang
 ui-sound-experience-question = Soalan pengalaman baru
 ui-sound-invalid-operation = Operasi tidak sah
-ui-sound-movelock-toggle = Movelock on / off
+ui-sound-movelock-toggle = Hidupkan atau matikan Movelock
 world-mod-invitation-to-join-a-group = Panggilan untuk menyertai kumpulan
 world-notifications-group-fee = yuran keanggotaan: L$ { $fee }
 ui-context-invite-to-group = Jemput ke kumpulan
@@ -5326,7 +5326,7 @@ ui-appearance-items-left-hand-2 = Tangan Kiri
 build-ui-tools-keep-selection-tool = Kekalkan alat pemilihan
 common-hold-to-talk = Tunggu untuk bercakap
 ui-bars-hold-to-talk = Tunggu untuk bercakap ({ $state })
-ui-land-mod-linden-homes-full-region = Linden Homes / Full Region
+ui-land-mod-linden-homes-full-region = Linden Homes / Seluruh wilayah
 keybinds-shift = Shift
 keybinds-shift-2 = Shift+
 ui-options-manual = Manual
@@ -5824,7 +5824,7 @@ demo-fav-nova-market = Fijinetherlands. kgm
 demo-fav-mist-garden = Taman Kabus
 demo-fav-neon-club = Neon Club
 demo-fav-north-lighthouse = Bandar namaCity in Alaska USA
-demo-fav-alexandria-library = Library of Alexandria
+demo-fav-alexandria-library = Perpustakaan Alexandria
 demo-fav-sandbox-workshop = Kerja Kotak Pasir
 demo-fav-light-cafe = Light Café
 demo-fav-cats-island = Kepulauan Cayman
@@ -6595,7 +6595,7 @@ common-recent = Baru-baru ini
 ui-inventory-controls-recent-since-your-last-logout-24-hours-on-first = Baru-baru ini: sejak log keluar terakhir anda; 24 jam pada pelancaran pertama.
 ui-inventory-recent-period = Paparan tab terkini
 ui-inventory-recent-period-help = Berapa jauh tab Baru-baru ini kelihatan: item yang diterima sejak log keluar terakhir anda, atau dalam bilangan hari dan jam ditetapkan.
-ui-inventory-recent-set-period = A set period
+ui-inventory-recent-set-period = Tempoh tertentu
 ui-inventory-recent-note-period = Baru-baru ini: terakhir { $days } d { $hours } h.
 ui-land-general-reclaim-land = Menuntut semula tanah
 common-collapse = Kecilkan
@@ -6874,7 +6874,7 @@ report-abuse-object = Objek:
 report-abuse-owner = Pemilik:
 report-abuse-category-tooltip = Kategori -- pilih kategori yang paling sesuai untuk menerangkan laporan ini
 report-abuse-select-category = Pilih kategori
-report-abuse-category-31 = Age > Age play
+report-abuse-category-31 = Umur > Lakonan umur
 report-abuse-category-35 = Serangan > Menembak, mendorong atau menolak penduduk lain dalam kawasan selamat
 report-abuse-category-39 = Pengenalan > Maklumat dunia nyata
 report-abuse-category-43 = Mengganggu ketenteraman > Objek skrip berlebihan
@@ -7357,9 +7357,9 @@ ui-options-crosshair-outline = Garis luar gelap
 ui-options-crosshair-outline-tip = Sempadan gelap nipis yang menyimpan garisan salib kelihatan di atas adegan terang
 ui-options-crosshair-image = Imej Crosshair
 ui-options-crosshair-image-tip = PNG, JPEG, TGA, BMP, GIF atau WebP, idealnya dengan kelutsinaran. Titik berdiri dalam bila ia dimuatkan atau jika ia tidak boleh dibaca.
-app-mouselook-leave = Tekan { $key } to return to world view
+app-mouselook-leave = Tekan { $key } untuk kembali ke pandangan dunia
 app-mouselook-target = { $name }, { $distance } m
-app-mouselook-unknown-avatar = (Tiada)
+app-mouselook-unknown-avatar = Tidak diketahui
 keybinds-turn-right = Belok kanan
 keybinds-turn-left = Pusing ke kiri
 common-all = Semua
@@ -8454,7 +8454,7 @@ photo-vf-group-point = Poin
 photo-vf-no-photo = Tiada foto: fokus gagal
 photo-vf-direct-manual = Fokus manual langsung (MF)
 photo-vf-help-title = Pencari, papan kekunci dan tetikus
-photo-vf-help-aim = Aim and shoot
+photo-vf-help-aim = Halakan dan ambil gambar
 photo-vf-help-click = Klik pada gambar
 photo-vf-help-click-text = Fokus di sana (AF-S: beep-beep sekali tajam); HUD menyimpan kliknya
 photo-vf-help-shift-click = Shift + klik
@@ -8673,7 +8673,7 @@ ui-places-no-match = Tiada tempat yang sepadan “{ $text }”.
 ui-places-no-favorites = Klik bintang tempat letak kereta untuk menambahnya ke kegemaran anda.
 ui-places-no-landmarks = Tiada tanda tempat lagi. Buat satu di mana anda berdiri dengan "Tanda Tempat di sini".
 ui-places-choose = Pilih tempat dalam senarai.
-ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "Anda akan meninggalkan " }{ $value0 }{ " m² of land. If you abandon this parcel, it will no longer belong to you, but you will receive no L$.\u000A\u000AAbandon this land?" }
+ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "Anda akan melepaskan hak milik ke atas " }{ $value0 }{ " m² tanah. Jika anda melepaskan hak milik petak tanah ini, ia tidak lagi menjadi milik anda dan anda tidak akan menerima sebarang L$.\u000A\u000ALepaskan hak milik tanah ini?" }
 ui-worldmap-you-are-here = Awak di sini
 ui-land-dialogs-you-are-about-to-remove-all-applied-settings-do = Anda akan membuang semua tetapan yang dilaksanakan. Adakah anda pasti ingin meneruskannya?
 ui-emoji-travel = Perjalanan
@@ -9996,7 +9996,7 @@ update-error-filesystem = Tidak dapat menyediakan pemasangan. Semak ruang bebas 
 update-error-package = Pakej tidak lengkap atau tidak sah. Pemasangan semasa akan dijaga.
 update-error-unsupported = Keluaran ini tidak boleh dipasang secara automatik dari folder ini. Muat turun ia dari halamannya dan ekstrak ke folder khusus.
 update-error-protected = Aurora tidak boleh menggantikan dirinya di sini: folder ini milik pakej sandboxed (Flatpak, Snap, AppImage) atau akaun anda tidak boleh menulis ke dalamnya. Kemas kini cara ia dipasang, atau muat turun versi baru dari halamannya.
-update-error-drive-root = Aurora cannot update itself in a folder at the root of a drive, like E:\Aurora Viewer. Move the folder one level down, for example to E:\Games\Aurora Viewer, start Aurora from there, then update.
+update-error-drive-root = Aurora tidak boleh mengemas kini dirinya dalam folder di akar pemacu, seperti E:\Aurora Viewer. Alihkan folder itu satu aras ke bawah, contohnya ke E:\Games\Aurora Viewer, mulakan Aurora dari lokasi itu, kemudian kemas kini.
 update-error-unsupported-macos = Pada macOS, versi baru dipasang secara manual. Muat turun ia dari halamannya, kemudian ganti Aurora Viewer dalam folder Aplikasi anda dengan yang baru.
 update-error-startup = Pembantu kemaskini tidak dapat dimulakan. Pemasangan semasa akan disimpan.
 update-rollback = Versi baru tidak dimulakan dengan betul. Pemasangan sebelumnya telah dipulihkan.
@@ -10710,7 +10710,7 @@ ui-options-windows-were-reset = Tetingkap kembali ke tempat default mereka
 ui-options-edge-left = Kiri
 ui-options-edge-right = Kanan
 ui-options-edge-bottom = Bawah
-ui-snap-alt-no-snap = do not snap
+ui-snap-alt-no-snap = jangan jajarkan
 ui-snap-alt-snap = snap dan lampirkan
 ui-snap-alt-detach = pisahkan tetingkap ini
 import-local-file-missing = Fail tidak ditemui. Pralihatnya masih disimpan; pulihkan fail ke lokasinya atau buang pralihat ini.
@@ -12731,7 +12731,7 @@ gesture-builtin-fist-pump = Fist Pump
 gesture-builtin-yoga-float = Yoga Apung
 gesture-builtin-express-frown = Frown
 gesture-builtin-impatient = Tidak sabar
-gesture-builtin-jumpforjoy = Jump For Joy
+gesture-builtin-jumpforjoy = Melompat kegembiraan
 gesture-builtin-kissmybutt = Cium Punggungku
 gesture-builtin-express-kiss = Cium
 gesture-builtin-laugh-short = Tertawa
@@ -13233,7 +13233,7 @@ movement-run-airborne = digantung semasa terbang
 movement-run-locked = digantung oleh kunci kedudukan
 movement-run-at-speed = kelajuan sasaran telah dicapai
 movement-run-thrust = tolak melintang diminta
-movement-run-invalid-mass = unavailable avatar mass
+movement-run-invalid-mass = jisim avatar tidak tersedia
 movement-run-expired = perintah luput
 movement-run-jumping = digantung oleh kawalan menegak
 movement-run-seated = tergantung ketika duduk
@@ -13410,7 +13410,7 @@ water-effects-contact = Foam di sekeliling objek
 water-effects-crests = Foam pada crests gelombang
 water-effects-interactions = Objek dan avatar bergelora / bangun
 water-effects-caustics = Caustics bawah air
-water-effects-splashes = Tercemar dan menyembur
+water-effects-splashes = Percikan dan semburan
 water-effects-bubbles = Gelembung bawah air
 water-effects-medium = Media
 water-effects-absorption = Warna kedalaman dan kabus bawah air
@@ -13663,7 +13663,7 @@ poser-load-all = Muatkan Semua
 poser-load-rotations = Putaran sahaja
 poser-load-selective = Muatkan sambungan tak disunting
 poser-load-selective-rotations = Putaran Pemilihan
-poser-also-bvh = Contohnya .bvh
+poser-also-bvh = Sertakan .bvh
 poser-upload = Muatkan sebagai animasi...
 poser-open-folder = Buka Folder
 poser-natural = Jajaran Putaran
@@ -15044,10 +15044,10 @@ vr-restart-confirm = Mula semula dalam VR
 ui-options-camera-vr = VR
 ui-options-camera-vr-at-start = Tetapkan VR pada permulaan
 ui-options-camera-vr-at-start-help = Butang VR kemudiannya memasuki VR dengan serta merta. Mati, Aurora tidak memuatkan perisian VR anda pada permulaan, dan butang VR menawarkan permulaan semula. Terpakai pada permulaan seterusnya.
-app-vr-leave = Tekan { $key } to return to desktop mode
-god-mode-entering = Memasuki mod Tuhan, tahap { $level }
-god-mode-leaving = Tinggalkan mod dewa, tahap { $level }
-god-mode-request = Minta Status Admin
+app-vr-leave = Tekan { $key } untuk kembali ke mod desktop
+god-mode-entering = Memasuki mod pentadbir, tahap { $level }
+god-mode-leaving = Keluar daripada mod pentadbir, tahap { $level }
+god-mode-request = Minta status pentadbir
 god-mode-leave = Tinggalkan Status Admin
 god-mode-badge = Admin
 god-mode-badge-tip = Status pentadbir (god level { $level }). Lanjutan › Tinggalkan Status Admin memberikannya kembali.
@@ -16211,7 +16211,7 @@ ui-login-unencrypted = Log masuk tanpa penyulitan
 ui-login-unencrypted-body = Alamat log masuk { $server } bermula dengan http:// dan bukannya https://, jadi log masuk tidak disulitkan. Sesiapa yang dapat melihat trafik rangkaian anda, misalnya pada Wi-Fi awam, rangkaian kongsi atau laluan ke grid, boleh membaca kata laluan dan menggunakan akaun anda. Tiada apa-apa dihantar lagi. Anda boleh meminta alamat https:// daripada grid. Pilihan ini disimpan untuk pelayan ini.
 ui-login-unencrypted-accept = Log masuk tanpa penyulitan
 world-appearance-clothing-layers-full = Semua 60 lapisan pakaian sedang digunakan. Buang lapisan sebelum memakai item ini.
-ui-options-ray-tracing = Penjejak Ray
+ui-options-ray-tracing = Penjejakan sinar
 ui-options-ray-traced-shadows = Bayang matahari yang diikuti sinar
 ui-options-ray-traced-shadows-help = Bayang matahari dan bulan diikuti sinar demi sinar berbanding membaca dari peta bayang: tepat di mana benda menyentuh dan pada jarak apa pun. Perlukan bayang dan kad grafik dengan penjejak sinar, dan kos lebih pada kad grafik
 ui-options-ray-traced-lights = Bayang cahaya setempat
@@ -17255,3 +17255,760 @@ ui-options-object-chat-bubbles-hint = Papar kata-kata objek berdekatan di atasny
 
 ui-options-power-saving-heat = Suhu komputer meningkat. Kadar bingkai dihadkan kepada { $fps } FPS.
 ui-options-power-saving-low-power = Mod Kuasa Rendah dihidupkan. Kadar bingkai dihadkan kepada { $fps } FPS.
+
+ui-options-aurora-ground-sit-experimental-help = Tambahan percubaan untuk «Duduk mengikut permukaan tanah», tersedia dalam Aurora sahaja. Tangan yang disandarkan pada tanah akan menyentuhnya, lutut yang terangkat diluruskan supaya kaki sampai ke tanah, dan belakang ketika berbaring mengikut cerun. Sesetengah gaya masih kelihatan janggal. Pelarasan hanya digunakan pada gaya badan tegak atau baring terlentang. Dimatikan secara lalai.
+
+ui-options-aurora-ground-sit-height-help = Had anjakan menegak ke atas atau ke bawah semasa duduk di tanah. Digunakan untuk pelarasan duduk mengikut permukaan tanah dan pelarasan ketinggian duduk automatik. Lalai: 0.25 m. Maksimum: 0.5 m.
+
+ui-options-aurora-ground-sit-help = Tersedia dalam Aurora sahaja. Animasi duduk tersuai dibuat untuk saiz badan tertentu dan tanah rata, jadi avatar boleh terapung atau tenggelam ke dalam tanah. Pada setiap fasa animasi, badan direndahkan sehingga punggung, lutut atau kaki yang paling hampir menyentuh tanah. Jika kaki masih terapung di atas cerun atau tenggelam ke dalamnya, kaki dibengkokkan mengikut cerun. Kedudukan tapak kaki dikekalkan semasa mencangkung atau membongkok pada kaki. Pelarasan digunakan untuk avatar anda dan avatar lain yang terdekat, sehingga had avatar lain di bahagian Kaki. Hanya pengguna Aurora melihatnya. Pelarasan ketinggian duduk automatik dalam tetingkap ketinggian apungan menghantar ketinggian duduk anda supaya semua orang dapat melihatnya. Dimatikan secara lalai.
+
+ui-options-bar-scale-help = Seret untuk mengubah saiz bar atas, bar alat, bar sembang dan menu yang dibuka daripadanya serta-merta. Kedudukan tengah ialah saiz lalai (100%). Anda juga boleh memasukkan peratusan dan menekan Enter.
+
+ui-options-chat-people-look-hint = Mesej pengguna lain mengikut gaya Perbualan dalam Keutamaan › Aurora › Tetingkap. Kedua-dua tetapan padat pada halaman ini tidak mengubah gaya mesej tersebut. Gaya Padat memaparkan satu baris bagi setiap mesej, tanpa gambar, dalam sembang berdekatan dan semua perbualan.
+
+ui-options-chat-thumbnails-scroll-hint = Jika tidak semua perbualan terbuka muat, tatal imej kecilnya dengan dua anak panah. Butang di tengah bar bawah kekal di tempatnya. Jika dimatikan, petak «+N» menyenaraikan perbualan lain dan imej kecil mengalihkan kedudukan butang.
+
+ui-options-chat-usernames-hint = Papar nama pengguna di sebelah nama paparan bagi setiap mesej dalam sembang berdekatan dan semua perbualan. Nama pengguna kekal pada tag nama dan bar atas perbualan. Dalam Avatar › Nama, pilih pilihan yang menyertakan nama pengguna.
+
+ui-options-dlss-fg-status-held-room = Penjanaan bingkai dihentikan sementara kerana memori video tidak mencukupi. Ia bermula semula secara automatik apabila memori mencukupi. Kurangkan tetapan memori tekstur, kecilkan tetingkap atau tutup program lain yang menggunakan kad grafik untuk mengosongkan memori.
+
+ui-options-far-objects-help = Papar salinan ringkas bangunan dan objek besar lain di wilayah yang pernah anda lawati, sehingga sekitar 2.5 km dan dalam had jarak rupa bumi jauh. Salinan disimpan pada komputer ini ketika anda berada di sana, jadi rupa objek mungkin sudah berubah. Objek ini tidak boleh diklik. Tingkah lakunya berbeza daripada Firestorm.
+
+ui-options-far-regions-help = Papar wilayah pada grid semasa yang rupa bumi dan objeknya disimpan pada komputer ini untuk paparan jarak jauh. Senarai menunjukkan tarikh setiap wilayah dilihat dan ruang simpanannya. Anda boleh memadamkan wilayah tersimpan. Wilayah itu disimpan semula pada lawatan seterusnya.
+
+ui-options-far-terrain-distance-help = Had paparan rupa bumi jauh dalam kilometer. Jarak 0.25 km meliputi kira-kira satu wilayah di sekeliling anda. Jika kelengkungan planet dihidupkan, paparan berakhir di ufuk.
+
+ui-options-far-terrain-help = Papar garis pantai, bukit dan gunung di sebalik jarak paparan biasa sebagai ganti kabus. Pada mulanya, rupa bumi kelihatan rata. Bentuk sebenar sesebuah wilayah diperoleh apabila anda melawatinya dengan tetapan ini dihidupkan, lalu disimpan pada komputer ini. Wilayah yang belum dikunjungi menggunakan rupa bumi rata daripada peta dunia. Avatar tidak dipaparkan sejauh itu. Objek hanya dipaparkan jika «Objek di rupa bumi jauh» dihidupkan. Rupa bumi dan objek jauh tidak boleh diklik. Tingkah lakunya berbeza daripada Firestorm.
+
+ui-options-fun-classic-pay = Terminal menggunakan tetingkap Aurora Pay. Jika tetingkap klasik dipilih pada halaman Aurora, klik tersebut membuat bayaran.
+
+ui-options-ground-sit = Duduk di tanah
+
+ui-options-heat-limit-tip = Apabila macOS melaporkan bahawa komputer terlalu panas, Aurora mengurangkan kadar bingkai supaya komputer sempat menyejuk sebelum macOS memperlahankannya. Had dikekalkan selama dua minit lagi semasa komputer masih panas. Jika suhu mencapai tahap kritikal, kadar maksimum ialah { $critical } FPS. Kualiti gambar kekal sama. Ciri percubaan ini dimatikan secara lalai.
+
+ui-options-lod-lighten-hint = Jejaring yang mempunyai banyak segi tiga dan tidak memenuhi skrin, serta jejaring yang dipakai avatar beberapa meter dari anda, dipaparkan menggunakan versi ringkas yang dijana oleh Aurora. Bezanya daripada bentuk asal sekitar satu piksel. Dari dekat, jejaring dipaparkan sebagaimana ia dimuat naik. Pemproses menjana versi ini di latar belakang ketika jejaring pertama kali dilihat, kemudian menyimpannya dalam cache. Beban pemproses meningkat apabila anda tiba di lokasi baharu.
+
+ui-options-lod-repair-hint = Aurora menjana versi baharu untuk jejaring yang versi jauhnya hampir kosong, runtuh atau hilang dari jarak beberapa meter, berlainan bentuk daripada versi dekat, atau sama berat untuk dipaparkan. Bezanya daripada bentuk asal sekitar satu piksel. Pemproses menjana versi ini di latar belakang ketika jejaring pertama kali dilihat, kemudian menyimpannya dalam cache. Beban pemproses meningkat apabila anda tiba di lokasi baharu.
+
+ui-options-lod-test-bar-hint = Bar di bahagian bawah skrin membolehkan anda menghidupkan atau mematikan setiap pengoptimuman dengan satu klik, menyerlahkan objek yang terkesan, dan melihat kos setiap gabungan dari segi kadar bingkai, masa kad grafik dan bilangan segi tiga.
+
+ui-options-lod-worn-original = Papar jejaring yang dipakai avatar dalam bentuk asal apabila dekat
+
+ui-options-lod-worn-original-hint = Jika «Ringkaskan jejaring padat yang dilihat dari jauh» dihidupkan, jejaring yang dipakai avatar dalam jarak di bawah dipaparkan sebagaimana dimuat naik. Jika pilihan ini dimatikan, versi ringkas dipaparkan pada semua jarak.
+
+ui-options-low-power-limit-tip = Apabila Mod Kuasa Rendah dihidupkan dalam Tetapan Sistem, Aurora mengurangkan kadar bingkai untuk menjimatkan tenaga. Kualiti gambar kekal sama. Dihidupkan secara lalai.
+
+ui-options-metalfx-reactive-help = MetalFX menggunakan kaca, zarah dan air bagi setiap bingkai semasa unsur tersebut dipaparkan supaya tidak meninggalkan jejak. Ciri percubaan ini dimatikan secara lalai. Ia menambah masa pemprosesan setiap bingkai sebanyak beberapa peratus dan belum terbukti memberikan perbezaan yang boleh dilihat.
+
+ui-options-mute-when-minimized-or-hidden-help = Semua bunyi dibisukan apabila Viewer diminimumkan. Kehilangan fokus sahaja tidak membisukan bunyi. Pada Wayland, bunyi turut dibisukan apabila tetingkap tidak kelihatan, contohnya apabila berada di ruang kerja lain atau ditutup sepenuhnya oleh tetingkap lain dalam sesetengah persekitaran desktop. Mikrofon turut dimatikan sepanjang tempoh itu.
+
+ui-options-object-fade = Pudarkan objek semasa muncul dan hilang
+
+ui-options-object-fade-help = Objek yang memasuki atau melepasi jarak paparan, atau yang selesai dimuatkan di hadapan anda, muncul dan hilang secara beransur-ansur. Avatar dan apa yang dipakainya tidak dipudarkan. Peralihan paling lancar dengan TAA atau FSR. Tingkah lakunya berbeza daripada Firestorm.
+
+ui-options-recent-emojis-toggle = Cara memaparkan atau menyembunyikan emoji terkini
+
+ui-options-recent-emojis-toggle-arrow = Anak panah sebelum butang emoji
+
+ui-options-recent-emojis-toggle-hint = Pilih cara menghidupkan atau mematikan baris emoji terkini dari bar sembang dan Perbualan. Jika anda memilih «Keutamaan sahaja», baris itu mengikut suis di atas.
+
+ui-options-recent-emojis-toggle-off = Keutamaan sahaja
+
+ui-options-recent-emojis-toggle-right-click = Klik kanan butang emoji
+
+ui-options-smooth-lod = Lancarkan perubahan tahap perincian
+
+ui-options-smooth-lod-hint = Apabila tahap perincian objek berubah, kedua-dua tahap dicampurkan selama suku saat, tanpa pertukaran serta-merta. Objek pada jarak ambang juga tidak bertukar tahap berulang kali.
+
+ui-options-title-bars = Bar tajuk tetingkap
+
+ui-options-title-bars-button-hint = Dipaparkan pada bar tajuk setiap tetingkap yang menyokong butang ini, kecuali jika jenis tetingkap itu mempunyai pilihan lain.
+
+ui-options-title-bars-hidden = Tersembunyi: { $buttons }
+
+ui-options-title-bars-none = Tiada jenis tetingkap dengan pilihan butang tersendiri. Klik kanan pada bar tajuk untuk memilih butang bagi jenis tetingkap itu.
+
+ui-options-title-bars-note = Butang tutup dan butang khusus bagi setiap tetingkap sentiasa dikekalkan. Tindakan bagi butang yang disembunyikan masih tersedia dalam menu klik kanan bar tajuk. Anda juga boleh memilih butang tersendiri untuk setiap jenis tetingkap melalui menu itu.
+
+ui-options-title-bars-reset = Semua butang pada semua tetingkap
+
+ui-options-title-bars-reset-button = Papar semua
+
+ui-options-title-bars-reset-hint = Papar semula semua butang pada semua tetingkap dan padam pilihan khusus bagi setiap jenis tetingkap.
+
+ui-options-title-bars-sample = Semua tetingkap
+
+ui-options-title-bars-sample-hint = Contoh bar tajuk untuk semua tetingkap, kecuali tetingkap dengan pilihan butang tersendiri.
+
+ui-options-title-bars-shown = Dipaparkan: { $buttons }
+
+ui-options-title-bars-sync-hint = Apabila dihidupkan, perubahan pada mana-mana bar tajuk digunakan pada semua tetingkap supaya semuanya memaparkan butang yang sama. Jika dihidupkan dari bar tajuk, butang pada tetingkap itu digunakan untuk semua tetingkap. Pilihan khusus bagi setiap jenis tetingkap disimpan dan digunakan semula apabila penyegerakan dimatikan.
+
+ui-options-title-bars-synced = Semua tetingkap disegerakkan. Pilihan ini disimpan dan digunakan semula apabila penyegerakan semua tetingkap dimatikan.
+
+ui-options-title-bars-window-hint = Pilihan khusus bagi jenis tetingkap ini mengatasi pilihan umum. Klik kanan pada bar tajuk untuk mengubah butang. Tetapkan semula baris ini supaya ia mengikut pilihan umum.
+
+ui-options-title-bars-windows-like = { $title } dan tetingkap sejenis
+
+ui-options-unread-mark = Perbualan belum dibaca dalam senarai
+
+ui-options-unread-mark-glow = Cahaya
+
+ui-options-unread-mark-hint = Pilih cara senarai Perbualan menandakan mesej yang belum dibaca: tanda pada sebelah kiri, denyutan kelabu di belakang perbualan atau cahaya kelabu di sekeliling gambarnya. Denyutan dan cahaya bergerak apabila mesej tiba, kemudian menjadi samar sehingga perbualan dibaca.
+
+ui-options-unread-mark-pulse = Denyutan
+
+ui-options-unread-mark-tick = Tanda
+
+ui-options-window-scale = Skala tetingkap
+
+ui-options-window-scale-help = Seret untuk mengubah saiz tetingkap, dialog dan pemberitahuan serta-merta. Kedudukan tengah ialah saiz lalai (100%). Anda juga boleh memasukkan peratusan dan menekan Enter.
+
+ui-options-windows-tear-off = Seret tetingkap keluar daripada Viewer
+
+ui-options-windows-tear-off-help = Jika dihidupkan, apabila bar tajuk diseret melepasi tepi Viewer, tetingkap itu menjadi tetingkap berasingan yang boleh dialihkan ke skrin lain. Jika dimatikan, tetingkap meluncur keluar dari skrin seperti dalam Firestorm. Butang untuk mengalihkan tetingkap ke luar pada bar tajuk berfungsi dalam kedua-dua keadaan.
+
+ui-options-with-username-hint = Di bawah nama pada tag nama dan di sebelah nama dalam sembang jika «Sembang › Papar nama pengguna dalam sembang» dihidupkan
+
+app-gpu-stall-software =
+    Tiada imej baharu selama { $seconds } saat. Pemproses (CPU) sedang menjana paparan sebagai ganti kad grafik. Adegan yang sibuk boleh mengambil masa selama ini. Aurora masih berjalan. Dunia, bunyi dan sembang terus berfungsi.
+
+    Pilihan anda:
+    • Tunggu sebentar. Imej akan kembali secara perlahan.
+    • Pada pelancaran Aurora yang seterusnya, pilih tetapan grafik selamat yang ditawarkan.
+    • Untuk menggunakan kad grafik anda semula, semak sebab kad itu tidak digunakan pada skrin log masuk atau dalam Keutamaan › Grafik › Kad grafik.
+
+    Terus menunggu? Pilih Ya untuk menunggu atau Tidak untuk menutup Aurora dan log keluar dengan betul.
+app-gpu-stall-software-chosen =
+    Tiada imej baharu selama { $seconds } saat. Anda memilih pemaparan melalui perisian, jadi pemproses (CPU) sedang menjana paparan. Adegan yang sibuk boleh mengambil masa selama ini. Aurora masih berjalan. Dunia, bunyi dan sembang terus berfungsi.
+
+    Pilihan anda:
+    • Tunggu sebentar. Imej akan kembali secara perlahan.
+    • Untuk menggunakan kad grafik pada pelancaran yang seterusnya, pilih Automatik dalam Keutamaan › Grafik › Kad grafik. Buang tetapan AURORA_GPU jika ia ditetapkan.
+
+    Terus menunggu? Pilih Ya untuk menunggu atau Tidak untuk menutup Aurora dan log keluar dengan betul.
+app-gpu-software-asked-gone = Kad grafik { $gpu } yang dipilih dalam Keutamaan atau melalui AURORA_GPU tidak ditemui. Vulkan juga tidak menemui kad grafik lain, jadi pemproses (CPU) menjana setiap bingkai. Viewer akan menjadi sangat perlahan dan mungkin berhenti bertindak balas. Pemacu grafik mungkin tiada atau belum dimuatkan. Pasang semula pemacu, kemudian mulakan semula komputer.
+app-gpu-software-cannot-present = Kad grafik { $gpu } tidak boleh menjana paparan pada tetingkap Viewer, jadi pemproses (CPU) menjana setiap bingkai. Viewer akan menjadi sangat perlahan dan mungkin berhenti bertindak balas. Sambungkan monitor kepada kad grafik, bukan pada papan induk.
+app-gpu-software-chosen = Anda memilih pemaparan melalui perisian di sini atau melalui AURORA_GPU. Pemproses (CPU) menjana setiap bingkai dan Viewer menjadi sangat perlahan. Untuk menggunakan kad grafik mulai pelancaran berikutnya, pilih Automatik di sini dan buang tetapan AURORA_GPU jika ia ditetapkan.
+app-gpu-software-failed = Aurora tidak dapat menggunakan { $gpu }, jadi pemproses (CPU) menjana setiap bingkai. Viewer akan menjadi sangat perlahan dan mungkin berhenti bertindak balas. Sebabnya dipaparkan di bawah. Pemacu grafik yang lebih baharu mungkin membantu jika kad itu serasi dengan Aurora.
+app-gpu-software-lacks-descriptor-indexing = pemacu grafiknya tidak menyokong pengindeksan deskriptor (tatasusunan pengikatan tekstur) yang diperlukan oleh Aurora.
+app-gpu-software-lacks-first-instance = pemacu grafiknya tidak boleh memulakan arahan lukisan tidak langsung daripada tika pilihan (indirect first instance), seperti yang diperlukan oleh Aurora.
+chat-service-friendship-offer-sent = { "Anda telah menghantar permintaan menjadi rakan kepada " }{ $name }
+chat-service-inventory-offer-sent = { "Item inventori " }{ $item }{ " ditawarkan kepada " }{ $name }
+chat-service-teleport-request-sent = { "Permintaan teleport dihantar kepada " }{ $name }
+update-installed-version = Versi anda: { $version }
+update-notes-breaking = Perubahan yang menjejaskan keserasian
+update-notes-docs = Dokumentasi
+update-notes-features = Ciri baharu
+update-notes-fixes = Pembaikan
+update-notes-other = Perubahan lain
+update-notes-performance = Prestasi
+update-released-installed = Dikeluarkan pada { $date } · Versi anda: { $version }
+
+render-types-load-objects = Muatkan objek
+toolbar-interface-lock = Kunci antara muka
+login-news-all = Semua berita
+login-news-read = Baca artikel
+import-local-gpu-refused = Memori video tidak cukup untuk tekstur ini. Cuba lagi sebentar nanti.
+import-quick-preview = Paparkan pratonton imej sebelum «Import tekstur» memuat naik
+import-quick-preview-help = Setiap kali anda memilih imej, pratonton memaparkan imej, nama, perihalan dan saiz muat naik, diikuti butang Muat naik dan Batal, walaupun muat naik itu percuma. Jika dimatikan, imej percuma dimuat naik serta-merta dan untuk imej berbayar, anda hanya diminta mengesahkan harga.
+import-quick-preview-position = Imej { $index } daripada { $count }
+import-quick-preview-upload =
+    { $count ->
+        [one] Muat naik (L$ { $cost })
+       *[other] Muat naik { $count } imej (L$ { $cost })
+    }
+ui-profile-pick-saving = Menyimpan tempat pilihan…
+ui-profile-pick-location-pending = Menunggu lokasi tempat pilihan
+ui-profile-pick-unconfirmed = Lokasi tempat pilihan belum disahkan dan mungkin belum disimpan. Pilih Cuba lagi untuk memintanya semula. Perubahan anda boleh disimpan selepas lokasi diketahui.
+cli-login-requires-two-values = --login memerlukan nama pertama dan nama keluarga
+cli-login-password-ignored = --login tidak lagi menerima kata laluan. Kata laluan yang diberikan diabaikan. Aurora menggunakan kata laluan yang disimpan untuk akaun ini.
+far-regions-title = Wilayah tersimpan
+far-regions-help = Senarai wilayah yang disimpan pada PC ini untuk memaparkan muka bumi jauh pada grid ini. Wilayah yang terakhir dilihat disenaraikan dahulu. Pilih Lupakan untuk memadamkan data tersimpan bagi wilayah tertentu, misalnya wilayah yang disimpan sebelum selesai dimuatkan. Data itu akan disimpan semula pada kunjungan berikutnya.
+far-regions-offline = Log masuk untuk melihat wilayah yang disimpan bagi grid tersebut.
+far-regions-reading = Membaca data wilayah tersimpan…
+far-regions-none = Tiada wilayah disimpan untuk { $grid } lagi. Wilayah disimpan apabila anda mengunjunginya dengan paparan muka bumi jauh dihidupkan.
+far-regions-summary =
+    { $count ->
+        [one] 1 wilayah, { $size }
+       *[other] { $count } wilayah, { $size }
+    }
+far-regions-search = Cari mengikut nama wilayah
+far-regions-land = Tanah
+far-regions-land-objects = Tanah dan objek
+far-regions-forget = Lupakan
+far-regions-forget-sure = Padam?
+demo-group-create-funds = Baki L$ anda tidak mencukupi untuk mencipta kumpulan.
+ui-contacts-enter-confirms-tip = Tekan Enter atau gunakan butang di bawah untuk mengesahkan.
+dev-toolbox-kind-action = Tindakan
+dev-toolbox-t2 = Muat semula pelorek
+dev-toolbox-shader-reload-started = Memuat semula pelorek daripada salinan kod sumber…
+dev-toolbox-shader-reload-done = Pelorek dimuat semula dalam { $ms } ms. Perubahan: { $files }
+dev-toolbox-shader-reload-failed = Pelorek gagal dimuat semula dan pelorek semasa dikekalkan: { $error }
+monitor-gpu-by-pass = Masa diukur bagi setiap peringkat pemaparan pada kad grafik ini. Muka bumi dan langit dikira di bawah «Objek dan avatar», manakala permukaan air, cahaya dan tanah basah dikira di bawah «Objek lut sinar dan zarah».
+ui-chat-recent-emojis-right-click-show = Klik kanan untuk memaparkan emoji terkini
+ui-chat-recent-emojis-right-click-hide = Klik kanan untuk menyembunyikan emoji terkini
+ui-appearance-portrait-wait = Tunggu sebelum sesi foto automatik
+ui-appearance-portrait-wait-help = Masa tambahan selepas setiap pakaian selesai dimuatkan, untuk melaraskan ketelusan dan posisi kaki sebelum foto diambil. Untuk melaraskan posisi kaki, pilih «Posisi semasa saya».
+ui-appearance-batch-adjusting = Laraskan ketelusan atau posisi…
+build-copy-no-permission = Objek «{ $name }» gagal disalin kerana anda tidak mempunyai kebenaran untuk menyalinnya.
+build-copy-no-permission-unnamed = Objek gagal disalin kerana anda tidak mempunyai kebenaran untuk menyalinnya.
+world-inventory-actions-the-selection-contains-a-protected-item = Pilihan ini mengandungi item yang dilindungi.
+shader-notice-compiling = Mengkompil pelorek
+shader-notice-loading = Memuatkan pelorek
+power-saving-title = Kadar bingkai dihadkan
+power-saving-low-power = Mod Kuasa Rendah dihidupkan. Aurora memaparkan paling banyak { $fps } bingkai sesaat untuk menjimatkan tenaga. Mutu imej kekal sama. Untuk mengubah had ini, lihat «Hadkan kadar bingkai dalam Mod Kuasa Rendah» di Keutamaan › Grafik › Kelenturan.
+power-saving-heat = Komputer sedang panas. Aurora memaparkan paling banyak { $fps } bingkai sesaat sehingga suhunya turun. Mutu imej kekal sama. Untuk mengubah had ini, lihat «Hadkan kadar bingkai apabila komputer panas» di Keutamaan › Grafik › Kelenturan.
+ui-inventory-controls-clear-filters = Kosongkan penapis
+ui-minimap-scale-m = { $d }{ " m" }
+ui-minimap-height-above = { $d }{ " m di atas" }
+ui-minimap-height-below = { $d }{ " m di bawah" }
+login-vr-start-off-title = Dimulakan tanpa VR
+login-vr-start-off = Aurora tertutup secara tidak dijangka pada sesi sebelumnya semasa perisian VR anda, contohnya SteamVR, sedang mengakses kad grafik. Kali ini Aurora dimulakan tanpa VR. «Sediakan VR semasa permulaan» kini dimatikan di Keutamaan › Kamera › VR. Butang VR menawarkan pilihan untuk memulakan semula Aurora dengan VR. Hidupkan kembali tetapan itu jika anda mahu mencuba VR semasa permulaan semula.
+login-vr-start-off-ok = OK
+hover-height-separate-crouching = Ketinggian berasingan semasa mencangkung
+hover-height-separate-crouching-tip = Ketinggian dihantar ke wilayah setiap kali anda mula atau berhenti mencangkung, sama ada setempat atau sambil berjalan. Jika dimatikan, ketinggian berdiri akan digunakan.
+hover-height-crouch-glide = Tempoh peralihan (saat)
+hover-height-crouch-glide-tip = Tempoh yang diambil oleh avatar anda untuk beralih antara ketinggian berdiri dengan ketinggian mencangkung dalam Viewer ini. Nilai 0 menukar ketinggian serta-merta. Setiap penduduk lain melihat peralihan itu mengikut pemaparan Viewer masing-masing.
+hover-height-ground-automatic = Laraskan ketinggian duduk di tanah secara automatik
+hover-height-ground-automatic-tip = Dalam Aurora sahaja. Setiap kali anda duduk di tanah, termasuk di cerun atau lantai prim, ketinggian yang dihantar ke wilayah dilaraskan supaya badan anda berada di permukaan tanah dan tidak terapung atau tenggelam. Semua orang dapat melihatnya, tanpa mengira Viewer yang digunakan. Pelarasan dihadkan oleh «Pelarasan ketinggian maksimum» (Keutamaan › Avatar › Animasi › Duduk mengikut permukaan tanah, 0.25 m secara lalai). Selagi pilihan ini dihidupkan, badan anda dikekalkan pada permukaan tanah. Pelarasan automatik mengatasi perubahan pada ketinggian duduk di atas apabila anda duduk atau bertukar animasi lagi.
+hover-height-ground-automatic-now = Pelarasan automatik semasa: { $value } m
+photo-quality-capped = Mutu foto dihadkan untuk menyediakan ruang kosong dalam memori video
+ui-worldmap-globe = Glob
+ui-worldmap-globe-hint = Paparkan peta sebagai glob pada semua aras zum
+ui-worldmap-keep-place-on-teleport = Kekalkan tempat dalam peta selepas teleport
+ui-worldmap-keep-place-on-teleport-help = Selepas teleport, peta terus memaparkan tempat yang dipaparkan sebelum ini dan tidak beralih ke kedudukan baharu anda.
+login-timed-out = Pelayan log masuk tidak memberi respons dalam masa { $seconds } saat. Semak sambungan rangkaian anda, contohnya sama ada VPN atau proksi dihidupkan atau dimatikan semasa log masuk, kemudian cuba lagi. Jika masalah berterusan, semak halaman status grid untuk mengetahui sama ada masalah itu telah dikenal pasti.
+cli-usage = { "Aurora Viewer\u000A\u000ACara penggunaan: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Tetapkan nama tetingkap ini (\"Aurora Viewer <version> - <text>\") dan fail\u000A                   lognya (aurora-<text>.log atau aurora-demo-<text>.log dalam mod demo)\u000A  --fps-limit <fps>  Hadkan proses ini kepada 1..500 FPS tanpa menyimpan keutamaan\u000A  --language <code>  Gantikan bahasa antara muka bagi proses ini (" }{ $languages }{ ")\u000A  --grid <name>    Mulakan pada agni, aditi, nama grid tersimpan atau URI log masuk (juga --loginuri <uri>)\u000A  --login <first> <last>  Log masuk serta-merta dengan kata laluan yang disimpan untuk akaun ini\u000A  <slurl>, --url <slurl>  Mulakan di tempat ini. Argumen selepasnya diabaikan. Jika Viewer sudah\u000A                   berjalan, pautan akan dihantar kepadanya\u000A  --vr             Masuk ke VR apabila dunia dipaparkan (set kepala tersambung)\u000A  -V, --version   Paparkan versi binaan Viewer tanpa memulakannya\u000A  --uninstall      Buang pendaftaran Aurora di luar foldernya (pengendali pautan, stor bukti\u000A                   kelayakan dan alat tambah Blender), senaraikan hasil serta folder yang masih ada, kemudian keluar\u000A  -h, --help       Paparkan bantuan ini\u000A\u000APilihan ujian ditetapkan melalui pemboleh ubah persekitaran (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Alihat README.md." }
+monitor-info-textures-given-back =
+    { $place ->
+        [gaming] Mod permainan: memori video yang digunakan oleh tekstur telah dikembalikan untuk program lain. Tekstur dimuatkan semula apabila mod permainan tamat.
+        [minimized] Tetingkap diminimumkan: memori video yang digunakan oleh tekstur telah dikembalikan untuk program lain. Tekstur dimuatkan semula apabila anda kembali.
+       *[behind] Tetingkap di latar belakang: memori video yang digunakan oleh tekstur telah dikembalikan untuk program lain. Tekstur dimuatkan semula apabila anda kembali.
+    }
+monitor-textures-given-back = dikembalikan
+monitor-folder-terrain = Muka bumi jauh
+script-recompile = Kompil semula
+script-recompile-hint = Kompil semula skrip walaupun tiada perubahan
+script-error-in-include = (dalam { $file }, baris { $line })
+build-show-detailed-selection = Paparkan pilihan terperinci
+build-occlude-selection = Sembunyikan garis pilihan yang terlindung
+build-show-detailed-selection-tip = Paparkan tepi jejaring setiap prim yang dipilih. Matikan pilihan terperinci untuk memaparkan garis luar setiap prim sahaja.
+build-occlude-selection-tip = Sembunyikan garis pilihan di belakang objek legap, termasuk prim lain yang dipilih.
+build-selection-wireframe-unavailable = Peranti grafik ini hanya menyokong pemaparan garis luar pilihan.
+ui-title-buttons-collapse = Kuncupkan atau gunakan paparan ringkas
+ui-title-buttons-expand = Kembangkan atau gunakan paparan penuh
+ui-title-buttons-help = Bantuan
+ui-title-buttons-menu = Butang bar tajuk
+ui-title-buttons-sync = Selaraskan untuk semua tetingkap
+ui-title-buttons-preferences = Keutamaan bar tajuk…
+ui-title-buttons-sample-title = Tetingkap
+ui-land-overview-objects-free =
+    { $n ->
+        [one] { $count } tersedia
+       *[other] { $count } tersedia
+    }
+ui-land-overview-in-search = Tersenarai dalam carian
+ui-land-state-on = Hidup
+ui-land-state-off = Mati
+ui-land-head-rename-tip = Namakan semula petak tanah
+ui-land-head-region-tip = Buka Wilayah / Estet
+ui-land-head-previewing-visitor = Pratonton sebagai pelawat. Tetapan tidak boleh diubah.
+ui-land-head-previewing-officer = Pratonton sebagai pegawai { $group }. Tetapan tidak boleh diubah.
+ui-land-manage-lock-preview-officer = Anda melihat petak tanah ini sebagai pegawai { $group }. Tetapan tidak boleh diubah. Kembalikan pilihan «Lihat sebagai» untuk mengubah tetapan.
+ui-land-manage-officers-can-all = Pegawai boleh mengubah semua tetapan pada halaman ini.
+ui-land-manage-officers-cannot = Pegawai tidak boleh mengubah: { $powers }.
+ui-land-who-can = Siapa yang dibenarkan
+ui-land-on-this-land = Di petak tanah ini
+ui-land-who-everyone = Semua orang
+ui-land-who-group = Kumpulan
+ui-land-who-owner-only = Pemilik sahaja
+ui-land-who-nobody = Tiada sesiapa
+ui-land-who-bring-objects = Bawa masuk objek
+ui-land-who-run-scripts = Jalankan skrip
+ui-land-who-edit-terrain = Sunting muka bumi
+ui-land-who-terrain-everyone-tip = Sesiapa sahaja boleh menyunting muka bumi petak tanah ini.
+ui-land-who-terrain-owner-tip = Hanya pemilik dan ahli kumpulan yang mempunyai kuasa berkenaan boleh menyunting muka bumi.
+ui-land-who-terrain-region-tip = Wilayah ini tidak membenarkan sesiapa menyunting muka bumi.
+ui-land-who-comes-anyone = Semua orang
+ui-land-who-comes-group-and-list = Ahli kumpulan dan orang dalam senarai dibenarkan
+ui-land-who-comes-list-only = Orang dalam senarai dibenarkan sahaja
+ui-land-covenant-updated = Dikemas kini pada { $date }
+ui-land-covenant-read = Baca perjanjian
+ui-land-covenant-resale-allowed = Jualan semula dibenarkan
+ui-land-covenant-resale-not-allowed = Jualan semula tidak dibenarkan
+ui-land-covenant-join-allowed = Penggabungan dan pembahagian petak dibenarkan
+ui-land-covenant-join-not-allowed = Penggabungan dan pembahagian petak tidak dibenarkan
+ui-land-facts-owner = Pemilik
+ui-land-facts-passes = Pas: L$ { $price } untuk { $hours } jam
+ui-land-facts-area = Keluasan
+ui-land-facts-whole-region = Seluruh wilayah
+ui-land-facts-region-fraction = 1/{ $parts } daripada wilayah
+ui-land-facts-region-percent = { $percent }% daripada wilayah
+ui-land-facts-land-impact = Impak tanah
+ui-land-facts-of = daripada { $max }
+ui-land-facts-for-sale = Untuk dijual
+ui-land-facts-type = Jenis
+ui-land-facts-claimed = Dimiliki sejak
+ui-land-foot-show-on-map = Tunjukkan pada peta
+ui-land-foot-home-here = Berdiri di petak tanah ini untuk menetapkannya sebagai lokasi rumah anda.
+ui-land-foot-buy-pass = Beli pas
+ui-land-foot-buy-land = Beli tanah
+ui-land-overview-read-more = Maklumat lanjut
+ui-land-covenant-view = Lihat
+ui-land-facts-traffic-daily = Dikemas kini setiap hari
+ui-land-details = Butiran
+
+ui-land-details-access = Akses
+ui-land-details-you = { $name } (anda)
+ui-land-foot-set-home = Tetapkan sebagai rumah
+ui-land-read-description = Perihalan
+ui-land-m-a-picture = Gambar telah ditetapkan
+ui-land-m-no-picture = Tiada gambar
+ui-land-m-access-all-sub = Sesiapa sahaja boleh masuk, kecuali penduduk yang dilarang masuk.
+ui-land-m-access-group-sub =
+    { $n ->
+        [one] Serta { $n } orang dalam senarai yang dibenarkan
+       *[other] Serta { $n } orang dalam senarai yang dibenarkan
+    }
+ui-land-m-people =
+    { $n ->
+        [one] { $n } orang
+       *[other] { $n } orang
+    }
+ui-land-m-av-sounds-all = Isyarat dan lampiran semua orang boleh memainkan bunyi di sini.
+ui-land-m-av-sounds-group = Hanya isyarat dan lampiran ahli kumpulan boleh memainkan bunyi di sini.
+ui-land-m-av-sounds-none = Isyarat dan lampiran tidak memainkan bunyi di sini.
+ui-land-m-available = { $n } tersedia
+ui-land-m-build-all = Sesiapa sahaja boleh meletakkan objek di sini.
+ui-land-m-build-group = Hanya ahli kumpulan boleh meletakkan objek di sini.
+ui-land-m-build-you = Hanya anda yang boleh meletakkan objek di sini.
+ui-land-m-entry-all = Objek dari petak tanah lain boleh masuk.
+ui-land-m-entry-group = Hanya objek milik ahli kumpulan boleh masuk dari petak tanah lain.
+ui-land-m-entry-you = Objek dari petak tanah lain tidak boleh masuk.
+ui-land-m-scripts-all = Skrip sesiapa sahaja boleh berjalan di sini.
+ui-land-m-scripts-group = Hanya skrip ahli kumpulan boleh berjalan di sini.
+ui-land-m-scripts-here = Skrip di tanah ini
+ui-land-m-scripts-here-says = Lihat skrip yang menggunakan paling banyak memori dan masa pemprosesan.
+ui-land-m-scripts-you = Hanya skrip anda boleh berjalan di sini.
+ui-land-m-buy-group-says = Beli petak tanah ini untuk salah satu kumpulan anda.
+ui-land-m-cap-allow = Siapa yang dibenarkan
+ui-land-m-cap-auto-return = Pemulangan automatik
+ui-land-m-cap-cannot-undo = Tidak boleh dibuat asal
+ui-land-m-cap-damage = Keselamatan
+ui-land-m-cap-day = Kitaran siang malam
+ui-land-m-cap-impact = Impak pada tanah
+ui-land-m-cap-media = Media
+ui-land-m-cap-music = Muzik
+ui-land-m-cap-on-land = Di tanah ini
+ui-land-m-cap-owner = Pemilik · { $owner } · sejak { $date }
+ui-land-m-cap-owner-only = Pemilik · { $owner }
+ui-land-m-cap-owners = Pemilik objek
+ui-land-m-cap-search = Carian
+ui-land-m-cap-sell = Jualan
+ui-land-m-cap-xp-allowed = Pengalaman yang dibenarkan
+ui-land-m-cap-xp-blocked = Pengalaman yang disekat
+ui-land-m-category-says = Kategori penyenaraian petak tanah dalam Carian.
+ui-land-m-count-of = { $n } daripada { $max } aksara
+ui-land-m-day-cycle = Kitaran siang malam
+ui-land-m-day-words = Tempoh { $length } jam, anjakan { $offset } jam
+ui-land-m-days =
+    { $n ->
+        [one] { $n } hari
+       *[other] { $n } hari
+    }
+ui-land-m-hours =
+    { $n ->
+        [one] { $n } jam
+       *[other] { $n } jam
+    }
+ui-land-m-minutes =
+    { $n ->
+        [one] { $n } minit
+       *[other] { $n } minit
+    }
+ui-land-m-deed-abandon = Serahkan atau lepaskan hak milik
+ui-land-m-deed-abandon-says = Serahkan hak milik petak tanah kepada kumpulannya, atau pulangkan petak itu kepada wilayah. Kedua-dua tindakan tidak boleh dibuat asal.
+ui-land-m-discard = Buang perubahan
+ui-land-m-discard-close = Buang perubahan dan tutup
+ui-land-m-edit-sale = Edit tetapan jualan
+ui-land-m-env-custom-sub = Kitaran siang malam tersendiri yang disunting di sini.
+ui-land-m-env-info = Perubahan persekitaran dihantar apabila anda menyimpannya.
+ui-land-m-env-inventory-sub = Kitaran siang malam daripada inventori anda.
+ui-land-m-env-region-sub = Langit dan air mengikut tetapan wilayah.
+ui-land-m-fix-auto-return = Pulangkan selepas { $time }
+ui-land-m-fix-terrain = Anda sahaja
+ui-land-m-fly-on = Semua orang boleh terbang di sini.
+ui-land-m-fly-off = Hanya anda boleh terbang di sini.
+ui-land-m-foot-changes =
+    { $n ->
+        [one] { $n } perubahan belum disimpan
+       *[other] { $n } perubahan belum disimpan
+    }
+ui-land-m-foot-locked = Tetapan di sini tidak boleh diubah.
+ui-land-m-foot-quiet = Perubahan berkuat kuasa selepas disimpan.
+ui-land-m-foot-saved = Disimpan
+ui-land-m-foot-waiting = Menunggu respons wilayah…
+ui-land-m-for-sale = Untuk dijual
+ui-land-m-forget-stream = Lupakan strim
+ui-land-m-group-says = Ahli kumpulan mendapat kebenaran yang ditetapkan untuk kumpulan di bawah.
+ui-land-m-impact-n = { $n } mata impak pada tanah
+ui-land-m-in-search = Tunjukkan dalam Carian
+ui-land-m-keep-old = Kembalikan tetapan asal
+ui-land-m-media-desc = Perihalan media
+ui-land-m-media-none = Tiada media ditetapkan.
+ui-land-m-music-says = Muzik dimainkan untuk semua orang di petak tanah ini.
+ui-land-m-music-url = Strim muzik
+ui-land-m-name = Nama
+ui-land-m-no-group-choice = Tetapan ini tiada pilihan untuk kumpulan.
+ui-land-m-no-group-set = Petak tanah tiada kumpulan.
+ui-land-m-no-one = Tiada sesiapa
+ui-land-m-only-you = Anda sahaja
+ui-land-m-out-of = daripada { $max }
+ui-land-m-owned-by-owner = Pemilik
+ui-land-m-set-to-group = Kumpulan
+ui-land-m-owned-by-others = Orang lain
+ui-land-m-parcel-only = Petak tanah ini sahaja
+ui-land-m-pass-to = Dijual kepada
+ui-land-m-pass-words = L${ $price } untuk { $hours } jam
+ui-land-m-passes-on = Pelawat yang tiada dalam senarai boleh membeli pas untuk masuk.
+ui-land-m-passes-off = Pelawat yang tiada dalam senarai tidak boleh membeli pas.
+ui-land-m-payment-says = Hanya penduduk yang mempunyai maklumat pembayaran dalam rekod boleh masuk.
+ui-land-m-rating-says = Tandakan petak tanah sebagai Sederhana dalam Carian.
+ui-land-m-rating-region = Mengikut penarafan wilayah.
+ui-land-m-reclaim-says = Ambil semula petak tanah bagi pihak pemilik wilayah.
+ui-land-m-recommended = { $value } (disyorkan)
+ui-land-m-remove = Alih keluar
+ui-land-m-return = Pulangkan
+ui-land-m-return-after = Pulangkan selepas
+ui-land-m-return-on = Objek milik penduduk lain dipulangkan kepada pemiliknya selepas { $time }.
+ui-land-m-return-off = Objek milik penduduk lain kekal di sini sehingga anda memulangkannya.
+ui-land-m-risk-access = Sesiapa yang tidak dilarang masuk kini boleh masuk.
+ui-land-m-risk-auto-return = Jika tempohnya kurang daripada 15 minit, objek pelawat mungkin dipulangkan ketika masih digunakan.
+ui-land-m-risk-build = Sesiapa sahaja kini boleh meletakkan objek di sini.
+ui-land-m-risk-damage = Avatar kini boleh cedera di sini.
+ui-land-m-risk-sale-anyone = Sesiapa sahaja boleh membeli petak tanah ini dengan harga L${ $price }.
+ui-land-m-risk-sale-buyer = { $who } boleh membeli petak tanah ini dengan harga L${ $price }.
+ui-land-m-risk-sale-objects = Objek di atas petak tanah turut dijual bersamanya.
+ui-land-m-risk-scripts = Skrip sesiapa sahaja kini boleh berjalan di sini.
+ui-land-m-risk-search = Penyenaraian dalam Carian berharga L${ $fee } seminggu.
+ui-land-m-risk-terrain = Sesiapa sahaja kini boleh mengubah bentuk muka bumi.
+ui-land-m-routing-point = Pelawat sentiasa tiba di titik ketibaan.
+ui-land-m-routing-anywhere = Pelawat tiba di lokasi yang mereka pilih ketika berteleport.
+ui-land-m-routing-blocked = Pelawat tidak boleh berteleport masuk.
+ui-land-m-safe-on = Tiada sesiapa boleh cedera di sini.
+ui-land-m-safe-off = Avatar boleh cedera di sini.
+ui-land-m-sale-words = L${ $price } kepada { $who }
+ui-land-m-save-stream = Simpan strim
+ui-land-m-saved-streams = Strim tersimpan:
+ui-land-m-holds-general = Nama, perihalan dan Carian.
+ui-land-m-holds-access = Siapa yang boleh masuk dan tempat mereka tiba.
+ui-land-m-holds-rules = Perkara yang boleh dilakukan pelawat di sini.
+ui-land-m-holds-objects = Kapasiti dan pemulangan automatik.
+ui-land-m-holds-media = Suara, muzik dan media.
+ui-land-m-holds-experiences = Skrip yang boleh melakukan tindakan terhadap pelawat.
+ui-land-m-holds-environment = Langit dan air.
+ui-land-m-holds-ownership = Jual, serahkan atau lepaskan hak milik.
+ui-land-m-save-first = Simpan atau buang perubahan anda dahulu.
+ui-land-m-day-elsewhere = Tidak disimpan: kitaran siang malam hanya boleh diubah untuk tanah dalam wilayah tempat anda berada.
+ui-land-m-undo-elsewhere = Permintaan untuk membuat asal tidak dihantar: kitaran siang malam hanya boleh diubah untuk tanah dalam wilayah tempat anda berada.
+ui-land-env-other-region = Persekitaran tanah di luar wilayah tempat anda berada tidak boleh diubah. Pergi ke wilayah tanah itu dahulu.
+ui-land-m-review-save =
+    { $n ->
+        [one] Simpan { $n } perubahan?
+       *[other] Simpan { $n } perubahan?
+    }
+ui-land-m-access-allowed-only = Yang dibenarkan sahaja
+ui-land-m-cap-visitors = Pelawat
+ui-land-m-cap-arrival = Ketibaan
+ui-land-m-people-row = Orang
+ui-land-m-people-counts = { $allowed } dibenarkan · { $banned } dilarang masuk
+
+ui-land-m-pass-hours = Tempoh (jam)
+ui-land-m-sec-general = Umum
+ui-land-m-sec-access = Akses
+ui-land-m-sec-objects = Objek
+ui-land-m-sec-media = Bunyi dan media
+ui-land-m-sec-environment = Persekitaran
+ui-land-m-see-says = Avatar di petak tanah lain boleh melihat avatar di sini dan bersembang dengan mereka.
+ui-land-m-set = Tetapkan
+ui-land-m-sound-local-on = Bunyi gerak isyarat dan objek hanya kedengaran di petak tanah ini.
+ui-land-m-sound-local-off = Bunyi gerak isyarat dan objek turut kedengaran di luar petak tanah ini.
+ui-land-m-teleport = Pergi ke sana
+ui-land-m-terrain-on = Sesiapa sahaja boleh menyunting rupa bumi.
+ui-land-m-terrain-off = Hanya anda boleh menyunting rupa bumi.
+ui-land-m-type-name = Taip “{ $name }” untuk mengesahkan.
+ui-land-m-undo = Buat asal
+ui-land-m-unit-minutes = minit
+ui-land-m-unit-hours = jam
+ui-land-m-voice = Suara
+ui-land-m-voice-on = Avatar boleh bersembang menggunakan suara di sini.
+ui-land-m-voice-parcel = Sembang suara hanya kedengaran di petak tanah ini.
+ui-land-m-voice-off = Sembang suara dimatikan di sini.
+ui-land-m-was = Sebelum ini: { $value }
+ui-land-m-who-comes-in = Siapa yang boleh masuk
+ui-land-m-worth-a-look = Wajar diperiksa
+ui-land-m-worth-build = Sesiapa sahaja boleh membina dan objek tidak dipulangkan, jadi objek yang ditinggalkan boleh bertimbun.
+ui-land-m-worth-terrain = Sesiapa sahaja boleh mengubah bentuk rupa bumi.
+ui-land-m-xp-allow = Benarkan
+ui-land-m-xp-block = Sekat
+ui-land-m-xp-info = Perubahan pada pengalaman dihantar apabila anda menyimpannya.
+ui-land-manage-impact-region = Wilayah: { $used } daripada { $max }
+ui-land-p-of-max = daripada { $max }
+ui-land-p-for = Untuk
+ui-land-p-nearby-tip = Larang mereka masuk sekarang untuk tempoh yang dipilih di atas.
+ui-land-p-permanent = Kekal
+ui-land-p-sent = Larangan masuk dan perubahan senarai dihantar serta-merta. Setiap perubahan boleh dibuat asal.
+ui-land-people-tab = Orang
+ui-land-p-undo-full = Tindakan buat asal akan menyebabkan bilangan penduduk dalam senarai melebihi { $max }. Tiada perubahan dibuat.
+ui-land-p-did-ban = { $name } dilarang masuk.
+ui-land-p-did-allow = { $name } sentiasa dibenarkan masuk.
+ui-land-p-did-remove =
+    { $count ->
+        [one] { $count } penduduk dikeluarkan daripada senarai.
+       *[other] { $count } penduduk dikeluarkan daripada senarai.
+    }
+ui-land-p-ban-hint = Taip nama penduduk yang hendak dilarang masuk, kemudian tekan Enter
+ui-land-p-allow-hint = Taip nama penduduk yang hendak dibenarkan masuk, kemudian tekan Enter
+ui-land-p-dur-hour = 1 jam
+ui-land-p-dur-day = 1 hari
+ui-land-p-dur-week = 1 minggu
+ui-land-p-change-duration = Ubah tempoh
+ui-land-p-remove-tip = Keluarkan daripada senarai
+ui-land-p-duration-tip = Ubah tempoh larangan masuk
+ui-land-p-searching = Sedang mencari…
+ui-land-p-type-more = Taip sekurang-kurangnya 3 huruf untuk mencari mengikut nama.
+ui-land-p-nobody = Tiada penduduk dengan nama itu.
+ui-group-admin-bans-filter = Tapis penduduk yang dilarang masuk…
+ui-group-admin-bans-col-resident = Penduduk
+ui-group-admin-bans-col-date = Tarikh dilarang masuk
+ui-group-admin-bans-none-found = Tiada penduduk yang dilarang masuk ditemui.
+gesture-demo-voice-level = Aras suara { $level }
+water-effects-quality-detail-help = Mengawal jarak interaksi, perincian simulasi serta bilangan titisan air dan gelembung. Tetapan Rendah turut mengehadkan bentuk ombak kepada lingkungan 500 m, memaparkan buih yang lebih ringkas dari dekat tanpa riak halus dan meninggalkan jalur pasir basah yang tidak bergerak di pantai, bukannya gelombang air yang naik ke pasir setiap kali ombak datang. Pilihan individu dikekalkan.
+water-effects-wet-avatars = Avatar basah
+water-effects-wet-avatars-help = Bahagian tubuh avatar yang terkena air kekal basah, kelihatan lebih gelap dan berkilat, lalu kering selepas kira-kira seminit.
+poser-scale-change = Peluncur hanya memaparkan perubahan saya (1 jika tiada perubahan)
+poser-saved-with-bvh = Pose disimpan di { $path } dan fail .bvh disimpan di { $bvh }.
+poser-export-shown = Sendi yang anda ubah kini memaparkan hasil eksport, iaitu perubahan anda tanpa animasi yang sedang dimainkan tadi.
+poser-lock-needs-export = Pilihan “Sertakan .bvh” dihidupkan. Sendi boleh dikunci selepas semua sendi yang dibengkokkan oleh kuncian itu memaparkan hasil eksport. Putarkan sendi ini dahulu: { $joints }.
+poser-tip-values-total-scale = Setiap peluncur memaparkan saiz keseluruhan sendi, termasuk saiz asalnya.
+poser-tip-values-change-scale = Setiap peluncur hanya memaparkan perubahan yang anda buat sejak mula mengatur pose. Nilainya 1 jika tiada perubahan.
+wearable-texture-not-material = Fail bahan tidak boleh dimasukkan ke dalam slot tekstur. Pilih tekstur.
+about-window-scale = Skala tetingkap
+about-bar-scale = Skala bar
+vr-restart-crashed-title = Mulakan semula dalam VR?
+vr-restart-crashed-body = Kali ini Aurora dimulakan tanpa VR kerana kali terakhir ia tertutup secara tiba-tiba ketika perisian VR anda cuba membuka kad grafik. Mulakan semula untuk mencuba VR sekali lagi. “Tetapkan VR pada permulaan” akan dihidupkan semula dan Aurora akan memasuki VR secara automatik apabila anda kembali ke dunia. Jika Aurora tertutup lagi, ia akan dimulakan tanpa VR pada pelancaran seterusnya.
+ui-weather-northern-lights-colours-choice-tip = Hijau sepenuhnya, hijau di bawah ungu, hijau di bawah merah seperti ribut kuat, atau hijau kebiruan Aurora di bawah ungu
+ui-weather-northern-lights-aurora = Aurora
+ui-sea = Laut
+ui-sea-source = Punca ombak
+ui-sea-source-tip = Angin yang menghasilkan ombak pada air dipertingkat: angin cuaca semasa ia bertiup dan angin wilayah selebihnya, sentiasa angin wilayah, sentiasa angin cuaca, atau keadaan laut yang ditetapkan di sini
+ui-sea-source-auto = Automatik
+ui-sea-source-region = Angin wilayah
+ui-sea-source-weather = Angin cuaca
+ui-sea-state = Keadaan laut
+ui-sea-state-tip = Tahap gelora laut, daripada tenang seperti cermin hingga bergelora seperti ribut. Apabila memilih “Tetapkan di sini”, tahap ini dinyatakan sebagai kelajuan angin yang akan menghasilkannya
+ui-sea-state-value = { $speed } m/s · Beaufort { $force }
+ui-sea-from-tip = Arah asal angin yang menghasilkan ombak, seperti pada kompas (apabila memilih “Tetapkan di sini”)
+ui-sea-preset-tip = Keadaan laut sedia ada atau yang anda simpan. Pratetap ini menetapkan keadaan laut dan semua tetapan lanjutan
+ui-sea-preset-calm = Tasik tenang
+ui-sea-preset-swell = Alun laut lepas
+ui-sea-preset-storm = Ribut
+ui-sea-preset-stylized = Bergaya
+ui-sea-preset-custom = Tersuai
+ui-sea-forget-tip = Padam pratetap yang disimpan ini
+ui-sea-style = Gaya
+ui-sea-style-tip = Cara ombak akibat angin dipaparkan: laut dengan ombak yang masih berkembang, lautan terbuka dengan ombak yang berkembang sepenuhnya, atau beberapa ombak bersilang yang jelas
+ui-sea-style-natural = Semula jadi
+ui-sea-style-ocean = Lautan
+ui-sea-style-stylized = Bergaya
+ui-sea-swell = Alun
+ui-sea-swell-tip = Ketinggian alun panjang yang bergerak ke arah pantai lalu pecah di pesisir
+ui-sea-chop = Ombak pendek
+ui-sea-chop-tip = Ketinggian ombak pendek yang dihasilkan angin
+ui-sea-fetch = Jarak tiupan angin
+ui-sea-fetch-tip = Jarak angin bertiup di atas perairan terbuka. Jarak pendek menghasilkan ombak kecil dan pendek, manakala jarak panjang membolehkan ombak membesar
+ui-sea-sharpness = Puncak ombak
+ui-sea-sharpness-tip = Tahap ketajaman puncak ombak, daripada membulat hingga curam dan melengkung ke hadapan
+ui-sea-foam = Buih
+ui-sea-foam-tip = Jumlah buih yang dihasilkan pada puncak ombak
+ui-sea-spray = Percikan
+ui-sea-spray-tip = Jumlah air yang dilontarkan ke udara oleh ombak. Pada nilai yang lebih tinggi, lebih banyak percikan terhasil, termasuk ketika laut lebih tenang. 100 % menyerupai laut sebenar
+ui-sea-save = Simpan sebagai
+ui-sea-save-tip = Simpan keadaan laut semasa sebagai pratetap. Pratetap dengan nama yang sama akan digantikan
+ui-sea-save-hint = Nama pratetap
+ui-sea-limit = Had ketinggian
+ui-sea-limit-tip = Ketinggian maksimum ombak laut dari lembah ke puncak, tanpa mengira angin atau tetapan peluncur lain. Nilai paling atas pada peluncur bermakna tiada had
+ui-sea-limit-none = Tiada had
+ui-sea-extreme = Ombak melampau
+ui-sea-extreme-tip = Meluaskan julat peluncur jauh melebihi keadaan laut sebenar, termasuk alun dan ombak pendek sehingga enam kali ganda, angin taufan dan ombak setinggi puluhan meter. Bot dan perenang turut bergerak mengikut ombak tersebut
+ui-sea-now = Keadaan laut semasa
+ui-sea-now-tip = Pandangan sisi berskala bagi keadaan laut semasa yang dipaparkan oleh air dipertingkat, termasuk alun dan ombak pendek akibat angin. Garis putus-putus kuning jingga menandakan had ketinggian
+ui-sea-now-summary = Beaufort { $force } · { $speed } m/s · alun { $swell } m, panjang { $length } m · ombak pendek { $chop } m
+ui-sea-shape = Bentuk
+ui-sea-foam-spray = Buih dan percikan
+ui-sea-water-on = Air Aurora memaparkan keadaan laut yang ditetapkan pada halaman ini. Suis yang sama terdapat dalam Keutamaan › Grafik.
+ui-sea-water-off = Dimatikan: air Second Life digunakan. Hidupkannya untuk memaparkan keadaan laut yang ditetapkan pada halaman ini dan menjadikan avatar basah.
+ui-sea-wet-darken-tip = Tahap kegelapan kulit dan pakaian apabila basah. 100 % menggunakan rupa asal kesan ini. Gerakkan ke kiri untuk lebih cerah atau ke kanan untuk lebih gelap
+ui-sea-wet-shine = Kilauan
+ui-sea-wet-shine-tip = Tahap kilauan pada kulit basah dan permukaan tidak telap air, termasuk kilau dan pantulan terang daripada lapisan air. 100 % menghasilkan separuh kesan basah Radiance Viewer manakala 200 % menyamai kesannya, termasuk pada kain
+ui-sea-wet-drying = Pengeringan
+ui-sea-wet-drying-tip = Tempoh avatar kekal basah selepas keluar dari air. Cepat mengeringkan dua kali ganda lebih pantas daripada Biasa, manakala Perlahan mengambil masa dua kali ganda
+ui-sea-wet-drying-quick = Cepat
+ui-sea-wet-drying-normal = Biasa
+ui-sea-wet-drying-slow = Perlahan
+ui-sea-wet-beads = Butiran air
+ui-sea-wet-beads-tip = Titisan air yang membentuk butiran dan mengalir pada kulit, kulit haiwan dan permukaan tidak telap air yang lain
+ui-sea-wet-drips = Titisan
+ui-sea-wet-drips-tip = Air yang menitis daripada avatar basah dan mencurah daripada tangan yang lencun. Tetapan percikan air perlu dihidupkan dalam Keutamaan › Grafik
+ui-sea-wet-line = Garis permukaan air
+ui-sea-wet-line-tip = Garis terang dan nipis di tempat air bersentuhan dengan avatar dan objek yang berada di dalamnya. Garis itu bergerak mengikut ombak
+ui-sea-wet-others = Avatar lain turut basah
+
+ui-sea-wet-others-tip = Jika dimatikan, hanya avatar anda yang basah
+ui-weather-tint = Warna
+ui-weather-rain-colour = Warna hujan
+ui-weather-snow-colour = Warna salji
+ui-weather-fall-colour-tip = Warna hujan atau salji yang turun, termasuk kesannya pada tanah dan avatar. Gunakan putih untuk hujan atau salji biasa.
+ui-weather-presets = Pratetap
+ui-weather-presets-tip = Tetapkan sekali gus warna dan cara hujan atau salji turun, lopak, kabus, kekuatan angin dan bahan yang diterbangkan angin. «Biasa» mengembalikan semuanya kepada tetapan awal.
+ui-weather-preset-saved-tip = Pratetap tersimpan ini menggunakan semua tetapan cuaca, termasuk arah angin dan imej. Jarak serta kualiti paparan kekal seperti sedia ada.
+ui-weather-preset-forget-tip = Padam pratetap tersimpan ini
+ui-weather-preset-save = Simpan sebagai
+ui-weather-preset-save-tip = Simpan cuaca semasa sebagai pratetap. Jika nama yang sama sudah digunakan, pratetap lama akan digantikan.
+ui-weather-preset-save-hint = Nama pratetap
+ui-weather-fall-opacity-tip = Laraskan ketampakan hujan atau salji yang turun. Pada 100%, ketampakannya seperti asal. Nilai lebih rendah menjadikannya lebih samar dan nilai maksimum menjadikannya dua kali lebih ketara.
+ui-weather-thickness-tip = Laraskan kepekatan hujan. Air jernih telus dan memantulkan langit. Cecair pekat seperti darah atau cat tidak telus. Lopaknya mengekalkan warna cecair itu, tetapi kelihatan lebih gelap dan kusam.
+ui-weather-thickness-clear = Air jernih
+ui-weather-thickness-thick = Pekat
+ui-weather-fall-speed = Kelajuan jatuh
+ui-weather-fall-speed-tip = Kelajuan serpihan jatuh. Abu turun lebih perlahan daripada salji.
+ui-weather-flutter = Ayunan sisi
+ui-weather-flutter-tip = Sejauh mana serpihan berayun ke kiri dan ke kanan semasa jatuh.
+ui-weather-fall-melts = Mencair
+ui-weather-fall-melts-tip = Bahan di atas tanah mencair selepas ia berhenti turun. Jika dimatikan, bahan itu kekal, seperti abu. Hujan tetap boleh menghanyutkannya.
+ui-weather-fog-follows-fall = Kabus mengikut warna ini
+ui-weather-fog-follows-fall-tip = Apabila hujan atau salji sedang turun, kabus mengambil warnanya. Pilihan ini tidak berkesan jika warna hujan atau salji ialah putih.
+ui-weather-debris = Bahan bawaan angin
+ui-weather-debris-on-tip = Angin menerbangkan daun, pasir, kertas atau bara mengikut tetapan pada kad Angin. Pasir dan kertas hanya bergerak apabila angin bertiup. Kesan ini hanya dipaparkan dalam pandangan anda.
+ui-weather-debris-leaves = Daun
+ui-weather-debris-sand = Pasir
+ui-weather-debris-paper = Kertas
+ui-weather-debris-embers = Bara
+ui-weather-debris-motes = Habuk
+ui-weather-debris-pictures = Imej
+ui-weather-debris-pictures-tip = Gunakan sehingga 8 imej sendiri. Setiap serpihan menggunakan satu imej yang dipilih secara rawak dan kawasan lut sinar dipotong. Letakkan tangkai daun di bahagian bawah imej. Jika tiada imej dipilih, Viewer menggunakan lukisan daun dan kertas bawaannya. Fail imej kekal pada komputer ini.
+ui-weather-debris-pictures-add = Tambah…
+ui-weather-debris-pictures-type = Imej
+ui-weather-debris-pictures-remove = Keluarkan imej ini
+ui-weather-debris-density = Kuantiti
+ui-weather-debris-density-tip = Kuantiti bahan yang diterbangkan angin meningkat apabila angin lebih kuat atau bertiup kencang seketika.
+ui-weather-debris-few = Sedikit
+ui-weather-debris-many = Banyak
+ui-weather-debris-stream = Daun ditiup angin
+ui-weather-debris-stream-tip = Walaupun tiada pokok berdekatan, beberapa helai daun masih ditiup masuk dari arah angin datang. Jika dimatikan, daun hanya jatuh daripada pokok berdekatan.
+ui-weather-tumbleweeds = Semak bergolek
+ui-weather-tumbleweeds-tip = Semak bergolek ditiup angin merentasi kawasan terbuka dan berhenti apabila terkena dinding.
+weather-preset-clear = Biasa
+weather-preset-blood-rain = Hujan darah
+weather-preset-ash = Hujan abu
+weather-preset-acid-rain = Hujan asid
+weather-preset-dust-storm = Ribut debu
+weather-preset-autumn = Musim luruh
+toolbar-edit-lock-paused = Antara muka dikunci. Anda masih boleh menyuntingnya selagi tetingkap ini dibuka. Kunci diaktifkan semula apabila tetingkap ditutup.
+toolbar-shortcut-overrides-gesture = Kekunci bagi gerak isyarat { $names }: pintasan ini menjalankan tindakan bar alat dan kekunci ini tidak lagi memainkan gerak isyarat tersebut.
+lod-repair-bar-show =
+    { $count ->
+        [0] Tiada objek yang dibaiki dalam pandangan
+        [one] Papar objek yang dibaiki
+       *[other] Papar { $count } objek yang dibaiki
+    }
+lod-repair-bar-show-hint = Kelipkan seketika objek yang dipaparkan menggunakan tahap perincian yang dibaiki.
+lod-repair-bar-repaired = Dibaiki, faktor LOD { $factor }: { $fps } fps · { $triangles } segi tiga
+lod-repair-bar-uploaded = Seperti dimuat naik, faktor LOD { $factor }: { $fps } fps · { $triangles } segi tiga
+lod-repair-bar-show-light =
+    { $count ->
+        [0] Tiada objek yang diringkaskan dalam pandangan
+        [one] Papar objek yang diringkaskan
+       *[other] Papar { $count } objek yang diringkaskan
+    }
+lod-repair-bar-show-light-hint = Kelipkan seketika objek yang dipaparkan menggunakan versi ringkas daripada tahap perinciannya yang tinggi.
+lod-repair-bar-both = Dibaiki dan diringkaskan, faktor LOD { $factor }: { $fps } fps · { $triangles } segi tiga
+lod-repair-bar-lightened = Diringkaskan, faktor LOD { $factor }: { $fps } fps · { $triangles } segi tiga
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs =
+    { $seconds } s terakhir: tugas jejaring menggunakan { $ms } ms masa CPU ({ $levels ->
+        [one] { $levels } tahap
+       *[other] { $levels } tahap
+    }) · bingkai melebihi { $slow } ms: { $count }, paling lambat { $worst } ms
+lod-repair-bar-worn-original = Jejaring asal avatar apabila jarak di bawah
+lod-repair-bar-worn-original-hint = Jika dimatikan, apa yang dipakai oleh avatar dipaparkan dalam versi ringkas pada semua jarak.
+toolbar-saved-missing = Susun atur antara muka ini sudah tiada dalam senarai.
+toolbar-saved-delete-confirm = Padam susun atur antara muka «{ $name }»? Susun atur ini dialih keluar bagi semua akaun pada komputer ini. Kad nota dalam inventori anda kekal seperti sedia ada.
+toolbar-import-notecard = Import daripada kad nota
+toolbar-import-notecard-short = Import
+toolbar-import-notecard-tip = Tambah antara muka yang terkandung dalam kad nota daripada inventori anda ke senarai susun atur antara muka.
+toolbar-import-notecard-confirm = Import
+toolbar-imported = Antara muka «{ $name }» telah ditambah pada senarai susun atur antara muka.
+toolbar-import-existing = Antara muka «{ $name }» sudah ada dalam senarai susun atur antara muka.
+toolbar-export-notecard = Eksport ke kad nota
+toolbar-export-notecard-short = Eksport
+toolbar-export-notecard-tip = Simpan susun atur antara muka yang dipilih ke kad nota dalam { $folder } supaya boleh dikongsi atau dibawa ke komputer lain.
+toolbar-export-notecard-select = Pilih susun atur antara muka untuk dieksport. Pratetap atau perubahan yang belum disimpan akan disimpan dahulu.
+toolbar-exported = Antara muka «{ $name }» telah dieksport ke kad nota dalam { $folder }.
+toolbar-export-failed = Antara muka tidak dapat dieksport ke kad nota.
+toolbar-export-unavailable = «{ $name }» tidak boleh dieksport kerana kad nota dengan nama itu dalam { $folder } tidak boleh digantikan. Namakan semula antara muka atau kad nota itu.
+toolbar-item-source = Item inventori: { $name }
+toolbar-item-place = Dicari mengikut nama dalam inventori akaun ini, dalam { $folder }
+toolbar-item-missing = Akaun ini tidak mempunyai «{ $name }» dalam { $folder }.
+toolbar-item-loading = Foldernya dalam inventori belum dimuatkan.
+vehicle-menu = Kenderaan
+vehicle-mode-boating = Pelayaran
+vehicle-mode-flying = Penerbangan
+vehicle-mode-driving = Pemanduan
+vehicle-show-boating = Papar instrumen pelayaran
+vehicle-show-flying = Papar instrumen penerbangan
+vehicle-show-driving = Papar instrumen pemanduan
+vehicle-speed = Kelajuan
+vehicle-wind = Angin
+vehicle-depth = Kedalaman air
+vehicle-heel = Kecondongan sisi
+vehicle-horizon = Ufuk
+vehicle-altitude = Altitud
+vehicle-lap = Pemasa pusingan
+vehicle-navigation = Navigasi
+vehicle-radar = Radar kenderaan
+vehicle-unit-knots = knot
+vehicle-unit-kmh = km/j
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = kaki
+vehicle-calibrate = Tentukur: kenderaan kini lurus dan mendatar
+vehicle-aboard = Hanya semasa menaiki kenderaan
+vehicle-feet = Tinggi dan jarak dalam kaki
+vehicle-top-speed = maksimum { $speed }
+vehicle-top-speed-clear = Tetapkan semula kelajuan tertinggi
+vehicle-hide-instrument = Sembunyikan instrumen ini
+vehicle-hide-all = Sembunyikan semua instrumen
+vehicle-wind-true = Wilayah { $speed }
+vehicle-wind-felt = Dirasai { $speed }
+vehicle-depth-dry = tanah kering
+vehicle-depth-ahead = di hadapan { $depth }
+vehicle-pitch-bank = dongak { $pitch }° oleng { $bank }°
+vehicle-terrain = RUPA BUMI { $seconds } s
+vehicle-above-ground = { $height } di atas tanah
+vehicle-lap-last = Terakhir { $time }
+vehicle-lap-best = Terbaik { $time }
+vehicle-lap-count = Pusingan { $laps }
+vehicle-lap-set = Letakkan garisan penamat di sini dan mulakan pusingan
+vehicle-lap-clear = Alih keluar garisan penamat
+vehicle-course = haluan { $course }
+vehicle-no-waypoint = Tiada destinasi pada peta
+vehicle-no-region = Tiada wilayah di hadapan
+vehicle-next-region = Wilayah seterusnya
+vehicle-radar-restricted = Sekatan RLVa
+vehicle-radar-risk = HALUAN PERLANGGARAN
+world-ban-wall-banned = Akses dinafikan
+world-ban-wall-list = Senarai akses sahaja
+world-ban-wall-pass = Pas tersedia
