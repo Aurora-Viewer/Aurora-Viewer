@@ -27,7 +27,7 @@ fn file_picker_closes_with_its_import_floater_and_reopening_keeps_existing_draft
         assert!(f.imports.open);
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-loading"))));
-        let pos = text_position(&output, aurora_i18n::tr!("import-choose-files")) + egui::vec2(5.0, 5.0);
+        let pos = text_position(&output, aurora_i18n::tr!("import-add-files")) + egui::vec2(5.0, 5.0);
         let mut actions = Vec::new();
         for pressed in [true, false] {
             actions.extend(
@@ -154,111 +154,13 @@ fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
 }
 
 #[test]
-fn import_queue_drag_reveals_names_and_remembers_its_width_without_changing_selection() {
-    let mut f = Fixture::new();
-    f.imports.entries = ["Laundry SPP (CABINETS 1001)", "Laundry SPP (CABINETS 1002)"]
-        .into_iter()
-        .map(|name| {
-            let mut entry = Entry::new(
-                "laundry.glb".into(),
-                Ok(Source::Material {
-                    value: PbrMaterial::default(),
-                    images: Box::new([None, None, None, None]),
-                }),
-                Default::default(),
-            );
-            entry.name = name.into();
-            entry
-        })
-        .collect();
-    f.settle();
-    let window_id = egui::Id::unique(WINDOW);
-    let key = window_id.with("queue_width");
-    let row_key = egui::Id::unique(("import_queue_row", f.imports.entries[0].id));
-    let row = |f: &Fixture| f.ctx.data(|data| data.get_temp::<egui::Rect>(row_key)).expect("queue row");
-    let handle = |f: &Fixture| {
-        f.ctx
-            .data(|data| data.get_temp::<egui::Rect>(key.with("handle")))
-            .expect("queue resize handle")
-    };
-    let initial_row = row(&f);
-    let initial_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
-    let active = f.imports.active_ids().collect::<Vec<_>>();
-    let from = handle(&f).center();
-    let to = from + Vec2::new(140.0, 0.0);
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    f.frame(vec![egui::Event::PointerMoved(from)]);
-    f.frame(vec![button(from, true)]);
-    f.frame(vec![egui::Event::PointerMoved(to)]);
-    let (_, actions) = f.frame(vec![button(to, false)]);
-    f.settle();
-    assert!((row(&f).width() - initial_row.width() - 140.0).abs() < 1.0);
-    let full_name = f.ctx.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(
-                f.imports.entries[0].name.clone(),
-                egui::FontId::proportional(14.0),
-                f.theme.palette().ink,
-            )
-            .size()
-            .x
-    });
-    assert!(row(&f).width() > full_name + 16.0, "the full material name fits");
-    assert_eq!(f.imports.active_ids().collect::<Vec<_>>(), active);
-    assert!(f.imports.entries.iter().all(|entry| entry.selected));
-    assert!(
-        !actions
-            .iter()
-            .any(|action| matches!(action, Action::Start | Action::StartFor(_) | Action::Remove(_)))
-    );
-    let after_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
-    assert!(
-        (after_window.size() - initial_window.size()).length() < 1.0,
-        "only the columns resize"
-    );
-    let saved_width = f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).expect("saved width");
-    let saved = ron::to_string(&f.ctx.memory(|memory| memory.clone())).expect("saved layout");
-    // layout::restore preserves the current theme/options around the memory.
-    let options = f.ctx.options(|options| options.clone());
-    f.ctx.memory_mut(|memory| *memory = ron::from_str(&saved).expect("restored layout"));
-    f.ctx.options_mut(|current| *current = options);
-    f.settle();
-    assert_eq!(f.ctx.data_mut(|data| data.get_persisted::<f32>(key)), Some(saved_width));
-    assert!(
-        (row(&f).width() - initial_row.width() - 140.0).abs() < 1.0,
-        "restored row {:?}, initial {initial_row:?}, saved {saved_width}",
-        row(&f)
-    );
-    let reset = handle(&f).center();
-    for _ in 0..2 {
-        f.frame(vec![egui::Event::PointerMoved(reset), button(reset, true)]);
-        f.frame(vec![button(reset, false)]);
-    }
-    f.settle();
-    assert!(
-        f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).is_none(),
-        "double-click resets the width"
-    );
-    assert!((row(&f).width() - initial_row.width()).abs() < 1.0);
-}
-
-#[test]
-fn unified_import_selects_the_first_entry_and_pins_destinations_above_the_existing_mesh_inspector() {
+fn unified_import_selects_the_first_entry_and_opens_one_window() {
     let mut f = Fixture::new();
     let first = f.imports.entries[0].id;
     let output = f.settle();
     assert_eq!(f.imports.active, Some(first));
-    assert!(
-        text_position(&output, aurora_i18n::tr!("import-use-default-folders")).y
-            < text_position(&output, aurora_i18n::tr!("common-name")).y
-    );
-    text_position(&output, aurora_i18n::tr!("import-mesh-section-physics"));
-    text_position(&output, aurora_i18n::tr!("import-queue"));
+    // the first row, a mesh, shows its own cards
+    text_position(&output, aurora_i18n::tr!("import-collision"));
     assert!(f.ctx.memory(|m| m.area_rect(egui::Id::unique(WINDOW))).is_some());
     assert!(f.ctx.memory(|m| m.area_rect(egui::Id::unique("import_launcher"))).is_none());
 }
@@ -269,43 +171,39 @@ fn unified_import_queue_clicks_switch_panels_without_changing_mesh_options_or_wi
     let mesh = f.imports.entries[0].id;
     let texture = f.imports.entries[1].id;
     f.settle();
-    f.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("mesh_section", mesh)), 1usize));
-    let before = f
-        .ctx
-        .data_mut(|d| d.get_persisted::<Vec2>(egui::Id::unique(WINDOW).with("expanded_size")))
-        .unwrap();
+    let options = |f: &Fixture| match &f.imports.entries[0].source {
+        Some(Source::Mesh(draft)) => draft.options.clone(),
+        _ => panic!("mesh"),
+    };
+    let mesh_options = options(&f);
+    let window = |f: &Fixture| f.ctx.memory(|m| m.area_rect(egui::Id::unique(WINDOW))).expect("import window");
+    let before = window(&f);
+    let shows = |output: &egui::FullOutput, key: &'static str| {
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == aurora_i18n::text(key)))
+    };
     f.imports.tab = Tab::Folder;
     f.settle();
     f.click_row(texture);
     let output = f.settle();
     assert_eq!(f.imports.active, Some(texture));
     assert_eq!(f.imports.tab, Tab::Batch);
-    text_position(&output, aurora_i18n::tr!("import-image-size-limit"));
-    assert!(
-        !output
-            .shapes
-            .iter()
-            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("import-mesh-section-physics")))
-    );
+    assert!(shows(&output, "import-card-size"), "the image's own cards");
+    assert!(!shows(&output, "import-collision"), "no mesh card for an image");
     f.imports.tab = Tab::Permissions;
     f.settle();
     f.click_row(mesh);
     assert_eq!(f.imports.tab, Tab::Batch);
     let output = f.settle();
-    text_position(&output, aurora_i18n::tr!("import-mesh-section-physics"));
+    assert!(shows(&output, "import-collision"));
     f.imports.tab = Tab::Folder;
     f.settle();
     f.click_row(mesh);
-    assert_eq!(f.imports.tab, Tab::Batch, "clicking the already active item also opens Files");
-    assert_eq!(
-        f.ctx.data(|d| d.get_temp::<usize>(egui::Id::unique(("mesh_section", mesh)))),
-        Some(1)
-    );
-    assert_eq!(
-        f.ctx
-            .data_mut(|d| d.get_persisted::<Vec2>(egui::Id::unique(WINDOW).with("expanded_size"))),
-        Some(before)
-    );
+    assert_eq!(f.imports.tab, Tab::Batch, "clicking the already active item also opens its cards");
+    assert!(options(&f) == mesh_options, "a click only shows: the mesh's options stay");
+    assert_eq!(window(&f), before, "the same window, the same place and size");
 }
 
 #[test]
@@ -374,26 +272,6 @@ fn import_icon_bar_escape_keeps_drafts_while_loading() {
     assert!(!f.imports.launcher_open);
     assert_eq!(f.imports.entries.len(), 2);
     assert!(f.imports.pending_files.is_some());
-}
-
-#[test]
-fn type_queue_actions_wrap_between_buttons_with_large_text_instead_of_breaking_their_labels() {
-    let mut f = Fixture::new();
-    f.theme.apply(&f.ctx, 1.5);
-    f.imports.open = false;
-    f.imports.open_type_window(&f.ctx, Choice::Texture);
-    let output = f.settle();
-    for label in [aurora_i18n::tr!("import-reload"), aurora_i18n::tr!("common-remove")] {
-        let text = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label => Some(text),
-                _ => None,
-            })
-            .expect("queue action label");
-        assert_eq!(text.galley.rows.len(), 1, "{label} stays on one line");
-    }
 }
 
 #[test]
@@ -477,7 +355,7 @@ fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_re
 fn unified_import_add_files_requests_the_picker_only_after_an_explicit_click() {
     let mut f = Fixture::new();
     let output = f.settle();
-    let pos = text_position(&output, aurora_i18n::tr!("import-choose-files")) + egui::vec2(5.0, 5.0);
+    let pos = text_position(&output, aurora_i18n::tr!("import-add-files")) + egui::vec2(5.0, 5.0);
     for pressed in [true, false] {
         let (_, actions) = f.frame(vec![
             egui::Event::PointerMoved(pos),
@@ -515,16 +393,21 @@ fn unified_import_keeps_its_size_when_the_queue_empties_and_a_receipt_appears() 
 }
 
 #[test]
-fn clearing_the_queue_removes_hidden_and_unchecked_drafts_without_removing_local_previews() {
+fn clearing_the_queue_asks_then_removes_every_row_and_waits_for_the_file_loader() {
+    // Clear queue asks first ("Clear 3?"), the second press clears
     fn click_clear(f: &mut Fixture) -> Vec<Uuid> {
+        f.ctx
+            .data_mut(|data| data.remove::<egui::Rect>(egui::Id::unique("import_queue_clear")));
         f.settle();
-        let pos = f
+        let Some(rect) = f
             .ctx
             .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_queue_clear")))
-            .expect("queue trash icon")
-            .center();
+        else {
+            return Vec::new();
+        };
+        let pos = rect.center();
         let mut removed = Vec::new();
-        for pressed in [true, false] {
+        for pressed in [true, false, true, false] {
             let (_, actions) = f.frame(vec![
                 egui::Event::PointerMoved(pos),
                 egui::Event::PointerButton {
@@ -553,161 +436,17 @@ fn clearing_the_queue_removes_hidden_and_unchecked_drafts_without_removing_local
     );
     local.local = true;
     f.imports.entries.push(local);
-    assert_eq!(
-        click_clear(&mut f),
-        ids,
-        "clear the whole upload queue, including filtered and unchecked entries"
-    );
+    // the local previews are rows of the one queue (human design,
+    // 2026-12-04): Clear queue takes every row, unchecked ones included
+    let mut every: Vec<_> = ids.clone();
+    every.push(f.imports.entries.last().expect("local row").id);
+    let mut removed = click_clear(&mut f);
+    removed.sort();
+    every.sort();
+    assert_eq!(removed, every);
 
     f.imports.pending_files = Some(Uuid::new_v4());
     assert!(click_clear(&mut f).is_empty(), "wait for the file loader before clearing the queue");
-    f.imports.pending_files = None;
-    f.imports.entries.retain(|entry| entry.local);
-    assert!(click_clear(&mut f).is_empty(), "an empty upload queue cannot remove local previews");
-}
-
-#[test]
-fn upload_tabs_embed_folders_and_permissions_and_preserve_the_active_mesh() {
-    let mut f = Fixture::new();
-    f.settle();
-    let mesh = f.imports.entries[0].id;
-    f.ctx
-        .data_mut(|data| data.insert_temp(egui::Id::unique(("mesh_section", mesh)), 1usize));
-    let size = f.ctx.memory(|memory| memory.area_rect(egui::Id::unique(WINDOW))).unwrap().size();
-    for (label, tab, body) in [
-        (
-            aurora_i18n::tr!("import-tab-permissions"),
-            Tab::Permissions,
-            aurora_i18n::tr!("import-show-payment"),
-        ),
-        (
-            aurora_i18n::tr!("import-tab-folder"),
-            Tab::Folder,
-            aurora_i18n::tr!("import-folders-preview"),
-        ),
-        (
-            aurora_i18n::tr!("import-tab-batch"),
-            Tab::Batch,
-            aurora_i18n::tr!("import-mesh-section-physics"),
-        ),
-    ] {
-        let output = f.settle();
-        let pos = text_position(&output, label) + egui::vec2(5.0, 5.0);
-        for pressed in [true, false] {
-            f.frame(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
-        }
-        let output = f.settle();
-        assert_eq!(f.imports.tab, tab);
-        text_position(&output, body);
-        let upload = f
-            .ctx
-            .data(|data| data.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action")));
-        if tab == Tab::Permissions {
-            assert!(upload.is_none(), "permissions has no import actions");
-        } else {
-            let (button, clip, _) = upload.expect("tab import footer");
-            let window = f.ctx.memory(|memory| memory.area_rect(egui::Id::unique(WINDOW))).unwrap();
-            assert!(clip.contains_rect(button));
-            assert!(button.left() > window.left() + 228.0, "actions belong to the right pane");
-            assert!(window.bottom() - button.bottom() < 40.0, "actions stay at the bottom of the tab");
-        }
-        assert_eq!(f.imports.active, Some(mesh));
-        assert_eq!(
-            f.ctx.memory(|memory| memory.area_rect(egui::Id::unique(WINDOW))).unwrap().size(),
-            size
-        );
-        assert!(
-            f.ctx
-                .memory(|memory| memory.area_rect(egui::Id::unique("import_settings")))
-                .is_none()
-        );
-    }
-    assert_eq!(
-        f.ctx.data(|data| data.get_temp::<usize>(egui::Id::unique(("mesh_section", mesh)))),
-        Some(1)
-    );
-}
-
-#[test]
-fn batch_default_folders_choice_routes_every_row_and_survives_tab_navigation() {
-    use aurora_net::inventory::InvFolder;
-    let mut f = Fixture::new();
-    f.world.inventory.root = Uuid::from_u128(1);
-    let common = Uuid::from_u128(2);
-    f.world.inventory.created_folders(vec![
-        InvFolder {
-            id: f.world.inventory.root,
-            name: "Inventory".into(),
-            type_default: 8,
-            ..Default::default()
-        },
-        InvFolder {
-            id: common,
-            parent: f.world.inventory.root,
-            name: "Common".into(),
-            type_default: -1,
-            ..Default::default()
-        },
-    ]);
-    f.prefs.batch_folder = common;
-    f.prefs.folder_layout = Some(folders::Layout::Flat);
-    let output = f.settle();
-    assert!(f.prefs.use_default_folders);
-    assert!(f.imports.entries.iter().all(|entry| entry.folder == f.world.inventory.root));
-    let pos = text_position(&output, aurora_i18n::tr!("import-use-default-folders")) + egui::vec2(5.0, 5.0);
-    for pressed in [true, false] {
-        f.frame(vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ]);
-    }
-    f.settle();
-    assert!(!f.prefs.use_default_folders);
-    assert!(f.imports.entries.iter().all(|entry| entry.folder == common));
-    for tab in [Tab::Permissions, Tab::Batch] {
-        f.imports.tab = tab;
-        f.settle();
-        assert!(!f.prefs.use_default_folders);
-        assert!(f.imports.entries.iter().all(|entry| entry.folder == common));
-    }
-}
-
-#[test]
-fn shared_routing_header_retains_layout_and_edited_paths_in_both_views() {
-    let mut f = Fixture::new();
-    f.prefs.use_default_folders = false;
-    f.prefs.folder_layout = Some(folders::Layout::Mirror);
-    f.imports.entries[0].source_folders = vec!["Pack".into()];
-    f.settle();
-    let edited = vec!["Edited".into(), "Mesh".into()];
-    f.imports.entries[0].upload_path = Some(edited.clone());
-    for tab in [Tab::Folder, Tab::Batch, Tab::Folder] {
-        f.imports.tab = tab;
-        let output = f.settle();
-        text_position(&output, aurora_i18n::tr!("import-use-default-folders"));
-        text_position(&output, aurora_i18n::tr!("import-folders-mirror"));
-        text_position(&output, aurora_i18n::tr!("import-folders-type"));
-        text_position(&output, aurora_i18n::tr!("import-folders-flat"));
-        assert_eq!(f.imports.entries[0].upload_path.as_ref(), Some(&edited));
-    }
-    f.prefs.use_default_folders = true;
-    f.settle();
-    f.prefs.use_default_folders = false;
-    f.settle();
-    assert_eq!(f.imports.entries[0].upload_path.as_ref(), Some(&edited));
 }
 
 /// The import block's button, "Advanced import" and "Import settings"

@@ -1005,20 +1005,25 @@ impl Imports {
     /// they used to have a category of their own); a row's Try it on twin
     /// is never listed (`try_on`).
     pub fn visible_indices(&self) -> Vec<usize> {
-        let local = self.choice == Choice::Local;
         self.entries
             .iter()
             .enumerate()
             .filter_map(|(i, e)| {
-                let listed = Imports::listed(e)
-                    && if local {
-                        e.local
-                    } else {
-                        self.choice.accepts(e) || (self.choice == Choice::Bulk && e.local)
-                    };
-                (listed && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i])).then_some(i)
+                (self.in_queue(e) && Self::type_index(Self::type_choice(e)).is_none_or(|i| self.type_filters[i])).then_some(i)
             })
             .collect()
+    }
+
+    /// A row of the queue, whether the category strip shows it or not: what
+    /// Clear queue takes, local previews included (one queue, human design
+    /// of 2026-12-04).
+    pub fn in_queue(&self, entry: &Entry) -> bool {
+        Imports::listed(entry)
+            && if self.choice == Choice::Local {
+                entry.local
+            } else {
+                self.choice.accepts(entry) || (self.choice == Choice::Bulk && entry.local)
+            }
     }
 
     pub fn reconcile_active(&mut self) {
