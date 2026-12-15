@@ -122,10 +122,20 @@ fn forced() -> Forced {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: `reported` answers this on this thread, whatever the system.
+    pub(crate) static REPORTED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Whether this launch has a power state to follow: the system reports one
 /// (macOS), or a launch variable sets one. Without it Preferences leaves the
 /// power saving out: its switches would do nothing.
 pub fn reported() -> bool {
+    #[cfg(test)]
+    if let Some(reported) = REPORTED.get() {
+        return reported;
+    }
     cfg!(target_os = "macos") || forced() != Forced::default()
 }
 

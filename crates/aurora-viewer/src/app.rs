@@ -15911,9 +15911,6 @@ impl App {
             timed,
             crate::cli::get().fps_limit,
         );
-        // Low Power Mode, or a computer that runs hot: a lower cap
-        // (app/power_saving.rs)
-        let cap = self.power_saving_cap(cap, timed, gfx.renderer.vr_engaged());
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
         let cap = crate::instances::throttle(
@@ -15926,12 +15923,16 @@ impl App {
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
-        // the cap counts the frames shown; with frame generation the loop
-        // draws fewer (`drawn_cap`)
-        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
         let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+        // Low Power Mode, or a computer that runs hot: a lower cap, last,
+        // so that it knows the rate it lowers (app/power_saving.rs)
+        let shown = shown_rate(cap, vsync, monitor_hz);
+        let cap = self.power_saving_cap(cap, shown, timed, gfx.renderer.vr_engaged());
+        // the cap counts the frames shown; with frame generation the loop
+        // draws fewer (`drawn_cap`)
+        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
         let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
         let drawn = drawn_cap(cap, per_drawn);
         let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
@@ -15958,12 +15959,8 @@ impl App {
         // frame time, waits like the limiter's
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
-        // the rate the loop is held to: the cap, and the screen's with vsync
-        let held_to = match (vsync, cap >= 1.0) {
-            (true, true) => cap.min(monitor_hz),
-            (true, false) => monitor_hz,
-            (false, _) => cap,
-        };
+        // the rate the loop is held to
+        let held_to = shown_rate(cap, vsync, monitor_hz);
         // (the drawn frames': with frame generation, a part of the shown)
         let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
@@ -29169,6 +29166,16 @@ fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bo
     mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
 }
 
+/// The rate the frames are shown at under `cap` (0 = none, and then 0 =
+/// unlimited): the cap, and the screen's under vertical sync.
+fn shown_rate(cap: f32, vsync: bool, monitor_hz: f32) -> f32 {
+    match (vsync, cap >= 1.0) {
+        (true, true) => cap.min(monitor_hz),
+        (true, false) => monitor_hz,
+        (false, _) => cap,
+    }
+}
+
 /// The rate the frame limiter holds the drawn frames to for a cap on the
 /// frames shown (0 = none): the user's frame rate limit counts what the
 /// screen shows, as the top bar does, so with frame generation the viewer
@@ -29456,7 +29463,7 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn, shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -30210,6 +30217,17 @@ mod tests {
         // the background, out-of-world and process caps are frames shown too
         assert_eq!(drawn_cap(frame_cap(&capped, false, false, true, 144.0, false, None), 2.0), 7.5);
         assert_eq!(drawn_cap(frame_cap(&capped, true, false, true, 144.0, false, Some(60)), 2.0), 30.0);
+    }
+
+    #[test]
+    fn the_shown_rate_is_the_cap_s_and_the_screen_s_under_vsync() {
+        // without vertical sync: the cap alone, none included
+        assert_eq!(shown_rate(60.0, false, 120.0), 60.0);
+        assert_eq!(shown_rate(0.0, false, 120.0), 0.0);
+        // with it: the screen's rate at most
+        assert_eq!(shown_rate(0.0, true, 120.0), 120.0);
+        assert_eq!(shown_rate(60.0, true, 120.0), 60.0);
+        assert_eq!(shown_rate(144.0, true, 59.94), 59.94);
     }
 
     #[test]

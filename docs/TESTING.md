@@ -15716,8 +15716,12 @@ What the inventory must show with these scenarios:
   "Limit when the computer runs hot" (experimental), each with its rate,
   and under them the line "Low Power Mode is on: the frame rate is limited
   to 30 FPS." (`AURORA_DEMO_OPTIONS=graphics:power-saving` opens
-  Preferences on them). Turning the switch off frees the rate at once
-  (`the frame rate is no longer held`). With `AURORA_HEAT_LIMIT=1`,
+  Preferences on them). The line and the notification speak only while the
+  limit lowers the frame rate: with "Limit frame rate" at 20 the viewer
+  stays at 20 and says nothing of 30 (the log line is the same), and they
+  come when that limit is raised above 30. Turning the switch off frees
+  the rate at once (`the frame rate is no longer held`). With
+  `AURORA_HEAT_LIMIT=1`,
   `AURORA_THERMAL_STATE=serious` holds the heat's rate (30) and `critical`
   15 at most (the variable is read by the limiter and never written to the
   settings: the switch in Preferences keeps showing the saved choice); `fair` and `nominal` hold nothing (the two minutes a warm

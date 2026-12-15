@@ -116,6 +116,14 @@ pub fn limit(wants: Wants, state: State, cooling: bool) -> Option<Limit> {
     }
 }
 
+/// The `limit` when it lowers the rate the frames are shown at without it
+/// (`shown`, 0 = unlimited), which is when there is something to say: under
+/// a cap no higher (the user's, the background's, gaming mode's) or on a
+/// screen no faster, the viewer already draws fewer for another reason.
+pub fn lowering(shown: f32, limit: Option<Limit>) -> Option<Limit> {
+    limit.filter(|limit| shown < 1.0 || (limit.fps as f32) < shown)
+}
+
 /// The frame limiter's cap (0 = none) under power saving's `limit`: the
 /// lower of the two.
 pub fn cap(cap: f32, limit: Option<Limit>) -> f32 {
@@ -304,6 +312,20 @@ mod tests {
         assert_eq!(at(Thermal::Serious, 200), held(30, Reason::Heat));
         assert_eq!(at(Thermal::Nominal, 210), None);
         assert_eq!(at(Thermal::Fair, 220), None);
+    }
+
+    #[test]
+    fn a_limit_lowers_only_a_higher_rate() {
+        let low_power = held(30, Reason::LowPower);
+        assert_eq!(lowering(60.0, None), None);
+        // nothing else holds the frames, or holds them higher
+        assert_eq!(lowering(0.0, low_power), low_power);
+        assert_eq!(lowering(60.0, low_power), low_power);
+        assert_eq!(lowering(30.5, low_power), low_power);
+        // the same rate or a lower one
+        assert_eq!(lowering(30.0, low_power), None);
+        assert_eq!(lowering(20.0, low_power), None);
+        assert_eq!(lowering(1.0, low_power), None);
     }
 
     #[test]

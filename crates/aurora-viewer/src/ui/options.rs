@@ -606,7 +606,7 @@ pub struct OptionsUi {
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
     /// The frame rate power saving holds now (Low Power Mode, a hot
-    /// computer); set by the app each frame.
+    /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
