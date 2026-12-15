@@ -6000,9 +6000,10 @@ impl Scene {
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
         // an object of the square come but not synced yet (its first sync
-        // waits its turn, `sync_arrivals`) has no bounds below: where the
-        // world puts it decides (the maps alone survey before the backlog
-        // is empty)
+        // waits its turn, `sync_arrivals`) has no bounds below, and one
+        // whose full sync is put off may still show what it was: where the
+        // world puts them decides (the maps survey before the backlog is
+        // empty)
         if wait && self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
             return None;
         }
@@ -6056,12 +6057,14 @@ impl Scene {
         Some((survey, old_shape))
     }
 
-    /// Whether an object waiting for its first sync stands `over` a place
-    /// (its centre and radius in the scene); not those `survey` leaves out
-    /// (worn, physical).
+    /// Whether an object waiting for its first sync, or for a full sync put
+    /// off to a frame with time left (the shape it is drawn with may be the
+    /// one it had before: `wanted_geom` is not the new one yet), stands
+    /// `over` a place (its centre and radius in the scene); not those
+    /// `survey` leaves out (worn, physical).
     fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
         use crate::build::edits::FLAGS_USE_PHYSICS;
-        self.sets.arrivals.iter().any(|idx| {
+        self.sets.arrivals.iter().chain(self.sets.backlog.iter()).any(|idx| {
             let Some(o) = world.objects.get(idx) else {
                 return false;
             };

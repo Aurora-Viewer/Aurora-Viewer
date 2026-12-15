@@ -405,6 +405,14 @@ impl Backlog {
         self.queued.get(idx).copied().unwrap_or(false)
     }
 
+    /// The objects waiting, in no order (one may come up twice).
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.heap
+            .iter()
+            .map(|std::cmp::Reverse((_, idx))| *idx as usize)
+            .filter(|idx| self.contains(*idx))
+    }
+
     /// The object was synced another way, or removed.
     pub fn remove(&mut self, idx: usize) {
         if let Some(q) = self.queued.get_mut(idx)
@@ -1705,6 +1713,20 @@ mod tests {
             done += 1;
         }
         assert_eq!(done, 1000);
+    }
+
+    #[test]
+    fn backlog_lists_what_still_waits() {
+        let mut b = Backlog::default();
+        b.push(10, 40.0);
+        b.push(11, 2.5);
+        b.push(12, 150.0);
+        b.remove(11);
+        let mut waiting: Vec<usize> = b.iter().collect();
+        waiting.sort_unstable();
+        assert_eq!(waiting, vec![10, 12]);
+        assert_eq!(b.pop(), Some(10));
+        assert_eq!(b.iter().collect::<Vec<_>>(), vec![12]);
     }
 
     #[test]
