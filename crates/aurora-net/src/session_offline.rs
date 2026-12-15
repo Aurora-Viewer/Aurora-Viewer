@@ -58,10 +58,10 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             let contents = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(resp) if resp.status().is_success() => match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await {
                     Ok(bytes) if bytes.is_empty() => Ok(aurora_llsd::Llsd::Undef),
                     Ok(bytes) => aurora_llsd::from_xml(&bytes).map_err(|e| e.to_string()),
-                    Err(e) => Err(e.without_url().to_string()),
+                    Err(e) => Err(e.to_string()),
                 },
                 Ok(resp) => Err(format!("HTTP {}", resp.status())),
                 Err(e) => Err(e.without_url().to_string()),
@@ -139,8 +139,7 @@ impl Session<'_> {
             let what = if accept { "accept" } else { "decline" };
             match request.header("Accept", "application/llsd+xml").send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    let ok = resp
-                        .bytes()
+                    let ok = crate::http_body::read(resp, crate::http_body::SMALL_REPLY)
                         .await
                         .ok()
                         .and_then(|b| aurora_llsd::from_xml(&b).ok())

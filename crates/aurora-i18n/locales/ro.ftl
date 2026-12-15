@@ -1138,7 +1138,7 @@ import-explode-hulls = Explodeaza cochiliile.
 import-local-free = Previzualizare locală gratuită
 import-local-apply = Aplicați la selecție
 import-local-images-only = Alegeți o textură sau un material pentru previzualizarea locală.
-import-local-staging-busy = Pregătirea GPU este ocupată; încercați din nou în curând.
+
 import-base-standing = În picioare
 import-base-walking = Mersul pe jos
 import-base-sitting = Așezat
@@ -2037,7 +2037,7 @@ keybinds-numpad-2 = + (numit)
 keybinds-numpad-3 = - (Nuckling)
 ui-land-dialogs-select = - Selectează -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit necesită o valoare între 1 și 500
-cli-login-requires-three-values = --login necesită un nume, un prenume și o parolă
+
 cli-unknown-grid = Grilă necunoscută pentru --grid: { $grid } (agni, aditi, un nume de grilă salvat sau un URI de conectare)
 keybinds-numpad-4 = . (Puşcat)
 keybinds-numpad-5 = / (numărătoare inversă)
@@ -3521,8 +3521,8 @@ common-debug = Depanare
 world-mod-requesting-teleport = Se solicită teleportare...
 common-request-teleport = Cere teleportare
 ui-contacts-ask-to-teleport-you = { "Întreabă " }{ $value0 }{ " Să te teleportez?" }
-ui-contacts-message-hint = Mesaj (opțional)
-ui-contacts-enter-to-confirm = Apăsați Enter pentru a confirma
+
+
 ui-contacts-offer-teleport-to = { "Ofertă " }{ $value0 }{ " Vrei sa primesti un teleport catre locatia ta cu urmatorul mesaj?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3537,7 +3537,7 @@ ui-environment-blue-density = Densitatea de albastru
 ui-environment-haze-density = Densitatea de ceață
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = De la ultima deconectare
-ui-login-latest = Cele mai recente
+
 ui-land-covenant-last-modified = Ultima modificare: { $when }
 ui-login-last-location = Ultima locație
 ui-login-favorites = Favorite
@@ -4833,7 +4833,7 @@ inspect-creator-profile-tip = Profilul creatorului original al obiectului eviden
 inspect-totals-visible = Fețele vizibile
 inspect-totals-complexity = Complexitate
 inspect-totals-textures = Texturi
-ui-login-installed = Instalat
+
 world-inventory-demo-instructions = Instrucțiuni
 build-ui-features-intensity = Intensitate
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Intensitatea efectelor de iluminare, cum ar fi cerurile luminoase realiste și expunerea dinamică: valoarea implicită este 1.0; 0 o dezactivează; valorile între 0 și 1 combină iluminarea ambientală și HDR.
@@ -5281,7 +5281,7 @@ ui-options-stream-title-announce = Trimiterea titlului la un canal
 ui-options-stream-title-announce-help = De asemenea, șoptește titlul pe acest canal, pentru scripturile care îl ascultă
 ui-options-stream-title-channel = Canal
 ui-options-mute-when-minimized = Mute atunci când este minimizat
-ui-options-mute-when-minimized-help = Niciun sunet în timp ce vizualizatorul este minimizat la bara de activități (pierderea focalizării nu este suficientă) Nu pe Wayland, care nu spune unei ferestre că este minimizată
+
 ui-options-camera-smoothing = Netezirea
 build-land-smooth = Netedă
 ui-bars-block-list = Lista de blocare
@@ -7001,7 +7001,7 @@ ui-options-mouse = Mouse
 keybinds-mouse-back = Mouse înapoi
 keybinds-mouse-forward = Mouse înainte
 keybinds-mouse = { "Mouse " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Sub numele în etichete, lângă el în chat
+
 ui-options-below-the-name-from-green-to-red-based-on = Sub nume, de la verde la roșu în funcție de limita de complexitate (ca Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Sub nume, de la verde la roșu pe baza limitei de complexitate (ca Legacy Viewer); gri pentru dvs.
 common-subdivide = Subdiviziune
@@ -7719,7 +7719,7 @@ build-ui-features-glass = Sticla
 build-ui-object-locked = Blocat
 ui-options-commands-to-an-avatar = Către un avatar
 ui-options-commands-to-a-region = Către o regiune
-ui-login-version = Versiune
+
 ui-perf-compact-version = Versiunea compactă
 ui-login-development-version = Versiunea de dezvoltare
 ui-minimap-green = Verde
@@ -8089,7 +8089,7 @@ photo-quality-warning-title = Împingeți grafica la maxim?
 photo-quality-warning-text = Calitatea fotografiei ridică fiecare setare grafică la maxim în timp ce fereastra foto este deschisă: distanța de desen, nivelul detaliilor (LOD), umbrele, reflecțiile, texturile cu rezoluție completă, MSAA 8x și o imagine desenată la dimensiunea dublă. Pe un computer sau o placă grafică modestă, vizualizatorul poate încetini foarte mult, îngheța sau se blochează.
 photo-quality-warning-ok = Porniți oricum
 photo-quality-loading = Se încarcă detaliile...{ $count } Texturi (textures)
-photo-quality-reduced = Calitate redusă: memoria video este aproape plină
+
 photo-quality-off-after-crash = Dezactivarea calității fotografiilor după un accident
 photo-quality-off-after-crash-help = Când Aurora se blochează sau este oprită în timp ce calitatea fotografiei este activată, următoarea pornire o dezactivează și spune acest lucru pe ecranul de conectare.
 photo-freeze-hint = Facut acum si pastrat pe ecran pana la salvare
@@ -9080,8 +9080,8 @@ common-scale = Scală
 demo-scale-scale-alpha-mask = Scală (SCALE), mască alfa
 ui-environment-hdr-scale = Scară de HDR
 ui-land-media-automatic-scaling = Scalarea automată a imaginii
-ui-options-interface-scale = Scară de interfață
-ui-options-interface-scale-help = Trageți pentru a redimensiona interfața live. Centrul este dimensiunea implicită (100%). De asemenea, puteți tasta un procent și apăsați Enter.
+
+
 ui-environment-personal-lighting = Sisteme de iluminat personal
 common-personal-lighting = Iluminat personal...
 ui-options-listen = Ascultă.
@@ -9347,7 +9347,7 @@ hud-move-locked = Blocarea mișcării rapide
 hud-local-scale-reset = Resetare la 100%
 hud-local-scale-forget = Uită dimensiunea salvată
 hud-local-scale-help = Țineți apăsată tasta HUD: glisați stânga pentru a muta, rotița pentru a redimensiona, Shift pentru pași mai fini.Dimensiunea este salvată pe acest PC după nume și creator, pentru acest cont.În timp ce editați un HUD, roata fără această tastă mărește vizualizarea tuturor HUD-urilor.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9953,13 +9953,10 @@ update-title = Este disponibilă o actualizare
 update-downloading-title = Se descarcă actualizarea
 update-ready-title = Actualizarea este gata
 update-intro = Este disponibilă o versiune nouă a aplicației Aurora.
-update-current = VERSIUNEA ACTUALĂ
-update-new = VERSIUNEA NOUĂ
+
+
 update-release-notes = Noutăți
-update-demo-notes =
-    • O interfață mai ușor de folosit, în engleză și franceză.
-    • Îmbunătățiri ale stabilității și performanței.
-    • Instalare verificată, cu restaurarea versiunii anterioare dacă pornirea eșuează.
+
 update-downloading = Descărcare în curs…
 update-transfer = { $downloaded } din { $total } MB
 update-ready = Descărcarea s-a încheiat.
@@ -11394,19 +11391,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Prezentare generală
 ui-land-overview-manage-tab = Gestionare
-ui-land-overview-people-tab = Oameni și obiecte
+
 ui-land-overview-change-picture = Schimbarea imaginii
 ui-land-overview-public-land = Terenurile publice
-ui-land-overview-group-owner = Deținută de grup
-ui-land-overview-group-word = Grupa
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } liber
-       *[other] { $count } liber
-    }
-ui-land-overview-access = Acces
-ui-land-overview-arrival = Sosire
-ui-land-overview-open-to-all = Deschis tuturor
+
+
 ui-land-overview-group-and-list = Grup și listă
 ui-land-overview-list-only = Numai lista
 ui-land-overview-arrival-blocked = Blocat
@@ -11414,11 +11403,8 @@ ui-land-overview-arrival-fixed = Punct de aterizare
 ui-land-overview-arrival-fixed-at = Punct de aterizare ({ $position })
 ui-land-overview-arrival-anywhere = Oriunde.
 ui-land-overview-build = Construiește
-ui-land-overview-build-group = Construiește: grupul
-ui-land-overview-no-build = Nici o clădire
-ui-land-overview-scripts = Scripturi
-ui-land-overview-scripts-group = Scripturi: grup de persoane
-ui-land-overview-no-scripts = Fără scripturi
+
+
 ui-land-overview-fly = Fly
 ui-land-overview-no-fly = Fără zbor.
 ui-land-overview-push = Împinge.
@@ -11428,21 +11414,20 @@ ui-land-overview-damage = Daune
 ui-land-overview-damage-tip = Daune permise: puteți fi rănit aici
 ui-land-overview-voice = Voce
 ui-land-overview-no-voice = Nici o voce
-ui-land-overview-object-entry = Intrarea obiectului
-ui-land-overview-object-entry-group = Intrarea obiectului: grup
-ui-land-overview-no-object-entry = Nici o intrare de obiect
+
+
 ui-land-overview-no-object-entry-tip = Obiectele din alte colete nu pot intra în acesta
 ui-land-overview-go-to-landing-point = Du-te la punctul de aterizare
 ui-land-overview-go-to-parcel = Mergi la colet
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Stai pe acest parcel pentru a crea reperul său.
-ui-land-overview-buy = Cumpărați …
+
 ui-land-overview-report = Raport
 ui-land-overview-more = Mai multe acțiuni
 ui-land-overview-copy-land-id = Copiați ID-ul terenului
 ui-land-overview-description = Descriere
 ui-land-overview-no-description = Nici o descriere.
-ui-land-overview-covenant = Covenant de moștenire
+
 ui-land-overview-read-all = Citește tot ›
 ui-land-overview-read-less = Arată mai puțin ‹
 ui-land-overview-resell =
@@ -11460,22 +11445,20 @@ ui-land-overview-never-modified = Nu a fost modificat niciodată
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Informații
 ui-land-overview-estate = Proprietate
-ui-land-overview-region = Regiune
-ui-land-overview-in-search = În căutare
+
+
 ui-land-overview-traffic = Trafic
-ui-land-overview-acquired = Achiziționat pe
-ui-land-overview-sale = Vânzare
-ui-land-overview-for-sale-price = De vanzare: L$ { $price }
+
+
 ui-land-overview-land-id = ID-ul ţării
-ui-land-overview-click-to-copy = Click pentru a copia
-ui-land-overview-media-and-sound = Media și sunet
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Niciuna
-ui-land-overview-no-page = Nici o pagină
+
 ui-land-overview-visitor = Vizitator
 ui-land-overview-officer = Ofițer.
 ui-land-overview-view-as = Vizualizați ca
-ui-land-overview-view-as-tip = Vezi pachetul așa cum îl vede un vizitator: nimic nu poate fi schimbat în timp ce acest lucru este activat
+
 region-title = Regiunea / proprietate
 region-help = Regiunea în care vă aflați și moșia sa: reguli, sănătatea simulatorului, legământul
 region-people-tab = Oameni
@@ -11961,24 +11944,20 @@ region-grid-position = Poziție
 region-server = Server
 region-experiences-value = { $trusted } Este de încredere · { $allowed } permis
 ui-land-manage-access = Cine poate veni
-ui-land-manage-rules = Ce pot face vizitatorii
-ui-land-manage-objects = Obiecte și prime
-ui-land-manage-visibility = Vizibilitate și căutare
-ui-land-manage-media = Media și sunet
-ui-land-manage-environment = Mediu înconjurător
+
+
 ui-land-manage-experiences = Experiențe
-ui-land-manage-sale = Vânzarea și proprietatea
+
 ui-land-manage-build = Construiește
 ui-land-manage-group = Grup
 ui-land-manage-apparent-time = Ora aparentă a zilei
-ui-land-manage-home-page = Pagina de start
+
 ui-land-manage-replace-texture = Textura înlocuită
 ui-land-manage-avatar-sounds = Sunete de Avatar
 ui-land-manage-size = Dimensiune
 ui-land-manage-type = Tip
-ui-land-manage-xp-allowed = Experiențe permise
-ui-land-manage-xp-blocked = Experiențe blocate
-ui-land-manage-sold-to = la { $who }
+
+
 ui-land-scripts-parcel-tab = Pe acest pământ
 ui-land-scripts-mine-tab = Atașamentele mele
 ui-land-scripts-waiting = Se solicită informaţiile...
@@ -12005,7 +11984,7 @@ ui-land-scripts-attachments-search = Numele obiectului…
 ui-land-scripts-results = Obiecte: { $shown } / { $total }
 ui-land-scripts-sort-tip = Faceți clic pentru a sorta, apoi faceți clic din nou pentru a inversa ordinea.
 ui-land-manage-choose = Alegeți...
-ui-land-manage-env-custom-tip = "Din inventar" deschide selectorul de setări, "Custom" editorul ciclului de zi pe ziua coletului.
+
 ui-land-picker-experience-title = Alegeți o experiență
 ui-land-picker-experience-hint = Numele experienței
 ui-land-picker-experience-rating = Până
@@ -12033,62 +12012,50 @@ ui-land-manage-lock-public = Vedeți setările fără a le putea schimba: terenu
 ui-land-manage-lock-group = Vezi setările fără a putea să le schimbi: doar ofițerii din { $group } Cu puterile de potrivire poate.
 ui-land-manage-lock-owner = Vezi setările fără a le putea schimba: doar proprietarul coletului poate face acest lucru.
 ui-land-manage-missing-power = Doar în citire: acest lucru necesită puterea grupului "{ $power }".
-ui-land-manage-access-why = Fără opțiunea "Toată lumea", liniile roșii apar în jurul pachetului pentru ceilalți participanți.
+
 ui-land-manage-access-estate = Domeniul nu permite parcelelor să restricționeze accesul.
 ui-land-manage-set-by-estate = Solicitat de proprietate.
 ui-land-manage-see-in-region = Vezi în Regiunea / Proprietate ›
 ui-land-manage-age = Trebuie să ai 18 ani sau mai mult
 ui-land-manage-age-desc = De asemenea, o setare a moșiei: proprietarul moșie poate solicita acest lucru.
 ui-land-manage-payment = Informații de plată în fișier
-ui-land-manage-group-enters = Despre grup { $group } Intră fără restricții
-ui-land-manage-passes = Vindeți abonamente
-ui-land-manage-passes-desc = Un permis oferă acces temporar celor care nu sunt pe listă.
+
+
 ui-land-manage-routing = Rutarea de teleportare
-ui-land-manage-routing-desc = Unde ajung cei care se teleportează aici.
+
 ui-land-manage-landing-point = Punct de aterizare
-ui-land-manage-landing-point-at = ({ $position }), cu faţa la mare { $heading }°. Trebuie să fiți pe parcelă pentru a o seta.
-ui-land-manage-landing-point-none = Trebuie să fiţi pe parcelă pentru a o seta.
+
+
 ui-land-manage-clear = Clar.
-ui-land-manage-set-here = Setează aici
-ui-land-manage-lists-elsewhere = Listele de acces și de blocare: în "Persoane și obiecte"
-ui-land-manage-rules-why = "Toată lumea" include grupul. Moșia poate impune unele setări (daune, împingere).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Aducerea obiectelor în interior
 ui-land-manage-run-scripts = Executarea de scripturi
-ui-land-manage-use-with-care = Folosiți cu grijă
+
 ui-land-manage-safe = Fără daune (sigur)
-ui-land-manage-safe-desc = Luptele nu iau sănătate aici.
+
 ui-land-manage-push-desc = Scripturile altor oameni nu te pot împinge.
 ui-land-manage-push-region = Regulile regiunii au prioritate.
 ui-land-manage-see-avatars = Vedeți și vorbiți din parcelele vecine
-ui-land-manage-others = Altele
-ui-land-manage-impact = Impact { $impact } / { $capacity } Pe parcelă · regiune { $used } / { $max }
-ui-land-manage-selected-sat = Selectat sau așezat pe: { $count }
+
+
 ui-land-manage-auto-return = Auto-returnare a obiectelor altor rezidenți
-ui-land-manage-auto-return-desc = După această întârziere, obiectele lăsate de non-membri se întorc la proprietarul lor. 0 = niciodată.
-ui-land-manage-return = Obiecte de returnare
-ui-land-manage-return-desc = Pe categorii; un proprietar la un moment dat în "Oameni și obiecte".
-ui-land-manage-return-others = Altele
-ui-land-manage-return-group = Grupul este...
-ui-land-manage-return-owner = Apartamentul proprietarului
+
+
 ui-land-manage-show-tip = Evidențiați aceste obiecte în lume
 ui-land-people-show-tip = Evidențiază obiectele acestui proprietar în lume
 ui-land-manage-search-desc = L$ { $fee } Categoria, evaluarea, imaginea și descrierea sunt utilizate pentru rezultatele căutării.
-ui-land-manage-category-rating = Categorie și evaluare
-ui-land-manage-visibility-advanced = Avansat: nume, descriere, imagine (nume și imagine și în header)
-ui-land-manage-name = Numele
+
+
 ui-land-manage-picture-desc = Afișat în căutare și în antet.
-ui-land-manage-show = Arată
-ui-land-manage-hide = Ascunde
-ui-land-manage-media-why = Muzică (URL, favorite), media pachetului (tip, pagină, textura înlocuită, dimensiune, buclă), sunete de gesturi și obiecte, sunete avatar (toată lumea / grup), voce (on, limitat la pachet), ascunde MOAP.
-ui-land-manage-parcel-media = Media de colete
+
+
 ui-land-manage-env-region = Despre regiune
 ui-land-manage-env-inventory = Din inventar
 ui-land-manage-env-custom = Personalizat
-ui-land-manage-environment-why = Cerul, apa și ciclul zilei văzut pe parcelă.
+
 ui-land-manage-environment-advanced = Avansat: lungimea și deplasarea zilei, altitudinile cerului
-ui-land-manage-ground-water = Sol și apă
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } permis
@@ -12097,12 +12064,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } blocat
        *[other] { $blocked } blocat
     }
-ui-land-manage-sale-why = Vânzare (preț, cui, cu obiecte), anula o vânzare, alege grupul, act la grup și contribuție, abandona, revendica, script info.
-ui-land-manage-ownership = Dreptul de proprietate
-ui-land-manage-acquired-on = Achiziționat pe { $date }
+
+
 ui-land-people-allowed = Este întotdeauna permis
 ui-land-people-banned = Interzis
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } stânga
 ui-land-people-allowed-hint = Ei vin chiar și atunci când accesul este restricționat.
 ui-land-people-banned-hint = Rezidenții interziși nu pot intra sau zbura peste.
@@ -12112,7 +12078,7 @@ ui-land-people-selected =
        *[other] { $count } selectat
     }
 ui-land-people-remove = Eliminare
-ui-land-people-duration = Durata…
+
 ui-land-people-owners = Obiecte după proprietar
 ui-land-people-owners-count =
     { $objects ->
@@ -13447,7 +13413,7 @@ water-effects-title = Apă
 water-effects-enabled = Efecte de apă îmbunătățite
 water-effects-help = Efecte locale de apă pentru apa din regiune. Obiectele și avatarii își păstrează fizica simulatorului.
 water-effects-quality = Calitatea efectelor
-water-effects-quality-help = Controlează distanţa de interacţiune, detaliile simulării şi numărul de picături şi bule.Selecţiile individuale sunt păstrate.
+
 water-effects-waves = Valuri geometrice
 water-effects-shore = Spumă de coastă
 water-effects-contact = Spumă în jurul obiectelor
@@ -13687,7 +13653,7 @@ poser-bone-toe = Degetele de la picioare
 poser-mode-rotation = Rotație
 poser-mode-position = Poziție
 poser-mode-scale = Scală
-poser-delta = Glisoarele arată doar schimbarea mea (neatingute citește 0)
+
 poser-mirror = Oglindă spre cealaltă parte
 poser-flip = Flip
 poser-symmetry-lr = Stânga → dreapta
@@ -13807,8 +13773,8 @@ poser-options-overwrite = Întrebați înainte de a înlocui o poziție
 poser-show-gizmo = Afișarea mânerelor pe articulația selectată
 poser-handles = Mânere
 poser-values-total = Total
-poser-tip-values-total = Fiecare cursor arată întregul unghi al îmbinării, inclusiv curba de pornire.
-poser-tip-values-change = Fiecare glisor arată doar ceea ce ați modificat de la începutul pozării. Neafectat indică 0.
+
+
 poser-values-change = Schimbare
 poser-handles-show = Arată
 poser-handles-hide = Ascunde
@@ -14631,7 +14597,7 @@ wearable-not-worn = Purtați acest articol înainte de a-l edita.
 wearable-changed = Acest obiect de aspect s-a schimbat sau nu mai este purtat. Deschideți-l din nou pentru a-l edita.
 wearable-error = Acest element de aspect nu a putut fi citit sau salvat.
 wearable-readonly = Acest element nu poate fi modificat.
-wearable-texture-inventory = Alege o textura din inventarul tău.
+
 wearable-local-preview = Salvarea păstrează referințele texturii locale fără a încărca imaginile.
 wearable-loading = Se încarcă elementul de aspect...
 wearable-saving = Se salvează...
@@ -14837,7 +14803,7 @@ about-commit = Construiește un commit
 about-build = Construiește un profil
 about-language = Limbă
 about-window-size = Dimensiunea ferestrei
-about-ui-scale = Scalarea interfeței utilizator
+
 about-rlva = API-ul RestrainedLove
 about-off = Oprit
 about-os = Versiune de OS
@@ -15154,7 +15120,7 @@ ui-weather-northern-lights-direction-tip = Unde se află aurora, ca pe o busolă
 ui-weather-northern-lights-height = Înălțime
 ui-weather-northern-lights-height-tip = Cât de sus este văzut piciorul: jos deasupra orizontului sau înalt deasupr capului
 ui-weather-northern-lights-colours = Culori
-ui-weather-northern-lights-colours-tip = Verde peste tot, sau verde sub violet, sau sub rosu ca intr-o furtuna puternica
+
 ui-weather-northern-lights-green = Verde
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Roșu
@@ -16505,7 +16471,7 @@ teleport-hint-hypergrid-visitors-refused = Acea rețea lasă să intre doar rezi
 teleport-hint-hypergrid-destination-gone = Regiunea de destinație nu mai există sau a fost mutată.Repertoriile și link-urile către alte grile pot fi depășite.
 toolbar-edit = Personalizați butoanele și meniurile…
 toolbar-title = Butoane şi meniuri
-toolbar-interface-locked = Interfața este blocată
+
 toolbar-help = Trageți butoanele sau intrările din meniu în barele de sus, de jos sau laterale și fixați-le aici pentru a le elimina. Faceți clic dreapta pe orice buton pentru a-i schimba aspectul.
 toolbar-help-classic = Trageți butoanele sau intrările din meniu în barele de sus, de jos sau laterale și fixați-le aici pentru a le elimina. Faceți clic dreapta pe orice buton pentru a-i schimba aspectul.
 toolbar-help-modes = Alegeți pictograme, etichete, ambele sau bara implicită pentru fiecare buton.Trageți intrări în meniul Aurora pentru a-l rearanja.
@@ -16596,7 +16562,7 @@ toolbar-edit-bottom = Partea de jos
 toolbar-edit-left = Stânga
 toolbar-edit-right = Corect.
 toolbar-edit-help = Faceți clic pe un element pentru a-l selecta, glisați pentru a îl muta sau faceți clic dreapta pentru opțiuni de editare.Închideți această fereastră pentru a termina.Close this window to finish.
-toolbar-edit-locked = Barele sunt blocate, deblochează-le mai jos pentru a schimba interfața.
+
 toolbar-edit-move = Mută la
 toolbar-edit-split-before = Split înainte de
 toolbar-edit-split-after = Separă după
@@ -16713,7 +16679,7 @@ toolbar-notecard-help = Aspectul și aspectul barelor de instrumente, butoanelor
 toolbar-notecard-saved = Aspectul interfeței este salvat în inventarul tău.
 toolbar-notecard-invalid = Acest notecard nu conține un aspect de interfață compatibil.
 toolbar-notecard-unavailable = Acest notecard nu mai este disponibil sau nu poate fi copiat.
-toolbar-notecard-layout-changed = Interfața s-a schimbat în timp ce notecardul se încărca. Încărcați-l din nou pentru a aplica aspectul său.
+
 toolbar-notecard-demo-valid = Interfaţă pentru fotograf
 toolbar-notecard-demo-invalid = Alte notecard-uri
 toolbar-notecard-too-large = Această configurație a interfeței este prea mare pentru un notecard.
@@ -16729,8 +16695,7 @@ toolbar-preset-save-name = Numele interfeței
 toolbar-preset-save-new = Noua interfață personală
 toolbar-preset-save-replace = Înlocuiți această interfață personală
 toolbar-preset-save-unavailable = Această interfață nu poate fi salvată aici. Alegeți un alt nume sau o interfaţă personală disponibilă, editabilă.
-toolbar-interface-delete-unavailable = Această interfață personală nu poate fi ștearsă.
-toolbar-interface-delete-confirm = Muți interfața personală „{ $name }” la coș?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17223,3 +17188,36 @@ ao-cycle-off = Oprit
 ao-switches-every = Comutare la fiecare { $time }
 ao-tile-swimming = Înot
 ao-tile-water-walk = Mers pe jos pe apă
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Mesaj (opțional)
+login-vr-start-off-back-on = Configurarea VR la pornire
+hover-height-crouching = Ghemuit.
+update-notes-maintenance = Întreţinere
+ui-land-overview-covenant = Alianţa
+ui-land-covenant-none = Această proprietate nu are legământ.
+ui-land-facts-rating = Evaluare
+ui-land-facts-category = Categorie
+ui-land-foot-create-landmark = Adaugă punct de reper
+ui-land-m-category = Categorie
+ui-land-m-empty = Gol
+ui-land-m-media-url = URL media
+ui-land-m-selected = Selectat
+ui-land-m-pass-price = Preț
+ui-land-m-put-back = Pune înapoi
+ui-land-m-rating = Evaluare
+ui-land-m-sec-rules = Reguli
+ui-land-m-env-source = Utilizare
+ui-land-m-sec-ownership = Dreptul de proprietate
+ui-land-m-sell-passes = Vindeți abonamente
+ui-land-p-nearby = În apropiere
+ui-sea-tab-weather = Vremea
+ui-sea-source-mine = Setează aici
+ui-sea-preset = Presetare
+ui-sea-preset-breeze = Briză
+ui-sea-limits = Limite
+ui-sea-wet-darken = Întunecare
+ui-weather-fall-opacity = Opacitate
+ui-weather-thickness = Densitatea de ceață
+vehicle-drift = Mișcarea cu vântul
+world-ban-wall-group = Doar membrii grupului

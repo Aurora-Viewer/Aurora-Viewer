@@ -3,7 +3,8 @@
 //   newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp,
 //   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
 //   newview/lllocalbitmaps.cpp, newview/llmaterialeditor.cpp,
-//   newview/llviewermenufile.cpp
+//   newview/llviewermenufile.cpp; and the Alchemy viewer's
+//   newview/llmaterialeditor.cpp (https://github.com/AlchemyViewer/Alchemy)
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -145,6 +146,10 @@ pub struct Preferences {
     /// The toolbar's quick import sends free images at 2048 × 2048 without
     /// asking the size (human request, 2026-11-25; off by default).
     pub quick_free_full_size: bool,
+    /// "Import textures" opens the image preview (`quick::Ask::Preview`)
+    /// before every upload, free ones too (human request, 2026-12-03; off by
+    /// default, the maintainers' choice: off, free images go up at once).
+    pub quick_preview: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
@@ -183,6 +188,7 @@ impl Default for Preferences {
             permissions_by_type: Default::default(),
             show_payment: true,
             quick_free_full_size: false,
+            quick_preview: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
@@ -217,6 +223,7 @@ impl Preferences {
             max_height: maximum,
             lossless_small: self.lossless_small,
             strip_alpha: true,
+            ..Default::default()
         }
     }
     pub fn permissions(&self) -> Permissions {
@@ -254,8 +261,9 @@ impl LocalImage {
         hash.update(w.to_le_bytes());
         hash.update(h.to_le_bytes());
         hash.update([
-            u8::from(options.lossless_small && w * h <= 128 * 128),
+            u8::from(import_texture::lossless(w, h, options)),
             u8::from(options.strip_alpha && self.empty_alpha),
+            options.content as u8,
         ]);
         let digest = hash.finalize();
         let mut bytes = [0u8; 16];
@@ -573,6 +581,31 @@ struct Step {
     permissions: Permissions,
 }
 
+/// The maps of a material still to upload, with their slot (base colour,
+/// normal, metallic-roughness, emissive: `files::texture_names::SLOT_TYPES`).
+fn map_images(images: &[Option<LocalImage>; 4]) -> impl Iterator<Item = (usize, &LocalImage)> {
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, image)| image.as_ref().filter(|image| image.asset.is_none()).map(|image| (slot, image)))
+}
+
+/// The upload options of a material's map in `slot`: what it holds, which
+/// the upload is resized and encoded by, as the Alchemy viewer's
+/// `LLMaterialEditor` passes it (`convertToUploadFile(normal_img,
+/// EJ2CContent::Normal, …)` and `(mr_img, EJ2CContent::Data)`,
+/// llmaterialeditor.cpp there): the normal map as a normal map, coded
+/// lossless as every Second Life viewer uploads it (`force_lossless`); the
+/// metallic-roughness map as data; base colour and emissive as colour.
+fn map_options(mut options: import_texture::Options, slot: usize) -> import_texture::Options {
+    options.content = match slot {
+        1 => aurora_assets::j2k::TextureContent::Normal,
+        2 => aurora_assets::j2k::TextureContent::Data,
+        _ => aurora_assets::j2k::TextureContent::Colour,
+    };
+    options
+}
+
 /// The window id that keeps the quick import bar's place on the screen.
 pub const LAUNCHER_WINDOW: &str = "import_launcher";
 
@@ -885,10 +918,12 @@ impl Imports {
         }
         actions::system(&world.inventory, kind.asset_type()).unwrap_or(world.inventory.root)
     }
-    /// The demo server's upload prices. `texture-free` plays an account whose
-    /// benefits make every upload free (L$0).
+    /// The demo server's upload prices. `texture-free` and the quick imports'
+    /// `quick-texture…-free` play an account whose benefits make every upload
+    /// free (L$0).
     pub fn demo_prices(&self) -> Prices {
-        let (price, large) = if self.demo_mode == "texture-free" { (0, 0) } else { (10, 40) };
+        let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
+        let (price, large) = if free { (0, 0) } else { (10, 40) };
         Prices {
             texture: Some(price),
             large_texture: Some(large),
@@ -935,7 +970,8 @@ impl Imports {
                 _ => self.price(prices, source.kind(), source.dimensions(options))?,
             })?)?;
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         total = total.checked_add(self.price(
@@ -962,8 +998,8 @@ impl Imports {
                     return false;
                 };
                 let options = self.options(entry);
-                textures.iter().flatten().filter(|image| image.asset.is_none()).any(|image| {
-                    let key = image.upload_key(options);
+                map_images(textures).any(|(slot, image)| {
+                    let key = image.upload_key(map_options(options, slot));
                     !images.insert(key) || self.uploaded.contains_key(&key)
                 })
             })
@@ -1020,7 +1056,8 @@ impl Imports {
             };
             let options = self.options(entry);
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         self.queue.push_back(Step {
@@ -1244,7 +1281,7 @@ impl Imports {
                     let depends_on_failed_texture = matches!(
                         &entry.source,
                         Some(Source::Material { images, .. })
-                            if images.iter().flatten().any(|image| image.asset.is_none() && image.upload_key(options) == step.key)
+                            if map_images(images).any(|(slot, image)| image.upload_key(map_options(options, slot)) == step.key)
                     );
                     depends_on_failed_texture.then_some(entry.id)
                 })
@@ -1665,7 +1702,7 @@ impl Imports {
                     if let Some(image) = image
                         && image.asset.is_none()
                     {
-                        let Some(receipt) = self.uploaded.get(&image.upload_key(step.options)) else {
+                        let Some(receipt) = self.uploaded.get(&image.upload_key(map_options(step.options, slot))) else {
                             let reason = aurora_i18n::tr!("import-unverified").into();
                             if step.cost == 0 {
                                 self.fail_material_batch_step(&step, reason);
