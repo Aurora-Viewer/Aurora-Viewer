@@ -2250,7 +2250,7 @@ fn fg_runs_reflex(status: &aurora_render::DlssFgStatus, windows: bool) -> bool {
 /// able to run (`on`), and not turned off after failures in a row (Linux),
 /// where Reflex runs without it, as with its setting off.
 fn fg_with_reflex(on: bool, status: &aurora_render::DlssFgStatus) -> bool {
-    on && status.shown != aurora_render::DlssFgShown::GaveUp
+    on && !matches!(status.shown, aurora_render::DlssFgShown::GaveUp { .. })
 }
 
 /// The setting a click in the Reflex list saves: the choice clicked
@@ -2337,8 +2337,10 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
         // (Linux: its feature not made for want of video memory)
         DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
-        // (Linux: the viewer turned it off after failures in a row)
-        DlssFgShown::GaveUp => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
+        // (Linux: the viewer turned it off after failures in a row, its
+        // one try again still to come or used)
+        DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
+        DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2587,17 +2589,24 @@ mod fg_status_tests {
 
     #[test]
     fn frame_generation_turned_off_after_failures_says_how_it_comes_back() {
-        let line = fg_status_line(&DlssFgStatus {
-            shown: DlssFgShown::GaveUp,
-            ..DlssFgStatus::default()
-        });
-        // (the line alone: nothing of Reflex after it)
-        assert_eq!(line, text("ui-options-dlss-fg-status-gave-up"));
-        let en = text_in("en", "ui-options-dlss-fg-status-gave-up");
-        assert!(
-            en.contains("Not running") && en.contains("in a row") && en.contains("off and on"),
-            "{en}"
-        );
+        // (the viewer's own try is promised only while it is still to come)
+        for (retries, key) in [
+            (true, "ui-options-dlss-fg-status-gave-up"),
+            (false, "ui-options-dlss-fg-status-gave-up-again"),
+        ] {
+            let line = fg_status_line(&DlssFgStatus {
+                shown: DlssFgShown::GaveUp { retries },
+                ..DlssFgStatus::default()
+            });
+            // (the line alone: nothing of Reflex after it)
+            assert_eq!(line, text(key));
+            let en = text_in("en", key);
+            assert!(
+                en.contains("Not running") && en.contains("in a row") && en.contains("off and on"),
+                "{en}"
+            );
+            assert_eq!(en.contains("by itself"), retries, "{en}");
+        }
     }
 
     #[test]
@@ -2700,11 +2709,13 @@ mod reflex_note_tests {
             shown,
             ..DlssFgStatus::default()
         };
-        let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp));
-        assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
-        // Reflex chosen Off and not to be had: no note that it is missing,
-        // as frame generation wants it no longer
-        assert_eq!(reflex_note(R::Off, gave_up, false, false), None);
+        for retries in [true, false] {
+            let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp { retries }));
+            assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
+            // Reflex chosen Off and not to be had: no note that it is
+            // missing, as frame generation wants it no longer
+            assert_eq!(reflex_note(R::Off, gave_up, false, false), None);
+        }
         // on and not running yet, frame generation still wants it
         let waiting = fg_with_reflex(true, &status(DlssFgShown::Off));
         assert_eq!(reflex_note(R::Off, waiting, false, false), Some(ReflexNote::Unavailable));

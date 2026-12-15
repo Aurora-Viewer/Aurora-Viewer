@@ -16007,8 +16007,8 @@ What the inventory must show with these scenarios:
 - **Frame generation failed: `AURORA_DLSS_FG_FAIL=<from>[-<to>]`** (`dlss`
   feature, Linux; docs/DLSS.md): fails the generations from `<from>` to
   `<to>`, counted from the first; `<from>` alone, every one from it on. Ten
-  failures in a row turn frame generation off: Preferences says so under its
-  switch, the log says whether it will be tried again, and it is tried once
+  failures in a row turn frame generation off: Preferences, under its switch,
+  and the log say whether it will be tried again by itself, and it is tried once
   more, at least 5 seconds later and with the window in front, or behind
   too in a capture or with `AURORA_PROFILE` (`900-909` fails before that
   try, `900-919` through it, after which it stays off). Nine in a row

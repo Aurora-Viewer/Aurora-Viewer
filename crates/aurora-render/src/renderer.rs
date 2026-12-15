@@ -3244,11 +3244,12 @@ pub(crate) struct Backend {
     /// presented as drawn, until the window's size changes (`make_fg`)
     fg_refused: Option<((u32, u32), bool)>,
     /// Frame generation turned off after failures in a row
-    /// (`dlss_fg::GaveUp`), and whether Preferences was last told so; None
-    /// before this renderer's first frame, which clears what the one
+    /// (`dlss_fg::GaveUp`), and what Preferences was last told: None while
+    /// it is not off, else whether it will be tried again by itself. Outer
+    /// None before this renderer's first frame, which clears what the one
     /// before it left (GPU recovery)
     fg_gave_up: crate::dlss_fg::GaveUp,
-    fg_gave_up_shown: Option<bool>,
+    fg_gave_up_shown: Option<Option<bool>>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -3350,7 +3351,7 @@ impl Drop for Backend {
         // remake or a device loss; the next renderer measures its own)
         // (nor saying it was turned off after failures: the next one's has
         // not failed)
-        if self.fg_meter.take().is_some() || self.fg_gave_up_shown == Some(true) {
+        if self.fg_meter.take().is_some() || matches!(self.fg_gave_up_shown, Some(Some(_))) {
             crate::dlss_fg::set_status(None);
         }
         // (and the line under Reflex, Linux's Reflex alone, the same way)
@@ -12740,12 +12741,12 @@ impl Backend {
     /// end early (the render targets short of video memory).
     fn publish_fg_gave_up(&mut self) {
         use crate::dlss_fg::{FgShown, FgStatus};
-        let gave_up = self.fg_gave_up.is_off();
+        let gave_up = self.fg_gave_up.is_off().then(|| self.fg_gave_up.will_retry());
         if !self.external && self.fg_gave_up_shown != Some(gave_up) {
             self.fg_gave_up_shown = Some(gave_up);
             self.fg_meter = None;
-            crate::dlss_fg::set_status(gave_up.then(|| FgStatus {
-                shown: FgShown::GaveUp,
+            crate::dlss_fg::set_status(gave_up.map(|retries| FgStatus {
+                shown: FgShown::GaveUp { retries },
                 ..FgStatus::default()
             }));
         }

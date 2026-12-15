@@ -342,8 +342,10 @@ failures in a row turn it off again, and it then stays off until the window
 takes another size, or its setting is turned off and on. 600 generations in
 a row without a failure, while it runs, give it one more such try should it
 fail again later.
-Preferences says so under the switch, and the log says why. A frame held
-for want of video memory is not a failure.
+Preferences says so under the switch, and whether the viewer will try again
+by itself; the log says why. Under `AURORA_DLSS_FG=1` the switch changes only
+the saved setting, so another window size or another launch starts it again.
+A frame held for want of video memory is not a failure.
 
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is

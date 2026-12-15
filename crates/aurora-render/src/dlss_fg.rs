@@ -84,8 +84,9 @@ pub enum FgShown {
     /// memory, the frames as drawn shown alone until there is room
     HeldForMemory,
     /// Linux: turned off by the viewer after failures in a row
-    /// ([`GaveUp`]), the frames as drawn shown alone
-    GaveUp,
+    /// ([`GaveUp`]), the frames as drawn shown alone; whether it will be
+    /// tried again by itself
+    GaveUp { retries: bool },
 }
 
 /// Why the viewer asks Streamline's frame generation off (Windows) while
@@ -1032,7 +1033,8 @@ impl GaveUp {
         gives_up
     }
 
-    /// It will be tried again by itself (the log's line as it turns off).
+    /// It will be tried again by itself (the log's line as it turns off, and
+    /// Preferences').
     pub fn will_retry(&self) -> bool {
         self.off && !self.retried
     }
