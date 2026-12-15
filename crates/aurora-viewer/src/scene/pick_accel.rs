@@ -195,10 +195,33 @@ impl Accel {
             }
             if node.count == INNER {
                 // (the depth is bounded: a node holds half its parent's
-                // triangles)
+                // triangles; the nearer child goes first, so its hit
+                // tightens the bound before the farther one is popped)
                 if top + 2 <= stack.len() {
-                    stack[top] = node.first;
-                    stack[top + 1] = node.first + 1;
+                    let entry = |child: u32| {
+                        let Some(child) = self.nodes.get(child as usize) else {
+                            return f32::MAX;
+                        };
+                        let mut near = 0.0f32;
+                        for axis in 0..3 {
+                            if d[axis] != 0.0 {
+                                let (a, b) = (
+                                    (child.min[axis] - pad - o[axis]) * inv[axis],
+                                    (child.max[axis] + pad - o[axis]) * inv[axis],
+                                );
+                                near = near.max(a.min(b));
+                            }
+                        }
+                        near
+                    };
+                    let (first, second) = (node.first, node.first + 1);
+                    if entry(first) <= entry(second) {
+                        stack[top] = second;
+                        stack[top + 1] = first;
+                    } else {
+                        stack[top] = first;
+                        stack[top + 1] = second;
+                    }
                     top += 2;
                 }
                 continue;
@@ -288,9 +311,35 @@ impl Accel {
                 continue;
             }
             if node.count == INNER {
+                // (the nearer child first, as in `nearest_filtered`: its
+                // hit tightens the bound before the farther one is
+                // popped; the same-distance tie above is by triangle
+                // number, so the order here cannot change the winner)
                 if top + 2 <= stack.len() {
-                    stack[top] = node.first;
-                    stack[top + 1] = node.first + 1;
+                    let entry = |child: u32| {
+                        let Some(child) = self.nodes.get(child as usize) else {
+                            return f32::MAX;
+                        };
+                        let mut near = 0.0f32;
+                        for axis in 0..3 {
+                            if d[axis] != 0.0 {
+                                let (a, b) = (
+                                    (child.min[axis] - pad - o[axis]) * inv[axis],
+                                    (child.max[axis] + pad - o[axis]) * inv[axis],
+                                );
+                                near = near.max(a.min(b));
+                            }
+                        }
+                        near
+                    };
+                    let (first, second) = (node.first, node.first + 1);
+                    if entry(first) <= entry(second) {
+                        stack[top] = second;
+                        stack[top + 1] = first;
+                    } else {
+                        stack[top] = first;
+                        stack[top + 1] = second;
+                    }
                     top += 2;
                 }
                 continue;

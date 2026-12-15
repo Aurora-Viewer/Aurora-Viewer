@@ -5165,7 +5165,15 @@ pub(crate) mod tests {
                     refs: 1,
                     zero_since: 0,
                     state: GeomState::Ready(Arc::new(GpuGeom {
-                        faces: vec![None],
+                        // the draw the Inventory mode keeps the hit
+                        // through: the front object's opaque face at
+                        // first index 0 (the fixture's)
+                        faces: vec![Some(aurora_render::MeshAlloc {
+                            vertex_offset: 0,
+                            vertex_count: 0,
+                            index_offset: 0,
+                            index_count: 0,
+                        })],
                         min: -Vec3::splat(0.5),
                         max: Vec3::splat(0.5),
                         joint_bounds: Vec::new(),
@@ -5190,7 +5198,7 @@ pub(crate) mod tests {
             )
         };
         let mut cold_reference: Option<pick::FaceHit> = None;
-        for (suffix, mode) in [(0, FacePick::Surface), (1, FacePick::Left)] {
+        for (suffix, mode) in [(0, FacePick::Surface), (1, FacePick::Left), (2, FacePick::Inventory)] {
             let key = grid_key(&mut scene, suffix);
             scene.gpu[front].geom = Some(key);
             // cold: every triangle, and the hierarchy is asked for
