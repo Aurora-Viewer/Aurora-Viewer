@@ -179,6 +179,12 @@ fn top_suffix<'a>(inv: &Inventory, top: Uuid, text: &'a str, display_name: impl 
     })
 }
 
+// A newly accepted top alias cannot preempt a relative path that already
+// worked. The top's reusable name keeps its explicit-prefix precedence.
+fn prefers_relative_path(inv: &Inventory, top: Uuid, text: &str) -> bool {
+    accepts_stored_top(inv, top) && strip_name(text, &rules::name(inv, top)).is_none()
+}
+
 fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<PathMatch> {
     let text = text.trim();
     let mut rest = text.trim_start_matches(SEPARATOR);
@@ -193,19 +199,8 @@ fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
         if let Some(after) = top_suffix(inv, top, rest, &display_name) {
-            // A bare translated alias must not hide a child's stored name.
-            if accepts_stored_top(inv, top)
-                && after.trim_start_matches(SEPARATOR).is_empty()
-                && strip_name(rest, &rules::name(inv, top)).is_none()
-                && let Some(child) = subfolders_with(inv, top, |inv, id| rules::name(inv, id))
-                    .into_iter()
-                    .find(|(_, name)| strip_name(rest, name).is_some_and(|suffix| suffix.trim_start_matches(SEPARATOR).is_empty()))
-                    .map(|(id, _)| id)
-            {
-                return Some(PathMatch {
-                    folder: child,
-                    primary: true,
-                });
+            if prefers_relative_path(inv, top, rest) {
+                return resolve_from(inv, base, rest, &display_name).or_else(|| resolve_from(inv, top, after, &display_name));
             }
             // Explicit inventory and Library prefixes select their own tree.
             if top == inv.root || top == inv.lib_root {
@@ -304,17 +299,20 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         None => ("", text),
     };
     // An unfinished component can match below either interpretation of a
-    // scoped prefix. Use the same explicit-then-relative order as Enter
-    // uses for a full path, even when the bare prefix names a child.
+    // scoped prefix. Use the same precedence as Enter does for a full
+    // path, even when both interpretations can supply suggestions.
     let head = head.trim().trim_start_matches(SEPARATOR);
     let scoped_prefix = (base != inv.root && base != inv.lib_root)
         .then(|| top_suffix(inv, base, head, &display_name))
         .flatten();
     let parents = if let Some(after) = scoped_prefix {
-        [
-            resolve_from(inv, base, after, &display_name).map(|matched| matched.folder),
-            resolve_from(inv, base, head, &display_name).map(|matched| matched.folder),
-        ]
+        let explicit = resolve_from(inv, base, after, &display_name).map(|matched| matched.folder);
+        let relative = resolve_from(inv, base, head, &display_name).map(|matched| matched.folder);
+        if prefers_relative_path(inv, base, head) {
+            [relative, explicit]
+        } else {
+            [explicit, relative]
+        }
     } else {
         [resolve_with(inv, base, head, &display_name), None]
     };
@@ -922,6 +920,20 @@ mod tests {
     }
 
     #[test]
+    fn a_localized_top_alias_does_not_redirect_an_existing_relative_path() {
+        let (mut inv, _) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        folder(&mut inv, 10, 2, "Habits");
+        let relative_shirts = folder(&mut inv, 11, 10, "Shirts");
+        let top_shirts = Uuid::from_u128(3);
+
+        assert_eq!(resolve_with(&inv, clothing, "Habits/Shirts", french_name), Some(relative_shirts));
+        let stored_path = path_text(&inv, clothing, top_shirts);
+        assert_eq!(resolve_with(&inv, clothing, &stored_path, french_name), Some(top_shirts));
+    }
+
+    #[test]
     fn scoped_completion_checks_both_interpretations_when_the_top_alias_names_a_child() {
         let (mut inv, _) = tree();
         let clothing = Uuid::from_u128(2);
@@ -939,7 +951,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids("Habits/Shi"), [absolute]);
-        assert_eq!(ids("Habits/Sho"), [Uuid::from_u128(4), relative]);
+        assert_eq!(ids("Habits/Sho"), [relative, Uuid::from_u128(4)]);
         assert_eq!(ids("Habits/Ar"), [archive]);
     }
 
