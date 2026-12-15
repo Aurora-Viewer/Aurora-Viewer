@@ -11348,6 +11348,16 @@ impl App {
                 self.ui_image_cache.note(image, t.id(), w, h, Instant::now());
                 self.ui_images.insert(image, t);
                 self.note_ui_copy(image);
+                self.land_band(image, w, h, &rgba);
+            }
+        }
+        // About Land's band of a picture already shown: its pixels again
+        if let Some(image) = self.land_ui.band_missing()
+            && self.ui_images.contains_key(&image)
+        {
+            match self.scene.textures.take_ui_image(&image) {
+                Some((w, h, rgba)) if rgba.len() == (w * h * 4) as usize => self.land_band(image, w, h, &rgba),
+                _ => self.scene.textures.request_ui_pixels(image, &self.scene.jobs),
             }
         }
         self.update_inventory_hover_images(renderer);
@@ -11392,6 +11402,18 @@ impl App {
     /// What a profile picture's pixels give besides its texture: the Aurora
     /// profile's banner, our own login portrait, and whether a finer copy
     /// is still to come.
+    /// About Land's blurred band, made from its parcel picture's pixels
+    /// the way the profile's banner is (a few pixels the filter spreads).
+    fn land_band(&mut self, image: uuid::Uuid, w: u32, h: u32, rgba: &[u8]) {
+        if self.land_ui.band_missing() == Some(image) {
+            let band = ui::land::band_image(w as usize, h as usize, rgba);
+            let band = self
+                .egui_ctx
+                .load_texture(format!("land-band-{image}"), band, egui::TextureOptions::LINEAR);
+            self.land_ui.band = Some((image, band));
+        }
+    }
+
     fn picture_pixels(&mut self, image: uuid::Uuid, w: u32, h: u32, rgba: Vec<u8>) {
         // the Aurora profile's banner: a few pixels the filter blurs
         let banner = ui::profile::banner_image(w as usize, h as usize, &rgba);
@@ -13212,7 +13234,7 @@ impl App {
                 self.settings.draw_distance
             };
             self.scene.synchronize_animations = self.settings.synchronize_animations;
-            self.scene.ground_avatar_feet = self.settings.ground_avatar_feet;
+            self.scene.ground_avatar_feet = crate::settings::ground_feet_override().unwrap_or(self.settings.ground_avatar_feet);
             self.scene.ground_feet_while_moving = self.settings.ground_feet_while_moving;
             self.scene.ground_feet_max_height = self.settings.ground_feet_max_height;
             self.scene.ground_sit_height = self.settings.ground_sit_height;
@@ -14174,6 +14196,15 @@ impl App {
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
         let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        // another environment shown: the reflection probes hold the sky it
+        // replaces, and the local ones wait out its crossfade (noted even
+        // while the Avatar Studio draws instead of the world: they catch up
+        // once the world is drawn again)
+        if self.world.eep.take_sky_change() {
+            log::info!("reflection probes: the sky changed, drawn again");
+            self.probes.sky_changed();
+        }
+        self.probes.set_crossfading(self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
@@ -14407,8 +14438,22 @@ impl App {
             }
             // (the renderer's irr_capture)
             self.probes.irradiance = !env.sky.classic && !env.sky.no_post;
-            self.probes
-                .update(&self.scene, &self.world, self.camera.position, env.probe_ambiance, world_now())
+            // (its fades go on in the photo mode's frozen world, as the rez
+            // effects do, and hold between a photo's parts and a 360°
+            // snapshot's faces, which must match)
+            let fade_now = if still || self.capture_360.capturing() {
+                world_now()
+            } else {
+                effects_now()
+            };
+            self.probes.update(
+                &self.scene,
+                &self.world,
+                self.camera.position,
+                env.probe_ambiance,
+                world_now(),
+                fade_now,
+            )
         } else {
             aurora_render::ProbeFrame::default()
         };
@@ -16777,7 +16822,10 @@ impl App {
         }
         if self.demo
             && let Ok(mode) = std::env::var("AURORA_DEMO_HUDS")
-            && matches!(mode.as_str(), "menu" | "edit" | "edit-zoom" | "edit-no-mod" | "rotate-no-mod")
+            && matches!(
+                mode.as_str(),
+                "menu" | "edit" | "edit-zoom" | "edit-no-mod" | "rotate-no-mod" | "ignore-menu" | "ignore-menu-build"
+            )
         {
             let key = crate::world::objects::ObjKey {
                 region: self.world.main_region.unwrap_or_default(),
@@ -16787,8 +16835,11 @@ impl App {
                 && let Some(view) = self.scene.lists.hud_view
             {
                 self.cursor_pos = view.pixel(Vec3::new(0.0, 0.18, 0.028)).into();
+                if mode == "ignore-menu-build" {
+                    self.build.open_build(crate::build::Tool::Edit);
+                }
                 self.open_context_menu();
-            } else if mode != "menu" {
+            } else if !matches!(mode.as_str(), "menu" | "ignore-menu" | "ignore-menu-build") {
                 if self.frame_count == 760 {
                     self.on_ctx_action(ui::context::CtxAction::EditAttachment(key));
                     if mode == "rotate-no-mod" {
@@ -17465,18 +17516,18 @@ impl App {
                 );
             }
         }
-        // AURORA_DEMO_ENV_KEYS="u" (y, n, x, j): Ctrl+Shift + that letter at
-        // frame 300, through the shortcut table, as World › Environment's
-        // shortcuts (#1264)
+        // AURORA_DEMO_ENV_KEYS="u" (y, n, x, j)[:hdr][:<frame>]: Ctrl+Shift +
+        // that letter at frame 300 (or the one given), through the shortcut
+        // table, as World › Environment's shortcuts (#1264)
         if self.demo
-            && self.frame_count == 300
-            && let Ok(v) = std::env::var("AURORA_DEMO_ENV_KEYS")
+            && let Some(keys) = crate::demo::env::env_keys()
+            && self.frame_count == keys.frame
         {
-            let code = match v.as_str() {
-                "u" => KeyCode::KeyU,
-                "n" => KeyCode::KeyN,
-                "x" => KeyCode::KeyX,
-                "j" => KeyCode::KeyJ,
+            let code = match keys.letter {
+                'u' => KeyCode::KeyU,
+                'n' => KeyCode::KeyN,
+                'x' => KeyCode::KeyX,
+                'j' => KeyCode::KeyJ,
                 _ => KeyCode::KeyY,
             };
             let mods = Mods {
@@ -17489,7 +17540,8 @@ impl App {
                 self.env_shortcut(action);
             }
             log::info!(
-                "demo env keys: Ctrl+Shift+{v} -> {action:?}, time of day {}",
+                "demo env keys: Ctrl+Shift+{} -> {action:?}, time of day {}",
+                keys.letter,
                 self.panels.time_of_day
             );
         }
@@ -23461,6 +23513,8 @@ impl App {
                 let withdrawn = was_waiting && land_view == GateView::Closed;
                 if land_view == GateView::Refused || withdrawn {
                     self.panels.about_land = false;
+                    let classic = self.classic_land();
+                    self.land_ui.force_close(&mut self.world, classic);
                     // the parcel picked for a refused window (the ground menu's) must
                     // not stay selected: the next request would be judged on it.
                     // The Buy access question and the Buy Land window keep the one
@@ -25045,9 +25099,10 @@ impl ApplicationHandler for App {
             }
             // the library skies of the time of day presets: nothing to fetch
             // them from offline, so the built-in sky with each preset's sun
+            // (with AURORA_DEMO_ENV_KEYS=…:hdr, not classic)
             for preset in 1..=crate::world::env::TIME_OF_DAY_PRESETS {
                 if let Some(id) = crate::world::env::time_of_day_sky(preset) {
-                    let sky = crate::world::eep::SkyFrame::with_sun(crate::world::env::time_of_day_sun(preset));
+                    let sky = crate::demo::env::preset_stand_in(crate::world::env::time_of_day_sun(preset));
                     self.scene.settings.insert_local(id, crate::world::eep::Settings::Sky(sky), None);
                 }
             }
@@ -25591,6 +25646,15 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_LAND=<tab>[:role][:classic]: About Land on that tab
             if let Some(scenario) = crate::demo::land::scenario() {
                 self.land_ui.set_tab(&scenario.tab);
+                self.land_ui.demo_view_as(scenario.view_as.as_deref());
+                self.land_ui.demo_changes(scenario.changes.as_deref());
+                // always one of the two layouts' sizes (`aurora::SIZE` and
+                // `MIN_SIZE`), whatever size the window was left at
+                let size = match scenario.size.as_deref() {
+                    Some("compact") => egui::vec2(500.0, 600.0),
+                    _ => egui::vec2(1000.0, 720.0),
+                };
+                ui::widgets::place_floater(&self.egui_ctx, "about_land_aurora", egui::pos2(120.0, 60.0), size);
                 self.panels.about_land = true;
                 self.panels.perf = false;
             }
@@ -27944,6 +28008,8 @@ impl ApplicationHandler for App {
                     crate::demo::hud::no_modify_events()
                 } else if faces {
                     crate::demo::hud::face_events(mode == "faces-turned")
+                } else if matches!(mode.as_str(), "ignore-menu" | "ignore-menu-build") {
+                    crate::demo::hud::ignore_menu_events()
                 } else {
                     crate::demo::hud::events()
                 };

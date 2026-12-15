@@ -2234,6 +2234,17 @@ impl Renderer {
         };
         self.frames += 1;
         let built = t0.elapsed();
+        // Reflex by Streamline (Windows): the frame leaves this thread, the
+        // end of its simulation, whose start its sleep marked (dlss.rs
+        // `win_simulation_end`); before the hand-over's wait for the render
+        // thread, which is not the simulation's work. Every frame: its sleep
+        // came before the main thread knew whether it would be the window's
+        // or a photo drawn offscreen, and a start is never left open (the
+        // render thread marks the submit of the window's frames alone)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            crate::dlss::win_simulation_end(index as u32);
+        }
 
         // ---- to the backend
         let mut results: [Option<Box<FrameResult>>; 2] = [None, None];

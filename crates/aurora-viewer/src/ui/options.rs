@@ -533,6 +533,16 @@ pub struct OptionsUi {
     go_to: Option<(Page, usize, Option<RowFlash>)>,
     /// A received preferences link, resolved against the real rows in the count pass.
     pending_setting: Option<String>,
+    /// The game-control mode a link replaced, put back if the link finds no
+    /// row.
+    link_restore: Option<Option<crate::game_control::Mode>>,
+    /// The label of the row a link found (the tests check the very row).
+    #[cfg(test)]
+    link_row: Option<String>,
+    /// The label of the row last lit by a link or "Go to" (the tests check
+    /// the very row receives it).
+    #[cfg(test)]
+    flashed_row: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
@@ -778,8 +788,17 @@ impl OptionsUi {
         self.capture.take()
     }
 
-    /// Opens a page on one of its tabs.
+    /// Opens a page on one of its tabs. A link not opened yet is dropped
+    /// (with the game-control mode it showed): the page asked for wins over
+    /// it.
     pub fn open(&mut self, page: Page, tab: usize) {
+        self.drop_link();
+        self.show(page, tab);
+    }
+
+    /// Opens a page on one of its tabs, a pending link kept: the link's own
+    /// destination and the page of a revealed row.
+    fn show(&mut self, page: Page, tab: usize) {
         self.page = page;
         self.tab = tab;
         self.query.clear();
@@ -790,11 +809,52 @@ impl OptionsUi {
     /// Follow a shareable link without changing any of the resident's settings.
     /// The count pass locates the row, tab and folded parent by a stable path.
     pub fn open_setting(&mut self, path: String) {
+        // a game-control mode's rows are drawn only while that mode is the
+        // one edited: show the mode the link names, put back if the link
+        // finds no row. A link not opened yet is replaced: its mode is undone
+        // first. While a binding waits for input or a device calibrates, the
+        // count pass refuses every link (see `game_control_busy`).
+        self.undo_link_mode();
+        if let Some(mode) = pages::game_controls::mode_of_link(&path)
+            && !self.game_control_busy()
+        {
+            self.link_restore = Some(self.game_control_mode);
+            self.game_control_mode = Some(mode);
+        }
         self.pending_setting = Some(path);
         self.open_parent = None;
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
+    }
+
+    /// A binding waits for the controller's next input, or a device
+    /// calibrates: both end when Game Controls leaves their tab or mode, and
+    /// the first one keeps the controller's input away from the world. A
+    /// link (which may come from outside the viewer) never ends them: the
+    /// resident finishes or cancels them first.
+    fn game_control_busy(&self) -> bool {
+        self.game_control_capture.is_some() || self.game_control_calibration.is_some()
+    }
+
+    /// A link whose row was never opened (refused, or dropped for another
+    /// page) puts back the game-control mode it showed.
+    fn undo_link_mode(&mut self) {
+        if let Some(before) = self.link_restore.take() {
+            self.game_control_mode = before;
+        }
+    }
+
+    /// A page or tab opened by the resident or another window (`open`, the
+    /// tab strip) drops a link not opened yet: its destination, the folded
+    /// section it would unfold, and the mode it showed.
+    fn drop_link(&mut self) {
+        self.pending_setting = None;
+        if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
+            self.go_to = None;
+            self.open_parent = None;
+        }
+        self.undo_link_mode();
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -1587,8 +1647,112 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
     out
 }
 
-/// Unambiguous link destinations and their labels in the current UI language.
-type SettingLabels = HashMap<String, Option<String>>;
+/// The row a "Copy link to setting" id leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LinkDest {
+    /// The row's label, in the interface's language.
+    pub label: String,
+    /// The row links to this one destination only.
+    pub sole: bool,
+    /// Several rows have this id: only the one with this label and `sole`
+    /// owns it.
+    pub shared: bool,
+}
+
+impl LinkDest {
+    /// The row an id leads to, from every row that has it (`label`,
+    /// `sole`). One row: that one. Several (one setting shown on two rows):
+    /// the only row that edits that setting alone (Camera position, not
+    /// the preset that moves it with the focus), else the first when they
+    /// all bear the same label (the same row on two pages); else none, the
+    /// link being ambiguous.
+    fn choose(rows: &[(String, bool)]) -> Option<Self> {
+        let pick = |(label, sole): &(String, bool), shared| Self {
+            label: label.clone(),
+            sole: *sole,
+            shared,
+        };
+        match rows {
+            [] => None,
+            [one] => Some(pick(one, false)),
+            [first, rest @ ..] => {
+                let mut sole = rows.iter().filter(|(_, sole)| *sole);
+                match (sole.next(), sole.next()) {
+                    (Some(only), None) => Some(pick(only, true)),
+                    _ if rest.iter().all(|(label, _)| *label == first.0) => Some(pick(first, true)),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// Every link destination (`None`: ambiguous), in the current UI language.
+type SettingLabels = HashMap<String, Option<LinkDest>>;
+
+/// Each row's link ids, with its label and whether it links to that one
+/// destination only (`Cx::link_as`, or the paths of its settings). Logged
+/// out and in: the account rows of Privacy show only while logged in, and
+/// their links must lead there then. A row seen in both counts once.
+fn collect_links() -> Vec<(String, String, bool)> {
+    collect_link_rows().0
+}
+
+/// A row and the links it can take (see [`Cx::link_rows`]).
+type LinkRow = (Page, String, Vec<(String, bool)>);
+
+/// The catalogue's passes: every link with its row, and every row that
+/// shows its label with the links it can take.
+fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rows: Vec<LinkRow> = Vec::new();
+    let mut seen_rows = HashSet::new();
+    // logged out, then logged in with every state that adds rows (a
+    // maturity, a controller, SOCKS with a user name): a row a resident can
+    // reach has a link even when the default state hides it. A Collect pass
+    // runs the branches `Cx::conditional` hides, so the logged-in pass holds
+    // every game-control mode's rows. The account is Second Life's: its
+    // offline-IM row has the plain label (the OpenSim one names an address,
+    // empty here, and two labels for one id would make it ambiguous).
+    for logged_in in [false, true] {
+        let mut s = Settings::default();
+        let mut st = OptionsUi::default();
+        if logged_in {
+            st.account = Some(privacy::Account {
+                second_life: true,
+                ..Default::default()
+            });
+            st.maturity = Some(aurora_net::search::AgentAccess::default());
+            st.game_control.devices.push(crate::game_control::DeviceView {
+                id: "collect".to_owned(),
+                ..Default::default()
+            });
+            s.proxy.socks_auth = aurora_proxy::SocksAuth::UserPass;
+        }
+        let mut r = OptionsResult::default();
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            for link in std::mem::take(&mut cx.linked) {
+                if seen.insert(link.clone()) {
+                    out.push(link);
+                }
+            }
+            for row in std::mem::take(&mut cx.link_rows) {
+                if seen_rows.insert(row.clone()) {
+                    rows.push(row);
+                }
+            }
+        });
+    }
+    (out, rows)
+}
 
 fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     thread_local! {
@@ -1597,10 +1761,11 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     LABELS.with_borrow_mut(|(cached_language, labels)| {
         let language = aurora_i18n::language();
         if *cached_language != language {
-            labels.clear();
-            for (path, label, _) in describe_settings() {
-                labels.entry(path).and_modify(|entry| *entry = None).or_insert(Some(label));
+            let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+            for (id, label, sole) in collect_links() {
+                rows.entry(id).or_default().push((label, sole));
             }
+            *labels = rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect();
             *cached_language = language;
         }
         read(labels)
@@ -1610,7 +1775,7 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
 pub(super) fn setting_link_label(path: &str) -> String {
     let preferences = aurora_i18n::tr!("common-preferences");
     with_setting_labels(|labels| match labels.get(path).and_then(Option::as_ref) {
-        Some(label) => format!("{preferences} › {label}"),
+        Some(dest) => format!("{preferences} › {}", dest.label),
         None => preferences.to_owned(),
     })
 }
@@ -1618,14 +1783,19 @@ pub(super) fn setting_link_label(path: &str) -> String {
 /// The pages counted (modified rows, search hits), nothing drawn.
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
+    let busy = st.game_control_busy() && st.pending_setting.take().is_some();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
-    if st.pending_setting.take().is_some() {
+    let refused = busy || st.pending_setting.take().is_some();
+    if refused {
         r.setting_unavailable = true;
+        // (a refused link leaves the game-control editor on its mode; an
+        // accepted one keeps the mode to put back until it opens)
+        st.undo_link_mode();
     }
 }
 
@@ -1840,8 +2010,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.cancel_joystick_capture();
     }
     if !*open {
-        // the window closed: a reset waiting for its undo is done
+        // the window closed: a reset waiting for its undo is done, and a
+        // link not opened yet is dropped (a later opening shows the page
+        // left, not the link's)
         st.finish_undo(&mut r);
+        st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
@@ -2116,7 +2289,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
-        st.open(page, tab);
+        // a link's row opens: the game-control mode it showed stays
+        st.link_restore = None;
+        st.show(page, tab);
         st.flash = row.map(|id| (id, now));
         st.flash_scroll = row.is_some();
     }
@@ -2136,7 +2311,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         && (st.page != page || st.tab != tab || st.modified_view || !st.query.is_empty())
     {
         let reveal = st.reveal.take();
-        st.open(page, tab);
+        st.show(page, tab);
         st.reveal = reveal;
     }
     let input = interaction(ui);
@@ -2490,6 +2665,7 @@ fn page_area(
         // whole names on a second row in a narrow window, where the strip
         // cut them down to "…" (#4935)
         if super::widgets::wrapping_tabs(&mut ui, p, &mut st.tab, &labels) {
+            st.drop_link();
             st.cancel_capture();
             st.flash = None;
         }

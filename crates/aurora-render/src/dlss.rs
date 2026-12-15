@@ -70,6 +70,9 @@ pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
     pub motion: &'a wgpu::TextureView,
+    /// the automatic exposure's state, the whole exposure the tone mapping
+    /// applies at `exposure::STATE_WHOLE_OFFSET` ([`DlssExposure::Viewer`])
+    pub exposure: &'a wgpu::Buffer,
     /// the scene pass's G-buffer and base colour, for Ray Reconstruction's
     /// guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
@@ -296,6 +299,9 @@ mod sl {
         pub const SCALING_OUTPUT_COLOR: u32 = 4;
         pub const ALBEDO: u32 = 7;
         pub const SPECULAR_ALBEDO: u32 = 8;
+        /// a 1 x 1 texture, the exposure the tone mapping applies to the
+        /// colour (DLSS guide, §4.0)
+        pub const EXPOSURE: u32 = 13;
         /// normals with the roughness in w (`DLSSDNormalRoughnessMode::ePacked`)
         pub const NORMAL_ROUGHNESS: u32 = 14;
         /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
@@ -1732,6 +1738,8 @@ mod imp {
     /// Ray Reconstruction's albedo guides, and its normals with roughness
     const GUIDE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
     const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+    /// The viewer's exposure, one float (the automatic exposure's state)
+    const EXPOSURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
     /// The file the user downloads starts with this (a version follows on
     /// Linux).
     #[cfg(target_os = "linux")]
@@ -4118,21 +4126,35 @@ mod imp {
         true
     }
 
-    /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
-    /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
-    /// while frame generation or Reflex alone runs, and the main thread's
-    /// calls under way, which [`shut_down`] waits for before slShutdown.
+    /// Windows: Reflex's sleep and the simulation's markers for the main
+    /// thread ([`win_reflex_sleep`], [`win_simulation_end`]): Streamline's
+    /// functions, left by [`Dlss::fg_begin`] while frame generation or
+    /// Reflex alone runs, the main thread's calls under way, which
+    /// [`shut_down`] waits for before slShutdown, and the frames whose
+    /// simulation it marked.
     #[cfg(windows)]
     struct WinSleep {
-        fns: Option<(
-            unsafe extern "C" fn(*mut sl::FrameToken, *const u32) -> i32,
-            unsafe extern "C" fn(sl::FrameToken) -> i32,
-        )>,
+        fns: Option<WinFns>,
         busy: u32,
+        sim: super::SimMarks,
+    }
+
+    /// Streamline's functions the main thread calls (thread safe:
+    /// sl_core_api.h, sl_reflex.h, sl_pcl.h).
+    #[cfg(windows)]
+    #[derive(Clone, Copy)]
+    struct WinFns {
+        token_of: unsafe extern "C" fn(*mut sl::FrameToken, *const u32) -> i32,
+        sleep: unsafe extern "C" fn(sl::FrameToken) -> i32,
+        mark: unsafe extern "C" fn(u32, sl::FrameToken) -> i32,
     }
 
     #[cfg(windows)]
-    static WIN_SLEEP: Mutex<WinSleep> = Mutex::new(WinSleep { fns: None, busy: 0 });
+    static WIN_SLEEP: Mutex<WinSleep> = Mutex::new(WinSleep {
+        fns: None,
+        busy: 0,
+        sim: super::SimMarks::new(),
+    });
     #[cfg(windows)]
     static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -4149,36 +4171,105 @@ mod imp {
     /// with `frame` as its value, as [`Dlss::fg_begin`] asks it again for
     /// the markers: both name one frame. False when neither runs.
     ///
-    /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
-    /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
-    /// under way, so the render thread's calls for the frame before do not
-    /// queue behind the sleep.
+    /// Once it has slept, the frame's simulation starts: its PCL marker,
+    /// here, before the input is read (Streamline's PCL guide §3, the
+    /// simulation's start before its work), once a frame; its end is the
+    /// hand-over's ([`win_simulation_end`]).
+    ///
+    /// Outside Streamline's lock: slGetNewFrameToken, slReflexSleep and
+    /// slPCLSetMarker are thread safe (sl_core_api.h, sl_reflex.h,
+    /// sl_pcl.h), and [`shut_down`] waits for a call under way, so the
+    /// render thread's calls for the frame before do not queue behind the
+    /// sleep.
     #[cfg(windows)]
     pub(crate) fn win_reflex_sleep(frame: u32) -> bool {
-        let (token_of, sleep) = {
+        let (fns, start) = {
             let mut held = lock(&WIN_SLEEP);
             let Some(fns) = held.fns else {
                 return false;
             };
             held.busy += 1;
-            fns
+            (fns, held.sim.start(frame))
         };
         let mut token: sl::FrameToken = std::ptr::null_mut();
         // SAFETY: the functions Streamline gave, while slInit is in effect
         // (`shut_down` waits for `busy`); `token` and `frame` live through
         // the calls, the token is the library's own
-        let r = sl::check(unsafe { token_of(&mut token, &frame) })
+        let r = sl::check(unsafe { (fns.token_of)(&mut token, &frame) })
             .map_err(|e| format!("slGetNewFrameToken: {e}"))
-            .and_then(|()| sl::check(unsafe { sleep(token) }).map_err(|e| format!("slReflexSleep: {e}")));
+            .and_then(|()| sl::check(unsafe { (fns.sleep)(token) }).map_err(|e| format!("slReflexSleep: {e}")))
+            .and_then(|()| {
+                if start {
+                    // SAFETY: as above
+                    unsafe { win_mark(&fns, sl::pcl::SIMULATION_START, token) }
+                } else {
+                    Ok(())
+                }
+            });
         let mut held = lock(&WIN_SLEEP);
         held.busy -= 1;
         if let Err(e) = r {
             held.fns = None;
+            // (the render thread marks the frame's simulation itself)
+            held.sim.cancel(frame);
             *lock(&WIN_SLEEP_FAILED) = Some(e);
         }
         drop(held);
         WIN_SLEEP_DONE.notify_all();
         true
+    }
+
+    /// Windows, Streamline's frame generation or Reflex alone: the main
+    /// thread hands the frame `frame` over to the render thread, the end of
+    /// its simulation (PCL guide §3), when its sleep marked its start
+    /// ([`win_reflex_sleep`]). The render thread then marks the submit's
+    /// start alone ([`Dlss::fg_begin`]), for the window's frames: a photo
+    /// drawn offscreen has its simulation marked, start and end, and no
+    /// submit for the window. Its markers were all
+    /// sent there before, together: the simulation, the main thread's
+    /// work from its input to the hand-over, read as nothing to Reflex.
+    /// A failure is reported as the sleep's, at the next frame's start.
+    #[cfg(windows)]
+    pub(crate) fn win_simulation_end(frame: u32) {
+        let fns = {
+            let mut held = lock(&WIN_SLEEP);
+            let Some(fns) = held.fns else {
+                return;
+            };
+            if !held.sim.end(frame) {
+                return;
+            }
+            held.busy += 1;
+            fns
+        };
+        let mut token: sl::FrameToken = std::ptr::null_mut();
+        // SAFETY: as in `win_reflex_sleep`
+        let r = sl::check(unsafe { (fns.token_of)(&mut token, &frame) })
+            .map_err(|e| format!("slGetNewFrameToken: {e}"))
+            // SAFETY: as above
+            .and_then(|()| unsafe { win_mark(&fns, sl::pcl::SIMULATION_END, token) });
+        let mut held = lock(&WIN_SLEEP);
+        held.busy -= 1;
+        if let Err(e) = r {
+            held.fns = None;
+            // (the render thread marks the frame's simulation itself)
+            held.sim.take(frame);
+            *lock(&WIN_SLEEP_FAILED) = Some(e);
+        }
+        drop(held);
+        WIN_SLEEP_DONE.notify_all();
+    }
+
+    /// The PCL marker `marker` for the frame of `token`, from the main
+    /// thread.
+    ///
+    /// # Safety
+    /// `fns` are Streamline's, called while slInit is in effect (a `busy`
+    /// call of [`WinSleep`]), and `token` is one it gave.
+    #[cfg(windows)]
+    unsafe fn win_mark(fns: &WinFns, marker: u32, token: sl::FrameToken) -> Result<(), String> {
+        // SAFETY: the caller's contract
+        sl::check(unsafe { (fns.mark)(marker, token) }).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))
     }
 
     /// Windows: the main thread sleeps no more, once a sleep under way has
@@ -5114,8 +5205,9 @@ mod imp {
         mode: Mode,
         render: (u32, u32),
         display: (u32, u32),
-        /// DLSS's own exposure (`AURORA_DLSS_AUTOEXP=0` drops it)
-        auto_exposure: bool,
+        /// the exposure DLSS works with: the viewer's, DLSS's own
+        /// (`AURORA_DLSS_EXPOSURE=dlss`), or none (Ray Reconstruction)
+        exposure: super::DlssExposure,
         /// DLSS upscales the alpha too (`AURORA_DLSS_ALPHA=1`)
         alpha: bool,
         /// `sl::DLSSPreset`, 0 for NVIDIA's own (and for Ray
@@ -5144,7 +5236,7 @@ mod imp {
             mode,
             render,
             display,
-            auto_exposure,
+            exposure,
             alpha,
             preset,
             rr_preset,
@@ -5205,7 +5297,9 @@ mod imp {
                     let dlss = lib.dlss()?;
                     let mut options = sl::DlssOptions::new(mode as u32, display);
                     options.preset(preset);
-                    options.use_auto_exposure = sl::boolean(auto_exposure);
+                    // (the viewer's: no automatic exposure, the exposure
+                    // tagged at each evaluate instead, `Dlss::evaluate`)
+                    options.use_auto_exposure = sl::boolean(exposure == super::DlssExposure::Own);
                     options.alpha_upscaling_enabled = sl::boolean(alpha);
                     sl::check((dlss.set_options)(&handle, &options)).map_err(|e| format!("slDLSSSetOptions: {e}"))?;
                 }
@@ -5399,6 +5493,10 @@ mod imp {
         lost: DeviceLost,
         /// the feature is Ray Reconstruction's, with its guides
         rr: Option<Rr>,
+        /// the viewer's exposure ([`super::DlssExposure::Viewer`]): the
+        /// texture tagged `kBufferTypeExposure`, and the automatic
+        /// exposure's state it is copied from at each frame
+        exposure: Option<(wgpu::TextureView, wgpu::Buffer)>,
         /// this frame's token and constants, taken by frame generation
         /// ([`Dlss::generate`])
         fg_frame: Option<(usize, sl::Constants)>,
@@ -5653,8 +5751,7 @@ mod imp {
             mode,
             render,
             display,
-            // RR takes no automatic exposure (NVIDIA's RR guide)
-            auto_exposure: !is("AURORA_DLSS_AUTOEXP", "0") && !rr,
+            exposure: super::DlssExposure::of(rr, std::env::var("AURORA_DLSS_EXPOSURE").ok().as_deref()),
             alpha: is("AURORA_DLSS_ALPHA", "1"),
             preset,
             rr_preset,
@@ -5794,8 +5891,7 @@ mod imp {
             // keep it in its history and trail it, so a pass of our own
             // copies it as FSR does (encode_alpha). Debug:
             // AURORA_DLSS_ALPHA=1 has Streamline upscale it instead, =0 leaves
-            // whatever DLSS wrote (the reference of the fault),
-            // AURORA_DLSS_AUTOEXP=0 drops the automatic exposure.
+            // whatever DLSS wrote (the reference of the fault).
             let ngx_alpha = is("AURORA_DLSS_ALPHA", "1");
             // Ray Reconstruction: the renderer drew its guides
             // (`RenderSettings::rr_guides`)
@@ -5963,8 +6059,8 @@ mod imp {
                 );
             } else {
                 log::info!(
-                    "DLSS: automatic exposure {}, alpha upscaled {}, preset {}",
-                    shape.auto_exposure,
+                    "DLSS: exposure {}, alpha upscaled {}, preset {}",
+                    shape.exposure.name(),
                     shape.alpha,
                     shape.preset
                 );
@@ -6083,6 +6179,17 @@ mod imp {
                 let group = alpha_group(device, &pipeline, inputs.color);
                 (pipeline, group)
             });
+            // the viewer's exposure, copied each frame from the automatic
+            // exposure's state (`Dlss::encode`): 1 x 1, 4 bytes
+            let exposure = (shape.exposure == super::DlssExposure::Viewer).then(|| {
+                let view = texture(
+                    "DLSS exposure",
+                    (1, 1),
+                    EXPOSURE_FORMAT,
+                    wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                );
+                (view, inputs.exposure.clone())
+            });
             active(&shape, &made);
             Some(Self {
                 lib,
@@ -6110,6 +6217,7 @@ mod imp {
                 snapshot,
                 lost: lost.clone(),
                 rr,
+                exposure,
                 fg_frame: None,
                 fg_made: None,
                 #[cfg(windows)]
@@ -6152,6 +6260,9 @@ mod imp {
         /// see.
         pub fn rebind(&mut self, inputs: &Inputs) {
             self.group = inputs_group(&self.device, &self.pipeline, &self.buffer, inputs);
+            if let Some((_, state)) = &mut self.exposure {
+                *state = inputs.exposure.clone();
+            }
             if let Some((pipeline, group)) = &mut self.alpha {
                 *group = alpha_group(&self.device, pipeline, inputs.color);
             }
@@ -6347,6 +6458,27 @@ mod imp {
                 pass.set_bind_group(0, &rr.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // the viewer's exposure: the last frame's, which the automatic
+            // exposure measured from DLSS's image (renderer.rs), eased over
+            // seconds, so a frame behind changes nothing that shows
+            if let Some((view, state)) = &self.exposure {
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: state,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: crate::exposure::STATE_WHOLE_OFFSET,
+                            bytes_per_row: None,
+                            rows_per_image: None,
+                        },
+                    },
+                    view.texture().as_image_copy(),
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
             self.fg_frame = None;
             self.fg_inputs(encoder);
             #[cfg(windows)]
@@ -6472,6 +6604,10 @@ mod imp {
             let mut depth = resource(&self.depth, &self.adapter, false).ok_or(lost)?;
             let mut motion = resource(&self.motion, &self.adapter, false).ok_or(lost)?;
             let mut output = resource(&self.output, &self.adapter, true).ok_or(lost)?;
+            let mut exposure = match &self.exposure {
+                Some((view, _)) => Some(resource(view, &self.adapter, false).ok_or(lost)?),
+                None => None,
+            };
             let mut guides = match &self.rr {
                 Some(rr) => Some((
                     resource(&rr.diffuse, &self.adapter, false).ok_or(lost)?,
@@ -6518,7 +6654,8 @@ mod imp {
                     self.rr
                         .iter()
                         .flat_map(|rr| [read(&rr.diffuse), read(&rr.specular), read(&rr.normals)]),
-                ),
+                )
+                .chain(self.exposure.iter().map(|(view, _)| read(view))),
             );
             let mut own = self
                 .device
@@ -6614,6 +6751,11 @@ mod imp {
                             sl::ResourceTag::new(normals, sl::buffer::NORMAL_ROUGHNESS, extent(render)),
                         ]);
                     }
+                    // the viewer's exposure: tagged, DLSS works with it
+                    // instead of its own (Streamline's DLSS guide, §4.0)
+                    if let Some(exposure) = &mut exposure {
+                        tags.push(sl::ResourceTag::new(exposure, sl::buffer::EXPOSURE, extent((1, 1))));
+                    }
                     sl::check((lib.set_tag_for_frame)(token, &handle, tags.as_ptr(), tags.len() as u32, cmd))
                         .map_err(|e| format!("slSetTagForFrame: {e}"))?;
                     let inputs = [(&raw const handle).cast::<sl::Base>()];
@@ -6650,7 +6792,12 @@ mod imp {
         /// added to its latency. Streamline's functions are left for the
         /// main thread, which sleeps before it reads the next frame's
         /// input ([`win_reflex_sleep`]); a sleep that failed there is
-        /// reported here.
+        /// reported here. Nor, mostly, are the simulation's markers: the
+        /// main thread marked them around its own work, from the sleep to
+        /// the hand-over ([`win_simulation_end`]), and the submit's start
+        /// is marked here alone. A frame it did not mark (the first once
+        /// Reflex runs, one whose sleep was not called) has them here, at
+        /// the frame's start, before the submit's.
         #[cfg(windows)]
         pub fn fg_begin(&mut self, index: u64) {
             self.fg_win.token = None;
@@ -6663,6 +6810,11 @@ mod imp {
             }
             let lib = self.lib;
             let frame = index as u32;
+            let markers: &[u32] = if lock(&WIN_SLEEP).sim.take(frame) {
+                &[sl::pcl::RENDER_SUBMIT_START]
+            } else {
+                &[sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START]
+            };
             // SAFETY: under the lock, for the start that made the viewport;
             // the token is the library's own, kept by it for some frames
             let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
@@ -6685,10 +6837,10 @@ mod imp {
                         let f = lib.latency()?;
                         let mut token: sl::FrameToken = std::ptr::null_mut();
                         sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                        for &marker in markers {
                             sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
                         }
-                        Ok::<_, String>((token as usize, f.reflex_sleep))
+                        Ok::<_, String>((token as usize, f))
                     })(),
                 ))
             })
@@ -6704,9 +6856,13 @@ mod imp {
             let mut left = lock(&WIN_SLEEP);
             left.fns = None;
             match r.map(|(_, r)| r) {
-                Some(Ok((token, sleep))) => {
+                Some(Ok((token, f))) => {
                     self.fg_win.token = Some(token);
-                    left.fns = Some((lib.new_frame_token, sleep));
+                    left.fns = Some(WinFns {
+                        token_of: lib.new_frame_token,
+                        sleep: f.reflex_sleep,
+                        mark: f.pcl_set_marker,
+                    });
                     self.fg_win.slept = true;
                 }
                 Some(Err(e)) => {
@@ -7459,13 +7615,14 @@ mod imp {
                 lock(&WIN_SLEEP).fns = None;
             }
             let (lib, lost, start, viewport) = (self.lib, self.lost.clone(), self.start, self.viewport);
-            // (the guides too: the feature reads them until its last
-            // evaluate has run; and frame generation's copies, until its
-            // last present)
+            // (the guides and the exposure too: the feature reads them until
+            // its last evaluate has run; and frame generation's copies,
+            // until its last present)
             let guides = self
                 .rr
                 .as_ref()
                 .map(|rr| (rr.diffuse.clone(), rr.specular.clone(), rr.normals.clone()));
+            let exposure = self.exposure.as_ref().map(|(view, _)| view.clone());
             #[cfg(windows)]
             let fg_inputs = self.fg_win.inputs.clone();
             #[cfg(not(windows))]
@@ -7477,6 +7634,7 @@ mod imp {
                 self.motion.clone(),
                 self.output.clone(),
                 guides,
+                exposure,
                 fg_inputs,
                 self.fg_in.as_ref().and_then(|fg| fg.own.clone()),
             );
@@ -7888,8 +8046,6 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
     }
 }
 
-#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
-pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
     Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size,
     reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device,
@@ -7902,6 +8058,8 @@ pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_st
 pub(crate) use imp::{fg_ever_loaded, forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
+#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+pub(crate) use imp::{win_reflex_sleep, win_simulation_end};
 
 /// What Preferences says of Streamline's no to frame generation, `code`
 /// (an `sl::Result`, `name` its name): the reasons the user can act on
@@ -7920,6 +8078,95 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
         7 | 32 => U::Card,          // eErrorAdapterNotSupported, eErrorFeatureNotSupported
         31 | 34 => U::FilesMissing, // eErrorFeatureMissing, eErrorFeatureFailedToLoad
         _ => U::Other(name),
+    }
+}
+
+/// Windows' Reflex: the frames whose simulation the main thread marked.
+/// Streamline's PCL guide (§3) marks the simulation's start before its work
+/// and its end after it: the main thread's work, from its Reflex sleep to
+/// the frame's hand-over (`imp::win_reflex_sleep`, `imp::win_simulation_end`).
+/// The render thread then marks the submit's start alone; a frame the main
+/// thread did not mark, start and end, has its three markers sent together
+/// at the render thread's start (`Dlss::fg_begin`), as they all were before.
+#[cfg_attr(
+    not(all(feature = "dlss", windows, target_arch = "x86_64")),
+    allow(dead_code, reason = "Windows' DLSS only")
+)]
+struct SimMarks {
+    /// the frame whose start was marked, until its hand-over
+    started: Option<u32>,
+    /// the last frames whose start and end were both marked, until the
+    /// render thread begins them (a few, should a frame be begun late; one
+    /// it does not begin as the window's, a photo drawn offscreen, is
+    /// written over)
+    marked: [Option<u32>; 4],
+    next: usize,
+    /// the last frame the main thread slept for: a frame before it is a new
+    /// renderer's, counting from 0 again (a recovery from a GPU loss)
+    last: Option<u32>,
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", windows, target_arch = "x86_64")),
+    allow(dead_code, reason = "Windows' DLSS only")
+)]
+impl SimMarks {
+    const fn new() -> Self {
+        Self {
+            started: None,
+            marked: [None; 4],
+            next: 0,
+            last: None,
+        }
+    }
+
+    /// The frame's simulation starts, after its sleep: true when its start
+    /// is to be marked, once a frame (a frame that sleeps twice keeps the
+    /// first). A frame before the last one is a new renderer's: the old
+    /// one's marks, which its render thread will never begin, are
+    /// forgotten, so that they are not taken for the new frames of the
+    /// same numbers.
+    fn start(&mut self, frame: u32) -> bool {
+        if self.last.is_some_and(|last| frame < last) {
+            *self = Self::new();
+        }
+        self.last = Some(frame);
+        if self.started == Some(frame) || self.marked.contains(&Some(frame)) {
+            return false;
+        }
+        self.started = Some(frame);
+        true
+    }
+
+    /// The start of `frame` was not marked after all (the call failed).
+    fn cancel(&mut self, frame: u32) {
+        if self.started == Some(frame) {
+            self.started = None;
+        }
+    }
+
+    /// The frame is handed over to the render thread: true when its end is
+    /// to be marked, its start having been.
+    fn end(&mut self, frame: u32) -> bool {
+        if self.started != Some(frame) {
+            return false;
+        }
+        self.started = None;
+        self.marked[self.next] = Some(frame);
+        self.next = (self.next + 1) % self.marked.len();
+        true
+    }
+
+    /// The render thread begins the frame: true when the main thread marked
+    /// its simulation, start and end (once a frame).
+    fn take(&mut self, frame: u32) -> bool {
+        match self.marked.iter_mut().find(|m| **m == Some(frame)) {
+            Some(m) => {
+                *m = None;
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -7947,10 +8194,172 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
     (side(display.0), side(display.1))
 }
 
+/// The exposure a DLSS feature works with.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code)
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DlssExposure {
+    /// the viewer's, the whole exposure its tone mapping applies, in a
+    /// texture tagged `kBufferTypeExposure`: NVIDIA's DLSS guide (Streamline,
+    /// §4.0 and §5.0) "strongly advises" it to an engine that has one, as a
+    /// guess of DLSS's own that differs from it trails, blurs or flickers
+    Viewer,
+    /// DLSS's own (`useAutoExposure`), `AURORA_DLSS_EXPOSURE=dlss`, the way
+    /// before, to compare. (Without a tagged exposure Streamline and sl-ngx
+    /// set DLSS's own anyway)
+    Own,
+    /// none: Ray Reconstruction takes neither (NVIDIA's RR guide: it
+    /// ignores `useAutoExposure`)
+    Rr,
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code)
+)]
+impl DlssExposure {
+    /// For Ray Reconstruction (`rr`) or super resolution, with
+    /// `AURORA_DLSS_EXPOSURE`'s value.
+    fn of(rr: bool, setting: Option<&str>) -> Self {
+        if rr {
+            DlssExposure::Rr
+        } else if setting.is_some_and(|v| v.trim().eq_ignore_ascii_case("dlss")) {
+            DlssExposure::Own
+        } else {
+            DlssExposure::Viewer
+        }
+    }
+
+    /// For the log.
+    fn name(self) -> &'static str {
+        match self {
+            DlssExposure::Viewer => "the viewer's",
+            DlssExposure::Own => "DLSS's own (AURORA_DLSS_EXPOSURE=dlss)",
+            DlssExposure::Rr => "none (Ray Reconstruction)",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Answers, FG_RETRY, SL_NGX_COMMIT, features_loaded, fg_retry_due, lock_within, refused, render_size, unavailable_of};
+    use super::{
+        Answers, DlssExposure, FG_RETRY, SL_NGX_COMMIT, SimMarks, features_loaded, fg_retry_due, lock_within, refused, render_size,
+        unavailable_of,
+    };
     use crate::DlssFgUnavailable as U;
+
+    /// Super resolution works with the viewer's exposure unless
+    /// `AURORA_DLSS_EXPOSURE=dlss` asks for DLSS's own; Ray Reconstruction
+    /// takes none, whatever the variable says.
+    #[test]
+    fn super_resolution_takes_the_viewer_exposure_unless_asked() {
+        assert_eq!(DlssExposure::of(false, None), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("")), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("viewer")), DlssExposure::Viewer);
+        assert_eq!(DlssExposure::of(false, Some("dlss")), DlssExposure::Own);
+        assert_eq!(DlssExposure::of(false, Some(" DLSS ")), DlssExposure::Own);
+        assert_eq!(DlssExposure::of(true, None), DlssExposure::Rr);
+        assert_eq!(DlssExposure::of(true, Some("dlss")), DlssExposure::Rr);
+    }
+
+    /// Windows' Reflex: a frame the main thread slept for and handed over
+    /// has its simulation marked there, start and end, and the render
+    /// thread marks the submit's start alone, once.
+    #[test]
+    fn simulation_marked_by_the_main_thread_from_sleep_to_hand_over() {
+        let mut sim = SimMarks::new();
+        assert!(sim.start(7));
+        assert!(sim.end(7));
+        assert!(sim.take(7));
+        // (begun once: a second begin would mark it all)
+        assert!(!sim.take(7));
+    }
+
+    /// A frame whose start the main thread did not mark (no sleep, the
+    /// first once Reflex runs) has no end marked there either: the render
+    /// thread marks its whole simulation, as before.
+    #[test]
+    fn simulation_not_started_is_left_to_the_render_thread() {
+        let mut sim = SimMarks::new();
+        assert!(!sim.end(3));
+        assert!(!sim.take(3));
+        // another frame's start is not this one's
+        assert!(sim.start(4));
+        assert!(!sim.end(3));
+        assert!(!sim.take(3));
+        assert!(sim.end(4));
+        assert!(sim.take(4));
+    }
+
+    /// A frame that sleeps twice before its hand-over keeps its first
+    /// start; one whose start failed is not ended, its markers the render
+    /// thread's.
+    #[test]
+    fn simulation_start_once_and_cancelled_when_it_failed() {
+        let mut sim = SimMarks::new();
+        assert!(sim.start(10));
+        assert!(!sim.start(10));
+        assert!(sim.end(10));
+        // marked already: not started again
+        assert!(!sim.start(10));
+        assert!(sim.start(11));
+        sim.cancel(11);
+        assert!(!sim.end(11));
+        assert!(!sim.take(11));
+        assert!(sim.take(10));
+    }
+
+    /// Frames handed over before the render thread begins them each keep
+    /// their marks, a few deep, taken in any order.
+    #[test]
+    fn simulation_marks_wait_for_the_render_thread() {
+        let mut sim = SimMarks::new();
+        for frame in 20..24 {
+            assert!(sim.start(frame));
+            assert!(sim.end(frame));
+        }
+        assert!(sim.take(21));
+        assert!(sim.take(20));
+        assert!(sim.take(23));
+        assert!(sim.take(22));
+        // a fifth overwrites the oldest still kept
+        for frame in 30..35 {
+            assert!(sim.start(frame));
+            assert!(sim.end(frame));
+        }
+        assert!(!sim.take(30));
+        assert!((31..35).all(|frame| sim.take(frame)));
+    }
+
+    /// A new renderer (after a GPU loss) counts its frames from 0 again:
+    /// the marks its predecessor left, never begun, are not its frames'.
+    #[test]
+    fn simulation_marks_of_a_previous_renderer_are_forgotten() {
+        let mut sim = SimMarks::new();
+        for frame in 0..3 {
+            assert!(sim.start(frame));
+            assert!(sim.end(frame));
+        }
+        // frame 2 is never begun, and frame 3 is left started: the device
+        // is lost
+        assert!(sim.take(0));
+        assert!(sim.take(1));
+        assert!(sim.start(3));
+        // the new renderer's frame 0, then its frames 2 and 3
+        assert!(sim.start(0));
+        assert!(!sim.end(3));
+        assert!(sim.end(0));
+        assert!(sim.take(0));
+        assert!(!sim.take(2));
+        assert!(sim.start(2));
+        assert!(sim.end(2));
+        assert!(sim.take(2));
+        assert!(sim.start(3));
+        assert!(sim.end(3));
+        assert!(sim.take(3));
+    }
 
     /// Windows' Streamline loads Reflex and PCL for the Reflex setting
     /// alone, and with frame generation whatever it says (frame generation

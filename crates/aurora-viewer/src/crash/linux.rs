@@ -291,7 +291,10 @@ unsafe fn write_signal(mut file: &std::fs::File, signal: c_int, info: *const lib
     unsafe { libc::alarm(0) };
 }
 
-/// The signal code, the faulting address and the faulting instruction.
+/// The signal code, the faulting address and the faulting instruction: 0
+/// after a call through a null pointer, which is then written as a call
+/// where nothing is mapped (the address and its caller), not unwound from
+/// this handler, whose own frames would be all the stack showed.
 ///
 /// # Safety
 /// `info` and `context` are null or the live records of an SA_SIGINFO handler.
@@ -312,7 +315,7 @@ unsafe fn fault(info: *const libc::siginfo_t, context: *const c_void) -> (c_int,
         let _ = context;
         None
     };
-    (code, address, pc.filter(|&pc| pc != 0))
+    (code, address, pc)
 }
 
 /// Reads this process's memory through the kernel, which answers an
@@ -1204,15 +1207,15 @@ mod tests {
         install(Path::new(dir)).unwrap();
     }
 
-    #[test]
-    fn a_jump_where_nothing_is_mapped_is_written_without_the_unwinder() {
+    /// A call to `address`, where nothing is mapped, written without the
+    /// unwinder: the address, in no module, then the test that called it.
+    fn assert_written_without_the_unwinder(test: &str, address: impl FnOnce() -> usize) {
         let Some(dir) = std::env::var_os(ALONE) else {
-            let (signal, printed, native) = crash_alone("a_jump_where_nothing_is_mapped_is_written_without_the_unwinder");
+            let (signal, printed, native) = crash_alone(test);
             assert_eq!(signal, Some(libc::SIGSEGV), "{printed}");
             let mut lines = native.lines();
             assert_eq!(lines.next(), Some("Native signal 11 (SIGSEGV)"), "{native}");
             assert!(native.contains("\nNot unwound: "), "{native}");
-            // The address jumped to, in no module, then the test that jumped.
             let frames = native.split_once("Native stack (modules):\n").expect("the stack by module").1;
             let mut frames = frames.lines();
             assert_eq!(frames.next(), Some("00: ?"), "{native}");
@@ -1226,9 +1229,18 @@ mod tests {
             return;
         };
         install_alone(&dir);
-        // SAFETY: none: the call faults, which is what this process is for.
-        let jump = unsafe { std::mem::transmute::<*const (), extern "C" fn()>(unmapped_page() as *const ()) };
-        jump();
+        // SAFETY: `address` gives an unmapped page or 0, where no code is.
+        unsafe { crate::crash::call_nowhere(address()) };
+    }
+
+    #[test]
+    fn a_jump_where_nothing_is_mapped_is_written_without_the_unwinder() {
+        assert_written_without_the_unwinder("a_jump_where_nothing_is_mapped_is_written_without_the_unwinder", unmapped_page);
+    }
+
+    #[test]
+    fn a_call_through_a_null_pointer_is_written_without_the_unwinder() {
+        assert_written_without_the_unwinder("a_call_through_a_null_pointer_is_written_without_the_unwinder", || 0);
     }
 
     #[test]

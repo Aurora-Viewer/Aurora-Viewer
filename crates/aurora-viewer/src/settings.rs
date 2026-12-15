@@ -2445,6 +2445,23 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
     }
 }
 
+/// `AURORA_GROUND_FEET=0|1`: Aurora's foot placement for this launch,
+/// without changing the shared setting (a profile of the placement
+/// must not change it for the next viewers). Read once: the frame
+/// loop asks for it every frame.
+pub fn ground_feet_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| ground_feet_env(std::env::var("AURORA_GROUND_FEET").ok().as_deref()))
+}
+
+fn ground_feet_env(value: Option<&str>) -> Option<bool> {
+    match value?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
 pub(crate) const DEFAULT_GROUND_SIT_HEIGHT: f32 = 0.25;
 pub(crate) const MAX_GROUND_SIT_HEIGHT: f32 = 0.5;
 
@@ -6277,6 +6294,14 @@ mod tests {
             .sanitized();
             assert_eq!(settings.ground_feet_max_height, expected);
         }
+    }
+
+    #[test]
+    fn ground_feet_env_forces_the_placement_for_one_launch() {
+        assert_eq!(ground_feet_env(Some("1")), Some(true));
+        assert_eq!(ground_feet_env(Some("0")), Some(false));
+        assert_eq!(ground_feet_env(Some("yes")), None);
+        assert_eq!(ground_feet_env(None), None);
     }
 
     #[test]

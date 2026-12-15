@@ -577,6 +577,15 @@ pub enum CtxAction {
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
+    /// "Set Home to Here" (LLWorldSetHomeLocation): About Land's bottom bar.
+    SetHomeHere,
+    /// "Show on Map": the world map, centred on a global position (About
+    /// Land's bottom bar, like My Land's LLFloaterLandHoldings::buttonCore).
+    ShowPlaceOnMap {
+        x: f64,
+        y: f64,
+        z: f32,
+    },
     /// "Report Abuse" on a resident, an object or nothing (LLFloaterReporter).
     ReportAbuse(crate::report_abuse::ReportTarget),
     /// Block / unblock an object (LLMute::OBJECT).
