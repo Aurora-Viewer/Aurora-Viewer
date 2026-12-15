@@ -21514,6 +21514,10 @@ impl Backend {
                     }
                     // (off from the next frame: `fg_on`)
                     if self.fg_gave_up.failed() {
+                        // (said here for the crash report: the next frames
+                        // may end before they say it, the render targets
+                        // short of video memory)
+                        crate::dlss_fg::set_running(false);
                         log::error!(
                             "DLSS frame generation: turned off after failures in a row ({}): {}",
                             failed.error,
