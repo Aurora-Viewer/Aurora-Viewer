@@ -191,8 +191,17 @@ impl PluginProcess {
                 cmd.env("LD_LIBRARY_PATH", joined);
             }
         }
-        let child = cmd.spawn()?;
-        let web_page = is_web_page_plugin(plugin_file).then(|| WebPageRunning::start(Instant::now()));
+        // a web page plugin is registered under its pid as it starts, so
+        // that no ended plugin's profile is removed under it
+        // (`cef_profile.rs`)
+        let web = is_web_page_plugin(plugin_file);
+        let (child, profile) = if web {
+            let (child, profile) = crate::cef_profile::spawn(&mut cmd)?;
+            (child, Some(profile))
+        } else {
+            (cmd.spawn()?, None)
+        };
+        let web_page = web.then(|| WebPageRunning::start(Instant::now()));
         log::info!(
             "media: launched {} (port {port}) for {}",
             launcher.display(),
@@ -219,14 +228,16 @@ impl PluginProcess {
             plugin_version: String::new(),
             cpu_usage: 0.0,
             web_page,
-            profile: None,
+            profile,
         })
     }
 
     /// Remove the browser profile MediaPluginCEF makes for this process
     /// under `cache_path` once the process has ended (`cef_profile.rs`).
     pub(crate) fn remove_profile_after_exit(&mut self, cache_path: &str) {
-        self.profile = self.pid().and_then(|pid| Profile::of(cache_path, pid));
+        if let Some(profile) = self.profile.as_mut() {
+            profile.set_cache_path(cache_path);
+        }
     }
 
     pub fn state(&self) -> &ProcState {
@@ -340,7 +351,9 @@ impl PluginProcess {
                 log::info!("media: plugin process exited ({status})");
                 self.child = None;
                 self.web_page = None;
-                self.profile = None;
+                if let Some(mut profile) = self.profile.take() {
+                    profile.ended();
+                }
                 true
             }
             Some(Ok(None)) => false,
@@ -600,10 +613,11 @@ impl Drop for PluginProcess {
 
 /// Ends `child` on a thread of its own: gives it `grace` to quit by itself,
 /// then closes `stream`, kills it and waits for it to end. A web page
-/// plugin's `web_page` and `profile` are dropped once it has ended (at once
-/// if the thread cannot start: nothing then watches the process, and the
-/// profile's removal finds it still held). Nothing here runs on the caller's
-/// thread, which is the UI thread. Returns the thread, for the tests.
+/// plugin's `web_page` and `profile` are dropped once it has ended, its
+/// profile removed only when the wait saw the end (dropped at once if the
+/// thread cannot start: nothing then watches the process, and the profile
+/// stays for the start-up purge). Nothing here runs on the caller's thread,
+/// which is the UI thread. Returns the thread, for the tests.
 fn end_in_background(
     child: Child,
     stream: Option<TcpStream>,
@@ -614,12 +628,17 @@ fn end_in_background(
     let mut child = Reap(child);
     let spawned = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
         // both dropped once the process has ended
-        let _profile = profile;
+        let mut profile = profile;
         let _web_page = web_page;
+        let mut reaped = || {
+            if let Some(profile) = profile.as_mut() {
+                profile.ended();
+            }
+        };
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.0.try_wait() {
-                return;
+                return reaped();
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -627,7 +646,9 @@ fn end_in_background(
         let _ = child.0.kill();
         #[cfg(test)]
         held_exit(child.0.id());
-        let _ = child.0.wait();
+        if child.0.wait().is_ok() {
+            reaped();
+        }
     });
     spawned
         .map_err(|e| log::warn!("media: no thread to end the plugin process: {e}"))
@@ -822,17 +843,34 @@ mod tests {
         (process, plugin)
     }
 
+    /// A process that ends at once, on every system.
+    fn quick() -> Command {
+        if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "exit", "0"]);
+            cmd
+        } else {
+            Command::new("true")
+        }
+    }
+
     #[test]
     fn the_browser_profile_goes_once_its_process_has_ended() {
         let root = std::env::temp_dir().join(format!("aurora-plugin-profile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let cache_path = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
-        // pids far above any pid_max: no process runs with them on Unix
-        let profile = |pid: u32| {
-            let dir = root.join("cef_cache").join(pid.to_string());
+        // a web page plugin launched as `launch` does, with its profile
+        let launched = |state: ProcState| {
+            let (mut process, plugin) = running(Instant::now() + Duration::from_secs(60));
+            let (child, profile) = crate::cef_profile::spawn(&mut quick()).expect("spawn");
+            let dir = root.join("cef_cache").join(child.id().to_string());
             std::fs::create_dir_all(dir.join("Default")).expect("profile");
             std::fs::write(dir.join("Default").join("Cookies"), b"db").expect("file");
-            (dir, Profile::of(&cache_path, pid))
+            process.child = Some(child);
+            process.profile = Some(profile);
+            process.remove_profile_after_exit(&cache_path);
+            process.state = state;
+            (process, plugin, dir)
         };
         let gone = |dir: &Path| {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -841,18 +879,19 @@ mod tests {
             }
             !dir.exists()
         };
-        // a plugin that failed, its process already gone
-        let (failed, p) = profile(2_147_483_101);
-        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
-        process.profile = p;
-        process.fail("test".into());
-        assert!(gone(&failed));
-        // a plugin dropped once its process is gone
-        let (dropped, p) = profile(2_147_483_102);
-        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
-        process.profile = p;
+        // asked to quit, and seen to have quit by `idle`
+        let (mut process, _plugin, dir) = launched(ProcState::Exiting);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !process.is_done() && Instant::now() < deadline {
+            process.idle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(process.is_done());
+        assert!(gone(&dir));
+        // dropped while it runs: the exit thread sees its end
+        let (process, _plugin, dir) = launched(ProcState::Running);
         drop(process);
-        assert!(gone(&dropped));
+        assert!(gone(&dir));
         let _ = std::fs::remove_dir_all(&root);
     }
 
