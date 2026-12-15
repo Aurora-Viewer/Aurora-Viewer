@@ -551,6 +551,10 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
+        } else if let Some((text, true)) = view.message {
+            // an error has no button beside it: its reason wraps over as many
+            // lines as it needs, never cut
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap());
         } else if let Some((text, error)) = view.message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)

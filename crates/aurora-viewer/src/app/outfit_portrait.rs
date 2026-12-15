@@ -250,6 +250,7 @@ impl App {
             && !s.shooting
         {
             s.shot_wanted = true;
+            self.snapshots.forget_draw_failure();
         }
     }
 

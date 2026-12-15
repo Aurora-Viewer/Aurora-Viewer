@@ -379,6 +379,11 @@ impl Snapshots {
         }
     }
 
+    /// A new shot is asked for: the reason of the one before is not its own.
+    pub(super) fn forget_draw_failure(&mut self) {
+        self.draw_failure = None;
+    }
+
     /// The photo under way is given up, and why is said.
     fn give_up(&mut self, why: DrawFailure) {
         self.job = None;
