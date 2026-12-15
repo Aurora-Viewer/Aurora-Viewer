@@ -38,6 +38,16 @@ fn pane(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> egui::Ui {
 }
 
 impl Editor {
+    /// The joints closing would lose, over every subject: what the close
+    /// warning counts.
+    pub(super) fn posed_total(&self, rig: &Rig) -> usize {
+        self.poser
+            .sessions
+            .values()
+            .map(|s| (0..rig.len()).filter(|b| s.posed(*b)).count())
+            .sum()
+    }
+
     pub(in crate::ik_edit) fn poser_ui(&mut self, ctx: &egui::Context, p: &Palette, world: &World, frame: &Frame) {
         if !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.poser.drag_checkpoint = false;
@@ -49,12 +59,7 @@ impl Editor {
         self.follow_selected_side(rig);
         let (mut library, mut settings, mut undo, mut redo, mut switch) = (false, false, false, false, false);
         let mut markers = false;
-        self.poser.edited_total = self
-            .poser
-            .sessions
-            .values()
-            .map(|s| (0..rig.len()).filter(|b| s.edited(*b)).count())
-            .sum();
+        self.poser.edited_total = self.posed_total(rig);
         let mut open = self.open;
         if self.compact_mode() {
             // undo and redo sit in the window's last row, with the reset;
