@@ -81,14 +81,8 @@ pub fn icon(ui: &mut egui::Ui, icons: &Icons, name: &str, p: &Palette, tint: Opt
 }
 
 /// The label of a row: the whole width, selected or not, in the row font.
-pub fn label(
-    ui: &mut egui::Ui,
-    label: egui::text::LayoutJob,
-    selected: bool,
-    sense: egui::Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
-) -> egui::Response {
-    let response = super::super::widgets::inventory_item_label(ui, label, selected, sense, bold_name);
+pub fn label(ui: &mut egui::Ui, label: egui::text::LayoutJob, selected: bool, sense: egui::Sense, bold: bool) -> egui::Response {
+    let response = super::super::widgets::inventory_item_label(ui, label, selected, sense, bold);
     super::super::widgets::reveal_search_selection(ui, &response, selected);
     response
 }

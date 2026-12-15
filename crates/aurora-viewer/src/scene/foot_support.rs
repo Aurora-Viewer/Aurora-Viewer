@@ -49,14 +49,18 @@ fn reach_box(root: Vec3, height: f32) -> (Vec3, Vec3) {
     )
 }
 
+impl ObjGpu {
+    pub(super) fn can_support_feet(&self) -> bool {
+        !self.hud && !self.rigged && self.owner_avatar.is_none()
+    }
+}
+
 impl Scene {
     /// Whether `ground_surface` traces object `idx`: solid, unworn volumes.
     pub(super) fn foot_support_candidate(g: &ObjGpu, object: &Object) -> bool {
         object.pcode == aurora_prim::params::LL_PCODE_VOLUME
             && object.update_flags & crate::build::edits::FLAGS_PHANTOM == 0
-            && !g.hud
-            && !g.rigged
-            && g.owner_avatar.is_none()
+            && g.can_support_feet()
     }
 
     /// Hold the highest level of the objects under the avatars `grounded`
@@ -204,7 +208,7 @@ mod tests {
         };
         let ankle = Vec3::new(3.0, 0.0, 50.6);
         let now = Instant::now();
-        let top = |scene: &Scene| scene.ground_surface(&world, frame, ankle, now).expect("floor").position.z;
+        let top = |scene: &Scene| scene.checked_ground_surface(&world, frame, ankle, now).expect("floor").position.z;
         assert!((top(&scene) - 50.5).abs() < 1e-3, "the drawn level until one is held");
         scene.update_foot_support(&world, &[avatar], now);
         assert_eq!(scene.geoms[&high].refs, 1);

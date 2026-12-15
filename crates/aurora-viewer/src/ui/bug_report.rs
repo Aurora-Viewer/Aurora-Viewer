@@ -506,7 +506,8 @@ impl BugReportUi {
                         .min_scrolled_height(editor_height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.add(
+                            crate::ui::widgets::text_edit(
+                                ui,
                                 egui::TextEdit::multiline(value)
                                     .char_limit(6000)
                                     .desired_rows(3)

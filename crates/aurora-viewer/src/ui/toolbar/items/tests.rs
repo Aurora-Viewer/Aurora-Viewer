@@ -49,6 +49,8 @@ fn entry(n: u128, parent: u128, name: &str, asset_type: i32, flags: u32) -> InvI
 fn inventory() -> Inventory {
     let mut inv = Inventory {
         owner: id(AGENT),
+        root: id(ROOT),
+        lib_root: id(LIBRARY),
         ..Default::default()
     };
     inv.add_folders(
@@ -107,10 +109,7 @@ fn placed_button(n: u128, name: &str) -> ToolButton {
 
 /// The button the entry `n` makes.
 fn made(inv: &Inventory, n: u128) -> ToolButton {
-    match offer(inv, id(n)) {
-        Some(Offer::Button(button)) => button,
-        other => panic!("{n:#x} makes no button: {other:?}"),
-    }
+    offer(inv, id(n)).unwrap_or_else(|| panic!("{n:#x} makes no button")).button
 }
 
 #[test]
@@ -179,68 +178,217 @@ fn the_button_made_names_the_asset_with_the_inventorys_icon_and_the_items_name()
     }
 }
 
-/// The bars keep the asset's id in settings every account shares and an
-/// interface exports: only an asset the agent holds with copy, modify and
-/// transfer makes a button (`actions::asset_uuid_shown`'s rule).
+/// The saved interfaces are shared by the accounts and exported: only an
+/// asset the agent holds with copy, modify and transfer is named by its id
+/// (`actions::asset_uuid_shown`'s rule). Any other item makes a button that
+/// names its place, and no id at all.
 #[test]
-fn only_an_asset_held_with_full_permissions_makes_a_button() {
+fn only_an_asset_held_with_full_permissions_is_named_by_its_id() {
     let with = |n: u128, change: &dyn Fn(&mut InvItem)| {
         let mut inv = inventory();
         let mut item = inv.items[&id(n)].clone();
         change(&mut item);
         inv.add_items(vec![item]);
-        offer(&inv, id(n))
+        offer(&inv, id(n)).unwrap_or_else(|| panic!("{n:#x} makes no button"))
+    };
+    let by_place = |n: u128, why: &str, offered: Offer| {
+        let place = offered.place.unwrap_or_else(|| panic!("{n:#x} {why}: no place"));
+        let command = &offered.button.command;
+        assert_eq!(target(command), None, "{n:#x} {why}");
+        assert!(place::valid(command, &place), "{n:#x} {why}");
+        // neither the asset's id nor the item's, in the command or the place
+        let written = format!("{command} {}", serde_json::to_string(&place).expect("written"));
+        for hidden in [asset(n), id(n)] {
+            assert!(!written.contains(&hidden.to_string()), "{n:#x} {why}: {written}");
+            assert!(!written.contains(&hidden.simple().to_string()), "{n:#x} {why}: {written}");
+        }
     };
     for n in [LANDMARK, SKY, WATER, DAY] {
         // the agent's own, full permissions
-        assert!(matches!(with(n, &|_| {}), Some(Offer::Button(_))), "{n:#x}");
+        let own = with(n, &|_| {});
+        assert!(
+            own.place.is_none() && target(&own.button.command).map(Kind::asset) == Some(asset(n)),
+            "{n:#x}"
+        );
         for (name, missing) in [("no copy", COPY), ("no modify", MODIFY), ("no transfer", TRANSFER)] {
-            assert_eq!(
-                with(n, &|item| item.owner_mask = FULL & !missing),
-                Some(Offer::Restricted),
-                "{n:#x} {name}"
-            );
+            by_place(n, name, with(n, &|item| item.owner_mask = FULL & !missing));
         }
         // someone else's item: what everyone may do with it, not its owner
         let others = |item: &mut InvItem| {
             item.owner = id(SOMEONE);
             item.everyone_mask = COPY;
         };
-        assert_eq!(with(n, &others), Some(Offer::Restricted), "{n:#x} someone else's");
+        by_place(n, "someone else's", with(n, &others));
         // a group's item, the agent's mask or not
         let group = |item: &mut InvItem| {
             item.group_owned = true;
             item.everyone_mask = COPY | TRANSFER;
         };
-        assert_eq!(with(n, &group), Some(Offer::Restricted), "{n:#x} group-owned");
+        by_place(n, "group-owned", with(n, &group));
         // a Library item: the Library account's, copied by everyone
         let library = |item: &mut InvItem| {
             item.owner = id(SOMEONE);
             item.parent = id(LIBRARY);
             item.everyone_mask = COPY;
         };
-        assert_eq!(with(n, &library), Some(Offer::Restricted), "{n:#x} Library");
+        let offered = with(n, &library);
+        assert!(offered.place.as_ref().is_some_and(|place| place.library), "{n:#x} Library");
+        by_place(n, "Library", offered);
         // everyone holds it whole
         let open = |item: &mut InvItem| {
             item.owner = id(SOMEONE);
             item.everyone_mask = FULL;
         };
-        assert!(matches!(with(n, &open), Some(Offer::Button(_))), "{n:#x} open to everyone");
+        assert_eq!(
+            target(&with(n, &open).button.command).map(Kind::asset),
+            Some(asset(n)),
+            "{n:#x} open to everyone"
+        );
     }
-    // a link to a restricted original is its original's answer
+    // a link to a restricted original names the link's own place
     let mut inv = inventory();
     let mut landmark = inv.items[&id(LANDMARK)].clone();
     landmark.owner_mask = FULL & !MODIFY;
     inv.add_items(vec![landmark]);
-    assert_eq!(offer(&inv, id(LINK)), Some(Offer::Restricted));
+    let linked = offer(&inv, id(LINK)).expect("the link's button");
+    assert_eq!(linked.place, place::of(&inv, id(LINK)));
+    by_place(LANDMARK, "linked", linked);
     // the item dragged answers for itself: another item holding the same
     // asset whole makes its own button, and frees nothing for this one
     inv.add_items(vec![InvItem {
         asset_id: asset(LANDMARK),
         ..entry(0x40, ROOT, "Home, my copy", 3, 0)
     }]);
-    assert_eq!(offer(&inv, id(LANDMARK)), Some(Offer::Restricted));
+    by_place(LANDMARK, "beside a free copy", offer(&inv, id(LANDMARK)).expect("its button"));
     assert_eq!(made(&inv, 0x40).command, landmark_command(LANDMARK));
+    // a restricted item of the Trash makes none, as a free one
+    let mut binned = inv.items[&id(BINNED)].clone();
+    binned.owner_mask = FULL & !TRANSFER;
+    inv.add_items(vec![binned]);
+    assert_eq!(offer(&inv, id(BINNED)), None);
+}
+
+/// A button that names a place lands with it, and leaves with it.
+#[test]
+fn a_place_goes_with_its_button_and_a_button_without_one_is_no_button() {
+    let mut inv = inventory();
+    let mut landmark = inv.items[&id(LANDMARK)].clone();
+    landmark.owner_mask = FULL & !MODIFY;
+    inv.add_items(vec![landmark]);
+    let Offer { button, place } = offer(&inv, id(LANDMARK)).expect("its button");
+    let place = place.expect("its place");
+    let key = button.command.clone();
+    let plain = ToolButton {
+        command: "inventory".into(),
+        icon: String::new(),
+        tooltip: String::new(),
+    };
+    let bars = || ToolbarSettings {
+        composed: true,
+        buttons: Some(vec![plain.clone(), button.clone()]),
+        ..Default::default()
+    };
+    // nothing offered it: a command that finds no item is no button
+    let mut settings = bars();
+    reconcile(&mut settings);
+    assert_eq!(settings.buttons.as_deref(), Some(&[plain.clone()][..]));
+    assert!(settings.item_places.is_empty() && settings.item_names.is_empty());
+    // dropped by the drag that offered its place
+    place::offer(&key, place.clone());
+    let mut settings = bars();
+    reconcile(&mut settings);
+    assert_eq!(placed(&settings, &key), Some(&button));
+    assert_eq!(settings.item_places.get(&key), Some(&place));
+    assert_eq!(settings.item_names.get(&key).map(String::as_str), Some("Home"));
+    // kept once another drag has offered something else
+    place::offer("item:landmark:at-0000000000000000", place.clone());
+    reconcile(&mut settings);
+    assert_eq!(settings.item_places.get(&key), Some(&place));
+    // a place written under another command (a file written by hand) goes,
+    // and its button with it
+    let mut forged = settings.clone();
+    forged.item_places.insert(
+        key.clone(),
+        place::Place {
+            name: "Elsewhere".into(),
+            ..place.clone()
+        },
+    );
+    reconcile(&mut forged);
+    assert!(forged.item_places.is_empty() && placed(&forged, &key).is_none());
+    // removed from the bars: its place goes with its name
+    settings.buttons = Some(vec![plain]);
+    reconcile(&mut settings);
+    assert!(settings.item_places.is_empty() && settings.item_names.is_empty());
+}
+
+/// The bars dim the button whose item this account does not have at its
+/// place, and say where it was looked for.
+#[test]
+fn a_button_whose_item_is_not_there_is_dimmed_and_says_why() {
+    let ctx = egui::Context::default();
+    let mut inv = inventory();
+    for folder in inv.folders.values_mut() {
+        folder.state = crate::world::inventory::FetchState::Fetched;
+    }
+    let mut landmark = inv.items[&id(LANDMARK)].clone();
+    landmark.owner_mask = FULL & !MODIFY;
+    inv.add_items(vec![landmark]);
+    let Offer { button, place } = offer(&inv, id(LANDMARK)).expect("its button");
+    let key = button.command.clone();
+    let mut settings = ToolbarSettings {
+        composed: true,
+        buttons: Some(vec![button, placed_button(SKY, "Dusk")]),
+        ..Default::default()
+    };
+    settings.item_places.insert(key.clone(), place.expect("its place"));
+    let mut bars = ToolbarUi::default();
+    // nothing sought yet, and an asset's button never is
+    assert_eq!(unavailable(&ctx, &key), None);
+    bars.seek_items(&ctx, &settings, &inv);
+    assert_eq!(unavailable(&ctx, &key), None, "the item is there");
+    assert_eq!(unavailable(&ctx, &landmark_command(SKY)), None);
+    assert_eq!(unavailable(&ctx, "inventory"), None);
+    assert_eq!(
+        resolve(&settings, &inv, &key),
+        Some(place::Found::Item(Kind::Landmark(asset(LANDMARK))))
+    );
+    assert_eq!(
+        resolve(&settings, &inv, &landmark_command(SKY)),
+        Some(place::Found::Item(Kind::Landmark(asset(SKY)))),
+        "an asset's button stands on its own"
+    );
+    assert_eq!(resolve(&settings, &inv, "inventory"), None);
+    // renamed in the inventory: no entry of the name any more
+    let mut renamed = inv.items[&id(LANDMARK)].clone();
+    renamed.name = "Home (old)".into();
+    inv.add_items(vec![renamed]);
+    bars.seek_items(&ctx, &settings, &inv);
+    assert_eq!(unavailable(&ctx, &key), Some(place::Found::Missing));
+    assert_eq!(resolve(&settings, &inv, &key), Some(place::Found::Missing));
+    let why = reason(&settings, &key, place::Found::Missing);
+    assert!(
+        why.contains("Home") && why.contains(aurora_i18n::tr!("common-my-inventory")),
+        "{why}"
+    );
+    assert_eq!(
+        reason(&settings, &key, place::Found::Loading),
+        aurora_i18n::tr!("toolbar-item-loading")
+    );
+    // the same inventory is not searched again; a change of it is
+    let found = bars.item_sought.found.clone();
+    bars.seek_items(&ctx, &settings, &inv);
+    assert!(Arc::ptr_eq(&found, &bars.item_sought.found));
+    let mut back = inv.items[&id(LANDMARK)].clone();
+    back.name = "Home".into();
+    inv.add_items(vec![back]);
+    bars.seek_items(&ctx, &settings, &inv);
+    assert_eq!(unavailable(&ctx, &key), None);
+    // the button gone from the bars: nothing kept of it
+    settings.item_places.clear();
+    bars.seek_items(&ctx, &settings, &inv);
+    assert_eq!(unavailable(&ctx, &key), None);
+    assert!(bars.item_sought.commands.is_empty());
 }
 
 #[test]
@@ -394,6 +542,14 @@ fn rlva_locks_the_buttons_of_what_it_refuses() {
     );
     assert!(!locked(&ctx, &landmark) && locked(&ctx, &sky));
     assert!(!locked(&ctx, "inventory") && !locked(&ctx, "item:not-an-id"));
+    // a button that names a place is locked by what it does, as an asset's
+    let at = place::Place {
+        name: "Dusk".into(),
+        ..Default::default()
+    };
+    let sky_at = place::command(What::Environment(SettingsKind::Sky), &at);
+    let landmark_at = place::command(What::Landmark, &at);
+    assert!(locked(&ctx, &sky_at) && !locked(&ctx, &landmark_at));
 }
 
 /// Where the test's bar button stands.
@@ -486,64 +642,6 @@ fn the_bars_take_the_item_dragged_once_it_left_its_window() {
     frame(&ctx, Some(inside), false);
     bars.carry_item(&ctx, Some((id(SKY), sky)), false);
     assert!(cargo(&ctx).is_some());
-}
-
-/// An item the bars refuse says so over their buttons only, out of the
-/// window it came from, and once let go there.
-#[test]
-fn a_refused_item_says_so_over_the_bars_and_when_let_go_there() {
-    let ctx = egui::Context::default();
-    let mut settings = ToolbarSettings {
-        composed: true,
-        buttons: Some(vec![ToolButton {
-            command: "inventory".into(),
-            icon: String::new(),
-            tooltip: String::new(),
-        }]),
-        ..Default::default()
-    };
-    let inside = egui::pos2(100.0, 100.0);
-    let away = egui::pos2(400.0, 300.0);
-    let on_bar = BAR_BUTTON.center();
-    let beside = BAR_BUTTON.right_center() + egui::vec2(NEAR - 2.0, 0.0);
-    let mut bars = ToolbarUi::default();
-    frame(&ctx, Some(inside), false);
-    frame(&ctx, Some(inside), false);
-    crate::ui::inventory::drag::demo_carry(&ctx, vec![id(LANDMARK)]);
-    // in its window, then over the world: none of the bars' business
-    bars.refuse_item(&ctx, id(LANDMARK), &settings);
-    assert!(!claims(&ctx));
-    frame(&ctx, Some(away), false);
-    bars.refuse_item(&ctx, id(LANDMARK), &settings);
-    assert!(!claims(&ctx));
-    // let go over the world: the world's, nothing said
-    frame(&ctx, Some(away), true);
-    bars.refuse_item(&ctx, id(LANDMARK), &settings);
-    assert!(!claims(&ctx) && !bars.take_item_refused());
-    // on a button of the bars, and right beside it: the world leaves it
-    for pos in [on_bar, beside] {
-        frame(&ctx, Some(away), false);
-        frame(&ctx, Some(away), false);
-        assert!(!claims(&ctx), "{pos:?}");
-        frame(&ctx, Some(pos), false);
-        bars.refuse_item(&ctx, id(LANDMARK), &settings);
-        assert!(claims(&ctx), "{pos:?}");
-        assert!(!bars.take_item_refused(), "held, not let go");
-    }
-    // locked bars take no button at all: they have nothing to refuse
-    settings.locked = true;
-    frame(&ctx, Some(away), false);
-    frame(&ctx, Some(away), false);
-    frame(&ctx, Some(on_bar), true);
-    bars.refuse_item(&ctx, id(LANDMARK), &settings);
-    assert!(!claims(&ctx) && !bars.take_item_refused());
-    // let go on the bar: said once
-    settings.locked = false;
-    frame(&ctx, Some(on_bar), true);
-    bars.refuse_item(&ctx, id(LANDMARK), &settings);
-    assert!(claims(&ctx));
-    assert!(bars.take_item_refused());
-    assert!(!bars.take_item_refused(), "once");
 }
 
 #[test]

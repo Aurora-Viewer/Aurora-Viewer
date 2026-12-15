@@ -172,10 +172,17 @@ pub(super) fn begins(ui: &egui::Ui, r: &egui::Response) -> bool {
 /// [`begins`] for a drag held with `button`: the inventory's own rows also
 /// start one with the right button, whose drop asks what to do
 /// ([`DropMenu`]), under the same threshold.
+///
+/// Only a widget that takes drags starts one. egui also counts a press on a
+/// click-only widget as "down on" it, until the pointer passes its click
+/// distance (6 points): a band started beside an explorer row's name, whose
+/// row took clicks only, picked the row up at the drag threshold (3 points)
+/// and dropped it into the folder the band ended on.
 fn begins_by(ui: &egui::Ui, r: &egui::Response, button: egui::PointerButton) -> bool {
     let latch = latch(ui.ctx());
     let dragged = latch.lock().dragged;
     let begins = !dragged
+        && r.sense.senses_drag()
         && r.is_pointer_button_down_on()
         && !egui::DragAndDrop::has_any_payload(ui.ctx())
         && ui.input(|i| {
@@ -202,8 +209,19 @@ pub(super) fn dragged_this_press(ctx: &egui::Context) -> bool {
     latch(ctx).lock().dragged
 }
 
+/// Whether `r` may pick its entry up: it takes drags (`begins_by` checks
+/// it too; here it also keeps the press latch to drag sources), no rubber
+/// band is out (`aurora::marquee::active`, which ends with the frame its
+/// list is no longer drawn) and no other widget's drag holds the press.
+fn may_pick_up(ctx: &egui::Context, r: &egui::Response) -> bool {
+    r.sense.senses_drag() && !super::aurora::marquee::active(ctx) && ctx.dragged_id().is_none_or(|dragged| dragged == r.id)
+}
+
 pub(super) fn source(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, st: &mut InventoryUi) {
     record_row(ui.ctx(), st.ui_id, id, r.rect);
+    if !may_pick_up(ui.ctx(), r) {
+        return;
+    }
     if ui.ctx().viewport_id() == egui::ViewportId::ROOT
         && r.is_pointer_button_down_on()
         && let Some(origin) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
@@ -858,6 +876,124 @@ mod fast_drag_tests {
         }
         assert_eq!(dropped, [item]);
         assert_eq!(clicks, 1, "a below-threshold release still clicks normally");
+    }
+}
+
+#[cfg(test)]
+mod pick_up_tests {
+    use super::*;
+
+    /// Press on a widget sensing `sense` and move the pointer 4 points:
+    /// past the drag threshold, within egui's click distance. Whether the
+    /// press picked the entry up.
+    fn picked_up(sense: egui::Sense, banding: bool) -> bool {
+        let ctx = egui::Context::default();
+        let mut st = InventoryUi::default();
+        let row = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 24.0));
+        let at = row.center();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if banding {
+                        super::super::aurora::marquee::hold_for_test(ui.ctx());
+                    }
+                    let response = ui.interact(row, egui::Id::unique("inventory pick-up row"), sense);
+                    source(ui, &response, Uuid::from_u128(1), false, &mut st);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        egui::DragAndDrop::has_any_payload(&ctx)
+    }
+
+    /// The cause of the moves by rubber band: egui counts a press on a
+    /// click-only row as "down on" it until the pointer passes its click
+    /// distance, and the row picked itself up at 3 points.
+    #[test]
+    fn a_click_only_row_never_picks_itself_up() {
+        assert!(!picked_up(egui::Sense::click(), false));
+        assert!(picked_up(egui::Sense::click_and_drag(), false), "a draggable row does");
+    }
+
+    /// The same at the gate every inventory drag source goes through
+    /// (object contents, notecard items, the texture preview).
+    #[test]
+    fn the_drag_gate_ignores_a_click_only_widget() {
+        let ctx = egui::Context::default();
+        let row = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 24.0));
+        let at = row.center();
+        let mut began = [false; 2];
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let click = ui.interact(row, egui::Id::unique("gate click row"), egui::Sense::click());
+                    began[0] |= begins(ui, &click);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        let ctx = egui::Context::default();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let drag = ui.interact(row, egui::Id::unique("gate drag row"), egui::Sense::click_and_drag());
+                    began[1] |= begins(ui, &drag);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(began, [false, true]);
+    }
+
+    /// Nothing is picked up while a rubber band is out.
+    #[test]
+    fn nothing_is_picked_up_while_a_band_is_drawn() {
+        assert!(!picked_up(egui::Sense::click_and_drag(), true));
     }
 }
 

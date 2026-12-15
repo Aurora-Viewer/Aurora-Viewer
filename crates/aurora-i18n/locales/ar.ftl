@@ -1138,7 +1138,7 @@ import-explode-hulls = هياكل متفجرة
 import-local-free = العرض المسبق المحلي المجاني
 import-local-apply = التقدم بطلب للاختيار
 import-local-images-only = اختار نسيج أو مادة للعرض المسبق المحلي
-import-local-staging-busy = إعداد وحدة المعالجة الرسومية مشغول؛ حاول مرة أخرى قريباً.
+
 import-base-standing = الدائمة
 import-base-walking = المشي
 import-base-sitting = جلسة
@@ -3535,7 +3535,7 @@ ui-environment-blue-density = الكثافة الزرقاء
 ui-environment-haze-density = كثافة الضباب
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = منذ آخر خروج
-ui-login-latest = أحدث
+
 ui-land-covenant-last-modified = آخر تعديل: { $when }
 ui-login-last-location = آخر موقع
 ui-login-favorites = المفضلة
@@ -4831,7 +4831,7 @@ inspect-creator-profile-tip = ملف تعريفي للمؤلف الأصلي لل
 inspect-totals-visible = الوجوه المرئية
 inspect-totals-complexity = التعقيد
 inspect-totals-textures = النسيج
-ui-login-installed = المركبة
+
 world-inventory-demo-instructions = التعليمات
 build-ui-features-intensity = الكثافة
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = كثافة تأثيرات الإضاءة مثل السماء المشرقة الواقعية والتعرض الدينامي. القيمة الافتراضية هي 1.0؛ وقيمة 0 تعطلها؛ والقيم بين 0 و 1 تجمع بين الإضاءات المحيطة والإضاءة HDR.
@@ -5279,7 +5279,7 @@ ui-options-stream-title-announce = إرسال العنوان إلى القناة
 ui-options-stream-title-announce-help = وكذلك يهمس العنوان على هذه القناة، للسيناريوهات التي تستمع إليه
 ui-options-stream-title-channel = القناة
 ui-options-mute-when-minimized = صمت عند التقليل إلى أدنى حد
-ui-options-mute-when-minimized-help = لا يوجد صوت على الإطلاق عندما يكون المشاهدُ مُقلَّصاً إلى شريط المهام (فقدان التركيز ليس كافياً). ليس في Wayland، الذي لا يخبر النافذة بأنها مُقلّصة
+
 ui-options-camera-smoothing = التسوية
 build-land-smooth = سلس
 ui-bars-block-list = القائمة المغلقة
@@ -7718,7 +7718,7 @@ build-ui-features-glass = الزجاج
 build-ui-object-locked = مقفلة
 ui-options-commands-to-an-avatar = إلى صورة
 ui-options-commands-to-a-region = إلى منطقة
-ui-login-version = النسخة
+
 ui-perf-compact-version = النسخة المدمجة
 ui-login-development-version = نسخة التطوير
 ui-minimap-green = أخضر
@@ -8088,7 +8088,7 @@ photo-quality-warning-title = هل تدفع الرسوميات إلى الحد �
 photo-quality-warning-text = تقوم جودة الصور برفع كل إعدادات الرسوميات إلى أقصى حد لها عندما تكون نافذة الصور مفتوحة: مسافة الرسم، مستوى التفاصيل (LOD)، الظلال، الانعكاسات، النسيج الكامل الدقة، MSAA 8x وصورة رسمت بحجم ضعف. على جهاز كمبيوتر أو بطاقة رسومية متواضعة، يمكن للمشاهد أن يتباطأ كثيراً، أو يتجمد أو يتعطل. ستعود إعدادتك عندما تطفئها أو تغلق نافذه الصور.
 photo-quality-warning-ok = شغل على أي حال
 photo-quality-loading = تحميل التفاصيل...{ $count } )المنسوجات(
-photo-quality-reduced = انخفاض الجودة: ذاكرة الفيديو ممتلئة تقريبا
+
 photo-quality-off-after-crash = إطفاء جودة الصور بعد حدوث عطل
 photo-quality-off-after-crash-help = عندما يتعطل أورورا أو يتم إيقافه بينما تكون جودة الصورة على، يقوم البدء التالي بإطفائه ويقول ذلك على شاشة الدخول.
 photo-freeze-hint = تم التقاطه الآن و يبقى على الشاشة حتى يتم حفظه
@@ -9949,10 +9949,10 @@ update-title = تتوفر معلومات مستكملة
 update-downloading-title = تنزيل التحديث
 update-ready-title = جاهز للتحديث
 update-intro = نسخة جديدة من أورورا تنتظرك
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = ما الجديد
-update-demo-notes = Added support for the latest version of Windows 10.• Support for Windows 8.1, Windows 7 and Windows Server 2012.••• ••• New features:• Advanced security features.• Newly added support for Windows XP, Vista and XP Professional•• Verified installation with rollback.•Verified installation without rollback• Verification of installation with Rollback if startup fails.• Verify installation••·••
+
 update-downloading = التنزيل جارٍ
 update-transfer = { $downloaded } / { $total } MB
 update-ready = تم إنجاز التنزيل.
@@ -11392,19 +11392,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = ألف - استعراض عام
 ui-land-overview-manage-tab = الإدارة
-ui-land-overview-people-tab = الأشخاص والأشياء
+
 ui-land-overview-change-picture = تغيير الصورة
 ui-land-overview-public-land = الأراضي العامة
-ui-land-overview-group-owner = مملوكة للمجموعة
-ui-land-overview-group-word = المجموعة
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } مجاني
-       *[other] { $count } مجاني
-    }
-ui-land-overview-access = الوصول
-ui-land-overview-arrival = الوصول
-ui-land-overview-open-to-all = مفتوح للجميع
+
+
 ui-land-overview-group-and-list = المجموعة والقائمة
 ui-land-overview-list-only = القائمة فقط
 ui-land-overview-arrival-blocked = مجمدة
@@ -11412,11 +11404,8 @@ ui-land-overview-arrival-fixed = نقطة الهبوط
 ui-land-overview-arrival-fixed-at = نقطة الهبوط ({ $position })
 ui-land-overview-arrival-anywhere = في أي مكان
 ui-land-overview-build = البناء
-ui-land-overview-build-group = البناء: مجموعة
-ui-land-overview-no-build = لا مبنى
-ui-land-overview-scripts = السيناريوهات
-ui-land-overview-scripts-group = النصوص: مجموعة
-ui-land-overview-no-scripts = لا توجد نصوص
+
+
 ui-land-overview-fly = الطيران
 ui-land-overview-no-fly = لا طيران
 ui-land-overview-push = الدفع
@@ -11426,21 +11415,20 @@ ui-land-overview-damage = الأضرار
 ui-land-overview-damage-tip = الضرر المسموح به: يمكنك أن تصاب هنا
 ui-land-overview-voice = الصوت
 ui-land-overview-no-voice = لا صوت
-ui-land-overview-object-entry = إدخال كائن
-ui-land-overview-object-entry-group = القيد الخاص بالكائن: مجموعة
-ui-land-overview-no-object-entry = لا يوجد قيد لأي جسم
+
+
 ui-land-overview-no-object-entry-tip = لا يمكن للأشياء من الطرود الأخرى أن تدخل هذا
 ui-land-overview-go-to-landing-point = اذهب إلى نقطة الهبوط
 ui-land-overview-go-to-parcel = اذهب إلى الطرد
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = قف على هذه القطعة لإنشاء معالمها.
-ui-land-overview-buy = شراء ...
+
 ui-land-overview-report = التقرير
 ui-land-overview-more = المزيد من الإجراءات
 ui-land-overview-copy-land-id = نسخة من بطاقة هوية الأرض
 ui-land-overview-description = وصف المشروع
 ui-land-overview-no-description = لا يوجد وصف
-ui-land-overview-covenant = عقد التركة
+
 ui-land-overview-read-all = قراءة كلها
 ui-land-overview-read-less = أظهر أقل
 ui-land-overview-resell =
@@ -11458,22 +11446,20 @@ ui-land-overview-never-modified = لم تعدل أبدا
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = معلومات
 ui-land-overview-estate = الممتلكات
-ui-land-overview-region = المنطقة
-ui-land-overview-in-search = قيد البحث
+
+
 ui-land-overview-traffic = حركة المرور
-ui-land-overview-acquired = المقتناة في 30 حزيران/يونيه 2014
-ui-land-overview-sale = البيع
-ui-land-overview-for-sale-price = للبيع: دولار ليبيري { $price }
+
+
 ui-land-overview-land-id = هوية البلد
-ui-land-overview-click-to-copy = انقر للنسخ
-ui-land-overview-media-and-sound = وسائط الإعلام والصوت
-ui-land-overview-media = وسائط الإعلام
+
+
 ui-land-overview-none = لا شيء
-ui-land-overview-no-page = لا توجد صفحة
+
 ui-land-overview-visitor = زائر
 ui-land-overview-officer = موظف
 ui-land-overview-view-as = انظر كـ
-ui-land-overview-view-as-tip = انظر إلى الطرد كما يراه الزائر: لا يمكن تغيير أي شيء أثناء تشغيل هذا الخيار
+
 region-title = المنطقة/الملكية
 region-help = المنطقة التي أنت فيها وممتلكاتها: القواعد، صحة المحاكاة، العهد
 region-people-tab = ألف - الناس
@@ -11959,24 +11945,20 @@ region-grid-position = الوظيفة
 region-server = حاسوب خدمة الشبكة
 region-experiences-value = { $trusted } موثوق بها { $allowed } مسموح بها
 ui-land-manage-access = من يستطيع المجيء
-ui-land-manage-rules = ماذا يمكن للزوار أن يفعلوا
-ui-land-manage-objects = الأجسام والأعداد الأولية
-ui-land-manage-visibility = الوضوح والبحث
-ui-land-manage-media = وسائط الإعلام والصوت
-ui-land-manage-environment = ألف - البيئة
+
+
 ui-land-manage-experiences = الخبرات
-ui-land-manage-sale = البيع والملكية
+
 ui-land-manage-build = البناء
 ui-land-manage-group = المجموعة
 ui-land-manage-apparent-time = الوقت الظاهري للنهار
-ui-land-manage-home-page = الصفحة الرئيسية
+
 ui-land-manage-replace-texture = النسيج المستبدل
 ui-land-manage-avatar-sounds = أصوات أفاتار
 ui-land-manage-size = الحجم
 ui-land-manage-type = النوع
-ui-land-manage-xp-allowed = التجارب المسموح بها
-ui-land-manage-xp-blocked = التجارب المعطلة
-ui-land-manage-sold-to = إلى { $who }
+
+
 ui-land-scripts-parcel-tab = هذه الأرض
 ui-land-scripts-mine-tab = ملحقاتي
 ui-land-scripts-waiting = طلب المعلومات ...
@@ -12003,7 +11985,7 @@ ui-land-scripts-attachments-search = اسم الجسم ...
 ui-land-scripts-results = الأجسام: { $shown } / { $total }
 ui-land-scripts-sort-tip = انقر للترتيب، ثم انقر مرة أخرى لعكس الترتيب.
 ui-land-manage-choose = اختار...
-ui-land-manage-env-custom-tip = "من المخزون" يفتح مختار الإعدادات، "التخصيص" محرر دورة اليوم في يوم الطرد.
+
 ui-land-picker-experience-title = اختار تجربة
 ui-land-picker-experience-hint = اسم الخبرة
 ui-land-picker-experience-rating = حتى
@@ -12031,62 +12013,50 @@ ui-land-manage-lock-public = ترى الإعدادات دون أن تتمكن م
 ui-land-manage-lock-group = أنت ترى الإعدادات دون أن تكون قادرا على تغييرها: فقط ضباط من { $group } مع القوى المطابقة يمكن.
 ui-land-manage-lock-owner = ترى الإعدادات دون أن تكون قادرا على تغييرها: فقط مالك الطرد يمكن.
 ui-land-manage-missing-power = قراءة فقط: هذا يحتاج إلى قوة المجموعة"{ $power }".
-ui-land-manage-access-why = اختار من يمكنه الدخول بدون "الجميع" تظهر خطوط حمراء حول الطرد للآخرين
+
 ui-land-manage-access-estate = لا تسمح الممتلكات للطرود بتقييد وصولهم إليها.
 ui-land-manage-set-by-estate = مطلوب من قبل التركة.
 ui-land-manage-see-in-region = المنطقة/الإقليم
 ui-land-manage-age = يجب أن يكون عمره 18 سنة أو أكثر
 ui-land-manage-age-desc = وكذلك وضع إطار للملكية: يمكن لصاحب الملكية أن يطلب ذلك.
 ui-land-manage-payment = معلومات المدفوعات في الملف
-ui-land-manage-group-enters = الفريق { $group } يدخل دون قيود
-ui-land-manage-passes = بيع التصاريح
-ui-land-manage-passes-desc = ويمنح تصريح الدخول دخولا مؤقتا لمن لا ترد أسماؤهم في القائمة.
+
+
 ui-land-manage-routing = توجيه النقل عن بعد
-ui-land-manage-routing-desc = حيث يصل أولئك الذين ينقلون هنا.
+
 ui-land-manage-landing-point = نقطة الهبوط
-ui-land-manage-landing-point-at = ({ $position })مواجهة( { $heading }يجب أن تكون على الطرد لوضعه
-ui-land-manage-landing-point-none = لا شيء، يجب أن تكون على الطرد لوضعه.
+
+
 ui-land-manage-clear = -مطهر .
-ui-land-manage-set-here = حدد هنا
-ui-land-manage-lists-elsewhere = قوائم الوصول والحظر: في "الأشخاص والأشياء"
-ui-land-manage-rules-why = "الجميع" يشمل المجموعة. يمكن للمملكة فرض بعض الإعدادات (التلف، الدفع).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = أحضروا الأشياء
 ui-land-manage-run-scripts = تشغيل النصوص
-ui-land-manage-use-with-care = استخدم بحذر
+
 ui-land-manage-safe = لا ضرر (آمن)
-ui-land-manage-safe-desc = القتال لا يأخذ الصحة هنا.
+
 ui-land-manage-push-desc = سيناريوهات الآخرين لا يمكن أن تدفعك
 ui-land-manage-push-region = قواعد المنطقة تأخذ الأسبقية
 ui-land-manage-see-avatars = رؤية والتحدث من الطرود المجاورة
-ui-land-manage-others = مصادر أخرى
-ui-land-manage-impact = ألف - الأثر { $impact } / { $capacity } على الطرد { $used } / { $max }
-ui-land-manage-selected-sat = انتخبت أو انضمت إلى: { $count }
+
+
 ui-land-manage-auto-return = الإعادة التلقائية لأشياء المقيمين الآخرين
-ui-land-manage-auto-return-desc = بعد هذا التأخير، تعود الأشياء التي تركها غير الأعضاء إلى مالكها. 0 = أبدا.
-ui-land-manage-return = الأجسام العائدة
-ui-land-manage-return-desc = حسب الفئة؛ مالك واحد في كل مرة في "الأشخاص والأشياء".
-ui-land-manage-return-others = آخرين
-ui-land-manage-return-group = المجموعة
-ui-land-manage-return-owner = المالك
+
+
 ui-land-manage-show-tip = تسليط الضوء على هذه الأجسام في العالم
 ui-land-people-show-tip = إبراز أشياء هذا المالك في العالم
 ui-land-manage-search-desc = L$ { $fee } وتستخدم الفئة والتصنيف والصورة والوصف في النتائج.
-ui-land-manage-category-rating = الفئة والتصنيف
-ui-land-manage-visibility-advanced = متقدمة: الاسم، الوصف، الصورة (الاسم والصورة أيضا في العنوان)
-ui-land-manage-name = الاسم
+
+
 ui-land-manage-picture-desc = يظهر في البحث وفي العنوان.
-ui-land-manage-show = عرض
-ui-land-manage-hide = إخفاء
-ui-land-manage-media-why = الموسيقى (URL، المفضلة)، وسائط الطرد (النوع، الصفحة، النسيج المستبدل، الحجم، الحلقة)، الإشارات والأصوات، أصوات avatar (كل شخص / مجموعة)، الصوت (على، مقتصر على الطرد)، إخفاء MOAP.
-ui-land-manage-parcel-media = الوسائل
+
+
 ui-land-manage-env-region = باء - المنطقة
 ui-land-manage-env-inventory = من المخزون
 ui-land-manage-env-custom = العرف
-ui-land-manage-environment-why = السماء والماء ودورة النهار التي ترى على قطعة الأرض
+
 ui-land-manage-environment-advanced = متقدمة: طول النهار والانحراف، وارتفاعات السماء
-ui-land-manage-ground-water = الأرض والمياه
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } مسموح بها
@@ -12095,12 +12065,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } مسدودة
        *[other] { $blocked } مسدودة
     }
-ui-land-manage-sale-why = بيع (السعر، إلى من، مع الأشياء)، إلغاء البيع، اختيار المجموعة، السند للمجموعة والمساهمة، التخلي، استرداد، معلومات النص.
-ui-land-manage-ownership = الملكية
-ui-land-manage-acquired-on = المقتناة في 30 حزيران/يونيه 2014 { $date }
+
+
 ui-land-people-allowed = مسموح به دائما
 ui-land-people-banned = محظور
-ui-land-people-ban = حظر
+
 ui-land-people-left = { $left } المتبقية
 ui-land-people-allowed-hint = وهم يأتون حتى عندما يكون الوصول إليهم مقيدا.
 ui-land-people-banned-hint = ولا يمكن للمقيمين المحظورين دخول البلد أو التحليق فوقه.
@@ -12110,7 +12079,7 @@ ui-land-people-selected =
        *[other] { $count } مختارة
     }
 ui-land-people-remove = حذف
-ui-land-people-duration = المدة ...
+
 ui-land-people-owners = الأجسام حسب المالك
 ui-land-people-owners-count =
     { $objects ->
@@ -13453,7 +13422,7 @@ water-effects-title = ألف - المياه
 water-effects-enabled = تعزيز الآثار المائية
 water-effects-help = تأثيرات المياه المحلية لمياه المنطقة. الأشياء والأوفاتارات تحتفظ بمحاكاة فيزياءهم.
 water-effects-quality = نوعية الآثار
-water-effects-quality-help = يتحكم في مسافة التفاعل، وتفاصيل المحاكاة وعدد القطرات والفقاعات. يتم الاحتفاظ بالخيارات الفردية.
+
 water-effects-waves = الموجات الهندسية
 water-effects-shore = رغوة ساحلية
 water-effects-contact = رغوة حول الأشياء
@@ -13693,7 +13662,7 @@ poser-bone-toe = أصابع القدم
 poser-mode-rotation = التناوب
 poser-mode-position = الوظيفة
 poser-mode-scale = الجدول
-poser-delta = المُقلّصات تُظهر فقط تغييراتي (غير المُمسّة تقرأ صفر)
+
 poser-mirror = مرآة إلى الجانب الآخر
 poser-flip = القفل
 poser-symmetry-lr = من اليسار إلى اليمين
@@ -13813,8 +13782,8 @@ poser-options-overwrite = اسأل قبل استبدال الوضع
 poser-show-gizmo = أظهر اليدوية على المفصل المختار
 poser-handles = يدوية
 poser-values-total = المجموع الفرعي
-poser-tip-values-total = يظهر كل مزلقة الزاوية الكاملة للمفصل، بما في ذلك انحناءه الأولي.
-poser-tip-values-change = يظهر كل مُسلّط فقط ما تغيرته منذ بدء الوضع. لا تلمس يقرأ 0.
+
+
 poser-values-change = التغيير
 poser-handles-show = عرض
 poser-handles-hide = إخفاء
@@ -14637,7 +14606,7 @@ wearable-not-worn = ارتدي هذا البند قبل تحريره.
 wearable-changed = هذا البند المظهر تغير أو لم يعد يرتدى. افتح مرة أخرى لتحريرها.
 wearable-error = لم يكن من الممكن قراءة أو حفظ هذا الأصل المظهري.
 wearable-readonly = لا يمكن تعديل هذا البند.
-wearable-texture-inventory = إختار نسيج من مخزونك.
+
 wearable-local-preview = الحفظ يحتفظ بمراجع النسيج المحلي دون تحميل الصور.
 wearable-loading = ... تحميل البند المظهر
 wearable-saving = إنقاذ ...
@@ -15159,7 +15128,7 @@ ui-weather-northern-lights-direction-tip = حيث يوجد الشفق، كما �
 ui-weather-northern-lights-height = الطول
 ui-weather-northern-lights-height-tip = مدى ارتفاع قدمه عند النظر إليه: منخفض فوق الأفق، أو مرتفع فوق الرأس
 ui-weather-northern-lights-colours = الألوان
-ui-weather-northern-lights-colours-tip = أخضر بالكامل، أو أخضـر تحت البنفسجي، أو تحت الأحمر كما في عاصفة قوية
+
 ui-weather-northern-lights-green = أخضر
 ui-weather-northern-lights-violet = فيرول
 ui-weather-northern-lights-red = الأحمر
@@ -17286,4 +17255,35 @@ toolbar-exported = صُدّرت الواجهة «{ $name }» إلى بطاقة �
 toolbar-export-failed = تعذّر تصدير الواجهة إلى بطاقة ملاحظات.
 toolbar-export-unavailable = تعذّر تصدير «{ $name }» لأن { $folder } يحتوي على بطاقة ملاحظات تحمل الاسم نفسه ولا يمكن استبدالها. غيّر اسم الواجهة أو البطاقة.
 toolbar-item-source = عنصر المخزون: { $name }
-toolbar-item-restricted = يمكن تحويل معلَم أو بيئة إلى زر فقط إذا كنت تملك صلاحيات النسخ والتعديل والنقل كاملة.
+
+# Carried forward from the existing language pack.
+login-vr-start-off-back-on = إعداد VR عند البدء
+hover-height-crouching = الانحناء
+update-notes-maintenance = الصيانة
+ui-land-overview-covenant = العهد
+ui-land-covenant-none = هذه الممتلكات ليس لها عهد.
+ui-land-facts-rating = التصنيف
+ui-land-facts-category = الفئة
+ui-land-foot-create-landmark = إضافة معالم
+ui-land-m-category = الفئة
+ui-land-m-empty = فارغ
+ui-land-m-media-url = موقع الوسائط
+ui-land-m-selected = مختارة
+ui-land-m-pass-price = السعر
+ui-land-m-put-back = ضعها في مكانها
+ui-land-m-rating = التصنيف
+ui-land-m-sec-rules = القواعد
+ui-land-m-env-source = الاستخدام
+ui-land-m-sec-ownership = الملكية
+ui-land-m-sell-passes = بيع التصاريح
+ui-land-p-nearby = بالقرب
+ui-sea-tab-weather = الطقس
+ui-sea-source-mine = حدد هنا
+ui-sea-preset = المحدد مسبقاً
+ui-sea-preset-breeze = بريز
+ui-sea-limits = الحدود
+ui-sea-wet-darken = الظلام
+ui-weather-fall-opacity = انعدام الشفافية
+ui-weather-thickness = كثافة الضباب
+vehicle-drift = الحركة مع الرياح
+world-ban-wall-group = أعضاء المجموعة فقط
