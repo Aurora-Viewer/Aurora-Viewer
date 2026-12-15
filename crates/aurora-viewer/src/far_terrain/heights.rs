@@ -223,6 +223,44 @@ fn hash(data: &[u8], seed: u64) -> u64 {
     })
 }
 
+/// How many times each kept file was forgotten (Saved regions › Forget).
+/// A write queued before a Forget and run after it would bring the file
+/// back: `Store::put` reads the count, `write_kept` writes only if it has
+/// not moved.
+static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+/// Held while a kept file is written or deleted, so that the two never
+/// cross (background threads only: the frame never waits for it).
+static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// How many times a kept file was forgotten so far.
+pub(super) fn forgotten(file: &Path) -> u64 {
+    let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    counts.get(file).copied().unwrap_or(0)
+}
+
+/// A kept file is forgotten from now on: what was queued for it before is
+/// not written. Its deletion follows, in the background (`remove_kept`).
+pub(super) fn forget_file(file: &Path) {
+    let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    *counts.entry(file.to_owned()).or_default() += 1;
+}
+
+/// Writes a kept file, unless it was forgotten since `was` was read
+/// (`forgotten`). Whether it was written.
+pub(super) fn write_kept(file: &Path, was: u64, data: &[u8]) -> std::io::Result<bool> {
+    let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if forgotten(file) != was {
+        return Ok(false);
+    }
+    crate::cache::write(file, data).map(|()| true)
+}
+
+/// Deletes a kept file, after any write of it under way.
+pub(super) fn remove_kept(file: &Path) -> std::io::Result<()> {
+    let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    crate::cache::remove(file)
+}
+
 /// The cache file of a region: the store's names come from ids, so grid and
 /// region make one.
 pub(super) fn path(dir: &Path, grid: &str, cell: Cell, extension: &str) -> PathBuf {
@@ -345,14 +383,16 @@ impl<T: Kept> Store<T> {
         }
     }
 
-    /// A region as it is now: kept, and written in the background.
+    /// A region as it is now: kept, and written in the background (not
+    /// once the region was forgotten meanwhile: `write_kept`).
     pub fn put(&mut self, cell: Cell, kept: T) {
         let kept = Arc::new(kept);
         if let Some(dir) = &self.dir {
             let file = path(dir, &self.grid, cell, T::EXTENSION);
             let (key, kept) = (hash(self.grid.as_bytes(), 0), kept.clone());
+            let forgotten = forgotten(&file);
             rayon::spawn(move || {
-                if let Err(e) = crate::cache::write(&file, &kept.encode(key, handle(cell))) {
+                if let Err(e) = write_kept(&file, forgotten, &kept.encode(key, handle(cell))) {
                     log::debug!("far terrain: {} not kept: {e}", T::EXTENSION);
                 }
             });

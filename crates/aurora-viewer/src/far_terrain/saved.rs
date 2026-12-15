@@ -79,7 +79,7 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
 pub fn forget(dir: &Path, grid: &str, cell: Cell) -> bool {
     EXTENSIONS.iter().fold(true, |all, ext| {
         let file = heights::path(dir, grid, cell, ext);
-        match crate::cache::remove(&file) {
+        match heights::remove_kept(&file) {
             Ok(()) => all,
             Err(e) => {
                 log::warn!("far terrain: a saved region's {ext} file not deleted: {e}");
@@ -134,6 +134,11 @@ impl Listing {
     pub fn forget(&mut self, cell: Cell) {
         self.regions.retain(|r| r.cell != cell);
         if let Some((grid, dir)) = self.place.clone() {
+            // (now, not in the background: a picture queued for writing
+            // before this is not written after the deletion)
+            for ext in EXTENSIONS {
+                heights::forget_file(&heights::path(&dir, &grid, cell, ext));
+            }
             rayon::spawn(move || {
                 forget(&dir, &grid, cell);
             });
@@ -194,6 +199,16 @@ mod tests {
         assert_eq!(read(&dir, "agni").len(), 1);
         assert_eq!(read(&dir, "aditi").len(), 1, "another grid's stays");
         assert!(forget(&dir, "agni", (5, 5)), "nothing there is no error");
+        // a picture queued before a Forget is not written after it, one
+        // queued after it is
+        let file = heights::path(&dir, "agni", (1006, 1001), "survey");
+        let queued = heights::forgotten(&file);
+        heights::forget_file(&file);
+        assert!(forget(&dir, "agni", (1006, 1001)));
+        assert!(!heights::write_kept(&file, queued, &survey).expect("no error"));
+        assert!(crate::cache::size(&file).is_none(), "not brought back");
+        assert!(heights::write_kept(&file, heights::forgotten(&file), &survey).expect("written"));
+        assert!(crate::cache::size(&file).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

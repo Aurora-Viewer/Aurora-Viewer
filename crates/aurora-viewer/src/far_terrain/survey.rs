@@ -715,12 +715,15 @@ pub struct Around<'a> {
     pub land: &'a HashMap<Cell, [u32; 2]>,
     /// Nothing is left to build around.
     pub quiet: bool,
-    /// For the maps alone (far land off): the parts of the regions' squares
+    /// For the maps (their pictures on): the parts of the regions' squares
     /// kept less than `MAPS_AGAIN` ago (`RegionSurvey::fresh_parts`), None
     /// while read. A square is then surveyed as soon as some of it lies
     /// within the draw distance, those parts, and again as more of it does;
     /// else only once it all does, whole.
     pub kept: Option<&'a HashMap<Cell, Option<[u16; 16]>>>,
+    /// The far land is on too: with `kept`, a square all within the draw
+    /// distance is still taken whole every `AGAIN`, as without the maps.
+    pub whole: bool,
 }
 
 impl Rounds {
@@ -798,15 +801,32 @@ impl Rounds {
         let Some(kept) = a.kept else {
             // (a capture for the maps alone, of some parts, does not put
             // off the whole square's)
-            let again = done.is_none_or(|(t, parts)| *parts != ALL || a.now.duration_since(*t) >= AGAIN);
-            return (settled == ALL && again).then_some(ALL);
+            return self.whole(a, place, settled).then_some(ALL);
         };
+        if a.whole && self.whole(a, place, settled) {
+            return Some(ALL);
+        }
         let square = (place.1.1 * SQUARES + place.1.0) as usize;
         let kept = kept.get(&place.0).copied().flatten()?[square];
         let lately = done.filter(|(t, _)| a.now.duration_since(*t) < MAPS_AGAIN).map_or(0, |d| d.1);
         let have = kept | lately;
         let new = settled & !have;
         (new != 0 && (have == 0 || new.count_ones() >= FEW || new == !have)).then_some(settled)
+    }
+
+    /// Whether a square all settled is due whole, for the far land: never
+    /// taken whole, or `AGAIN` ago.
+    fn whole(&self, a: &Around, place: Place, settled: u16) -> bool {
+        let again = self
+            .done
+            .get(&place)
+            .is_none_or(|(t, parts)| *parts != ALL || a.now.duration_since(*t) >= AGAIN);
+        settled == ALL && again
+    }
+
+    /// The number of the square asked for and waited for, if any.
+    pub fn asked(&self) -> Option<u64> {
+        self.asked.map(|(tag, ..)| tag)
     }
 
     /// The squares with all their land and some of them within the draw
@@ -1297,6 +1317,7 @@ mod tests {
             land: &land,
             quiet,
             kept: None,
+            whole: false,
         };
         let mut rounds = Rounds::default();
         assert_eq!(rounds.next(&around(0, true)), None, "just come");
@@ -1354,6 +1375,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: (kept == "kept").then_some(&nothing),
+            whole: false,
         };
         let mut far = Rounds::default();
         far.next(&around(0, "far land"));
@@ -1446,6 +1468,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: Some(&kept),
+            whole: false,
         };
         let mut rounds = Rounds::default();
         let asked = |rounds: &mut Rounds, from: u64| {
@@ -1459,6 +1482,38 @@ mod tests {
         assert!(asked(&mut rounds, 62).is_none(), "done this session");
         rounds.forget((1000, 1000));
         assert!(asked(&mut rounds, 130).is_some(), "forgotten: again");
+    }
+
+    #[test]
+    fn with_the_far_land_on_the_maps_still_get_the_parts_in_range() {
+        let land = HashMap::from([((1000, 1000), [u32::MAX; 2])]);
+        let start = Instant::now();
+        let place = ((1000, 1000), (0, 0));
+        let ask = |kept: Option<[u16; 16]>, whole: bool, draw_distance: f32| {
+            let kept = kept.map(|k| HashMap::from([((1000, 1000), Some(k))]));
+            let mut rounds = Rounds::default();
+            let a = |secs: u64| Around {
+                now: start + Duration::from_secs(secs),
+                eye: (256_000.0 + 32.0, 256_000.0 + 32.0),
+                over_sea: 2.0,
+                draw_distance,
+                land: &land,
+                quiet: true,
+                kept: kept.as_ref(),
+                whole,
+            };
+            rounds.next(&a(0));
+            (20..60).find_map(|t| rounds.next(&a(t)).filter(|n| n.1 == place).map(|n| n.2))
+        };
+        // a short draw distance: the square is never all within it
+        assert_eq!(ask(None, true, 40.0), None, "the far land alone waits for the whole square");
+        let parts = ask(Some([0; 16]), true, 40.0).expect("the maps' parts, far land on");
+        assert!(parts != 0 && parts != ALL);
+        assert_eq!(ask(Some([0; 16]), false, 40.0), Some(parts), "as with the far land off");
+        // all within it, and all kept for the maps: still whole for the far
+        // land, and not again for the maps alone
+        assert_eq!(ask(Some([u16::MAX; 16]), true, 50.0), Some(ALL));
+        assert_eq!(ask(Some([u16::MAX; 16]), false, 50.0), None);
     }
 
     #[test]
@@ -1477,6 +1532,7 @@ mod tests {
                 land: &land,
                 quiet: true,
                 kept: Some(&kept),
+                whole: false,
             };
             rounds.next(&a(0));
             std::iter::successors(rounds.next(&a(20)), |_| rounds.next(&a(22)))
@@ -1507,6 +1563,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: Some(&reading),
+            whole: false,
         };
         rounds.next(&a(0));
         assert_eq!(rounds.next(&a(20)), None);
@@ -1525,6 +1582,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: Some(&kept),
+            whole: false,
         };
         let mut rounds = Rounds::default();
         rounds.next(&a(0));
@@ -1593,6 +1651,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: Some(&kept),
+            whole: false,
         };
         let mut rounds = Rounds::default();
         rounds.next(&a(0));
@@ -1640,6 +1699,7 @@ mod tests {
             land: &land,
             quiet: true,
             kept: None,
+            whole: false,
         };
         let mut rounds = Rounds::default();
         rounds.in_range.insert(place, [Some(start); 16]);

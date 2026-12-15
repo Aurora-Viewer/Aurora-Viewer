@@ -83,6 +83,8 @@ pub struct MapSurveys {
     /// it ends, nor in place of the one made after it.
     decoding: HashMap<Cell, u64>,
     next: u64,
+    /// The grid the pictures are of (`set_grid`).
+    grid: String,
     tx: crossbeam_channel::Sender<Decoded>,
     rx: crossbeam_channel::Receiver<Decoded>,
 }
@@ -96,6 +98,7 @@ impl Default for MapSurveys {
             wanted: HashSet::new(),
             decoding: HashMap::new(),
             next: 0,
+            grid: String::new(),
             tx,
             rx,
         }
@@ -172,8 +175,18 @@ impl MapSurveys {
         });
     }
 
-    /// Everything shown or on the way let go: another grid (`MapTiles::
-    /// configure`), whose cells are not those of the pictures kept.
+    /// The grid we are on, as the far terrain names what it keeps: another
+    /// one lets go of every picture, even when it shares its map server
+    /// with the last (a Hypergrid destination that names none of its own).
+    pub fn set_grid(&mut self, grid: &str) {
+        if self.grid != grid {
+            self.grid = grid.to_owned();
+            self.clear();
+        }
+    }
+
+    /// Everything shown or on the way let go: another grid (`set_grid`,
+    /// `MapTiles::configure`), whose cells are not those of the pictures kept.
     pub fn clear(&mut self) {
         self.shown.clear();
         self.wanted.clear();
@@ -419,6 +432,17 @@ mod tests {
         maps.tx.send((cell, 2, new.clone(), image())).expect("open channel");
         maps.update(&ctx);
         assert!(maps.shown.get(&cell).is_some_and(|s| Arc::ptr_eq(&s.from, &new)));
+        assert!(maps.decoding.is_empty());
+    }
+
+    #[test]
+    fn a_grid_of_another_name_lets_go_of_the_pictures_and_the_same_keeps_them() {
+        let mut maps = super::MapSurveys::default();
+        maps.set_grid("one");
+        maps.decoding.insert((1000, 1000), 1);
+        maps.set_grid("one");
+        assert_eq!(maps.decoding.len(), 1);
+        maps.set_grid("two");
         assert!(maps.decoding.is_empty());
     }
 

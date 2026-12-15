@@ -95,6 +95,7 @@ impl App {
         }
         // (as the map's own tiles: `map_tiles.configure`)
         let grid = self.far_grid();
+        self.map_tiles.surveys.set_grid(grid.as_deref().unwrap_or_default());
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
@@ -166,6 +167,7 @@ impl App {
                 limits,
                 dt: self.prev_dt,
                 objects_lead,
+                maps,
                 objects: far_terrain::objects_wanted(&self.settings) || crate::demo::far_terrain::scenario().is_some_and(|s| s.objects),
                 land,
             },

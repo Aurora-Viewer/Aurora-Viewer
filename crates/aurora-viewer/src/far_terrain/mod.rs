@@ -136,6 +136,10 @@ pub struct Input<'a> {
     /// square lies within the draw distance, whatever is building elsewhere,
     /// each part again only after `survey::MAPS_AGAIN`.
     pub land: bool,
+    /// Whether the maps show the pictures (`MapSettings::mini_surveyed`).
+    /// With the far land on too, the parts within the draw distance are
+    /// still surveyed for them, besides the whole squares.
+    pub maps: bool,
 }
 
 /// What the region we are on has said of its grid, on OpenSim.
@@ -640,6 +644,12 @@ impl FarTerrain {
                 self.taken.remove(&picture.tag);
             }
         }
+        // (a request that ended without a picture, or whose picture was let
+        // go: its print goes with it)
+        let asked = self.rounds.asked();
+        let came = &self.came;
+        self.taken
+            .retain(|tag, _| Some(*tag) == asked || came.iter().any(|(.., picture)| picture.tag == *tag));
         while let Ok((epoch, place, parts, survey)) = self.added.1.try_recv() {
             // (one let go: everything started over, or its region was
             // forgotten; nothing to try again, `forget` and `start_over`
@@ -699,7 +709,7 @@ impl FarTerrain {
         // for when their pictures come); what builds elsewhere, other
         // avatars coming and going, does not hold a square back: only its
         // own objects loading do (`Scene::survey`)
-        let kept: Option<HashMap<Cell, Option<[u16; 16]>>> = (!input.land).then(|| {
+        let kept: Option<HashMap<Cell, Option<[u16; 16]>>> = (input.maps || !input.land).then(|| {
             let unix = unix_now();
             let cells: Vec<Cell> = self.land.keys().copied().collect();
             cells
@@ -727,6 +737,7 @@ impl FarTerrain {
             land: &self.land,
             quiet: input.quiet || !input.land,
             kept: kept.as_ref(),
+            whole: input.land,
         });
         if let Some((tag, place, _)) = next {
             // (read now, for when its pictures come)

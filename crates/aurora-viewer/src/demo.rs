@@ -7444,9 +7444,14 @@ pub fn events() -> Vec<NetEvent> {
     // see-through faces)
     if let Some((alpha, metal)) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
         let (px, py) = (146.0, 140.0);
+        // (over the highest land under it: flat, it would dip under a slope)
+        let top = (0..=16)
+            .flat_map(|i| (0..=12).map(move |j| (px - 8.0 + i as f32, py - 6.0 + j as f32)))
+            .map(|(x, y)| g(x, y))
+            .fold(g(px, py), f32::max);
         add(prim(
             id,
-            Vec3::new(px, py, g(px, py) + 0.3),
+            Vec3::new(px, py, top + 0.3),
             Quat::IDENTITY,
             Vec3::new(16.0, 12.0, 0.1),
             boxp,
