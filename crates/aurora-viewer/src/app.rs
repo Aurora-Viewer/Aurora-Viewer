@@ -5594,16 +5594,27 @@ impl App {
                 // a suppressed sound replays this, not the last full
                 // update's -- a stop packet cancels that restore, and a
                 // replacement while blocked is what later restores
+                let mut retained = false;
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
+                    retained = true;
                 }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
+                    // record the suppression: the restore pass keys on
+                    // this set, and an ancestor update that left this
+                    // child unresolved gave it no entry (no full update
+                    // of its own, no block-list version change), so
+                    // without it the stored loop would never restore
+                    if retained {
+                        self.sound_blocks.1.insert(object);
+                    }
                     return;
                 }
+                self.sound_blocks.1.remove(&object);
                 self.scene
                     .sounds
                     .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
