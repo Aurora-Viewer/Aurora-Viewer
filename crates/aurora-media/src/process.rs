@@ -225,7 +225,10 @@ impl PluginProcess {
 
     /// Remove `profile`, the folder of this process's browser profile, once
     /// the process has ended (`cef_profile.rs`).
-    pub(crate) fn remove_profile_after_exit(&mut self, profile: Profile) {
+    pub(crate) fn remove_profile_after_exit(&mut self, mut profile: Profile) {
+        if let Some(pid) = self.pid() {
+            profile.set_plugin(pid);
+        }
         self.profile = Some(profile);
     }
 
