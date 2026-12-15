@@ -664,6 +664,18 @@ impl AvatarNames {
         self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
     }
 
+    /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
+    /// without its username: the display name alone, as chat shows it while
+    /// Preferences › Chat hides usernames (`World::chat_name`). None when
+    /// `from` is not that complete name (the stand-in of RLVa's
+    /// `@shownames`, a name written before the cache knew it) or names no
+    /// username: a stand-in is never told by the id behind it.
+    pub fn without_username(&self, id: &Uuid, from: &str) -> Option<String> {
+        let n = self.get_in(NameScope::Roster, id)?;
+        n.chat_username(&self.options)?;
+        (n.complete(&self.options) == from).then(|| n.display(&self.options))
+    }
+
     /// Complete name ("Jane Doe (janedoe)") if known.
     pub fn complete(&self, id: &Uuid) -> Option<String> {
         self.complete_in(NameScope::World, id)

@@ -217,7 +217,13 @@ pub(super) fn header(ui: &mut egui::Ui, p: &Palette, settings: &ToolbarSettings)
         widgets::glyph(ui, super::drawers::CUSTOMIZE_ICON, p.violet_light, 16.0);
         ui.label(egui::RichText::new(aurora_i18n::tr!("toolbar-interface-edit")).strong());
     });
-    if settings.locked {
-        ui.label(egui::RichText::new(aurora_i18n::tr!("toolbar-edit-locked")).small().color(p.muted));
+    // the frame's lock is set aside while the editor is open: the saved
+    // one says whether the interface locks again on closing
+    if super::ToolbarUi::lock_shown(ui.ctx(), settings.locked) {
+        ui.label(
+            egui::RichText::new(aurora_i18n::tr!("toolbar-edit-lock-paused"))
+                .small()
+                .color(p.muted),
+        );
     }
 }

@@ -25,6 +25,7 @@ pub(crate) struct Preferences {
     ground_feet: bool,
     ground_while_moving: bool,
     ground_max_height: f32,
+    crouch_glide: f32,
 }
 
 impl Default for Preferences {
@@ -36,6 +37,7 @@ impl Default for Preferences {
             ground_feet: false,
             ground_while_moving: false,
             ground_max_height: super::DEFAULT_GROUND_FEET_HEIGHT,
+            crouch_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
         }
     }
 }
@@ -49,6 +51,7 @@ impl Preferences {
             ground_feet: settings.ground_avatar_feet,
             ground_while_moving: settings.ground_feet_while_moving,
             ground_max_height: super::foot_height_limit(settings.ground_feet_max_height),
+            crouch_glide: crate::world::hover_height::glide_seconds(settings.crouch_hover_glide),
         }
     }
 
@@ -59,6 +62,7 @@ impl Preferences {
         settings.ground_avatar_feet = self.ground_feet;
         settings.ground_feet_while_moving = self.ground_while_moving;
         settings.ground_feet_max_height = super::foot_height_limit(self.ground_max_height);
+        settings.crouch_hover_glide = crate::world::hover_height::glide_seconds(self.crouch_glide);
     }
 }
 

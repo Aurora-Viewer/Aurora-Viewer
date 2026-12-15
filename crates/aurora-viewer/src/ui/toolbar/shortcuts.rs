@@ -18,7 +18,10 @@
 //! runs like its Aurora menu entry (`fallback`). The keys text fields, the
 //! chat and the system keep, and those of Preferences › Shortcuts, are
 //! refused (`refusal`); one a Preferences action has is taken over, the
-//! window saying so (`conflict`).
+//! window saying so (`conflict`), from the focused inventory list too, whose
+//! own keys those actions are (`inventory_list_keeps`, app.rs). One an
+//! active gesture plays from is taken over as well, the window naming the
+//! gesture (`gesture_conflict`).
 
 use super::{Bar, Edit, ToolbarSettings, ToolbarUi, drawers, structure};
 use crate::keybinds::{Binding, Input, KeyBindings};
@@ -107,7 +110,10 @@ impl Refusal {
     }
 }
 
-fn function_key(key: &str) -> bool {
+/// F1 to F24, by the key's name: the only keys a shortcut may be alone or
+/// with Shift, and so the only such presses the app lets through while a
+/// text field has the keyboard (`toolbar_function_key`, app.rs).
+pub(crate) fn function_key(key: &str) -> bool {
     key.strip_prefix('F')
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=24).contains(&n))
@@ -281,6 +287,53 @@ pub fn conflict(b: &Binding, keybinds: Option<&KeyBindings>, settings: &ToolbarS
     keybinds
         .and_then(|keybinds| keybinds.users(b).first().copied())
         .map(|action| Conflict::Overrides(crate::keybinds::label(action).to_owned()))
+}
+
+/// A key an active gesture plays from (`gestures::Manager::keys`): its
+/// Second Life key and mask, and the gesture's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GestureKey {
+    pub key: u8,
+    pub mask: u32,
+    pub name: String,
+}
+
+/// Whether a shortcut is a gesture's key: the same modifiers (a gesture has
+/// none, Ctrl or Shift, never Alt) and the same key. Judged for the keys a
+/// shortcut and a gesture can share and that have one name here: F1 to F12,
+/// the digits of both rows, and the letters by what they type on the
+/// keyboard in use. The few others (the keypad's signs) give no warning;
+/// the press itself is judged from the key event (app.rs).
+fn gesture_has(b: &Binding, key: u8, mask: u32) -> bool {
+    let Input::Key(code) = &b.input else {
+        return false;
+    };
+    if b.alt || mask != (u32::from(b.ctrl) | if b.shift { 4 } else { 0 }) {
+        return false;
+    }
+    match key {
+        0xa1..=0xac => *code == format!("F{}", key - 0xa0),
+        b'0'..=b'9' => {
+            let digit = char::from(key);
+            *code == format!("Digit{digit}") || *code == format!("Numpad{digit}")
+        }
+        b'A'..=b'Z' => letter(code) == Some(char::from(key)),
+        _ => false,
+    }
+}
+
+/// The active gestures whose key a shortcut is: the shortcut goes before
+/// them (human report, 2026-12-02: F5 on a button played a gesture), and
+/// the window names them, a Preferences action taken over or not.
+pub fn gesture_conflict(b: &Binding, gestures: &[GestureKey]) -> Option<String> {
+    let mut names: Vec<&str> = gestures
+        .iter()
+        .filter(|gesture| gesture_has(b, gesture.key, gesture.mask))
+        .map(|gesture| gesture.name.as_str())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    (!names.is_empty()).then(|| aurora_i18n::tr!("toolbar-shortcut-overrides-gesture", names = names.join(", ")))
 }
 
 /// The button saved under `command`, wherever it stands.
@@ -459,6 +512,9 @@ pub enum Fallback {
     /// An interface of the Interfaces block, by its key
     /// (`drawers::INTERFACE_PREFIX`), applied as its click does.
     Interface(String),
+    /// An inventory item's button (`items`), by its command, which does
+    /// what its click does.
+    Item(String),
 }
 
 pub fn fallback(ctx: &egui::Context, settings: &mut ToolbarSettings) -> Fallback {
@@ -507,6 +563,9 @@ fn fallback_one(ctx: &egui::Context, settings: &mut ToolbarSettings, key: String
     }
     if let Some(interface) = key.strip_prefix(drawers::INTERFACE_PREFIX) {
         return Fallback::Interface(interface.to_owned());
+    }
+    if super::items::is_item(&key) {
+        return Fallback::Item(key);
     }
     super::commands::request(ctx, &key);
     ctx.request_repaint();
@@ -601,6 +660,10 @@ impl ToolbarUi {
             .as_ref()
             .filter(|_| refused.is_none())
             .and_then(|b| conflict(b, self.keybinds.as_ref(), settings, layout, &editor.key));
+        let gesture = draft
+            .as_ref()
+            .filter(|_| refused.is_none())
+            .and_then(|b| gesture_conflict(b, &self.gesture_keys));
         let mut open = true;
         let mut save = false;
         let mut add_it = false;
@@ -685,6 +748,9 @@ impl ToolbarUi {
                 ui.label(egui::RichText::new(refusal.message()).color(p.danger));
             } else if let Some(conflict) = &conflict {
                 ui.label(egui::RichText::new(conflict.message()).color(p.amber));
+            }
+            if let Some(gesture) = &gesture {
+                ui.label(egui::RichText::new(gesture).color(p.amber));
             }
             ui.add_space(8.0);
             let taken = match &conflict {
@@ -919,6 +985,44 @@ mod tests {
         assert!(!set(&mut settings, "people", Some(keys("KeyC", true, false, false))), "refused");
         assert!(set(&mut settings, "people", None));
         assert!(settings.shortcuts.is_empty());
+    }
+
+    /// A shortcut on an active gesture's key names the gesture: the same
+    /// key and the same modifiers only (human report, 2026-12-02).
+    #[test]
+    fn a_shortcut_on_a_gestures_key_names_the_gesture() {
+        let gesture = |key: u8, mask: u32, name: &str| GestureKey {
+            key,
+            mask,
+            name: name.into(),
+        };
+        let gestures = [
+            gesture(0xa5, 0, "Wave"),
+            gesture(0xa5, 0, "Bow"),
+            gesture(0xa5, 4, "Shifted"),
+            gesture(0xac, 1, "Twelve"),
+            gesture(b'7', 1, "Seven"),
+            gesture(b'K', 1, "Letter"),
+        ];
+        let named = |b: Binding| gesture_conflict(&b, &gestures);
+        let both = named(keys("F5", false, false, false)).expect("two gestures on F5");
+        assert!(both.contains("Bow, Wave"), "{both}");
+        assert!(!both.contains("Shifted"), "{both}");
+        assert!(named(keys("F5", false, true, false)).is_some_and(|text| text.contains("Shifted")));
+        assert_eq!(named(keys("F5", true, false, false)), None, "Ctrl+F5 is no gesture's");
+        assert_eq!(named(keys("F6", false, false, false)), None);
+        assert!(named(keys("F12", true, false, false)).is_some_and(|text| text.contains("Twelve")));
+        assert_eq!(named(keys("F12", true, false, true)), None, "a gesture has no Alt");
+        // both number rows are one key to a gesture
+        for code in ["Digit7", "Numpad7"] {
+            assert!(
+                named(keys(code, true, false, false)).is_some_and(|text| text.contains("Seven")),
+                "{code}"
+            );
+        }
+        assert!(named(keys("KeyK", true, false, false)).is_some_and(|text| text.contains("Letter")));
+        assert_eq!(named(keys("KeyJ", true, false, false)), None);
+        assert_eq!(gesture_conflict(&keys("F5", false, false, false), &[]), None);
     }
 
     /// Blocks may share a shortcut, buttons not (human request,
