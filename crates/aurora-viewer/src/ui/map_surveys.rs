@@ -63,6 +63,10 @@ pub fn wanted(settings: &crate::settings::Settings) -> bool {
 /// A texture no map drew for this long is dropped.
 const UNUSED_DROP: Duration = Duration::from_secs(30);
 
+/// How long the pictures stay while the grid's name is not sure
+/// (`MapSurveys::grid_unsure`).
+const GRID_WAIT: Duration = Duration::from_secs(10);
+
 type Cell = (u32, u32);
 type Decoded = (Cell, u64, Arc<RegionSurvey>, Option<egui::ColorImage>);
 
@@ -85,6 +89,8 @@ pub struct MapSurveys {
     next: u64,
     /// The grid the pictures are of (`set_grid`).
     grid: String,
+    /// Since when the grid's name is not sure (`grid_unsure`), None while it is.
+    unsure: Option<Instant>,
     tx: crossbeam_channel::Sender<Decoded>,
     rx: crossbeam_channel::Receiver<Decoded>,
 }
@@ -99,6 +105,7 @@ impl Default for MapSurveys {
             decoding: HashMap::new(),
             next: 0,
             grid: String::new(),
+            unsure: None,
             tx,
             rx,
         }
@@ -179,8 +186,22 @@ impl MapSurveys {
     /// one lets go of every picture, even when it shares its map server
     /// with the last (a Hypergrid destination that names none of its own).
     pub fn set_grid(&mut self, grid: &str) {
+        self.unsure = None;
         if self.grid != grid {
             self.grid = grid.to_owned();
+            self.clear();
+        }
+    }
+
+    /// The grid's name is not sure yet (on OpenSim, a region that has not
+    /// said which grid it is on, `far_terrain::maps_grid`): the pictures
+    /// shown stay for `GRID_WAIT`, the time a region usually takes to say
+    /// it, so that a crossing does not blink them; past it they are let go,
+    /// as under a grid with no name, until the name is sure again.
+    pub fn grid_unsure(&mut self, now: Instant) {
+        let since = *self.unsure.get_or_insert(now);
+        if now.saturating_duration_since(since) >= GRID_WAIT && !self.grid.is_empty() {
+            self.grid.clear();
             self.clear();
         }
     }
@@ -443,6 +464,31 @@ mod tests {
         maps.set_grid("one");
         assert_eq!(maps.decoding.len(), 1);
         maps.set_grid("two");
+        assert!(maps.decoding.is_empty());
+    }
+
+    #[test]
+    fn a_grid_name_that_stays_unsure_lets_go_of_the_pictures_after_a_while() {
+        use std::time::{Duration, Instant};
+        let mut maps = super::MapSurveys::default();
+        let start = Instant::now();
+        maps.set_grid("one");
+        maps.decoding.insert((1000, 1000), 1);
+        // a region crossing: the name comes back in time, the pictures stay
+        maps.grid_unsure(start);
+        maps.grid_unsure(start + super::GRID_WAIT - Duration::from_millis(1));
+        assert_eq!(maps.decoding.len(), 1);
+        maps.set_grid("one");
+        assert_eq!(maps.decoding.len(), 1);
+        // the wait starts over at each time the name stops being sure
+        maps.grid_unsure(start + super::GRID_WAIT * 2);
+        assert_eq!(maps.decoding.len(), 1);
+        // a region that never says its grid: the pictures go
+        maps.grid_unsure(start + super::GRID_WAIT * 3);
+        assert!(maps.decoding.is_empty());
+        // and the same name, once sure, reads them again
+        maps.decoding.insert((1000, 1000), 2);
+        maps.set_grid("one");
         assert!(maps.decoding.is_empty());
     }
 

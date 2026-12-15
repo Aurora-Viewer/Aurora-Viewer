@@ -5930,10 +5930,11 @@ impl Scene {
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
     /// nor what they wear. None while the shape of one of its objects is
-    /// still to come, if it `wait`s for them. With it, whether an object is
-    /// drawn with the shape it had before, the one that replaces it still
-    /// to come (not waited for any longer): the picture is not kept under
-    /// the new shape's print then (`survey::print_taken`).
+    /// still to come, if it `wait`s for them. With it, whether the picture
+    /// lacks something not waited for any longer: an object still to sync,
+    /// one whose shape is still to come, or one drawn with the shape it had
+    /// before while the one that replaces it is made. The picture is not
+    /// kept under the objects' print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
@@ -6046,7 +6047,7 @@ impl Scene {
                 if coming && wait {
                     return None;
                 }
-                old_shape |= coming && replaced;
+                old_shape |= coming;
             }
             // (blended faces too, their see-through parts left out by the
             // survey's shader: roads and decals are often blended; those

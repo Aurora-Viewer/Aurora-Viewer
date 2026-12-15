@@ -87,7 +87,8 @@ impl App {
         // below: the maps draw their pictures with the terrain hidden too)
         // (on OpenSim, once the region has said which grid it is on: until
         // then the name is the login grid's, and no picture is shown under
-        // it, `far_terrain::maps_grid`)
+        // it, `far_terrain::maps_grid`; those shown go if it takes too long,
+        // `MapSurveys::grid_unsure`)
         let grid = self.far_grid();
         let said = (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
             features: self.world.main().is_some_and(|r| r.features_known),
@@ -95,8 +96,9 @@ impl App {
             named_before: self.world.grid_named,
         });
         let keep = far_terrain::grid_sure(said);
-        if let Some(name) = far_terrain::maps_grid(said, grid.as_deref()) {
-            self.map_tiles.surveys.set_grid(name);
+        match far_terrain::maps_grid(said, grid.as_deref()) {
+            Some(name) => self.map_tiles.surveys.set_grid(name),
+            None => self.map_tiles.surveys.grid_unsure(std::time::Instant::now()),
         }
         let hidden = studio || self.settings.debug.hidden_types.terrain || !shown;
         if hidden {

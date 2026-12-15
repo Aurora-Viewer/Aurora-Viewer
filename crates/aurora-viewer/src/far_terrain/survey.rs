@@ -144,9 +144,9 @@ pub const CHANGED_STILL: Duration = Duration::from_secs(60);
 pub const MAPS_AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The print to keep with a square's picture: that of its objects as they
-/// are (`print`), unless one was drawn with the shape it had before
-/// (`old_shape`: the one that replaces it still loading, not waited for any
-/// longer, `Scene::survey`). The picture then shows what the print does
+/// are (`print`), unless one was left out or drawn with the shape it had
+/// before (`old_shape`: its sync or its shape still to come, not waited
+/// for any longer, `Scene::survey`). The picture then shows what the print does
 /// not: it is kept under a print that matches nothing (never 0, which is
 /// "no print" and takes the next one), so that the square's next comparison
 /// pictures it again.
