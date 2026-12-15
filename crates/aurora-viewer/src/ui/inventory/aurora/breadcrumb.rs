@@ -92,20 +92,28 @@ pub(crate) fn chain(inv: &Inventory, base: Uuid, folder: Uuid) -> Vec<Uuid> {
     path
 }
 
-/// Reusable path text uses stored folder names so a translated alias
-/// cannot send Copy Path or the address bar to a different folder.
+/// The Library and Marketplace inbox already had their own path labels.
+fn uses_existing_path_label(inv: &Inventory, id: Uuid) -> bool {
+    id == inv.lib_root
+        || inv
+            .folders
+            .get(&id)
+            .is_some_and(|folder| category::Category::of_folder(folder.info.type_default) == Some(category::Category::Received))
+}
+
+fn path_component(inv: &Inventory, id: Uuid) -> String {
+    if uses_existing_path_label(inv, id) {
+        folder_name(inv, id)
+    } else {
+        rules::name(inv, id)
+    }
+}
+
+/// Reusable path text uses stored names for newly localized folders.
 pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     let names: Vec<String> = chain(inv, base, folder)
         .into_iter()
-        .map(|id| {
-            if id == inv.root {
-                HOME.to_owned()
-            } else if id == inv.lib_root {
-                folder_name(inv, id)
-            } else {
-                rules::name(inv, id)
-            }
-        })
+        .map(|id| if id == inv.root { HOME.to_owned() } else { path_component(inv, id) })
         .collect();
     names.join(&SEPARATOR.to_string())
 }
@@ -150,8 +158,8 @@ fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&
 #[derive(Clone, Copy)]
 struct PathMatch {
     folder: Uuid,
-    /// The final component matched the stored name of a child.
-    stored: bool,
+    /// The final component matched the name used in the child's reusable path.
+    primary: bool,
 }
 
 fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<PathMatch> {
@@ -188,7 +196,7 @@ fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(
             {
                 return Some(PathMatch {
                     folder: child,
-                    stored: true,
+                    primary: true,
                 });
             }
             // Explicit inventory and Library prefixes select their own tree.
@@ -211,7 +219,14 @@ fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&In
     // branches so a long unambiguous path can still resolve in full.
     const MAX_ALTERNATE_BRANCHES: usize = 64;
     let mut branches_left = MAX_ALTERNATE_BRANCHES;
-    let mut pending = vec![(PathMatch { folder: at, stored: false }, rest, false)];
+    let mut pending = vec![(
+        PathMatch {
+            folder: at,
+            primary: false,
+        },
+        rest,
+        false,
+    )];
     while let Some((matched, rest, alternate)) = pending.pop() {
         if alternate {
             branches_left = branches_left.checked_sub(1)?;
@@ -220,30 +235,35 @@ fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&In
         if rest.is_empty() {
             return Some(matched);
         }
-        // Try longer matches first. At equal lengths an actual stored name
-        // takes precedence over another folder's translated alias.
+        // Try longer matches first. At equal lengths the reusable path
+        // component wins over an alias.
         let mut matches: Vec<_> = subfolders_with(inv, matched.folder, &display_name)
             .into_iter()
             .flat_map(|(id, label)| {
                 let stored = rules::name(inv, id);
-                let alias = (label != stored).then(|| strip_name(rest, &label)).flatten();
+                let (primary, alias) = if uses_existing_path_label(inv, id) {
+                    (label, stored)
+                } else {
+                    (stored, label)
+                };
+                let alternate = (alias != primary).then(|| strip_name(rest, &alias)).flatten();
                 [
-                    alias.map(|after| ((label.len(), false), id, after)),
-                    strip_name(rest, &stored).map(|after| ((stored.len(), true), id, after)),
+                    alternate.map(|after| ((alias.len(), false), id, after)),
+                    strip_name(rest, &primary).map(|after| ((primary.len(), true), id, after)),
                 ]
                 .into_iter()
                 .flatten()
             })
             .collect();
         matches.sort_by_key(|(rank, _, _)| *rank);
-        if let Some(((_, stored), folder, rest)) = matches.pop() {
+        if let Some(((_, primary), folder, rest)) = matches.pop() {
             let start = matches.len().saturating_sub(branches_left);
             pending.extend(
                 matches
                     .drain(start..)
-                    .map(|((_, stored), folder, rest)| (PathMatch { folder, stored }, rest, true)),
+                    .map(|((_, primary), folder, rest)| (PathMatch { folder, primary }, rest, true)),
             );
-            pending.push((PathMatch { folder, stored }, rest, false));
+            pending.push((PathMatch { folder, primary }, rest, false));
         }
     }
     None
@@ -252,12 +272,12 @@ fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&In
 /// Check for true siblings of the winning full path. A slash in a stored
 /// name is part of that component, so splitting the typed text is ambiguous.
 fn duplicates(inv: &Inventory, matched: PathMatch) -> Option<(Uuid, String)> {
-    if !matched.stored {
+    if !matched.primary {
         return None;
     }
     let parent = rules::parent(inv, matched.folder)?;
-    let tail = rules::name(inv, matched.folder).to_lowercase();
-    let mut same = subfolders_with(inv, parent, rules::name)
+    let tail = path_component(inv, matched.folder).to_lowercase();
+    let mut same = subfolders_with(inv, parent, path_component)
         .into_iter()
         .filter(|(_, name)| name.to_lowercase() == tail);
     let (_, name) = same.next()?;
@@ -773,6 +793,21 @@ mod tests {
 
         folder(&mut inv, 13, 1, "Habits/X");
         assert_eq!(several(&inv, root, &copied), Some((root, "Habits/X".into())));
+    }
+
+    #[test]
+    fn the_marketplace_inbox_and_a_same_named_personal_folder_keep_distinct_paths() {
+        let (mut inv, root) = tree();
+        let inbox = folder(&mut inv, 10, 1, "Received Items");
+        inv.folders.get_mut(&inbox).unwrap().info.type_default = 50;
+        let custom = folder(&mut inv, 11, 1, "Received Items");
+
+        assert_ne!(path_text(&inv, root, inbox), path_text(&inv, root, custom));
+        for id in [inbox, custom] {
+            let matched = resolve_match(&inv, root, &path_text(&inv, root, id), folder_name).unwrap();
+            assert_eq!(matched.folder, id);
+            assert_eq!(duplicates(&inv, matched), None);
+        }
     }
 
     #[test]
