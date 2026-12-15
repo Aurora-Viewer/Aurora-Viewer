@@ -713,7 +713,9 @@ pub struct Around<'a> {
     pub draw_distance: f32,
     /// The real land (`Scene::land_chunks`).
     pub land: &'a HashMap<Cell, [u32; 2]>,
-    /// Nothing is left to build around.
+    /// Nothing is left to build around: what a whole square for the far
+    /// land waits for. The maps' parts do not (only their own square's
+    /// objects hold them back, `Scene::survey`).
     pub quiet: bool,
     /// For the maps (their pictures on): the parts of the regions' squares
     /// kept less than `MAPS_AGAIN` ago (`RegionSurvey::fresh_parts`), None
@@ -776,7 +778,7 @@ impl Rounds {
                 }
             }
         }
-        if !a.quiet {
+        if !a.quiet && a.kept.is_none() {
             return None;
         }
         let (_, place, parts) = near
@@ -803,7 +805,7 @@ impl Rounds {
             // off the whole square's)
             return self.whole(a, place, settled).then_some(ALL);
         };
-        if a.whole && self.whole(a, place, settled) {
+        if a.whole && a.quiet && self.whole(a, place, settled) {
             return Some(ALL);
         }
         let square = (place.1.1 * SQUARES + place.1.0) as usize;
@@ -1489,7 +1491,7 @@ mod tests {
         let land = HashMap::from([((1000, 1000), [u32::MAX; 2])]);
         let start = Instant::now();
         let place = ((1000, 1000), (0, 0));
-        let ask = |kept: Option<[u16; 16]>, whole: bool, draw_distance: f32| {
+        let asked = |kept: Option<[u16; 16]>, whole: bool, draw_distance: f32, quiet: bool| {
             let kept = kept.map(|k| HashMap::from([((1000, 1000), Some(k))]));
             let mut rounds = Rounds::default();
             let a = |secs: u64| Around {
@@ -1498,13 +1500,14 @@ mod tests {
                 over_sea: 2.0,
                 draw_distance,
                 land: &land,
-                quiet: true,
+                quiet,
                 kept: kept.as_ref(),
                 whole,
             };
             rounds.next(&a(0));
             (20..60).find_map(|t| rounds.next(&a(t)).filter(|n| n.1 == place).map(|n| n.2))
         };
+        let ask = |kept: Option<[u16; 16]>, whole: bool, draw_distance: f32| asked(kept, whole, draw_distance, true);
         // a short draw distance: the square is never all within it
         assert_eq!(ask(None, true, 40.0), None, "the far land alone waits for the whole square");
         let parts = ask(Some([0; 16]), true, 40.0).expect("the maps' parts, far land on");
@@ -1514,6 +1517,12 @@ mod tests {
         // land, and not again for the maps alone
         assert_eq!(ask(Some([u16::MAX; 16]), true, 50.0), Some(ALL));
         assert_eq!(ask(Some([u16::MAX; 16]), false, 50.0), None);
+        // something building elsewhere: the maps' parts are still taken (their
+        // own square's objects are waited for in `Scene::survey`), the far
+        // land's whole square is not
+        assert_eq!(asked(Some([0; 16]), true, 40.0, false), Some(parts));
+        assert_eq!(asked(Some([u16::MAX; 16]), true, 50.0, false), None);
+        assert_eq!(asked(None, true, 50.0, false), None);
     }
 
     #[test]

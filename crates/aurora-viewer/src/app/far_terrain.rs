@@ -83,6 +83,10 @@ impl App {
             }
             return FarOut::default();
         }
+        // (as the map's own tiles: `map_tiles.configure`; before the return
+        // below: the maps draw their pictures with the terrain hidden too)
+        let grid = self.far_grid();
+        self.map_tiles.surveys.set_grid(grid.as_deref().unwrap_or_default());
         let hidden = studio || self.settings.debug.hidden_types.terrain || !shown;
         if hidden {
             self.scene.set_void_water(None);
@@ -93,9 +97,6 @@ impl App {
             // (the far land's patches go, or come)
             self.far_terrain = None;
         }
-        // (as the map's own tiles: `map_tiles.configure`)
-        let grid = self.far_grid();
-        self.map_tiles.surveys.set_grid(grid.as_deref().unwrap_or_default());
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
