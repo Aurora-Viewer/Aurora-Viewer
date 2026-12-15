@@ -157,7 +157,7 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.saved_regions").row_with(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-help"),
             &Nothing,
@@ -715,6 +715,10 @@ fn frames_per_second(cx: &mut Cx) {
                 tr!("status-fps"),
             );
         });
+        // only where the system reports a power state: elsewhere the two
+        // switches would do nothing, on their page or found by a search,
+        // but a reset still covers them
+        cx.where_supported(crate::power_state::reported(), power_saving);
         cx.unfolded().toggle(
             tr!("ui-options-pause-when-card-busy"),
             tr!("ui-options-pause-when-card-busy-tip"),
@@ -731,6 +735,50 @@ fn frames_per_second(cx: &mut Cx) {
             &field!(gaming_mode_leave_on_focus),
         );
     });
+}
+
+/// Power saving's limits (power_saving.rs): the frame rate in Low Power
+/// Mode and on a hot computer (experimental), each under its switch like
+/// the limits above, then the rate held now and why.
+fn power_saving(cx: &mut Cx) {
+    use crate::power_saving::{CRITICAL_FPS, LIMIT_MAX, LIMIT_MIN, Reason};
+    use aurora_i18n::tr;
+    cx.unfolded().toggle(
+        tr!("ui-options-low-power-limit"),
+        tr!("ui-options-low-power-limit-tip"),
+        &field!(low_power_fps_cap),
+    );
+    let off = !cx.s.low_power_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-low-power-limit-value"),
+            "",
+            &field!(low_power_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    cx.experimental().unfolded().toggle(
+        tr!("ui-options-heat-limit"),
+        &tr!("ui-options-heat-limit-tip", critical = CRITICAL_FPS),
+        &field!(heat_fps_cap),
+    );
+    let off = !cx.s.heat_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-heat-limit-value"),
+            "",
+            &field!(heat_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    if let Some(held) = cx.st.power_limit {
+        cx.note(&match held.reason {
+            Reason::LowPower => tr!("ui-options-power-saving-low-power", fps = held.fps),
+            Reason::Heat => tr!("ui-options-power-saving-heat", fps = held.fps),
+        });
+    }
 }
 
 fn parcels(cx: &mut Cx) {
@@ -783,17 +831,22 @@ fn quality(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-presets"), |cx| {
         let p = cx.p;
-        cx.wide().keywords(tr!("ui-options-preset-custom")).row_with(
-            tr!("ui-options-preset-level"),
-            tr!("ui-options-preset-level-help"),
-            // a level writes the page's settings: they are the rows below
+        cx.link_as("graphics.level")
+            .wide()
+            .keywords(tr!("ui-options-preset-custom"))
+            .row_with(
+                tr!("ui-options-preset-level"),
+                tr!("ui-options-preset-level-help"),
+                // a level writes the page's settings: they are the rows below
+                &Nothing,
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+            );
+        cx.link_as("graphics.saved_profiles").below().row_with(
+            tr!("graphics-saved-title"),
+            tr!("graphics-saved-help"),
             &Nothing,
-            |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+            |ui, s, st, _| super::super::saved_graphics::controls(ui, &p, s, st),
         );
-        cx.below()
-            .row_with(tr!("graphics-saved-title"), tr!("graphics-saved-help"), &Nothing, |ui, s, st, _| {
-                super::super::saved_graphics::controls(ui, &p, s, st)
-            });
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
         cx.slider(
@@ -942,6 +995,43 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-world-textures-load-no-larger-more-fit-before-blurring"),
             &field!(max_texture_resolution),
             &choices,
+        );
+    });
+    // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
+    // Alchemy draw every level of a mesh as uploaded. Marked experimental
+    // until it is validated on the grid (the human's request, 2026-12-09)
+    cx.group(tr!("ui-options-mesh-optimization"), |cx| {
+        cx.keywords("LOD mesh decimate simplify collapse optimization")
+            .experimental()
+            .toggle(tr!("ui-options-lod-repair"), tr!("ui-options-lod-repair-hint"), &field!(lod_repair));
+        cx.keywords("LOD mesh decimate simplify triangles performance optimization high")
+            .experimental()
+            .toggle(
+                tr!("ui-options-lod-lighten"),
+                tr!("ui-options-lod-lighten-hint"),
+                &field!(lod_lighten),
+            );
+        let as_uploaded = !cx.s.lod_lighten;
+        cx.subs(as_uploaded, |cx| {
+            cx.keywords("LOD mesh avatar rigged attachment close-up original optimization")
+                .toggle(
+                    tr!("ui-options-lod-worn-original"),
+                    tr!("ui-options-lod-worn-original-hint"),
+                    &field!(lod_worn_original),
+                );
+            cx.keywords("LOD mesh avatar rigged attachment close-up optimization").slider(
+                tr!("ui-options-lod-worn-distance"),
+                tr!("ui-options-lod-worn-distance-hint"),
+                &field!(lod_worn_distance),
+                crate::scene::WORN_NEAR_BOUNDS,
+                " m",
+            );
+        });
+        // app/lod_repair_bar.rs; off by default (the human's request, 2026-12-09)
+        cx.keywords("LOD mesh optimization test bar compare flash highlight").toggle(
+            tr!("ui-options-lod-test-bar"),
+            tr!("ui-options-lod-test-bar-hint"),
+            &field!(lod_test_bar),
         );
     });
     cx.group(tr!("ui-options-avatars"), |cx| {
@@ -1880,7 +1970,7 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.world_look_filters").row_with(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
             &Nothing,
@@ -2235,6 +2325,8 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        // (Linux: its feature not made for want of video memory)
+        DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2464,6 +2556,21 @@ mod fg_status_tests {
         assert!(small_en.contains("Not running") && small_en.contains("64"), "{small_en}");
         assert!(text_in("en", "ui-options-dlss-fg-status-held-memory").contains("video memory"));
         assert!(text_in("en", "ui-options-dlss-fg-status-held-no-copy").contains("cannot be copied"));
+    }
+
+    #[test]
+    fn frame_generation_held_for_video_memory_says_it_waits_for_room() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::HeldForMemory,
+            ..DlssFgStatus::default()
+        });
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-held-room"));
+        let en = text_in("en", "ui-options-dlss-fg-status-held-room");
+        assert!(
+            en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
     }
 
     #[test]

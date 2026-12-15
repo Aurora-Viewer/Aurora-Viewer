@@ -182,11 +182,18 @@ impl Scene {
         }
     }
 
-    pub(super) fn ground_surface(&self, world: &World, frame: Frame, ankle: Vec3, now: Instant) -> Option<Surface> {
+    pub(super) fn ground_surface(
+        &self,
+        world: &World,
+        frame: Frame,
+        ankle: Vec3,
+        now: Instant,
+        rays: &hover::SupportRays<'_>,
+    ) -> Option<Surface> {
         let reach = crate::settings::MAX_GROUND_FEET_HEIGHT + 0.002;
         let ray = (ankle + Vec3::Z * reach, -Vec3::Z);
         let mut candidates = Vec::new();
-        self.pick.ray_candidates(ray, &mut candidates);
+        rays.candidates(ray, &mut candidates);
         let hit = candidates
             .iter()
             .filter_map(|&idx| {
@@ -234,6 +241,23 @@ impl Scene {
     }
 }
 
+#[cfg(test)]
+impl Scene {
+    /// Exercise both paths on the same geometry, including the full-detail
+    /// mesh held by foot_support and the sit frame without foot placement.
+    pub(super) fn checked_ground_surface(&self, world: &World, frame: Frame, ankle: Vec3, now: Instant) -> Option<Surface> {
+        let trace = |anchored| {
+            let rays = hover::SupportRays::new(&self.pick, &self.gpu, anchored);
+            self.ground_surface(world, frame, ankle, now, &rays)
+        };
+        let full = trace(0);
+        let compact = trace(usize::MAX);
+        let plane = |s: Surface| (s.position, s.normal);
+        assert_eq!(compact.map(plane), full.map(plane));
+        compact
+    }
+}
+
 fn terrain_normal(world: &World, p: Vec3) -> Vec3 {
     let height = world.ground_height(p).unwrap_or(p.z);
     let sample = |offset| world.ground_height(p + offset).unwrap_or(height);
@@ -269,7 +293,7 @@ mod tests {
         };
         let ankle = Vec3::new(3.0, 0.0, 50.7);
         let now = Instant::now();
-        let support = scene.ground_surface(&world, frame, ankle, now).expect("platform top");
+        let support = scene.checked_ground_surface(&world, frame, ankle, now).expect("platform top");
         let native = scene.legacy_ground_surface(&world, frame, ankle).expect("native contact");
         assert!(
             (native.position.z - 50.85).abs() < 0.001,
@@ -281,13 +305,23 @@ mod tests {
         );
         assert!(support.normal.z > 0.99);
         world.objects.get_mut(front).unwrap().update_flags = crate::build::edits::FLAGS_PHANTOM;
-        let contact = scene.ground_surface(&world, frame, ankle, now).expect("contact fallback");
+        let contact = scene.checked_ground_surface(&world, frame, ankle, now).expect("contact fallback");
         assert!((contact.position.z - 50.85).abs() < 0.001);
         frame.contact = None;
-        assert!(scene.ground_surface(&world, frame, ankle, now).is_none());
+        assert!(scene.checked_ground_surface(&world, frame, ankle, now).is_none());
         world.objects.get_mut(front).unwrap().update_flags = 0;
         scene.gpu[front].owner_avatar = Some(front);
-        assert!(scene.ground_surface(&world, frame, ankle, now).is_none());
+        assert!(scene.checked_ground_surface(&world, frame, ankle, now).is_none());
+
+        // The pick index can lag a change of attachment or skin by a sync.
+        scene.gpu[front].rigged = true;
+        scene.pick.set(front, hover::PickEntry::of(&scene.gpu[front]));
+        scene.gpu[front].owner_avatar = None;
+        assert!(scene.checked_ground_surface(&world, frame, ankle, now).is_none());
+        scene.gpu[front].rigged = false;
+        let detached = scene.checked_ground_surface(&world, frame, ankle, now).expect("detached platform");
+        assert_eq!(detached.position, support.position);
+        assert_eq!(detached.normal, support.normal);
     }
 
     #[test]
@@ -461,7 +495,9 @@ mod tests {
         scene.gpu[floor].center = root - Vec3::Z;
         scene.gpu[floor].radius = 1.0;
         scene.pick.set(floor, hover::PickEntry::of(&scene.gpu[floor]));
-        let hit = scene.ground_surface(&world, frame, root, now).expect("the floor under the sit");
+        let hit = scene
+            .checked_ground_surface(&world, frame, root, now)
+            .expect("the floor under the sit");
         assert!((hit.position.z - (root.z - 0.5)).abs() < 0.01, "{:?}", hit.position);
     }
 

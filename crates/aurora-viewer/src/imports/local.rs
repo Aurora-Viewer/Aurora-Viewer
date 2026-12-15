@@ -25,9 +25,101 @@ pub(super) mod scene;
 
 pub struct Texture {
     pub id: Uuid,
-    pub staged: StagedTexture,
+    pub texels: Texels,
     pub alpha: crate::scene::jobs::AlphaKind,
     pub has_alpha: bool,
+}
+/// A local texture's mip chain, on its way to the GPU.
+pub enum Texels {
+    /// Written by the job into the staging pool: the main thread only
+    /// records the copies.
+    Staged(StagedTexture),
+    /// What the pool could not take: a chain larger than one of its chunks
+    /// (a 2048² RGBA chain is 22 MB, a small pool's chunk 16 MB: #5131),
+    /// every chunk still busy with the world's textures after
+    /// [`STAGE_TRIES`], or no pool yet. The main thread writes it, one
+    /// 2048² chain a frame at most ([`MAIN_THREAD_BYTES`]), as
+    /// legacy_bump_stream.rs keeps the chains too large for a chunk for the
+    /// streamer's budgeted writes: a local texture is a file the user
+    /// chose, never dropped nor shrunk below what the Second Life viewer
+    /// and Firestorm show (LLLocalBitmap::decodeBitmap keeps up to 2048, as
+    /// here).
+    Mips(Vec<(u32, u32, Vec<u8>)>),
+}
+/// Bytes of kept chains the main thread writes in a frame, past the first
+/// one: a 2048² RGBA chain (22.4 MB) and nothing more, or several smaller.
+pub const MAIN_THREAD_BYTES: u64 = 24 << 20;
+/// Whether a texture whose main-thread write is `bytes` goes this frame,
+/// after `written` bytes of kept chains: a staged one always, the first
+/// kept chain of a frame always, the next ones within [`MAIN_THREAD_BYTES`].
+pub fn writes_this_frame(written: u64, bytes: u64) -> bool {
+    bytes == 0 || written == 0 || written + bytes <= MAIN_THREAD_BYTES
+}
+/// Tries at staging a chain that fits a chunk, each waiting up to the
+/// pool's own wait (100 ms) for a chunk to come back, before it is kept for
+/// the main thread: a busy region keeps every chunk in use for a moment.
+const STAGE_TRIES: usize = 5;
+impl Texels {
+    /// The texels can be copied: always for a kept chain, once its chunk is
+    /// unmapped for a staged one.
+    pub fn ready(&self) -> bool {
+        match self {
+            Texels::Staged(staged) => staged.data.ready(),
+            Texels::Mips(_) => true,
+        }
+    }
+    /// Staged in another pool than `pool`: one made for a GPU device since
+    /// lost (gpu_recovery.rs), never to be copied with the new one.
+    pub fn stale(&self, pool: &StagingPool) -> bool {
+        matches!(self, Texels::Staged(staged) if !staged.data.is_from(pool))
+    }
+    /// What the main thread writes for them: nothing for a staged chain.
+    pub fn main_thread_bytes(&self) -> u64 {
+        match self {
+            Texels::Staged(_) => 0,
+            Texels::Mips(mips) => mips.iter().map(|(_, _, data)| data.len() as u64).sum(),
+        }
+    }
+    /// Write them into `slot`; false when the renderer refuses them (size,
+    /// or a page video memory could not make).
+    pub fn upload(&self, renderer: &mut aurora_render::Renderer, slot: u32) -> bool {
+        match self {
+            Texels::Staged(staged) => renderer.replace_texture_staged(slot, staged),
+            Texels::Mips(mips) => {
+                let levels: Vec<_> = mips
+                    .iter()
+                    .map(|(width, height, data)| aurora_render::MipLevel {
+                        width: *width,
+                        height: *height,
+                        data,
+                    })
+                    .collect();
+                renderer.replace_texture(slot, &levels)
+            }
+        }
+    }
+}
+/// Whether an RGBA mip chain fits one staging region of `max_region`
+/// bytes, rows padded as the pool lays them out.
+fn stageable(max_region: u64, mips: &[(u32, u32, Vec<u8>)]) -> bool {
+    let (_, bytes) = aurora_render::upload::level_layout(
+        aurora_render::TexelFormat::Rgba8,
+        mips.iter().map(|(width, height, _)| (*width, *height)),
+    );
+    bytes <= max_region
+}
+/// Stage a local texture's mip chain in the pool, or keep it for the main
+/// thread when the pool cannot take it (see [`Texels::Mips`]).
+fn texels(pool: Option<&StagingPool>, mips: Vec<(u32, u32, Vec<u8>)>) -> Texels {
+    // Larger than a chunk: never staged, so no wait for a chunk first.
+    let Some(pool) = pool.filter(|pool| stageable(pool.max_region_bytes(), &mips)) else {
+        return Texels::Mips(mips);
+    };
+    let refs: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
+    match (0..STAGE_TRIES).find_map(|_| StagedTexture::new(pool, &refs)) {
+        Some(staged) => Texels::Staged(staged),
+        None => Texels::Mips(mips),
+    }
 }
 pub struct Prepared {
     pub entry: Uuid,
@@ -37,6 +129,11 @@ pub struct Prepared {
     pub material: Option<PbrMaterial>,
     pub meshes: Vec<Mesh>,
     pub scene_size: Option<glam::Vec3>,
+    /// Textures already written by an earlier frame: kept chains past the
+    /// frame's budget wait for the next ones ([`MAIN_THREAD_BYTES`]).
+    pub installed: Vec<Uuid>,
+    /// One of them was refused by the renderer.
+    pub refused: bool,
 }
 pub struct Mesh {
     pub id: Uuid,
@@ -220,6 +317,8 @@ fn prepare(
         material: None,
         meshes: Vec::new(),
         scene_size: None,
+        installed: Vec::new(),
+        refused: false,
     };
     let mut textures = Vec::new();
     match source {
@@ -315,7 +414,6 @@ fn prepare(
     }
     let mut seen = HashSet::new();
     for (id, pixels) in textures {
-        let pool = pool.ok_or_else(|| aurora_i18n::tr!("import-local-staging-busy").to_owned())?;
         if !seen.insert(id) {
             continue;
         }
@@ -331,11 +429,9 @@ fn prepare(
             }),
         );
         let mips = aurora_render::build_mips(pixels.width, pixels.height, rgba, 12);
-        let refs = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect::<Vec<_>>();
-        let staged = StagedTexture::new(pool, &refs).ok_or_else(|| aurora_i18n::tr!("import-local-staging-busy").to_owned())?;
         prepared.textures.push(Texture {
             id,
-            staged,
+            texels: texels(pool, mips),
             alpha,
             has_alpha,
         });
@@ -570,6 +666,62 @@ impl Imports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sizes of a full RGBA mip chain (`build_mips`), without texels:
+    /// `stageable` reads the sizes only.
+    fn chain(width: u32, height: u32) -> Vec<(u32, u32, Vec<u8>)> {
+        let (mut w, mut h) = (width, height);
+        let mut levels = vec![(w, h, Vec::new())];
+        while w > 1 || h > 1 {
+            (w, h) = ((w / 2).max(1), (h / 2).max(1));
+            levels.push((w, h, Vec::new()));
+        }
+        levels
+    }
+
+    #[test]
+    fn a_2048_chain_is_kept_for_the_main_thread_where_a_chunk_is_16_mb() {
+        // #5131: the small pool's chunk (integrated GPU, or under 4 GB)
+        // takes 1500² but not 2048², which the reporters saw as a file
+        // that loads once resized.
+        let small = 16 << 20;
+        assert!(!stageable(small, &chain(2048, 2048)));
+        assert!(stageable(small, &chain(1500, 1500)));
+        assert!(stageable(small, &chain(2048, 1024)));
+        // the large and window pools' 32 MB chunks take every local size
+        assert!(stageable(32 << 20, &chain(2048, 2048)));
+    }
+
+    #[test]
+    fn the_main_thread_writes_one_2048_chain_a_frame() {
+        let full = 2048 * 2048 * 4 * 4 / 3;
+        // the first one goes, however large; a second waits for the next frame
+        assert!(writes_this_frame(0, full));
+        assert!(!writes_this_frame(full, full));
+        // smaller chains share a frame, staged ones never wait
+        let quarter = 1024 * 1024 * 4 * 4 / 3;
+        assert!(writes_this_frame(quarter, quarter));
+        assert!(writes_this_frame(full, 0));
+    }
+
+    #[test]
+    fn a_local_texture_without_a_staging_pool_is_kept_for_the_main_thread() {
+        // It was refused with "GPU preparation is busy" before #5131.
+        let id = Uuid::from_u128(5131);
+        let source = Source::Texture(crate::imports::tests::image(300, 200));
+        let prepared = prepare(id, 1, &source, Default::default(), None).expect("no pool is no refusal");
+        let [texture] = prepared.textures.as_slice() else {
+            panic!("one texture")
+        };
+        assert_eq!(texture.id, id);
+        let Texels::Mips(mips) = &texture.texels else {
+            panic!("kept for the main thread")
+        };
+        let (width, height, data) = &mips[0];
+        assert_eq!(data.len(), *width as usize * *height as usize * 4);
+        assert!(texture.texels.ready());
+        assert!(prepared.images.contains_key(&id));
+    }
 
     #[test]
     fn deleting_scene_objects_reduces_live_appearances_and_preserves_restoration() {

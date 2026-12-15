@@ -14,7 +14,9 @@
 //! (Preferences › Chat, UseChatBubbles; #673). Port of LLVOAvatar::addChat
 //! and of the line ageing of LLVOAvatar::idleUpdateNameTagText
 //! (indra/newview/llvoavatar.cpp, originally LGPL 2.1). Kept whatever the
-//! setting, so that turning it on shows what was just said.
+//! setting, so that turning it on shows what was just said. The objects'
+//! lines have a store of their own, with the same rules, for the bubbles
+//! above objects (`World::object_bubble_chat`, an Aurora option).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -95,6 +97,15 @@ impl BubbleChat {
     pub fn has_lines(&self, avatar: &Uuid, now: Instant) -> bool {
         self.lines(avatar, now).next().is_some()
     }
+
+    /// Who has a line still drawn at `now`: the objects to look for, where
+    /// the avatars' bubbles go through the name tags' own list.
+    pub fn speakers(&self, now: Instant) -> impl Iterator<Item = Uuid> + '_ {
+        self.said
+            .iter()
+            .filter(move |(_, lines)| lines.back().is_some_and(|l| tone(age(l, now)).is_some()))
+            .map(|(id, _)| *id)
+    }
 }
 
 /// How faded a line of `age` seconds is: 0 new, 1 normal, 2 old, blended
@@ -171,5 +182,20 @@ mod tests {
         chat.add(tess, said("again", later));
         assert!(!chat.said.contains_key(&nova));
         assert!(said("/me waves", t0).emote() && !said("/meow", t0).emote());
+    }
+
+    #[test]
+    fn the_speakers_are_those_with_a_line_still_drawn() {
+        let t0 = Instant::now();
+        let (box_a, box_b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut chat = BubbleChat::default();
+        chat.add(box_a, said("open", t0));
+        chat.add(box_b, said("closed", t0 + Duration::from_secs(10)));
+        let mut now: Vec<_> = chat.speakers(t0 + Duration::from_secs(5)).collect();
+        now.sort();
+        assert_eq!(now, [box_a, box_b]);
+        let later: Vec<_> = chat.speakers(t0 + Duration::from_secs(25)).collect();
+        assert_eq!(later, [box_b]);
+        assert_eq!(chat.speakers(t0 + Duration::from_secs(40)).count(), 0);
     }
 }

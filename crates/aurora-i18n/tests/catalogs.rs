@@ -608,6 +608,8 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("neighbour", "neighbor"),
     ("neighbouring", "neighboring"),
     ("neighbours", "neighbors"),
+    ("optimisation", "optimization"),
+    ("optimisations", "optimizations"),
     ("optimiser", "optimizer"),
     ("organise", "organize"),
     ("organising", "organizing"),
