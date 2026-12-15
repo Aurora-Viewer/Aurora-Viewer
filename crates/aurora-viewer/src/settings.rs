@@ -2400,6 +2400,11 @@ pub struct Settings {
     /// graphics card once it is known (`graphics_presets::for_machine`).
     #[serde(skip)]
     pub new_profile: bool,
+    /// settings.json was there but could not be read at the start (another
+    /// program held it): this session runs on the defaults and never writes
+    /// over the player's file, rather than taking it for a first launch.
+    #[serde(skip)]
+    pub(crate) save_blocked: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
     /// in for the active one (a new profile, or a file older than version
     /// 53). Keep this pending across a save and restart until the window hears its layout.
@@ -3466,6 +3471,7 @@ impl Default for Settings {
             settings_version: SETTINGS_VERSION,
             newer_file: None,
             new_profile: false,
+            save_blocked: false,
             defaults_follow_reported_layout: false,
             camera_limits_restored: false,
         }
@@ -3708,11 +3714,24 @@ impl Settings {
     }
 
     fn load_from(path: &Path) -> Settings {
+        Self::load_read(path, crate::atomic_file::read_published(path))
+    }
+
+    /// [`Self::load_from`] with the file as it was read. Only an absent file
+    /// is a first launch: a file another program held too long (a viewer
+    /// replacing it, an antivirus) gives the defaults for this session, and
+    /// they are never saved over it.
+    fn load_read(path: &Path, read: crate::atomic_file::Published) -> Settings {
+        use crate::atomic_file::Published;
         // what the file says of the window: nothing on a first launch
         let mut saved_window = (None, false);
         let mut newer = None;
-        let file = std::fs::read(path).ok();
-        let new_profile = file.is_none();
+        let (file, refused) = match read {
+            Published::Bytes(bytes) => (Some(bytes), None),
+            Published::Absent => (None, None),
+            Published::Refused(e) => (None, Some(e)),
+        };
+        let new_profile = file.is_none() && refused.is_none();
         let mut s = file
             .and_then(|b| {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
@@ -3736,6 +3755,10 @@ impl Settings {
         s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
         s.new_profile = new_profile;
         s.defaults_follow_reported_layout |= new_profile;
+        if let Some(e) = refused {
+            log::error!("settings.json could not be read ({e}): this session uses the defaults and never writes settings.json");
+            s.save_blocked = true;
+        }
         s.finished(newer)
     }
 
@@ -4689,6 +4712,13 @@ impl Settings {
 
     /// Write `self`, a copy from `to_saved`, as the file at `path`.
     fn write_saved(&self, path: &Path) {
+        if self.save_blocked {
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!("settings not saved: settings.json was unreadable at start");
+            }
+            return;
+        }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
@@ -6187,6 +6217,37 @@ mod tests {
             let reloaded: Settings = serde_json::from_str(&json).expect("reload browser choice");
             assert_eq!(reloaded.browser_behavior, behavior);
         }
+    }
+
+    /// A settings file another program held too long is not a first launch:
+    /// the session runs on the defaults and leaves the player's file as it
+    /// is; only an absent file is a new profile, saved as usual.
+    #[test]
+    fn a_refused_settings_file_is_never_overwritten_with_the_defaults() {
+        use crate::atomic_file::Published;
+        let path = scratch_settings_file();
+        let player = Settings {
+            draw_distance: 333.0,
+            ..Settings::default()
+        };
+        player.save_to(&path);
+        let before = std::fs::read(&path).expect("saved settings");
+        let held = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let session = Settings::load_read(&path, Published::Refused(held));
+        assert!(!session.new_profile, "a refused file is no first launch");
+        assert!(session.save_blocked);
+        session.save_to(&path);
+        session.clone().save_to(&path);
+        assert_eq!(
+            std::fs::read(&path).expect("file kept"),
+            before,
+            "the player's file is left as it is"
+        );
+        let fresh = Settings::load_read(&path, Published::Absent);
+        assert!(fresh.new_profile && !fresh.save_blocked);
+        fresh.save_to(&path);
+        assert_ne!(std::fs::read(&path).expect("new profile saved"), before);
+        assert_eq!(Settings::load_from(&path).draw_distance, fresh.draw_distance);
     }
 
     #[test]
