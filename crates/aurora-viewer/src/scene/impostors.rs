@@ -360,9 +360,13 @@ const CARD_STEEP: (f32, f32) = (0.95, 0.985);
 /// turn behind, it has none on the view's plane: the axis's is taken.)
 fn card_axes(dir: Vec3, up_axis: Vec3, pictured_up: Vec3) -> (Vec3, Vec3) {
     let (right, up) = axes(dir, up_axis);
-    let Some(kept) = (pictured_up - dir * pictured_up.dot(dir)).try_normalize() else {
+    // (within 0.06° of the picture's own up, what is left of it on the
+    // view's plane is rounding, of no direction)
+    let on_plane = pictured_up - dir * pictured_up.dot(dir);
+    if on_plane.length_squared() < 1e-6 {
         return (right, up);
-    };
+    }
+    let kept = on_plane.normalize();
     let steep = smoothstep(CARD_STEEP.0, CARD_STEEP.1, dir.dot(up_axis).abs());
     // (from 60° apart, wholly at 90°)
     let apart = 1.0 - smoothstep(0.0, 0.5, up.dot(kept));
@@ -721,6 +725,29 @@ mod tests {
             }
             last = Some(up);
             x -= 0.002;
+        }
+    }
+
+    #[test]
+    fn a_kept_card_keeps_its_size_where_the_view_runs_along_its_pictures_up() {
+        // pictured from 45° below, then seen a quarter turn further, along
+        // the picture's own up: what is left of it on the view's plane is
+        // rounding, of no direction
+        let center = Vec3::splat(16.0);
+        let pictured_from = (center - Vec3::new(1.857_864_4, 16.0, 1.857_864_4)).normalize();
+        let (axis, up0) = pictured(pictured_from);
+        for eye in [
+            Vec3::new(30.142_134, 16.0, 1.857_866_3),
+            Vec3::new(30.142_136, 16.0, 1.857_864_4),
+            Vec3::new(30.14, 16.0, 1.857_864_4),
+        ] {
+            let dir = (center - eye).normalize();
+            let (right, up) = card_axes(dir, axis, up0);
+            assert!(
+                (right.length() - 1.0).abs() < 1e-3 && (up.length() - 1.0).abs() < 1e-3,
+                "{right:?} {up:?}"
+            );
+            assert!(right.dot(dir).abs() < 1e-3 && up.dot(dir).abs() < 1e-3 && right.dot(up).abs() < 1e-3);
         }
     }
 
