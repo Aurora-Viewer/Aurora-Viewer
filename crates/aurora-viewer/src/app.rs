@@ -13322,16 +13322,9 @@ impl App {
                     _ => {}
                 }
             }
-            // what carries an edited attachment stands still (pauseAssociatedAvatars)
+            // what carries an edited attachment stands still (pauseAssociatedAvatars),
+            // someone else's included while its right-click menu holds it selected
             self.scene.paused_skeletons = crate::build::anim_pause::paused_skeletons(&self.world, &self.build.selection);
-            // and so does whoever wears the attachment a right-click menu is open on
-            let menu_attachment = match self.context_menu.as_ref().map(|m| &m.target) {
-                Some(ui::context::Target::Avatar { attachment, .. }) => *attachment,
-                _ => None,
-            };
-            self.scene
-                .paused_skeletons
-                .extend(crate::build::anim_pause::menu_paused_skeletons(&self.world, menu_attachment));
             // and what an open Inspect window holds (LLFloaterInspect keeps the
             // selection); not "Inspect avatar", Aurora's own window on all that
             // is worn, which has no counterpart there and leaves the avatar moving

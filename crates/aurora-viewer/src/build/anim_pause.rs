@@ -60,25 +60,6 @@ pub fn paused_skeletons(world: &World, selection: &[ObjKey]) -> HashSet<Uuid> {
     paused
 }
 
-/// Skeletons to pause for another avatar's attachment that the open
-/// right-click menu is about. Aurora does not put it in the build
-/// selection, but Firestorm's right click selects it for as long as
-/// the menu is open (LLToolPie::handleRightClickPick ->
-/// LLToolSelect::handleObjectSelection, temp_select), so its wearer stands
-/// still on our screen only, as [`paused_skeletons`] does for a selection.
-/// The select filters do not apply: under temp_select,
-/// LLToolSelect::handleObjectSelection turns them off and forces the
-/// selection (LLSelectMgr::canSelectObject returns on mForceSelection).
-pub fn menu_paused_skeletons(world: &World, attachment: Option<Uuid>) -> HashSet<Uuid> {
-    let Some(idx) = attachment.and_then(|id| world.objects.index_of_uuid(&id)) else {
-        return HashSet::new();
-    };
-    let Some(key) = world.objects.get(idx).map(|o| o.key) else {
-        return HashSet::new();
-    };
-    paused_skeletons(world, &[key])
-}
-
 /// Skeletons to pause for the linksets an open Inspect window shows.
 /// LLFloaterInspect::onOpen keeps the selection (`mObjectSelection`), so
 /// LLSelectMgr::deselectUnused does not drop it when the menu closes: the
@@ -230,14 +211,24 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_on_someone_elses_attachment_pauses_its_wearer_only() {
+    fn a_menu_on_someone_elses_attachment_pauses_its_wearer_past_the_filters() {
+        // the right click selects the attachment for the menu's lifetime, past
+        // the select filters (LLToolSelect::handleObjectSelection, temp_select,
+        // so LLSelectMgr::canSelectObject returns on mForceSelection)
         let mut world = world();
         let (wearer, attachment) = worn_by_other(&mut world);
-        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer]));
-        // menu closed, or opened on the avatar's body: nobody
-        assert!(menu_paused_skeletons(&world, None).is_empty());
-        // an object that is gone pauses nobody
-        assert!(menu_paused_skeletons(&world, Some(Uuid::from_u128(0xDEAD))).is_empty());
+        let idx = world.objects.index_of_uuid(&attachment).unwrap();
+        let s = BuildSettings {
+            select_owned_only: true,
+            select_movable_only: true,
+            ..BuildSettings::default()
+        };
+        let mut tool = BuildTool::default();
+        assert!(tool.select_for_menu_near(&mut world, &s, idx, false, true));
+        assert_eq!(paused_skeletons(&world, &tool.selection), HashSet::from([wearer]));
+        // the menu closes: the wearer moves again
+        tool.release_menu_selection(&world);
+        assert!(paused_skeletons(&world, &tool.selection).is_empty());
     }
 
     #[test]
@@ -246,23 +237,7 @@ mod tests {
         let (wearer, attachment) = worn_by_other(&mut world);
         let idx = world.objects.index_of_uuid(&attachment).unwrap();
         world.objects.get_mut(idx).unwrap().extra.extended_mesh_flags = Some(EXTENDED_MESH_ANIMATED);
-        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer, attachment]));
-    }
-
-    #[test]
-    fn select_filters_do_not_stop_the_menu_pause() {
-        // the menu's temporary selection is forced past every filter
-        // (LLToolSelect::handleObjectSelection, temp_select); the filters live
-        // in BuildSettings and menu_paused_skeletons does not read them
-        let mut world = world();
-        let (wearer, attachment) = worn_by_other(&mut world);
-        let owner = world
-            .objects
-            .get(world.objects.index_of_uuid(&attachment).unwrap())
-            .unwrap()
-            .owner_id;
-        assert_ne!(owner, world.agent_id, "someone else's object, refused by Select only my objects");
-        assert_eq!(menu_paused_skeletons(&world, Some(attachment)), HashSet::from([wearer]));
+        assert_eq!(held_skeletons(&world, &[attachment]), HashSet::from([wearer, attachment]));
     }
 
     #[test]

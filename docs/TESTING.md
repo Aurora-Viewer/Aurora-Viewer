@@ -4339,19 +4339,20 @@ access to a grid.
   `demo worn freeze: frame … paused=… head=…` at frames 690, 720, 900,
   1099, 1130 and 1200: the head stays put between 720 and 1099.
 - `freeze-other`: the same backpack on the chest of the resident nearest
-  to us, who dances from frame 600; at 700 the menu of that backpack opens
-  (the target a right click on it gives, set directly so it does not depend
-  on where the camera finds the resident; on some Linux desktops the
-  scripted menu does not stay open, and the demo then sets its target on
-  every frame from 700 to 999, which the log says once at 701) and it
-  closes at 1000. That
-  resident stands still while the menu is open, on our screen only; our
-  avatar is not paused. Add `AURORA_DEMO_CROWD=6`: the demo's own residents
-  can be grey silhouettes, which show no attachment. The log writes
-  `demo worn freeze-other: frame … paused=… ours_paused=… head=…` at frames
-  690, 720, 900, 999, 1030 and 1100: the head stays put between 720 and 999.
-  To try the right click by hand, launch with the same variables and
-  right-click the purple box on the dancing resident.
+  to us, who dances from frame 600. At 700 the backpack is selected as a
+  right click on it selects it for its menu (the menu itself is not drawn,
+  so the step does not depend on where the camera finds the resident); at
+  740 Inspect opens on it and that selection goes, as when the menu
+  closes; the Inspect window closes at 1000. That resident stands still
+  from 700 to 999, held by the menu's selection then by the Inspect
+  window, on our screen only; our avatar is not paused. Add
+  `AURORA_DEMO_CROWD=6`: the demo's own residents can be grey silhouettes,
+  which show no attachment. The log writes
+  `demo worn freeze-other: frame … paused=… ours_paused=… selection=… inspect=… head=…`
+  at frames 690, 720, 900, 999, 1030 and 1100: the head stays put between
+  720 and 999, and moves again at 1030. To try the right click by hand,
+  launch with the same variables and right-click the purple box on the
+  dancing resident.
 
 The steps are counted in frames: capture with `AURORA_FPS_LIMIT=60`,
 around frames 720 (menu), 770 (edit, inspect), 850 (move), 680, 800,

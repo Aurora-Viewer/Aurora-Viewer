@@ -354,9 +354,11 @@ impl App {
 
     /// AURORA_DEMO_WORN=freeze-other: the resident nearest to us (drawn in
     /// full: a silhouette shows no attachment, so add AURORA_DEMO_CROWD)
-    /// dances with the backpack on (600), the menu of that backpack opens
-    /// (700) and closes at 1000: that resident stands still in between, on
-    /// our screen only (anim_pause::menu_paused_skeletons).
+    /// dances with the backpack on (600). A right click on that backpack
+    /// selects it (700), Inspect opens on it (740) as the menu closes, and
+    /// the Inspect window closes at 1000: that resident stands still in
+    /// between, on our screen only (anim_pause::held_skeletons after the
+    /// menu's selection is released).
     fn demo_worn_freeze_other_steps(&mut self) {
         let agent = self.world.agent_id;
         let me = self
@@ -403,46 +405,38 @@ impl App {
                     anims: vec![(crate::demo::CROWD_DANCE_ANIM, 1)],
                 });
             }
-            // the menu a right click on their backpack opens (world_menu):
-            // a scripted click would depend on where the camera finds them.
-            // The target is set again on every frame up to 999 that finds the
-            // menu closed: on some Linux desktops the scripted menu does not
-            // stay open (it closes on every frame there, also with the base's
-            // AURORA_DEMO_WORN=freeze), and the pause reads the target alone
-            700..1000 if self.context_menu.is_none() => {
-                if self.frame_count == 701 {
-                    log::info!(
-                        "demo worn freeze-other: frame {} menu closed by the UI, its target set on every frame to 999",
-                        self.frame_count
-                    );
-                }
-                if let Some(attachment) = backpack {
-                    self.context_menu = Some(ui::context::ContextMenu {
-                        pos: egui::pos2(400.0, 300.0),
-                        point: Vec3::ZERO,
-                        target: ui::context::Target::Avatar {
-                            id: wearer,
-                            own: false,
-                            attachment: Some(attachment),
-                        },
-                        pie_path: Vec::new(),
-                        pie_input_frame: None,
-                    });
+            // the selection a right click on their backpack makes for its menu
+            // (App::select_for_menu); the menu itself is not drawn: a scripted
+            // click would depend on where the camera finds them
+            700 => {
+                if let Some(idx) = backpack.and_then(|id| self.world.objects.index_of_uuid(&id)) {
+                    self.build
+                        .select_for_menu_near(&mut self.world, &self.settings.build, idx, false, true);
+                    self.flush_build();
                 }
             }
-            1000 => {
-                self.context_menu = None;
+            // its menu's Inspect: the window opens and the menu's selection goes
+            740 => {
+                if let Some(id) = backpack {
+                    self.on_ctx_action(CtxAction::Inspect(id));
+                }
                 self.build.release_menu_selection(&self.world);
+                self.flush_build();
+            }
+            1000 => {
+                self.inspect_ui.open = false;
+                self.inspect_closed();
             }
             _ => {}
         }
         if matches!(self.frame_count, 690 | 720 | 900 | 999 | 1030 | 1100) {
-            let target = self.context_menu.as_ref().map(|m| format!("{:?}", m.target));
             log::info!(
-                "demo worn freeze-other: frame {} paused={} ours_paused={} menu={target:?} head={:.3?}",
+                "demo worn freeze-other: frame {} paused={} ours_paused={} selection={} inspect={} head={:.3?}",
                 self.frame_count,
                 self.scene.paused_skeletons.contains(&wearer),
                 self.scene.paused_skeletons.contains(&agent),
+                self.build.selection.len(),
+                self.inspect_ui.open,
                 self.scene.head_world(&self.world, &wearer, Instant::now())
             );
         }
