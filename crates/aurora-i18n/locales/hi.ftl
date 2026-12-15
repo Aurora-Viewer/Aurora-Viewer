@@ -17217,3 +17217,27 @@ ui-options-bar-scale = बार का आकार
 ui-options-aurora-ground-sit = ज़मीन के अनुरूप बैठना
 ui-options-aurora-ground-sit-experimental = हाथ, घुटने और पीठ ज़मीन के अनुरूप रखें (प्रायोगिक)
 ui-options-aurora-ground-sit-height = ऊँचाई का अधिकतम समायोजन
+
+app-gpu-software-title = ग्राफ़िक्स कार्ड की जगह CPU व्यूअर को रेंडर कर रहा है
+app-gpu-software-dismiss = ठीक है
+app-gpu-software-reason = कारण: { $why }
+app-gpu-software-no-gpu = Vulkan को कोई ग्राफ़िक्स कार्ड नहीं मिला, इसलिए प्रोसेसर (CPU) हर फ़्रेम रेंडर कर रहा है। व्यूअर बहुत धीमा हो जाएगा और शायद जवाब देना बंद कर दे। ग्राफ़िक्स ड्राइवर इंस्टॉल या लोड नहीं हुआ हो सकता है। ड्राइवर दोबारा इंस्टॉल करें, फिर कंप्यूटर रीस्टार्ट करें।
+app-gpu-software-lacks-storage-buffers = ग्राफ़िक्स ड्राइवर शेडर के हर चरण में { $found } स्टोरेज बफ़र की अनुमति देता है। Aurora को { $needed } चाहिए।
+app-gpu-stall-software-title = Aurora Viewer बहुत धीमी गति से फ़्रेम रेंडर कर रहा है
+ui-options-mesh-optimization = मेश ऑप्टिमाइज़ेशन
+ui-options-lod-lighten = दूर से दिखने वाले घने मेश को सरल बनाएँ
+ui-options-lod-repair = कमज़ोर विवरण स्तरों (LOD) को सुधारें
+ui-options-lod-test-bar = ऑप्टिमाइज़ेशन जाँच बार दिखाएँ
+ui-options-lod-worn-distance = अवतार को नज़दीक से दिखाने की दूरी
+ui-options-lod-worn-distance-hint = इससे कम दूरी पर अवतार ने जो मेश पहने हैं, वे अपलोड किए गए मूल रूप में रेंडर होते हैं। डिफ़ॉल्ट दूरी 2.5 मीटर है। ज़ूम इन करना करीब आने के बराबर माना जाता है।
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-failed = MetalFX इस विंडो आकार या गुणवत्ता मोड में रिज़ॉल्यूशन नहीं बढ़ा सका। कारण लॉग में देखें।
+ui-options-metalfx-fallback = MetalFX रेंडर नहीं कर सका, इसलिए FSR इस्तेमाल हो रहा है। कारण: { $why }
+ui-options-metalfx-no-device = इस Mac का ग्राफ़िक्स हार्डवेयर या macOS संस्करण MetalFX अपस्केलिंग का समर्थन नहीं करता।
+ui-options-metalfx-reactive = MetalFX रिएक्टिव मास्क
+ui-options-metalfx-reactive-needs = MetalFX रिएक्टिव मास्क के लिए macOS 14.4 या बाद का संस्करण चाहिए।
+ui-options-object-chat-bubbles = वस्तुओं के ऊपर चैट बबल दिखाएँ
+ui-options-object-chat-bubbles-hint = आस-पास की वस्तुओं का संवाद उनके ऊपर 24 सेकंड तक दिखाएँ। रंग के लिए दिखावट › संदेश में चुना गया वस्तुओं का रंग इस्तेमाल होता है। यह सुविधा सिर्फ़ Aurora में है।
+
+ui-options-power-saving-heat = कंप्यूटर गर्म है। फ़्रेम दर { $fps } FPS तक सीमित है।
+ui-options-power-saving-low-power = कम ऊर्जा मोड चालू है। फ़्रेम दर { $fps } FPS तक सीमित है।
