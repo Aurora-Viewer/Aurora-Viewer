@@ -4983,6 +4983,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_loading_is_clickable_in_each_inventory_layout() {
+        for (width, aurora_style) in [(420.0, false), (420.0, true), (800.0, true), (1120.0, true)] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            let mut inv = view_inventory(false);
+            inv.loading_stalled = true;
+            let mut st = InventoryUi::default();
+            let mut prefs = InventoryPreferences::default();
+            let facts = Facts::default();
+            let mut actions = Vec::new();
+            let mut time = 0.0;
+            let mut frame = |events| {
+                time += 0.1;
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 650.0))),
+                        focused: true,
+                        events,
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if aurora_style {
+                            aurora::contents(
+                                ui,
+                                &p,
+                                &icons,
+                                &mut inv,
+                                &mut st,
+                                &mut prefs,
+                                &facts,
+                                &Default::default(),
+                                &mut actions,
+                            );
+                        } else {
+                            inventory_contents(ui, &p, &icons, &mut inv, &mut st, &mut prefs, &facts, &mut actions);
+                        }
+                    },
+                ))
+            };
+            frame(vec![]);
+            let label = aurora_i18n::tr!("inventory-retry-loading");
+            let pos = frame(vec![])
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos + text.galley.rect.center().to_vec2()),
+                    _ => None,
+                })
+                .expect("Retry loading button label");
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert_eq!(
+                actions.iter().filter(|action| matches!(action, InvAction::RetryLoading(_))).count(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn an_upload_is_selected_on_recent_items_only_while_that_tab_is_shown() {
         let mut inv = Inventory {
             root: Uuid::from_u128(1),
