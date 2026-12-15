@@ -298,11 +298,13 @@ impl MuteList {
         });
     }
 
-    /// Our cached copy, once its save under way is written.
+    /// Our cached copy, read without waiting for a save under way: the
+    /// copy is published whole, so a read sees the last copy or the new one.
+    /// The last one only makes the server send its list (another CRC) or
+    /// stands in for it a little older, as a copy another viewer of the
+    /// same account wrote would.
     fn read_cache(cache_dir: Option<&Path>, agent: &Uuid) -> Option<Vec<u8>> {
-        let path = Self::cache_file(cache_dir?, agent);
-        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-        std::fs::read(path).ok()
+        std::fs::read(Self::cache_file(cache_dir?, agent)).ok()
     }
 
     fn to_text(&self) -> String {

@@ -806,9 +806,10 @@ impl AvatarNames {
         }
     }
 
-    /// importFile.
+    /// importFile, read without waiting for a save under way: the file is published
+    /// whole, so a read sees the last copy or the new one, and names missing
+    /// from the last one are asked of the server as usual.
     pub fn load(&mut self, path: &Path) {
-        crate::saves::wait_for(path, crate::saves::BEFORE_READ);
         let Ok(bytes) = std::fs::read(path) else {
             return;
         };
