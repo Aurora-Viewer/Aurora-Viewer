@@ -4361,6 +4361,8 @@ mod tests {
 
     #[test]
     fn library_and_calling_card_system_folders_have_scoped_labels() {
+        use aurora_net::inventory::InvFolder;
+
         let id = Uuid::from_u128;
         let mut inv = Inventory {
             root: id(1),
