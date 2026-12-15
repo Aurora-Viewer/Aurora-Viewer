@@ -214,16 +214,22 @@ mod tests {
         // a picture queued before a Forget is not written after it, one
         // queued after it is
         let file = heights::path(&dir, "agni", (1006, 1001), "survey");
-        let queued = heights::forgotten(&file);
+        let queued = heights::queue(&file);
         heights::forget_file(&file);
+        assert!(heights::gone(&file), "nothing is read of it from the Forget on");
         assert!(forget(&dir, "agni", (1006, 1001)));
         assert!(!heights::write_kept(&file, queued, &survey).expect("no error"));
         assert!(crate::cache::size(&file).is_none(), "not brought back");
-        assert!(heights::write_kept(&file, heights::forgotten(&file), &survey).expect("written"));
+        assert!(heights::write_kept(&file, heights::queue(&file), &survey).expect("written"));
         assert!(crate::cache::size(&file).is_some());
+        assert!(!heights::gone(&file), "written again, it is read again");
+        // of two pictures queued, the older one run last is left
+        let (older, newer) = (heights::queue(&file), heights::queue(&file));
+        assert!(heights::write_kept(&file, newer, &survey).expect("written"));
+        assert!(!heights::write_kept(&file, older, &survey).expect("no error"));
         // a Forget whose deletion runs late leaves the picture taken since
         let at = forgotten(&dir, "agni", (1006, 1001));
-        assert!(heights::write_kept(&file, heights::forgotten(&file), &survey).expect("written"));
+        assert!(heights::write_kept(&file, heights::queue(&file), &survey).expect("written"));
         assert!(delete(&dir, "agni", (1006, 1001), at));
         assert!(crate::cache::size(&file).is_some(), "the new picture stays");
         // (and the next Forget takes it)

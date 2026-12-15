@@ -233,10 +233,43 @@ static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, bo
 /// cross (background threads only: the frame never waits for it).
 static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The writes of each kept file: how many were queued, and the number of
+/// the last one written. Each write is a whole file made on its own thread:
+/// one queued earlier and run later would put the older file back over the
+/// newer (`write_kept` leaves it).
+static WRITES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, u64)>>> = std::sync::LazyLock::new(Default::default);
+
+/// A write of a kept file, as it was queued (`queue`).
+#[derive(Clone, Copy)]
+pub(super) struct Queued {
+    /// How many times the file was forgotten then.
+    forgotten: u64,
+    /// Its place among the file's writes.
+    order: u64,
+}
+
 /// How many times a kept file was forgotten so far.
-pub(super) fn forgotten(file: &Path) -> u64 {
+fn forgotten(file: &Path) -> u64 {
     let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
     counts.get(file).map_or(0, |c| c.0)
+}
+
+/// A write of a kept file queued now, for `write_kept`.
+pub(super) fn queue(file: &Path) -> Queued {
+    let forgotten = forgotten(file);
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let write = writes.entry(file.to_owned()).or_default();
+    write.0 += 1;
+    Queued { forgotten, order: write.0 }
+}
+
+/// Whether a kept file was forgotten and not written since: nothing is
+/// read of it, even before its deletion has run (a far terrain started
+/// meanwhile would take the forgotten file, and write it back with its
+/// next picture).
+pub(super) fn gone(file: &Path) -> bool {
+    let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    counts.get(file).is_some_and(|c| c.0 > 0 && !c.1)
 }
 
 /// A kept file is forgotten from now on: what was queued for it before is
@@ -249,14 +282,23 @@ pub(super) fn forget_file(file: &Path) -> u64 {
     count.0
 }
 
-/// Writes a kept file, unless it was forgotten since `was` was read
-/// (`forgotten`). Whether it was written.
-pub(super) fn write_kept(file: &Path, was: u64, data: &[u8]) -> std::io::Result<bool> {
+/// Writes a kept file, unless it was forgotten since the write was queued
+/// (`queue`), or a write queued after it has been written already. Whether
+/// it was written.
+pub(super) fn write_kept(file: &Path, queued: Queued, data: &[u8]) -> std::io::Result<bool> {
     let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let was = queued.forgotten;
     if forgotten(file) != was {
         return Ok(false);
     }
+    let newer = |writes: &HashMap<PathBuf, (u64, u64)>| writes.get(file).is_some_and(|w| w.1 > queued.order);
+    if newer(&WRITES.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Ok(false);
+    }
     crate::cache::write(file, data)?;
+    if let Some(write) = WRITES.lock().unwrap_or_else(|e| e.into_inner()).get_mut(file) {
+        write.1 = queued.order;
+    }
     let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(count) = counts.get_mut(file).filter(|c| c.0 == was) {
         count.1 = true;
@@ -385,8 +427,11 @@ impl<T: Kept> Store<T> {
             let read = batch
                 .into_iter()
                 .map(|cell| {
-                    let kept = crate::cache::read_touch(path(&dir, &grid, cell, T::EXTENSION))
-                        .ok()
+                    // (not a file forgotten whose deletion has not run yet)
+                    let file = path(&dir, &grid, cell, T::EXTENSION);
+                    let kept = (!gone(&file))
+                        .then(|| crate::cache::read_touch(file).ok())
+                        .flatten()
                         .and_then(|data| T::decode(&data, key, handle(cell)));
                     (cell, kept)
                 })
@@ -411,9 +456,9 @@ impl<T: Kept> Store<T> {
         if let Some(dir) = &self.dir {
             let file = path(dir, &self.grid, cell, T::EXTENSION);
             let (key, kept) = (hash(self.grid.as_bytes(), 0), kept.clone());
-            let forgotten = forgotten(&file);
+            let queued = queue(&file);
             rayon::spawn(move || {
-                if let Err(e) = write_kept(&file, forgotten, &kept.encode(key, handle(cell))) {
+                if let Err(e) = write_kept(&file, queued, &kept.encode(key, handle(cell))) {
                     log::debug!("far terrain: {} not kept: {e}", T::EXTENSION);
                 }
             });
