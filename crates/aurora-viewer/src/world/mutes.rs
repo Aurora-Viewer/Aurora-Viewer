@@ -183,8 +183,7 @@ impl MuteList {
 
     /// MuteListRequest with the CRC of our cached copy.
     pub fn request(&mut self, cache_dir: Option<&Path>) -> NetCommand {
-        let crc = cache_dir
-            .and_then(|d| std::fs::read(Self::cache_file(d, &self.agent)).ok())
+        let crc = Self::read_cache(cache_dir, &self.agent)
             .map(|b| aurora_net::social::ll_crc(&b))
             .unwrap_or(0);
         self.state = LoadState::Requested(Instant::now());
@@ -201,7 +200,7 @@ impl MuteList {
             return false;
         }
         log::warn!("mute list request timed out; using the cached copy");
-        let text = cache_dir.and_then(|d| std::fs::read_to_string(Self::cache_file(d, &self.agent)).ok());
+        let text = Self::read_cache(cache_dir, &self.agent).and_then(|b| String::from_utf8(b).ok());
         self.load_text(text.as_deref().unwrap_or(""));
         self.state = LoadState::Degraded;
         self.from_server = false;
@@ -212,8 +211,8 @@ impl MuteList {
     pub fn on_server(&mut self, src: aurora_net::MuteListSource, cache_dir: Option<&Path>) {
         let text = match src {
             aurora_net::MuteListSource::File(t) => t,
-            aurora_net::MuteListSource::UseCache => cache_dir
-                .and_then(|d| std::fs::read_to_string(Self::cache_file(d, &self.agent)).ok())
+            aurora_net::MuteListSource::UseCache => Self::read_cache(cache_dir, &self.agent)
+                .and_then(|b| String::from_utf8(b).ok())
                 .unwrap_or_default(),
             aurora_net::MuteListSource::ServerEmpty => {
                 self.on_server_empty(cache_dir);
@@ -285,14 +284,25 @@ impl MuteList {
         let Some(dir) = cache_dir else {
             return;
         };
-        let _ = std::fs::create_dir_all(dir);
         // published whole: a write cut short (another viewer saving at the
         // same time, a crash) must not leave a partial list, which would
-        // unmute people until the server answers (the fallback copy). No
-        // disk flush, as before: the server holds the list.
-        if let Err(e) = crate::atomic_file::publish(&Self::cache_file(dir, &self.agent), self.to_text().as_bytes()) {
-            log::warn!("mute list cache: {e}");
-        }
+        // unmute people until the server answers (the fallback copy). Written
+        // by the save thread (saves.rs), which waits for a file another
+        // program holds; no disk flush, as before: the server holds the list.
+        let (dir, path, text) = (dir.to_owned(), Self::cache_file(dir, &self.agent), self.to_text());
+        crate::saves::replace(path.clone(), move || {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = crate::atomic_file::publish(&path, text.as_bytes()) {
+                log::warn!("mute list cache: {e}");
+            }
+        });
+    }
+
+    /// Our cached copy, once its save under way is written.
+    fn read_cache(cache_dir: Option<&Path>, agent: &Uuid) -> Option<Vec<u8>> {
+        let path = Self::cache_file(cache_dir?, agent);
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        std::fs::read(path).ok()
     }
 
     fn to_text(&self) -> String {
@@ -668,6 +678,7 @@ mod tests {
         assert_eq!(m.len(), 0);
         // the answer stands for a server list: the cache is written, empty
         let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+        assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
         assert_eq!(std::fs::read_to_string(&file).expect("cache written"), "");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -692,6 +703,10 @@ mod tests {
         .expect("muted");
         m.save(Some(&dir));
         let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+        assert!(
+            crate::saves::wait_for(&file, crate::saves::BEFORE_READ),
+            "written off the frame thread"
+        );
         assert_eq!(std::fs::read_to_string(&file).expect("cache written"), m.to_text());
         let names: Vec<_> = std::fs::read_dir(&dir)
             .expect("cache dir")
@@ -724,6 +739,7 @@ mod tests {
         assert_eq!(m.state, LoadState::Loaded);
         assert!(!m.text_muted(&a, ""));
         assert!(!m.is_muted(&Uuid::nil(), "Spammer Bob", 0));
+        assert!(crate::saves::wait_for(&file, crate::saves::BEFORE_READ));
         assert_eq!(std::fs::read_to_string(&file).expect("cache rewritten"), "");
         let _ = std::fs::remove_dir_all(dir);
     }

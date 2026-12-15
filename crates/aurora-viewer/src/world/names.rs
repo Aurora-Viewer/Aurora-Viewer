@@ -808,6 +808,7 @@ impl AvatarNames {
 
     /// importFile.
     pub fn load(&mut self, path: &Path) {
+        crate::saves::wait_for(path, crate::saves::BEFORE_READ);
         let Ok(bytes) = std::fs::read(path) else {
             return;
         };
@@ -842,15 +843,20 @@ impl AvatarNames {
         }
         let mut data = Llsd::new_map();
         data.insert("agents", agents);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         // published whole: a write cut short (two viewers ending at once, a
         // crash) left a truncated file, which `load` then removed with every
-        // name in it. No disk flush, as before: it is a cache.
-        if let Err(e) = crate::atomic_file::publish(path, &aurora_llsd::to_xml(&data)) {
-            log::warn!("avatar name cache not saved: {e}");
-        }
+        // name in it. Written by the save thread (saves.rs), which waits for
+        // a file another program holds; no disk flush, as before: it is a
+        // cache.
+        let (path, bytes) = (path.to_owned(), aurora_llsd::to_xml(&data));
+        crate::saves::replace(path.clone(), move || {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = crate::atomic_file::publish(&path, &bytes) {
+                log::warn!("avatar name cache not saved: {e}");
+            }
+        });
     }
 }
 
