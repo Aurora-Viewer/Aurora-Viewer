@@ -67,6 +67,14 @@ impl Owned {
         }
     }
 
+    /// Reuse a colour pass for a target with its own samples and blending.
+    pub(super) fn with_target(&self, samples: u32, blend: wgpu::BlendState) -> Self {
+        let mut target = self.clone();
+        target.rest.samples = samples;
+        target.rest.blend = Some(blend);
+        target
+    }
+
     /// This description with a fragment entry point no module has, which
     /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
     pub(super) fn without_fragment_entry(&self) -> Self {

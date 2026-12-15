@@ -4,11 +4,13 @@
 //! Marvell AQtion (formerly Aquantia) 10 Gbit adapters dropped their
 //! connection until a reboot during login or a teleport, while the adaptive
 //! asset pace had up to 192 requests under way (#1545, #1546). With such an
-//! adapter present the downloads always keep the Legacy Viewer's bounded
+//! adapter connected the downloads always keep the Legacy Viewer's bounded
 //! connections (`aurora_net::AssetConnections::Limited`): Automatic means
 //! limited, and "Follow the connection" cannot be picked (a choice saved
-//! before stays in the settings but is not applied). Read once at startup,
-//! before the network starts.
+//! before stays in the settings but is not applied). An adapter whose link is
+//! down carries no download and cannot lose it: one that sits unplugged next
+//! to the adapter in use (a second port of the motherboard) no longer holds
+//! every download back. Read once at startup, before the network starts.
 
 use crate::settings::DownloadConnections;
 use aurora_net::AssetConnections;
@@ -17,12 +19,29 @@ use std::sync::OnceLock;
 /// Words of an adapter's description that name a driver known to drop.
 const DROPS_UNDER_LOAD: &[&str] = &["aqtion", "aquantia"];
 
-/// The first description of an adapter known to drop, if any.
-pub fn needs_limited<'a>(descriptions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    descriptions.into_iter().find(|d| {
-        let d = d.to_lowercase();
-        DROPS_UNDER_LOAD.iter().any(|w| d.contains(w))
-    })
+/// A network adapter as Windows reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adapter {
+    pub description: String,
+    /// False only when Windows says that its link is down or that it is
+    /// not present: such an adapter carries nothing. Any other state (up,
+    /// testing, dormant, unknown) may carry the downloads.
+    pub may_carry: bool,
+}
+
+/// Whether the description names a driver known to drop.
+fn drops_under_load(description: &str) -> bool {
+    let d = description.to_lowercase();
+    DROPS_UNDER_LOAD.iter().any(|w| d.contains(w))
+}
+
+/// The first description of an adapter known to drop whose link may carry
+/// the downloads, if any.
+pub fn needs_limited<'a>(adapters: impl IntoIterator<Item = &'a Adapter>) -> Option<&'a str> {
+    adapters
+        .into_iter()
+        .find(|a| a.may_carry && drops_under_load(&a.description))
+        .map(|a| a.description.as_str())
 }
 
 /// The download mode for a setting and the adapter found, if any: with
@@ -53,13 +72,23 @@ static DETECTED: OnceLock<Option<String>> = OnceLock::new();
 pub fn detected() -> Option<&'static str> {
     DETECTED
         .get_or_init(|| {
-            // `AURORA_DEMO_NET_ADAPTER=<description>`: this adapter instead
-            // of the computer's, to see the automatic mode limited
-            let names = match std::env::var("AURORA_DEMO_NET_ADAPTER") {
-                Ok(name) if !name.trim().is_empty() => vec![name],
-                _ => adapter_descriptions(),
+            // `AURORA_DEMO_NET_ADAPTER=<description>`: this adapter, with its
+            // link up, instead of the computer's, to see the automatic mode
+            // limited
+            let adapters = match std::env::var("AURORA_DEMO_NET_ADAPTER") {
+                Ok(name) if !name.trim().is_empty() => vec![Adapter {
+                    description: name,
+                    may_carry: true,
+                }],
+                _ => adapters(),
             };
-            let found = needs_limited(names.iter().map(String::as_str)).map(str::to_owned);
+            for idle in adapters.iter().filter(|a| !a.may_carry && drops_under_load(&a.description)) {
+                log::info!(
+                    "network adapter {:?}: link down, downloads not limited for it (#1545)",
+                    idle.description
+                );
+            }
+            let found = needs_limited(&adapters).map(str::to_owned);
             if let Some(name) = &found {
                 log::info!("network adapter {name:?}: downloads limited (#1545)");
             }
@@ -68,13 +97,15 @@ pub fn detected() -> Option<&'static str> {
         .as_deref()
 }
 
-/// The descriptions of the network adapters present (GetAdaptersAddresses).
+/// The network adapters present and the state of their link
+/// (GetAdaptersAddresses).
 #[cfg(windows)]
-fn adapter_descriptions() -> Vec<String> {
+fn adapters() -> Vec<Adapter> {
     use windows::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses,
         IP_ADAPTER_ADDRESSES_LH,
     };
+    use windows::Win32::NetworkManagement::Ndis::{IfOperStatusDown, IfOperStatusLowerLayerDown, IfOperStatusNotPresent};
     use windows::Win32::Networking::WinSock::AF_UNSPEC;
     const ERROR_BUFFER_OVERFLOW: u32 = 111;
     let flags = GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
@@ -104,7 +135,11 @@ fn adapter_descriptions() -> Vec<String> {
             if !a.Description.is_null()
                 && let Ok(d) = unsafe { a.Description.to_string() }
             {
-                out.push(d);
+                let carries_nothing = [IfOperStatusDown, IfOperStatusLowerLayerDown, IfOperStatusNotPresent].contains(&a.OperStatus);
+                out.push(Adapter {
+                    description: d,
+                    may_carry: !carries_nothing,
+                });
             }
             node = a.Next;
         }
@@ -115,7 +150,7 @@ fn adapter_descriptions() -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn adapter_descriptions() -> Vec<String> {
+fn adapters() -> Vec<Adapter> {
     Vec::new()
 }
 
@@ -123,12 +158,42 @@ fn adapter_descriptions() -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn connected(names: &[&str]) -> Vec<Adapter> {
+        names
+            .iter()
+            .map(|name| Adapter {
+                description: (*name).to_owned(),
+                may_carry: true,
+            })
+            .collect()
+    }
+
     #[test]
     fn aqtion_and_aquantia_adapters_are_found_whatever_their_case() {
-        let names = ["Intel(R) Ethernet Controller I226-V", "Marvell AQtion 10Gbit Network Adapter"];
-        assert_eq!(needs_limited(names), Some("Marvell AQtion 10Gbit Network Adapter"));
-        assert!(needs_limited(["Aquantia AQC107 NBase-T/IEEE 802.3bz Ethernet Controller"]).is_some());
-        assert!(needs_limited(["MARVELL AQTION 5GBIT"]).is_some());
+        let names = connected(&["Intel(R) Ethernet Controller I226-V", "Marvell AQtion 10Gbit Network Adapter"]);
+        assert_eq!(needs_limited(&names), Some("Marvell AQtion 10Gbit Network Adapter"));
+        assert!(needs_limited(&connected(&["Aquantia AQC107 NBase-T/IEEE 802.3bz Ethernet Controller"])).is_some());
+        assert!(needs_limited(&connected(&["MARVELL AQTION 5GBIT"])).is_some());
+    }
+
+    /// An AQtion port left unplugged next to the adapter in use carries no
+    /// download: the downloads keep the adaptive pace. Plugged in, or in a
+    /// state Windows does not call down, it limits them as before.
+    #[test]
+    fn only_an_aqtion_whose_link_may_carry_limits_the_downloads() {
+        let mut adapters = connected(&["Intel(R) Ethernet Controller (3) I225-V", "Marvell AQtion 10Gbit Network Adapter"]);
+        adapters[1].may_carry = false;
+        assert_eq!(needs_limited(&adapters), None);
+        assert_eq!(
+            resolve(DownloadConnections::Automatic, needs_limited(&adapters)),
+            AssetConnections::Adaptive
+        );
+        adapters[1].may_carry = true;
+        assert_eq!(needs_limited(&adapters), Some("Marvell AQtion 10Gbit Network Adapter"));
+        // a second AQtion port connected while the first is down
+        adapters[1].may_carry = false;
+        adapters.extend(connected(&["Marvell AQtion 10Gbit Network Adapter #2"]));
+        assert_eq!(needs_limited(&adapters), Some("Marvell AQtion 10Gbit Network Adapter #2"));
     }
 
     #[test]
@@ -139,8 +204,8 @@ mod tests {
             "Hyper-V Virtual Ethernet Adapter",
             "Software Loopback Interface 1",
         ];
-        assert_eq!(needs_limited(names), None);
-        assert_eq!(needs_limited([]), None);
+        assert_eq!(needs_limited(&connected(&names)), None);
+        assert_eq!(needs_limited(&[]), None);
     }
 
     #[test]

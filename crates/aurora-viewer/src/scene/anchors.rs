@@ -826,6 +826,57 @@ impl Scene {
         }
     }
 
+    fn retired_headers(palettes: &[[[f32; 4]; 4]], slot: u32) -> [Option<usize>; 2] {
+        [super::anim::AVATAR_SNOW, super::anim::AVATAR_WATER].map(|entry| {
+            let index = slot as usize * PALETTE_JOINTS + entry;
+            (palettes.get(index)?[3][3] == aurora_render::AVATAR_SNOW_MARK).then_some(index)
+        })
+    }
+
+    /// The palette owner can leave before the last draw of its faces.
+    /// Keep their weather through a derez and the budgeted removals in
+    /// collect_garbage. Recheck the free list when those draws are gone.
+    fn take_retired_headers(&mut self, slot_for: impl Fn(u32) -> Option<usize>) -> Vec<usize> {
+        if !self.palette_retired || !self.removals.is_empty() {
+            return Vec::new();
+        }
+        self.palette_retired = false;
+        let mut headers: Vec<_> = self
+            .palette_free
+            .iter()
+            .flat_map(|&slot| Self::retired_headers(&self.palettes, slot))
+            .flatten()
+            .collect();
+        if headers.is_empty() {
+            return headers;
+        }
+        // A skeleton can also disappear without a derez. The old records
+        // can still draw during a fade or while an object waits for its
+        // sync budget. Check only on retiring an actual weather marker.
+        let mut live = vec![false; self.palette_count as usize];
+        let current = self.gpu.iter().flat_map(|object| object.faces.iter().map(|face| face.record));
+        for record in current.chain(self.lod_fade.old_records()) {
+            if let Some(slot) = slot_for(record).and_then(|slot| live.get_mut(slot)) {
+                *slot = true;
+            }
+        }
+        headers.retain(|&index| live.get(index / PALETTE_JOINTS) == Some(&false));
+        for &index in &headers {
+            self.palettes[index] = [[0.0; 4]; 4];
+        }
+        headers
+    }
+
+    /// A departed skeleton can keep the whole scene on the wet path
+    /// indefinitely. Clear marked headers only, on both CPU and GPU.
+    pub(super) fn retire_weather(&mut self, renderer: &Renderer) -> Vec<usize> {
+        use aurora_render::flags;
+        self.take_retired_headers(|id| {
+            let [flags, matrix, ..] = renderer.records.get(id)?.flags;
+            (flags & (flags::SKINNED | flags::ANCHORED) != 0).then_some(matrix as usize / PALETTE_JOINTS)
+        })
+    }
+
     /// After the sync placed this frame's objects (`now`: the time it
     /// placed them at): write the anchors in use, upload them with the
     /// palettes posed in this frame, and bring the centre of every anchored
@@ -837,6 +888,7 @@ impl Scene {
         // anchors of the wearers not posed in this frame
         let mut moved: Vec<std::ops::Range<usize>> = Vec::new();
         self.update_movers(world, now, &mut moved);
+        moved.extend(self.retire_weather(renderer).into_iter().map(|i| i..i + 1));
         let (kept_anchors, wrong_anchors) = {
             let k = &mut self.anchors.kept_anchors;
             (&mut k.0, &mut k.1)
@@ -1720,6 +1772,69 @@ mod tests {
         assert!(!after.contains(&root));
         assert!(children.iter().all(|c| !after.contains(c)));
         assert_eq!(after.len(), before.len() - 1 - children.len());
+    }
+
+    #[test]
+    fn retiring_a_slot_finds_just_its_marked_weather_headers() {
+        use super::super::anim::{AVATAR_SNOW, AVATAR_WATER};
+        let mut mats = vec![Mat4::IDENTITY.to_cols_array_2d(); 2 * PALETTE_JOINTS];
+        let snow = PALETTE_JOINTS + AVATAR_SNOW;
+        let water = PALETTE_JOINTS + AVATAR_WATER;
+        for i in [AVATAR_WATER, snow, water] {
+            mats[i][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        }
+        assert_eq!(Scene::retired_headers(&mats, 1), [Some(snow), Some(water)]);
+        assert_eq!(Scene::retired_headers(&mats, 2), [None, None]);
+        assert_eq!(Scene::retired_headers(&mats, 0), [None, Some(AVATAR_WATER)]);
+    }
+
+    #[test]
+    fn retiring_weather_waits_for_the_last_draw_and_skips_a_reused_palette() {
+        use super::super::anim::{AVATAR_SNOW, AVATAR_WATER};
+        use super::super::{ObjGpu, Pass, lod_fade::Fade, tests::test_face};
+        let mut scene = Scene::new(std::path::PathBuf::new(), Arc::new(AvatarLibrary::load()));
+        scene.palette_count = 2;
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); 2 * PALETTE_JOINTS];
+        let snow = AVATAR_SNOW;
+        let water = PALETTE_JOINTS + AVATAR_WATER;
+        for i in [snow, water] {
+            scene.palettes[i][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        }
+        scene.palette_free.extend([0, 1]);
+        scene.palette_retired = true;
+        scene.removals.push_back(4);
+        assert!(scene.take_retired_headers(|_| None).is_empty());
+        assert_eq!(scene.palettes[snow][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+
+        assert_eq!(scene.palette_base(Uuid::from_u128(1)), PALETTE_JOINTS as u32);
+        assert_eq!(scene.palettes[water], [[0.0; 4]; 4]);
+        // The new owner's own mark must survive the old owner's retirement.
+        scene.palettes[water][3][3] = aurora_render::AVATAR_SNOW_MARK;
+        scene.removals.clear();
+        scene.gpu.push(ObjGpu {
+            faces: vec![test_face(Pass::Opaque, false)],
+            ..Default::default()
+        });
+        assert!(scene.take_retired_headers(|_| Some(0)).is_empty());
+        assert_eq!(scene.palettes[snow][3][3], aurora_render::AVATAR_SNOW_MARK);
+        let fade = Fade {
+            old_geom: GeomKey::Tree { species: 3, lod: 1 },
+            old_faces: std::mem::take(&mut scene.gpu.last_mut().unwrap().faces),
+            old_tex: Vec::new(),
+            start_ms: 0,
+            end: Instant::now(),
+        };
+        assert!(scene.lod_fade.start(0, fade).is_none());
+        scene.palette_retired = true;
+        assert!(scene.take_retired_headers(|_| Some(0)).is_empty());
+        assert!(scene.lod_fade.take(0).is_some());
+        // Another sweep after the last reference has gone.
+        scene.palette_retired = true;
+        assert_eq!(scene.take_retired_headers(|_| None), [snow]);
+        assert_eq!(scene.palettes[snow], [[0.0; 4]; 4]);
+        assert_eq!(scene.palettes[water][3][3], aurora_render::AVATAR_SNOW_MARK);
+        assert!(!scene.palette_retired);
     }
 
     /// A palette slot an avatar left is taken for movers with no snow in

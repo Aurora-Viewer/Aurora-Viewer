@@ -715,6 +715,10 @@ fn frames_per_second(cx: &mut Cx) {
                 tr!("status-fps"),
             );
         });
+        // only where the system reports a power state: elsewhere the two
+        // switches would do nothing, on their page or found by a search,
+        // but a reset still covers them
+        cx.where_supported(crate::power_state::reported(), power_saving);
         cx.unfolded().toggle(
             tr!("ui-options-pause-when-card-busy"),
             tr!("ui-options-pause-when-card-busy-tip"),
@@ -731,6 +735,50 @@ fn frames_per_second(cx: &mut Cx) {
             &field!(gaming_mode_leave_on_focus),
         );
     });
+}
+
+/// Power saving's limits (power_saving.rs): the frame rate in Low Power
+/// Mode and on a hot computer (experimental), each under its switch like
+/// the limits above, then the rate held now and why.
+fn power_saving(cx: &mut Cx) {
+    use crate::power_saving::{CRITICAL_FPS, LIMIT_MAX, LIMIT_MIN, Reason};
+    use aurora_i18n::tr;
+    cx.unfolded().toggle(
+        tr!("ui-options-low-power-limit"),
+        tr!("ui-options-low-power-limit-tip"),
+        &field!(low_power_fps_cap),
+    );
+    let off = !cx.s.low_power_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-low-power-limit-value"),
+            "",
+            &field!(low_power_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    cx.experimental().unfolded().toggle(
+        tr!("ui-options-heat-limit"),
+        &tr!("ui-options-heat-limit-tip", critical = CRITICAL_FPS),
+        &field!(heat_fps_cap),
+    );
+    let off = !cx.s.heat_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-heat-limit-value"),
+            "",
+            &field!(heat_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    if let Some(held) = cx.st.power_limit {
+        cx.note(&match held.reason {
+            Reason::LowPower => tr!("ui-options-power-saving-low-power", fps = held.fps),
+            Reason::Heat => tr!("ui-options-power-saving-heat", fps = held.fps),
+        });
+    }
 }
 
 fn parcels(cx: &mut Cx) {
@@ -2277,6 +2325,8 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        // (Linux: its feature not made for want of video memory)
+        DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2506,6 +2556,21 @@ mod fg_status_tests {
         assert!(small_en.contains("Not running") && small_en.contains("64"), "{small_en}");
         assert!(text_in("en", "ui-options-dlss-fg-status-held-memory").contains("video memory"));
         assert!(text_in("en", "ui-options-dlss-fg-status-held-no-copy").contains("cannot be copied"));
+    }
+
+    #[test]
+    fn frame_generation_held_for_video_memory_says_it_waits_for_room() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::HeldForMemory,
+            ..DlssFgStatus::default()
+        });
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-held-room"));
+        let en = text_in("en", "ui-options-dlss-fg-status-held-room");
+        assert!(
+            en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
     }
 
     #[test]

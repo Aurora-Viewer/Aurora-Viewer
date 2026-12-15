@@ -415,6 +415,9 @@ pub(super) struct Cx<'a> {
     greyed: bool,
     /// A conditional branch retained for search and counting, but hidden on its page.
     hidden_on_page: bool,
+    /// Rows this computer has no use for (`where_supported`): out of the
+    /// search and of its counts.
+    unsupported: bool,
     /// Another page's rows drawn here too (`borrow`): the settings they
     /// edit; the page's other rows, groups and notes are skipped.
     pick: Option<Vec<&'static str>>,
@@ -505,6 +508,7 @@ impl<'a> Cx<'a> {
             drawn: 0,
             greyed: false,
             hidden_on_page: false,
+            unsupported: false,
             pick: None,
             row_paths: Vec::new(),
             next_link: String::new(),
@@ -591,6 +595,18 @@ impl<'a> Cx<'a> {
             self.hidden_on_page = hidden;
             self.greyed = before;
         }
+    }
+
+    /// `conditional` for rows this computer has no use for (its system gives
+    /// them nothing to follow), not a branch another setting turns on: left
+    /// out of the search and of its counts too, where they would lead to a
+    /// page that never shows them. The modified view, the resets and the
+    /// declaration passes still go through them.
+    pub fn where_supported(&mut self, supported: bool, body: impl FnOnce(&mut Self)) {
+        let before = self.unsupported;
+        self.unsupported |= !supported;
+        self.conditional(supported, body);
+        self.unsupported = before;
     }
 
     /// A search is under way: the rows' `keywords` are read (a page skips
@@ -862,7 +878,7 @@ impl<'a> Cx<'a> {
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
                 }
-                if !self.words.is_empty() && self.matches(label, hint, &next.keywords) {
+                if !self.words.is_empty() && !self.unsupported && self.matches(label, hint, &next.keywords) {
                     Counts::add(&mut self.counts.hits, self.page);
                 }
                 // a row asked by its label behind a closed cog: open it
@@ -876,7 +892,7 @@ impl<'a> Cx<'a> {
                 }
                 return false;
             }
-            Mode::Search if !self.matches(label, hint, &next.keywords) => return false,
+            Mode::Search if self.unsupported || !self.matches(label, hint, &next.keywords) => return false,
             Mode::Modified if !modified => return false,
             _ => {}
         }

@@ -525,6 +525,10 @@ pub(crate) struct ScenePipes {
 pub(crate) struct Pipes {
     /// the scene's samples these were made for
     pub samples: u32,
+    /// The accumulation and stochastic depth targets' own sample count.
+    pub pass_samples: u32,
+    /// False after a partial shader reload until both modules swap together.
+    pub scene_matches: bool,
     pub scene: ScenePipes,
     pub resolve: Resolve,
 }
