@@ -27,8 +27,10 @@ const EVERYTHING: f64 = 4.0 * MAX_SLACK as f64;
 
 /// Distance the camera may come closer or move away before `lod_for` can
 /// give another level than it gives at `distance` (same other arguments),
-/// rounded down: never more than the true margin, 0 next to a change.
-pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> f32 {
+/// rounded down: never more than the true margin, 0 next to a change. With
+/// `margin` (lod_fade.rs), also before the level kept within it can change:
+/// each change of level counts a second time, `MARGIN` farther.
+pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, margin: bool) -> f32 {
     // (the steps of `lod_for`, inverted)
     let near = (1.0 - lod_factor * 0.1).max(0.01);
     let ramp = lod_factor * 2.0;
@@ -51,20 +53,25 @@ pub fn lod_slack(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> f32
     // `factor * radius / d` rounds above t, that is up to t + 0.005; and a
     // scaled distance that rounds to 0 gives the finest level.
     let changes = [0.24f32, 0.06, 0.03].map(|t| factor * radius / (t + 0.005));
+    // (the margin's level is `lod_for` at the distance over `far`)
+    let far = 1.0 + super::lod_fade::MARGIN;
     let mut slack = MAX_SLACK;
     for d in changes.into_iter().chain([0.0]) {
         // (the scaled distance is rounded to the hundredth; the rest is
         // what the floats may lose)
         let blur = 0.0052 + d * 2e-5;
         let (lo, hi) = (unscaled(d - blur), unscaled(d + blur));
-        let gap = if distance < lo {
-            lo - distance
-        } else if distance > hi {
-            distance - hi
-        } else {
-            0.0
-        };
-        slack = slack.min(gap);
+        let bands: &[(f32, f32)] = if margin { &[(lo, hi), (lo * far, hi * far)] } else { &[(lo, hi)] };
+        for &(lo, hi) in bands {
+            let gap = if distance < lo {
+                lo - distance
+            } else if distance > hi {
+                distance - hi
+            } else {
+                0.0
+            };
+            slack = slack.min(gap);
+        }
     }
     (slack * 0.999 - 1e-3).max(0.0)
 }
@@ -207,7 +214,7 @@ mod tests {
                 _ => rng.next() * 400.0,
             };
             let level = lod_for(radius, distance, lod_factor, fov_y);
-            let slack = lod_slack(radius, distance, lod_factor, fov_y);
+            let slack = lod_slack(radius, distance, lod_factor, fov_y, false);
             assert!(slack >= 0.0);
             if slack > 0.5 {
                 wide += 1;
@@ -223,6 +230,51 @@ mod tests {
         }
         // (not by answering 0 everywhere)
         assert!(wide > 20_000, "{wide}");
+    }
+
+    /// With the margin of lod_fade.rs, the level kept from any level shown
+    /// holds within the slack too.
+    #[test]
+    fn the_level_kept_within_the_margin_holds_within_the_slack() {
+        use super::super::lod_fade::{MARGIN, keep_finer};
+        let mut rng = Rng(13);
+        let mut wide = 0;
+        for case in 0..20_000 {
+            let lod_factor = [0.5, 1.0, 2.0, 3.0, 4.0][case % 5];
+            let fov_y = [0.6, 1.047, 1.5][case % 3];
+            let radius = match case % 3 {
+                0 => rng.next() * 0.2,
+                1 => rng.next() * 3.0,
+                _ => rng.next() * 60.0,
+            };
+            let distance = match case % 4 {
+                0 => rng.next() * 2.0,
+                1 => rng.next() * 30.0,
+                _ => rng.next() * 400.0,
+            };
+            let shown = (case % 4) as u8;
+            let kept = |d: f32| {
+                keep_finer(lod_for(radius, d, lod_factor, fov_y), Some(shown), || {
+                    lod_for(radius, d / (1.0 + MARGIN), lod_factor, fov_y)
+                })
+            };
+            let level = kept(distance);
+            let slack = lod_slack(radius, distance, lod_factor, fov_y, true);
+            // (never more than without the margin)
+            assert!((0.0..=lod_slack(radius, distance, lod_factor, fov_y, false)).contains(&slack));
+            if slack > 0.5 {
+                wide += 1;
+            }
+            for k in 0..=24 {
+                let d = (distance + slack * (k as f32 / 12.0 - 1.0)).max(0.0);
+                assert_eq!(
+                    kept(d),
+                    level,
+                    "radius {radius} distance {distance} slack {slack} at {d}, shown {shown}"
+                );
+            }
+        }
+        assert!(wide > 10_000, "{wide}");
     }
 
     /// Next to each change of level, the slack leaves little unused: the
@@ -244,15 +296,15 @@ mod tests {
         assert_eq!(changes.len(), 3, "{changes:?}");
         for w in changes.windows(2) {
             let mid = (w[0] + w[1]) * 0.5;
-            let slack = lod_slack(radius, mid, lod_factor, fov_y);
+            let slack = lod_slack(radius, mid, lod_factor, fov_y, false);
             let half = (w[1] - w[0]) * 0.5;
             assert!(slack <= half && slack > half - 0.1, "slack {slack} for a half band of {half}");
         }
         // beyond the last change: all the way back to it
-        let slack = lod_slack(radius, changes[2] + 50.0, lod_factor, fov_y);
+        let slack = lod_slack(radius, changes[2] + 50.0, lod_factor, fov_y, false);
         assert!(slack <= 50.0 && slack > 49.9, "{slack}");
         // nothing to draw finer or coarser: an object without size
-        assert_eq!(lod_slack(0.0, 10.0, lod_factor, fov_y), MAX_SLACK);
+        assert_eq!(lod_slack(0.0, 10.0, lod_factor, fov_y, false), MAX_SLACK);
     }
 
     /// The whole of it: objects at rest, a camera that wanders, rests and
@@ -276,7 +328,7 @@ mod tests {
         for (idx, (p, r)) in objects.iter().enumerate() {
             let d = p.distance(eye);
             levels.push(lod_for(*r, d, lod_factor, fov_y));
-            w.watch(idx, lod_slack(*r, d, lod_factor, fov_y));
+            w.watch(idx, lod_slack(*r, d, lod_factor, fov_y, false));
         }
         let (mut checks, mut changes, mut resting) = (0, 0, 0);
         for frame in 0..3000 {
@@ -302,7 +354,7 @@ mod tests {
                     changes += 1;
                     levels[idx] = level;
                 }
-                w.watch(idx, lod_slack(r, d, lod_factor, fov_y));
+                w.watch(idx, lod_slack(r, d, lod_factor, fov_y, false));
                 checks += 1;
             }
             if step == 0.0 && frame != 1500 {

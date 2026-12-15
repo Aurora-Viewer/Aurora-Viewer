@@ -51,21 +51,30 @@ fn row_rects(ui: &egui::Ui) -> (Rect, Rect) {
 }
 
 /// Whether a row drags by its icon and name only, as in Windows Explorer's
-/// Details view, a click anywhere on it selecting it and a drag from its
-/// other columns drawing the rubber band (`marquee`): the explorer's
-/// folder, and its lists of Recent, Worn, Favorites and the results at the
-/// medium and wide widths. The narrow window's tree drags by the whole row.
+/// and Dolphin's Details view, a click anywhere on it selecting it and a
+/// drag from its other columns drawing the rubber band (`marquee`): the
+/// explorer's folder, and its lists of Recent, Worn, Favorites and the
+/// results at the medium and wide widths. The narrow window's tree drags by
+/// the whole row.
 fn by_name(frame: Frame) -> bool {
     frame.explorer || frame.layout != Layout::Compact
 }
 
-/// A row's own sense: a click only where its name handle drags it
-/// (`by_name`), a click and a drag otherwise.
-fn row_sense(frame: Frame, draggable: bool) -> Sense {
-    if by_name(frame) || !draggable {
-        Sense::click()
-    } else {
+/// Whether a row drags from anywhere on it: always outside the lists that
+/// drag by name, and there once it is selected, as in Dolphin's Details
+/// view: a drag from a selected row's highlight carries the selection, never
+/// a band. Aurora's own, like the band: Firestorm's folder view has none.
+fn drags_whole(frame: Frame, selected: bool) -> bool {
+    !by_name(frame) || selected
+}
+
+/// A row's own sense: a click and a drag where it drags from anywhere
+/// (`drags_whole`), a click only where its name handle drags it.
+fn row_sense(frame: Frame, draggable: bool, selected: bool) -> Sense {
+    if draggable && drags_whole(frame, selected) {
         Sense::click_and_drag()
+    } else {
+        Sense::click()
     }
 }
 
@@ -85,8 +94,9 @@ fn name_handle(
     name_end: f32,
     folder: bool,
     draggable: bool,
+    selected: bool,
 ) {
-    if !by_name(frame) || !draggable {
+    if drags_whole(frame, selected) || !draggable {
         return;
     }
     let width = ui
@@ -528,13 +538,13 @@ pub(in super::super) fn item(
         ui.set_opacity(opacity);
         return;
     }
-    name_handle(ui, frame, st, id, rect, name_left, &it.name, cols.name_end, false, true);
-    let r = ui.interact(rect, ui.make_persistent_id(("inv_item", id)), row_sense(frame, true));
+    name_handle(ui, frame, st, id, rect, name_left, &it.name, cols.name_end, false, true, selected);
+    let r = ui.interact(rect, ui.make_persistent_id(("inv_item", id)), row_sense(frame, true, selected));
     ui.advance_cursor_after_rect(rect);
     #[cfg(test)]
     tests::record(ui, id, rect);
     // the band notes the rows only while it is drawn
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }
@@ -677,7 +687,7 @@ pub(in super::super) fn folder(
         return;
     }
     let draggable = folder_draggable(inv, id, prefs);
-    let sense = row_sense(frame, draggable);
+    let sense = row_sense(frame, draggable, selected);
     name_handle(
         ui,
         frame,
@@ -689,13 +699,14 @@ pub(in super::super) fn folder(
         cols.name_end,
         true,
         draggable,
+        selected,
     );
     let r = ui.interact(rect, ui.make_persistent_id(("inv_folder", id)), sense);
     ui.advance_cursor_after_rect(rect);
     #[cfg(test)]
     tests::record(ui, id, rect);
     // the band notes the rows only while it is drawn
-    super::marquee::record(st, id, rect);
+    super::marquee::record(ui, st, id, rect);
     if st.selected == Some(id) {
         st.selected_rect = Some(rect);
     }

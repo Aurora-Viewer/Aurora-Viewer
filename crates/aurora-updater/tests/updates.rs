@@ -1160,7 +1160,7 @@ fn a_feed_trusts_no_key_unless_a_test_names_its_own() {
 }
 
 #[test]
-fn a_few_releases_made_by_hand_are_looked_past_and_a_missing_file_is_an_error() {
+fn releases_made_by_hand_are_looked_past_and_a_missing_file_is_an_error() {
     let signer = signer(1);
     let check = |unsigned: &[&str], missing: bool| {
         let mut feed = Feed::new();
@@ -1177,7 +1177,106 @@ fn a_few_releases_made_by_hand_are_looked_past_and_a_missing_file_is_an_error() 
         run(server.trusting(&signer).check("0.2.0", Channel::Stable)).map(|r| r.map(|r| r.version))
     };
     assert_eq!(check(&["v0.3.1", "v0.3.0"], false).expect("check").as_deref(), Some("0.2.5"));
-    // only the three newest are looked at
-    assert_eq!(check(&["v0.3.2", "v0.3.1", "v0.3.0"], false).expect("check"), None);
+    // however many there are: the genuine release below them is still found
+    assert_eq!(
+        check(&["v0.3.2", "v0.3.1", "v0.3.0"], false).expect("check").as_deref(),
+        Some("0.2.5")
+    );
     assert!(check(&[], true).is_err());
+}
+
+#[test]
+fn many_unsigned_releases_above_a_signed_one_never_hide_it_or_its_minimum() {
+    let signer = signer(1);
+    let mut feed = Feed::new();
+    for patch in 1..=5 {
+        // made by hand, with higher numbers: no signature at all
+        feed.release(&format!("v9.0.{patch}"), None, None);
+    }
+    // a signature by another key is skipped too
+    feed.release("v9.0.6", Some(&self::signer(2)), None);
+    feed.release(
+        "v0.3.0",
+        Some(&signer),
+        Some(&policy("0.3.0", ",\"minimum_supported_version\":\"0.2.1\"")),
+    );
+    let server = feed.serve();
+    let result = run(server.trusting(&signer).check("0.2.0", Channel::Stable))
+        .expect("check")
+        .expect("the signed release is offered");
+    assert_eq!(result.version, "0.3.0");
+    // its signed policy still applies
+    assert!(result.required);
+    assert_eq!(result.minimum.as_deref(), Some("0.2.1"));
+}
+
+#[test]
+fn an_oversized_file_skips_its_release_instead_of_failing_the_check() {
+    let signer = signer(1);
+    let name = vouching("v9.0.0");
+    let files = [
+        format!("{name}.sha256"),
+        format!("{name}.sha256.sig"),
+        "aurora-update-policy.json".to_owned(),
+        "aurora-update-policy.json.sig".to_owned(),
+    ];
+    for file in files {
+        let mut feed = Feed::new();
+        feed.release("v9.0.0", Some(&signer), Some(&policy("9.0.0", "")));
+        feed.replace("v9.0.0", &file, vec![b'x'; 64 * 1024]);
+        feed.release("v0.3.0", Some(&signer), None);
+        let server = feed.serve();
+        let found = offered(&server, &signer, "0.2.0", Channel::Stable);
+        assert_eq!(found.as_deref(), Some("0.3.0"), "{file}");
+    }
+}
+
+#[test]
+fn nothing_is_offered_when_every_newer_release_is_unsigned() {
+    let signer = signer(1);
+    let mut feed = Feed::new();
+    for tag in ["v0.3.4", "v0.3.3", "v0.3.2", "v0.3.1", "v0.3.0"] {
+        feed.release(tag, None, None);
+    }
+    // not newer than the installed one: never looked at
+    feed.release("v0.2.0", Some(&signer), None);
+    let server = feed.serve();
+    assert_eq!(offered(&server, &signer, "0.2.0", Channel::Stable), None);
+    // nothing newer than the installed version: nothing to look at
+    assert_eq!(offered(&server, &signer, "0.3.4", Channel::Stable), None);
+}
+
+#[test]
+fn the_look_for_a_signed_release_stops_at_the_first_one() {
+    let signer = signer(1);
+    let mut feed = Feed::new();
+    // signatures by another key above, a genuine release, then an older one
+    for tag in ["v0.4.1", "v0.4.0"] {
+        feed.release(tag, Some(&self::signer(2)), None);
+    }
+    feed.release("v0.3.0", Some(&signer), None).release("v0.2.5", Some(&signer), None);
+    let server = feed.serve();
+    assert_eq!(offered(&server, &signer, "0.2.0", Channel::Stable).as_deref(), Some("0.3.0"));
+    let signature_of = |tag: &str| Feed::path(tag, &format!("{}.sha256.sig", vouching(tag)));
+    assert_eq!(server.asked(&signature_of("v0.4.1")), 1);
+    assert_eq!(server.asked(&signature_of("v0.3.0")), 1);
+    assert_eq!(server.asked(&signature_of("v0.2.5")), 0);
+}
+
+#[test]
+fn the_version_and_prerelease_flag_must_still_agree_while_looking_past_unsigned_releases() {
+    let signer = signer(1);
+    let mut feed = Feed::new();
+    // signed, but GitHub's pre-release flag disagrees with the version
+    feed.release("v9.0.0", Some(&signer), None)
+        .release("v9.1.0-beta.1", Some(&signer), None);
+    feed.entry("v9.0.0")["prerelease"] = true.into();
+    feed.entry("v9.1.0-beta.1")["prerelease"] = false.into();
+    // unsigned, and above the genuine one
+    feed.release("v0.4.0", None, None).release("v0.4.1", None, None);
+    feed.release("v0.3.0", Some(&signer), None);
+    let server = feed.serve();
+    for channel in [Channel::Stable, Channel::Beta] {
+        assert_eq!(offered(&server, &signer, "0.2.0", channel).as_deref(), Some("0.3.0"));
+    }
 }

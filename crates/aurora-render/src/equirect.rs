@@ -33,6 +33,7 @@
 //! `cube_layout_matches_the_capture_cameras` proves it against the cube
 //! face formulas.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -364,7 +365,7 @@ impl Equirect {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("equirect"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/equirect.wgsl").into()),
         });

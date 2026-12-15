@@ -115,6 +115,16 @@ pub(super) struct BlockSizing {
     pub(super) labelled: bool,
 }
 
+#[cfg(test)]
+pub(super) fn test_block(range: std::ops::Range<usize>, align: Option<Align>) -> BlockSizing {
+    BlockSizing {
+        range,
+        sizing: Sizing::Auto,
+        align,
+        labelled: false,
+    }
+}
+
 pub(super) fn block_styles(
     ctx: &egui::Context,
     buttons: &[crate::ui::skin::ToolButton],
@@ -178,12 +188,18 @@ pub(super) fn alignment(
     )
 }
 
+/// True when a block asks for its own alignment (so `align_blocks` places the
+/// dock, not the screen-centred branch).
+pub(super) fn any_aligned(groups: &[BlockSizing]) -> bool {
+    groups.iter().any(|group| group.align.is_some())
+}
+
 /// User-requested extension of LLToolBar::updateLayoutAsNeeded: anchor each
 /// block along the bar, keeping canonical order and minimum inter-block gaps.
 /// Extra room belongs to existing gap slots, so drag/drop and its preview use
 /// exactly the same rectangles as the rendered blocks.
 pub(super) fn align_blocks(sizes: &mut [f32], groups: &[BlockSizing], room: f32, gap: f32, base: Align) -> Option<f32> {
-    if !groups.iter().any(|group| group.align.is_some()) {
+    if !any_aligned(groups) {
         return None;
     }
     let mut offsets = Vec::with_capacity(sizes.len() + 1);
@@ -345,9 +361,83 @@ pub fn place(align: crate::ui::toolbar::Align, start: f32, end: f32, width: f32)
     x.max(start)
 }
 
+/// Grows `natural[index]` toward `want`, by no more than the room left once
+/// every entry has its natural width: the navigation block takes what the
+/// place's name needs before stretch spaces share the rest, which kept it at
+/// its minimum and cut the parcel's name (#5338). Never shrinks it.
+pub(super) fn grow_within(natural: &mut [f32], index: usize, want: f32, room: f32, gap: f32) {
+    let Some(&current) = natural.get(index) else { return };
+    let used = natural.iter().sum::<f32>() + gap * natural.len().saturating_sub(1) as f32;
+    let spare = (room - used).max(0.0);
+    natural[index] = current + (want - current).clamp(0.0, spare);
+}
+
+/// The navigation block of `buttons` grown toward the place island's
+/// natural width within `room`, when the bar has a stretch space
+/// (`grow_within`, #5338). Any bar can hold the navigation block: the top
+/// bar's two paths, the bottom islands and the classic bottom bar call it
+/// alike. A bar without a stretch space is left as it was.
+pub(super) fn grow_navigation(ctx: &egui::Context, buttons: &[crate::ui::skin::ToolButton], natural: &mut [f32], room: f32, gap: f32) {
+    if let Some(index) = navigation_to_grow(buttons, natural, &crate::ui::toolbar::structure::stretch(ctx, buttons)) {
+        grow_within(natural, index, super::chrome::place_natural(ctx), room, gap);
+    }
+}
+
+/// The index of the navigation block to grow: shown (`natural` above 0) on a
+/// bar with a stretch space.
+fn navigation_to_grow(buttons: &[crate::ui::skin::ToolButton], natural: &[f32], stretch: &[bool]) -> Option<usize> {
+    let index = buttons.iter().position(|button| button.command == "bar_navigation")?;
+    (natural.get(index).is_some_and(|width| *width > 0.0) && stretch.iter().any(|stretch| *stretch)).then_some(index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5338: the navigation block grows to the place's natural width when
+    /// the bar has room, by the room alone when it lacks, and never shrinks.
+    #[test]
+    fn the_navigation_block_grows_to_its_natural_width_within_the_room() {
+        let mut widths = [100.0, 40.0, 30.0];
+        grow_within(&mut widths, 0, 260.0, 1000.0, 2.0);
+        assert_eq!(widths[0], 260.0);
+        let mut widths = [100.0, 40.0, 30.0];
+        // 174 used with the gaps: 26 left
+        grow_within(&mut widths, 0, 260.0, 200.0, 2.0);
+        assert_eq!(widths[0], 126.0);
+        let mut widths = [100.0, 40.0, 30.0];
+        grow_within(&mut widths, 0, 80.0, 1000.0, 2.0);
+        assert_eq!(widths[0], 100.0, "never smaller than before");
+        grow_within(&mut widths, 9, 80.0, 1000.0, 2.0);
+    }
+
+    /// #5338 on any bar: the navigation block is grown only when it is
+    /// shown and its bar has a stretch space, wherever the bar is.
+    #[test]
+    fn the_navigation_block_is_grown_only_beside_a_stretch_space() {
+        let button = |command: &str| crate::ui::skin::ToolButton {
+            icon: String::new(),
+            command: command.to_owned(),
+            tooltip: String::new(),
+        };
+        let buttons = [button("bar_navigation"), button("bar_spacer"), button("inventory")];
+        assert_eq!(navigation_to_grow(&buttons, &[120.0, 0.0, 32.0], &[false, true, false]), Some(0));
+        assert_eq!(
+            navigation_to_grow(&buttons, &[120.0, 0.0, 32.0], &[false; 3]),
+            None,
+            "no stretch space: as it was"
+        );
+        assert_eq!(
+            navigation_to_grow(&buttons, &[0.0, 0.0, 32.0], &[false, true, false]),
+            None,
+            "address hidden"
+        );
+        assert_eq!(
+            navigation_to_grow(&buttons[1..], &[0.0, 32.0], &[true, false]),
+            None,
+            "no navigation block"
+        );
+    }
 
     #[test]
     fn independent_block_anchors_expand_only_the_inter_block_slots() {

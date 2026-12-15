@@ -1138,7 +1138,7 @@ import-explode-hulls = Letupkan kapal
 import-local-free = Pralihat setempat percuma
 import-local-apply = Gunakan pada pemilihan
 import-local-images-only = Pilih tekstur atau bahan untuk pralihat setempat.
-import-local-staging-busy = Persediaan GPU sibuk; cuba semula tidak lama lagi.
+
 import-base-standing = Berdiri
 import-base-walking = Berjalan
 import-base-sitting = Berdiri
@@ -2034,7 +2034,7 @@ keybinds-numpad-2 = + (numpad)
 keybinds-numpad-3 = - (Mengeluh)
 ui-land-dialogs-select = - Pilih -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit memerlukan nilai antara 1 dan 500
-cli-login-requires-three-values = --login memerlukan nama pertama, nama keluarga dan kata laluan
+
 cli-unknown-grid = Grid tidak diketahui untuk --grid: { $grid } (agni, aditi, nama grid disimpan atau URI logmasuk)
 keybinds-numpad-4 = . (Numb)
 keybinds-numpad-5 = / (numpad)
@@ -2916,7 +2916,7 @@ demo-group-experience-description = Pintu kotak pasir plaza teleport pembangun k
 demo-group-create-charter = Pelukis laguna: kita bertemu pada waktu matahari terbenam untuk melukis pantai bersama-sama.
 demo-group-create-taken = Kumpulan dengan nama itu sudah wujud.
 demo-group-create-limit = Anda berada dalam bilangan maksimum kumpulan.
-demo-group-create-funds = Anda tidak mempunyai cukup L$untuk mencipta kumpulan.
+
 world-profiles-original-beta-tester = Pemeriksa beta asal
 ui-options-disk-cache = Cache cakera
 ui-options-commands-calculator = Kalkulator
@@ -3518,8 +3518,8 @@ common-debug = Nyahpepijat
 world-mod-requesting-teleport = Meminta teleport...
 common-request-teleport = Minta teleport
 ui-contacts-ask-to-teleport-you = { "Tanya " }{ $value0 }{ " untuk teleport kamu?" }
-ui-contacts-message-hint = Mesej (opsyenal)
-ui-contacts-enter-to-confirm = Tekan Enter untuk mengesahkan
+
+
 ui-contacts-offer-teleport-to = { "Alat " }{ $value0 }{ " teleport ke lokasi anda dengan mesej berikut?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3534,7 +3534,7 @@ ui-environment-blue-density = Ketumpatan biru
 ui-environment-haze-density = Ketumpatan Kabus
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = Sejak log keluar terakhir
-ui-login-latest = Terkini
+
 ui-land-covenant-last-modified = Diubahsuai terakhir: { $when }
 ui-login-last-location = Lokasi terakhir
 ui-login-favorites = Kegemaran
@@ -4830,7 +4830,7 @@ inspect-creator-profile-tip = Profil pencipta asal objek yang ditonjolkan
 inspect-totals-visible = Wajah kelihatan
 inspect-totals-complexity = Kompleksiti
 inspect-totals-textures = Tekstur
-ui-login-installed = Dipasang
+
 world-inventory-demo-instructions = Instruksi
 build-ui-features-intensity = Intensiti
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = Keamatan kesan pencahayaan seperti langit terang realistik dan pendedahan dinamik. Lalai ialah 1.0; 0 melumpuhkan ia; nilai antara 0 dan 1 mencampurkan pencahyaan persekitaran dan HDR.
@@ -5278,7 +5278,7 @@ ui-options-stream-title-announce = Hantar tajuk ke saluran
 ui-options-stream-title-announce-help = Juga berbisik tajuk pada saluran ini, untuk skrip mendengarnya
 ui-options-stream-title-channel = Saluran
 ui-options-mute-when-minimized = Matikan bila diminimumkan
-ui-options-mute-when-minimized-help = Tiada bunyi bila pelihat diminimumkan ke bar tugas (melepaskan fokus tidak cukup). Tidak pada Wayland, yang tidak memberitahu tetingkap bahawa ia diminimakan
+
 ui-options-camera-smoothing = Menyiram
 build-land-smooth = Licin
 ui-bars-block-list = Senarai Blok
@@ -6998,7 +6998,7 @@ ui-options-mouse = Tetikus
 keybinds-mouse-back = Tetikus balik
 keybinds-mouse-forward = Tetikus ke hadapan
 keybinds-mouse = { "Tetikus " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Di bawah nama dalam tag nama, di sebelahnya dalam sembang
+
 ui-options-below-the-name-from-green-to-red-based-on = Di bawah nama, dari hijau ke merah berdasarkan had kompleksiti (seperti Pelihat Legasi)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Di bawah nama, dari hijau ke merah berdasarkan had kompleksiti (seperti Pelihat Legasi); kelabu untuk diri sendiri
 common-subdivide = Subbahagi
@@ -7716,7 +7716,7 @@ build-ui-features-glass = Kaca
 build-ui-object-locked = Dikunci
 ui-options-commands-to-an-avatar = Ke avatar
 ui-options-commands-to-a-region = Ke kawasan
-ui-login-version = Versi
+
 ui-perf-compact-version = Versi Kompakt
 ui-login-development-version = Versi Pembangunan
 ui-minimap-green = Hijau
@@ -8086,7 +8086,7 @@ photo-quality-warning-title = Tolak grafik ke maksimum?
 photo-quality-warning-text = Kualiti foto menaikkan setiap tetapan grafik ke maksimumnya bila tetingkap foto dibuka: jarak lukis, tahap perincian (LOD), bayang, refleksi, tekstur resolusi penuh, MSAA 8x dan gambar dilukis pada saiz dua kali ganda. Pada komputer atau kad grafik sederhana, pelihat boleh melambatkan banyak, membeku atau rosak. Tetapan anda kembali apabila anda mematikannya atau tutup tetingkap fotografi.
 photo-quality-warning-ok = Hidupkan
 photo-quality-loading = Memuatkan perincian...{ $count } tekstur)
-photo-quality-reduced = Kualiti dikurangkan: memori video hampir penuh
+
 photo-quality-off-after-crash = Matikan kualiti foto selepas crash
 photo-quality-off-after-crash-help = Apabila Aurora rosak atau dihentikan sementara kualiti Foto dihidupkan, permulaan seterusnya mematikannya dan menyatakan pada skrin log masuk.
 photo-freeze-hint = Diambil sekarang dan disimpan pada skrin sehingga disimpan
@@ -9077,8 +9077,8 @@ common-scale = Skala
 demo-scale-scale-alpha-mask = Skala (SCALE), topeng alfa
 ui-environment-hdr-scale = Skala HDR
 ui-land-media-automatic-scaling = Autoskala
-ui-options-interface-scale = Skala antara muka
-ui-options-interface-scale-help = Seret untuk saiz semula antara muka hidup. Pusat adalah saiz default (100%). Anda juga boleh taip peratusan dan tekan Enter.
+
+
 ui-environment-personal-lighting = Cahaya Peribadi
 common-personal-lighting = Cahaya Peribadi...
 ui-options-listen = Dengar
@@ -9344,7 +9344,7 @@ hud-move-locked = Kunci pergerakan pantas
 hud-local-scale-reset = Set semula ke 100%
 hud-local-scale-forget = Lupakan saiz disimpan
 hud-local-scale-help = Pegang kekunci HUD: seret kiri untuk alih, roda untuk saiz semula, Shift untuk langkah yang lebih baik. Saiz disimpan pada PC ini mengikut nama dan pencipta, bagi akaun ini. Semasa mengedit HUD, roda tanpa kekunci ini zumkan paparan semua HUD.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9950,13 +9950,10 @@ update-title = Kemaskini tersedia
 update-downloading-title = Memuat turun kemaskini
 update-ready-title = Sedia untuk dikemaskini
 update-intro = Versi baru Aurora sedang menunggu awak.
-update-current = CURRENT VERSION
-update-new = NEW VERSION
+
+
 update-release-notes = Apa yang baru
-update-demo-notes =
-    • Antara muka yang lebih mesra, dalam bahasa Inggeris dan Perancis.
-    • Kestabilan dan peningkatan prestasi.
-    • Pemasangan disahkan dengan rollback jika permulaan gagal.
+
 update-downloading = Muat turun sedang dijalankan...
 update-transfer = { $downloaded } / { $total } MB
 update-ready = Muat turun selesai.
@@ -11384,19 +11381,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = Lihat
 ui-land-overview-manage-tab = Urus
-ui-land-overview-people-tab = Orang dan objek
+
 ui-land-overview-change-picture = Ubah imej
 ui-land-overview-public-land = Tanah awam
-ui-land-overview-group-owner = Dimiliki oleh kumpulan
-ui-land-overview-group-word = kumpulan
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } bebas
-       *[other] { $count } bebas
-    }
-ui-land-overview-access = Akses
-ui-land-overview-arrival = Kedatangan
-ui-land-overview-open-to-all = Buka kepada semua
+
+
 ui-land-overview-group-and-list = Kumpulan dan senarai
 ui-land-overview-list-only = Senarai sahaja
 ui-land-overview-arrival-blocked = Dihalang
@@ -11404,11 +11393,8 @@ ui-land-overview-arrival-fixed = Titik pendaratan
 ui-land-overview-arrival-fixed-at = Titik pendaratan ({ $position })
 ui-land-overview-arrival-anywhere = Di mana-mana
 ui-land-overview-build = Bina
-ui-land-overview-build-group = Bina: group
-ui-land-overview-no-build = Tiada bangunan
-ui-land-overview-scripts = Skrip
-ui-land-overview-scripts-group = Skrip: group
-ui-land-overview-no-scripts = Tiada skrip
+
+
 ui-land-overview-fly = Terbang
 ui-land-overview-no-fly = Tiada terbang
 ui-land-overview-push = Menolak
@@ -11418,21 +11404,20 @@ ui-land-overview-damage = Kecederaan
 ui-land-overview-damage-tip = Kecederaan dibenarkan: anda boleh tercedera di sini
 ui-land-overview-voice = Suara
 ui-land-overview-no-voice = Tiada suara
-ui-land-overview-object-entry = Masukan objek
-ui-land-overview-object-entry-group = Objek
-ui-land-overview-no-object-entry = Tiada masukan objek
+
+
 ui-land-overview-no-object-entry-tip = Objek dari pakej lain tidak boleh masuk ke ini
 ui-land-overview-go-to-landing-point = Pergi ke titik pendaratan
 ui-land-overview-go-to-parcel = Pergi ke petak tanah
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = Berdiri di atas parcel ini untuk mencipta landasan.
-ui-land-overview-buy = Beli...
+
 ui-land-overview-report = Laporan
 ui-land-overview-more = Lebih Tindakan
 ui-land-overview-copy-land-id = Salin ID tanah
 ui-land-overview-description = Huraian
 ui-land-overview-no-description = Tiada keterangan.
-ui-land-overview-covenant = Perjanjian hartanah
+
 ui-land-overview-read-all = Baca semua
 ui-land-overview-read-less = Papar kurang
 ui-land-overview-resell =
@@ -11450,22 +11435,20 @@ ui-land-overview-never-modified = Tidak diubahsuai
 ui-land-overview-date = { $month } { $day }, { $year }
 ui-land-overview-info = Maklumat
 ui-land-overview-estate = Estate
-ui-land-overview-region = Kawasan
-ui-land-overview-in-search = Dalam pencarian
+
+
 ui-land-overview-traffic = Laluan
-ui-land-overview-acquired = Diperoleh pada
-ui-land-overview-sale = Sale
-ui-land-overview-for-sale-price = Untuk dijual: L$ { $price }
+
+
 ui-land-overview-land-id = ID Negara
-ui-land-overview-click-to-copy = Klik untuk salin
-ui-land-overview-media-and-sound = Media dan bunyi
-ui-land-overview-media = Media
+
+
 ui-land-overview-none = Tiada
-ui-land-overview-no-page = tiada halaman
+
 ui-land-overview-visitor = Tetamu
 ui-land-overview-officer = Pegawai
 ui-land-overview-view-as = Lihat sebagai
-ui-land-overview-view-as-tip = Lihat paket seperti pengunjung melihatnya: tiada apa boleh diubah selagi ini dihidupkan
+
 region-title = Kawasan / Estate
 region-help = Kawasan anda berada dan hartanahnya: peraturan, kesihatan simulator, perjanjian
 region-people-tab = Orang
@@ -11951,24 +11934,20 @@ region-grid-position = Posisi
 region-server = Pelayan
 region-experiences-value = { $trusted } dipercayai · { $allowed } dibenarkan
 ui-land-manage-access = Siapa boleh datang
-ui-land-manage-rules = Apa yang pengunjung boleh buat
-ui-land-manage-objects = Objek dan prim
-ui-land-manage-visibility = Kebolehlihatan dan carian
-ui-land-manage-media = Media dan bunyi
-ui-land-manage-environment = Persekitaran
+
+
 ui-land-manage-experiences = Pengalaman
-ui-land-manage-sale = Jual dan pemilikan
+
 ui-land-manage-build = Bina
 ui-land-manage-group = Kumpulan
 ui-land-manage-apparent-time = Masa hari yang kelihatan
-ui-land-manage-home-page = Halaman Utama
+
 ui-land-manage-replace-texture = Tekstur digantikan
 ui-land-manage-avatar-sounds = Bunyi Avatar
 ui-land-manage-size = Saiz
 ui-land-manage-type = Jenis
-ui-land-manage-xp-allowed = Pengalaman Dibenarkan
-ui-land-manage-xp-blocked = Pengalaman yang dihalang
-ui-land-manage-sold-to = ke { $who }
+
+
 ui-land-scripts-parcel-tab = Tanah ini
 ui-land-scripts-mine-tab = Lampiran Saya
 ui-land-scripts-waiting = Meminta maklumat...
@@ -11995,7 +11974,7 @@ ui-land-scripts-attachments-search = Nama Objek...
 ui-land-scripts-results = Objek: { $shown } / { $total }
 ui-land-scripts-sort-tip = Klik untuk isih, kemudian klik lagi untuk songsang urutan.
 ui-land-manage-choose = Pilih...
-ui-land-manage-env-custom-tip = "Dari inventori" membuka pemilih tetapan, "Custom" editor kitaran hari pada hari paket.
+
 ui-land-picker-experience-title = Pilih pengalaman
 ui-land-picker-experience-hint = Experience name
 ui-land-picker-experience-rating = Hingga
@@ -12023,62 +12002,50 @@ ui-land-manage-lock-public = Anda melihat tetapan tanpa dapat mengubahnya: tanah
 ui-land-manage-lock-group = Anda melihat tetapan tanpa dapat mengubahnya: hanya pegawai { $group } dengan kuasa yang sepadan boleh.
 ui-land-manage-lock-owner = Anda melihat tetapan tanpa dapat mengubahnya: hanya pemilik pakej yang boleh.
 ui-land-manage-missing-power = Baca sahaja: ini memerlukan kuasa kumpulan "{ $power }".
-ui-land-manage-access-why = Pilih siapa yang boleh masuk. Tanpa "Semua", garis merah muncul di sekeliling paket untuk yang lain.
+
 ui-land-manage-access-estate = Tanah ini tidak membenarkan pakej membatasi akses mereka.
 ui-land-manage-set-by-estate = Diperlukan oleh hartanah.
 ui-land-manage-see-in-region = Kawasan/Kedudukan
 ui-land-manage-age = Mesti 18 tahun atau lebih
 ui-land-manage-age-desc = Seting harta juga: pemilik harta boleh memerlukannya.
 ui-land-manage-payment = Maklumat pembayaran pada fail
-ui-land-manage-group-enters = Kumpulan { $group } masuk tanpa had
-ui-land-manage-passes = Jual laluan
-ui-land-manage-passes-desc = Pass memberi akses sementara kepada mereka yang tidak dalam senarai.
+
+
 ui-land-manage-routing = Peraturan teleport
-ui-land-manage-routing-desc = Di mana mereka yang teleport ke sini tiba.
+
 ui-land-manage-landing-point = Titik pendaratan
-ui-land-manage-landing-point-at = ({ $position }), menghadap { $heading }°. Anda mesti berada di atas parcel untuk menetapkannya.
-ui-land-manage-landing-point-none = Awak mesti berada di atas paket untuk menetapkannya.
+
+
 ui-land-manage-clear = Kosongkan
-ui-land-manage-set-here = Tetapkan di sini
-ui-land-manage-lists-elsewhere = Senarai akses dan larangan: dalam "Orang dan objek"
-ui-land-manage-rules-why = "Semua" termasuk kumpulan. Kedudukan boleh memaksa beberapa tetapan (kecederaan, tolak).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = Bawa objek ke dalam
 ui-land-manage-run-scripts = Jalankan skrip
-ui-land-manage-use-with-care = gunakan dengan berhati-hati
+
 ui-land-manage-safe = Tiada kerosakan (selamat)
-ui-land-manage-safe-desc = Pertarungan tidak mengambil kesihatan di sini.
+
 ui-land-manage-push-desc = Skrip orang lain tak boleh mendorong awak.
 ui-land-manage-push-region = Peraturan kawasan ini lebih utama.
 ui-land-manage-see-avatars = Lihat dan bercakap dari pakej tetangga
-ui-land-manage-others = Lain- lain
-ui-land-manage-impact = Impak { $impact } / { $capacity } pada paket · kawasan { $used } / { $max }
-ui-land-manage-selected-sat = Dipilih atau duduk pada: { $count }
+
+
 ui-land-manage-auto-return = Auto-kembalian objek penduduk lain
-ui-land-manage-auto-return-desc = Selepas kelewatan ini, objek yang ditinggalkan oleh bukan ahli akan kembali kepada pemiliknya. 0 = tidak pernah.
-ui-land-manage-return = Objek Kembali
-ui-land-manage-return-desc = Mengikut kategori; satu pemilik pada satu masa dalam "Orang dan objek".
-ui-land-manage-return-others = Lain-lain
-ui-land-manage-return-group = Kumpulan itu
-ui-land-manage-return-owner = Pemilik
+
+
 ui-land-manage-show-tip = Sorok objek ini di dunia
 ui-land-people-show-tip = Sorot objek pemilik ini di dunia
 ui-land-manage-search-desc = L$ { $fee } minggu. Kategori, penarafan, gambar dan huraian digunakan untuk hasil.
-ui-land-manage-category-rating = Kategori dan penarafan
-ui-land-manage-visibility-advanced = Lanjutan: nama, huraian, imej (nama dan imej juga dalam pengepala)
-ui-land-manage-name = Nama
+
+
 ui-land-manage-picture-desc = Dilihat dalam carian dan pada pengepala.
-ui-land-manage-show = Papar
-ui-land-manage-hide = _Sembunyi
-ui-land-manage-media-why = Muzik (URL, kegemaran), media pakej (jenis, halaman, tekstur digantikan, saiz, lilitan), suara gerak isyarat dan objek, bunyi avatar (semua / kumpulan), suara (diaktifkan, terhad kepada pakej), sembunyi MOAP.
-ui-land-manage-parcel-media = Media parcel
+
+
 ui-land-manage-env-region = Wilayah
 ui-land-manage-env-inventory = Dari inventori
 ui-land-manage-env-custom = Lalai
-ui-land-manage-environment-why = Langit, air dan siklus hari dilihat pada pakej.
+
 ui-land-manage-environment-advanced = Lanjutan: panjang hari dan ofset, ketinggian langit
-ui-land-manage-ground-water = Tanah dan air
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } dibenarkan
@@ -12087,12 +12054,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } dihalang
        *[other] { $blocked } dihalang
     }
-ui-land-manage-sale-why = Jual (harga, kepada siapa, dengan objek), batalkan penjualan, pilih kumpulan, laksana ke kumpulan dan sumbangan, tinggalkan, tuntut semula, maklumat skrip.
-ui-land-manage-ownership = Pemilik
-ui-land-manage-acquired-on = Diperoleh pada { $date }
+
+
 ui-land-people-allowed = Sentiasa dibenarkan
 ui-land-people-banned = Dilarang
-ui-land-people-ban = Ban
+
 ui-land-people-left = { $left } kiri
 ui-land-people-allowed-hint = Mereka datang walaupun aksesnya dihadkan.
 ui-land-people-banned-hint = Penduduk yang dilarang tidak boleh masuk atau terbang.
@@ -12102,7 +12068,7 @@ ui-land-people-selected =
        *[other] { $count } dipilih
     }
 ui-land-people-remove = Buang
-ui-land-people-duration = Tempoh...
+
 ui-land-people-owners = Objek mengikut pemilik
 ui-land-people-owners-count =
     { $objects ->
@@ -13437,7 +13403,7 @@ water-effects-title = Air
 water-effects-enabled = Kesan air yang diperbaiki
 water-effects-help = Kesan air setempat untuk air kawasan. Objek dan avatar menyimpan fizik simulator mereka.
 water-effects-quality = Kualiti kesan
-water-effects-quality-help = Kawal jarak interaksi, perincian simulasi dan bilangan tetesan dan gelembung. Pilihan individu disimpan.
+
 water-effects-waves = Gelombang geometri
 water-effects-shore = Foam pantai
 water-effects-contact = Foam di sekeliling objek
@@ -13677,7 +13643,7 @@ poser-bone-toe = Jari kaki
 poser-mode-rotation = Putaran
 poser-mode-position = Posisi
 poser-mode-scale = Skala
-poser-delta = Papar hanya perubahan saya (tidak disentuh baca 0)
+
 poser-mirror = Cermin ke sisi lain
 poser-flip = Flip
 poser-symmetry-lr = Kiri → kanan
@@ -13797,8 +13763,8 @@ poser-options-overwrite = Tanya sebelum menggantikan pose
 poser-show-gizmo = Papar pemegang pada sendi yang dipilih
 poser-handles = Pengendali
 poser-values-total = Jumlah
-poser-tip-values-total = Setiap slider menunjukkan keseluruhan sudut sendi, termasuk lengkungan permulaannya.
-poser-tip-values-change = Setiap peleret hanya menunjukkan apa yang anda ubah sejak mula berpose. Tidak disentuh bacaan 0.
+
+
 poser-values-change = Ubah
 poser-handles-show = Papar
 poser-handles-hide = _Sembunyi
@@ -14621,7 +14587,7 @@ wearable-not-worn = Guna item ini sebelum mengeditnya.
 wearable-changed = Item penampilan ini telah berubah atau tidak lagi dipakai. Bukanya semula untuk mengeditnya.
 wearable-error = Aset penampilan ini tidak dapat dibaca atau disimpan.
 wearable-readonly = Item ini tidak boleh diubahsuai.
-wearable-texture-inventory = Pilih tekstur dari inventori anda.
+
 wearable-local-preview = Simpan menyimpan rujukan tekstur setempat tanpa memuat naik imej.
 wearable-loading = Memuatkan item penampilan...
 wearable-saving = Menyimpan...
@@ -14827,7 +14793,7 @@ about-commit = Bina
 about-build = Bina Profil
 about-language = Bahasa
 about-window-size = Saiz tetingkap
-about-ui-scale = Skala UI
+
 about-rlva = API RestrainedLove
 about-off = Mati
 about-os = Versi OS
@@ -15144,7 +15110,7 @@ ui-weather-northern-lights-direction-tip = Di mana aurora berdiri, seperti pada 
 ui-weather-northern-lights-height = Tinggi
 ui-weather-northern-lights-height-tip = Berapa tinggi kakinya dilihat: rendah di atas horizon, atau tinggi di atas kepala
 ui-weather-northern-lights-colours = Warna
-ui-weather-northern-lights-colours-tip = Hijau sepanjang, atau hijau di bawah ungu, atau di bawah merah seperti dalam ribut yang kuat
+
 ui-weather-northern-lights-green = Hijau
 ui-weather-northern-lights-violet = Ungu
 ui-weather-northern-lights-red = Merah
@@ -16498,7 +16464,7 @@ teleport-hint-hypergrid-visitors-refused = Grid itu hanya membenarkan penduduk d
 teleport-hint-hypergrid-destination-gone = Kawasan destinasi tidak lagi wujud atau telah dipindahkan. Tanda tempat dan pautan ke grid lain mungkin rosak.
 toolbar-edit = Tetapkan butang dan menu...
 toolbar-title = Butang dan menu
-toolbar-interface-locked = Antara muka dikunci
+
 toolbar-help = Seret butang atau entri menu ke atas, bawah atau bar sisi. Letakkan butang kembali ke sini untuk membuangnya. Klik kanan mana- mana butang untuk mengubah penampilannya.
 toolbar-help-classic = Seret butang atau entri menu ke atas, bawah atau bar sisi. Letakkan butang kembali ke sini untuk membuangnya. Klik kanan mana- mana butang untuk mengubah penampilannya.
 toolbar-help-modes = Pilih ikon, label, kedua-duanya, atau bar default untuk setiap butang. Seret masukan dalam menu Aurora untuk menyusun semula ia.
@@ -16589,7 +16555,7 @@ toolbar-edit-bottom = Bawah
 toolbar-edit-left = Kiri
 toolbar-edit-right = Kanan
 toolbar-edit-help = Klik item untuk memilihnya, seret untuk alihkannya, atau klik kanan untuk pilihan penyuntingan. Tutup tetingkap ini untuk selesai.
-toolbar-edit-locked = Bar dikunci. Nyahkunci mereka di bawah untuk menukar antara muka.
+
 toolbar-edit-move = Alih ke
 toolbar-edit-split-before = Pisahkan sebelum
 toolbar-edit-split-after = Pisahkan selepas
@@ -16706,7 +16672,7 @@ toolbar-notecard-help = Bentangan dan penampilan bar alat, butang, laci dan menu
 toolbar-notecard-saved = Bentangan antara muka disimpan dalam inventori anda.
 toolbar-notecard-invalid = Kad nota ini tidak mengandungi bentangan antara muka yang serasi.
 toolbar-notecard-unavailable = Notacard ini tidak lagi tersedia atau tidak dapat disalin.
-toolbar-notecard-layout-changed = Antara muka berubah semasa kad nota dimuatkan. Muatkannya semula untuk melaksanakan susunaturnya.
+
 toolbar-notecard-demo-valid = Antara muka Fotografer
 toolbar-notecard-demo-invalid = Kad Nota Lain
 toolbar-notecard-too-large = Konfigurasi antara muka ini terlalu besar untuk kad nota.
@@ -16722,8 +16688,7 @@ toolbar-preset-save-name = Nama Antara muka
 toolbar-preset-save-new = Antara muka peribadi baru
 toolbar-preset-save-replace = Ganti antara muka peribadi ini
 toolbar-preset-save-unavailable = Antara muka ini tidak boleh disimpan di sini. Pilih nama lain atau antara muka peribadi yang boleh disunting dan tersedia.
-toolbar-interface-delete-unavailable = Antara muka peribadi ini tidak boleh dipadam.
-toolbar-interface-delete-confirm = Alihkan antara muka peribadi “{ $name }” ke Tong Sampah?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17216,3 +17181,36 @@ ao-cycle-off = Mati
 ao-switches-every = Tukar setiap { $time }
 ao-tile-swimming = Berenang
 ao-tile-water-walk = Jalan di atas air
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = Mesej (opsyenal)
+login-vr-start-off-back-on = Tetapkan VR pada permulaan
+hover-height-crouching = Berbaring
+update-notes-maintenance = Penyelenggaraan
+ui-land-overview-covenant = Covenant
+ui-land-covenant-none = Tanah ini tidak ada perjanjian.
+ui-land-facts-rating = Penilaian
+ui-land-facts-category = Kategori
+ui-land-foot-create-landmark = Tambah tanda aras
+ui-land-m-category = Kategori
+ui-land-m-empty = Kosong
+ui-land-m-media-url = URL Media
+ui-land-m-selected = Dipilih
+ui-land-m-pass-price = Harga
+ui-land-m-put-back = Letakkan semula
+ui-land-m-rating = Penilaian
+ui-land-m-sec-rules = Peraturan
+ui-land-m-env-source = Guna
+ui-land-m-sec-ownership = Pemilik
+ui-land-m-sell-passes = Jual laluan
+ui-land-p-nearby = berdekatan
+ui-sea-tab-weather = Cuaca
+ui-sea-source-mine = Tetapkan di sini
+ui-sea-preset = Praset
+ui-sea-preset-breeze = Angin
+ui-sea-limits = Had
+ui-sea-wet-darken = Menjadi Gelap
+ui-weather-fall-opacity = Kelegapan
+ui-weather-thickness = Ketumpatan kabus
+vehicle-drift = Gerakan dengan angin
+world-ban-wall-group = Ahli Kumpulan Sahaja
