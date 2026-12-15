@@ -285,7 +285,7 @@ impl Inventory {
         // FetchInventoryDescendents2 may include linked originals from other
         // folders. LLInventoryModel::updateItem indexes each by its parent.
         items.retain(|item| self.items.get(item).is_some_and(|it| it.parent == id) && seen.insert(*item));
-        items.sort_by_cached_key(|i| self.items.get(i).map(|it| crate::natural_order::key(&it.name)).unwrap_or_default());
+        items.sort_by_cached_key(|i| self.items.get(i).map(item_order_key).unwrap_or_default());
         if let Some(f) = self.folders.get_mut(&id) {
             f.children = kids;
             f.items = items;
@@ -614,7 +614,7 @@ impl Inventory {
             }
             item.name = name;
             // `sort_children`'s order
-            let (parent, key) = (item.parent, crate::natural_order::key(&item.name));
+            let (parent, key) = (item.parent, item_order_key(item));
             let items = &self.items;
             if let Some(f) = self.folders.get_mut(&parent)
                 && let Some(at) = f.items.iter().position(|other| *other == id)
@@ -622,7 +622,7 @@ impl Inventory {
                 f.items.remove(at);
                 let at = f
                     .items
-                    .partition_point(|other| items.get(other).is_some_and(|o| crate::natural_order::key(&o.name) <= key));
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
                 f.items.insert(at, id);
             }
             renamed = true;
@@ -1345,7 +1345,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
         .map(|f| {
             let id = f["id"].as_uuid();
             let mut items = by_parent.remove(&id).unwrap_or_default();
-            items.sort_by_cached_key(|it| crate::natural_order::key(&it.name));
+            items.sort_by_cached_key(item_order_key);
             CachedFolder {
                 id,
                 version: f["version"].as_i32(),
@@ -1369,6 +1369,12 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
         log::warn!("cannot start the inventory cache reader: {e}");
     }
     rx
+}
+
+/// The order of a folder's items: `sort_children` and a renamed calling card
+/// (`name_calling_cards`) place them by it, so both agree.
+fn item_order_key(item: &InvItem) -> crate::natural_order::Key {
+    crate::natural_order::key(&item.name)
 }
 
 #[cfg(test)]
