@@ -1303,6 +1303,16 @@ pub(crate) fn blend_cull(double_sided: bool) -> Option<wgpu::Face> {
     if double_sided { None } else { Some(wgpu::Face::Back) }
 }
 
+/// The generic and folded stochastic accumulation sum the same samples.
+fn st_additive() -> wgpu::BlendState {
+    let add = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState { color: add, alpha: add }
+}
+
 /// Consecutive sidedness runs, without reordering the sorted blend list.
 fn blend_runs(sided: &[bool], range: std::ops::Range<u32>) -> impl Iterator<Item = (std::ops::Range<u32>, bool)> + '_ {
     let mut start = range.start;
@@ -1456,8 +1466,8 @@ struct Pipelines {
     /// pixels (`fs_blend_once`), into the targets of the haze.
     blend_once: SidedPipelines,
     /// The main view's `sky`, `terrain`, `terrain_pbr`, `opaque`,
-    /// `opaque_2s`, `mask`, `mask_2s` and `blend_once` compiled again for the
-    /// frame's switches (pipeline_fold.rs).
+    /// `opaque_2s`, `mask`, `mask_2s` and active transparency colour passes
+    /// compiled again for the frame's switches (pipeline_fold.rs).
     fold: pipeline_fold::Folder,
     /// `Exact`, between runs of blended faces: the cut of each pixel into
     /// the depth of the pass (`fs_blend_cut`).
@@ -1589,6 +1599,7 @@ struct Pipelines {
     /// reads it.
     pre_solid: SidedPipelines,
     pre_solid_normal: SidedPipelines,
+    depth_commands: Option<depth_commands::Filter>,
     /// FSR and TAA: the blended faces covered from `FSR_BLEND_ALPHA`, with
     /// their motion, into the occlusion's depth once the occlusion and the
     /// contact shadows have read it.
@@ -3061,6 +3072,10 @@ pub(crate) struct Backend {
     /// The last change of the window's size: frame generation pauses while
     /// it keeps changing (`frame_gen::resize_settled`).
     frame_gen_resized: Option<std::time::Instant>,
+    /// A resize found Streamline's lock busy: frame generation's feature
+    /// of the old size is still to be given back, asked again each frame
+    /// (`dlss::fg_let_go`), and not evaluated until it is.
+    fg_resize_owed: bool,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -3707,6 +3722,8 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
     }
 }
 
+#[path = "depth_commands.rs"]
+mod depth_commands;
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
@@ -4102,6 +4119,17 @@ fn paths_used(u: &FrameU) -> ShaderPaths {
 /// (`ShaderPaths::apply`).
 pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static, str> {
     paths.apply(&crate::common_shader_text()).into()
+}
+
+/// An older object.wgsl loaded by AURORA_SHADER_RELOAD can lack these
+/// entries, and a smaller device may bind the material table only to
+/// fragments. In either case keep the original depth pipelines.
+pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'static str, &'static str) {
+    if crate::textures::vertex_textures(limits) && src.contains("fn vs_fiber_depth(") && src.contains("fn vs_fiber_depth_normal(") {
+        ("vs_fiber_depth", "vs_fiber_depth_normal")
+    } else {
+        ("vs_main", "vs_depth_mask_normal")
+    }
 }
 
 /// The scene's module (`Backend::make_pipelines`): common, object and env
@@ -7427,6 +7455,7 @@ impl Backend {
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
+            fg_resize_owed: false,
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -7702,18 +7731,7 @@ impl Backend {
         // scene's
         let pass_samples = st.pass_samples(samples);
         let alpha_samples = samples;
-        let additive = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
+        let additive = st_additive();
         let transmittance = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
@@ -7844,6 +7862,8 @@ impl Backend {
         };
         crate::oit_stochastic::Pipes {
             samples,
+            pass_samples,
+            scene_matches: true,
             scene,
             resolve: crate::oit_stochastic::make_resolve(device, st, samples),
         }
@@ -8194,35 +8214,55 @@ impl Backend {
             constants: &[("WATER_CLIP", 1.0)],
             ..base("blend rigged opaque depth", "vs_main", "fs_blend")
         });
-        let blend_depth_color = sided_pipe(PipeDesc {
-            blend: Some(suppress),
-            write_mask: wgpu::ColorWrites::ALL,
-            depth_write: false,
-            depth_compare: wgpu::CompareFunction::GreaterEqual,
-            constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
-            ..base("blend rigged colour", "vs_main", "fs_blend")
-        });
+        let folded_pair = |slots: [pipeline_fold::Slot; 2], desc: PipeDesc| {
+            std::array::from_fn(|side| {
+                fold_pipe(
+                    slots[side],
+                    PipeDesc {
+                        cull: blend_cull(side != 0),
+                        ..desc
+                    },
+                )
+            })
+        };
+        let blend_depth_color = folded_pair(
+            [pipeline_fold::Slot::Colour, pipeline_fold::Slot::Colour2s],
+            PipeDesc {
+                blend: Some(suppress),
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                ..base("blend rigged colour", "vs_main", "fs_blend")
+            },
+        );
         // `RiggedBlendDepth::Split` (#935): first the texels at least half
         // covered, each writing its depth as it is drawn, as the Legacy
         // Viewer's rigged alpha pass does from 1/255 (LLDrawPoolAlpha::
         // forwardRender(true), LEQUAL); then the fainter ones over them,
         // depth tested, writing nothing
-        let blend_depth_solid = sided_pipe(PipeDesc {
-            blend: Some(suppress),
-            write_mask: wgpu::ColorWrites::ALL,
-            depth_write: true,
-            depth_compare: wgpu::CompareFunction::GreaterEqual,
-            constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 1.0), ("WATER_CLIP", 1.0)],
-            ..base("blend rigged solid", "vs_main", "fs_blend")
-        });
-        let blend_depth_fringe = sided_pipe(PipeDesc {
-            blend: Some(suppress),
-            write_mask: wgpu::ColorWrites::ALL,
-            depth_write: false,
-            depth_compare: wgpu::CompareFunction::GreaterEqual,
-            constants: FRINGE_CONSTANTS,
-            ..base("blend rigged fringe", "vs_main", "fs_blend")
-        });
+        let blend_depth_solid = folded_pair(
+            [pipeline_fold::Slot::Solid, pipeline_fold::Slot::Solid2s],
+            PipeDesc {
+                blend: Some(suppress),
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: true,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 1.0), ("WATER_CLIP", 1.0)],
+                ..base("blend rigged solid", "vs_main", "fs_blend")
+            },
+        );
+        let blend_depth_fringe = folded_pair(
+            [pipeline_fold::Slot::Fringe, pipeline_fold::Slot::Fringe2s],
+            PipeDesc {
+                blend: Some(suppress),
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::GreaterEqual,
+                constants: FRINGE_CONSTANTS,
+                ..base("blend rigged fringe", "vs_main", "fs_blend")
+            },
+        );
         // `RiggedBlendDepth::Layers` (#1300): after an object's fringes,
         // their depth from 1/255 (MINIMUM_ALPHA), so that what is drawn
         // after them and behind them is hidden, as in the Legacy Viewer
@@ -8965,7 +9005,11 @@ impl Backend {
         // nearer one keeps the depth. (DEPTH_FACE_CULL, here and in the
         // three pipelines of the occlusion's depth below: the faces too
         // faint for any of their texels to be written are left out before
-        // they are rasterized, object.wgsl `depth_contact_none`.)
+        // they are rasterized, object.wgsl depth_contact_none and depth_fiber_none.)
+        let (depth_vs, depth_normal_vs) = fiber_depth_vertices(&device.limits(), &src);
+        // The fiber-capable layout exposes the same table to compute.
+        let depth_commands = (depth_vs == "vs_fiber_depth" && src.contains("fn cs_depth_commands("))
+            .then(|| depth_commands::Filter::new(device, &module, tex_layout));
         let pre_contact = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 fs: Some("fs_depth_occlusion"),
@@ -8974,7 +9018,7 @@ impl Backend {
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
                 constants: &[("DEPTH_FACE_CULL", 1.0)],
-                ..base("prepass contact", "vs_main", "fs_opaque")
+                ..base("prepass contact", depth_vs, "fs_opaque")
             })
         });
         let pre_solid = std::array::from_fn(|side| {
@@ -8989,7 +9033,7 @@ impl Backend {
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
                 ],
-                ..base("prepass solid", "vs_main", "fs_opaque")
+                ..base("prepass solid", depth_vs, "fs_opaque")
             })
         });
         // the depth of the blended faces under the water, drawn after their
@@ -9067,7 +9111,7 @@ impl Backend {
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
                 ],
-                ..base("prepass contact normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
+                ..base("prepass contact normals", depth_normal_vs, "fs_depth_contact_normal")
             })
         });
         let pre_sky_layer =
@@ -9097,7 +9141,7 @@ impl Backend {
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
                 ],
-                ..base("prepass solid normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
+                ..base("prepass solid normals", depth_normal_vs, "fs_depth_contact_normal")
             })
         });
         let fsr_blend_normal = std::array::from_fn(|side| {
@@ -9504,6 +9548,7 @@ impl Backend {
             pre_far_layer: pre_far_layer.map(|p| p.resolve(&mut done)),
             pre_solid: pre_solid.resolve(&mut done),
             pre_solid_normal: pre_solid_normal.resolve(&mut done),
+            depth_commands,
             fsr_blend_normal: fsr_blend_normal.resolve(&mut done),
             rr_blend: rr_blend.resolve(&mut done),
             pre_msaa: pre_msaa.resolve(&mut done),
@@ -10815,6 +10860,9 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        // (frame generation's feature waits for a reading of the video
+        // memory begun after the targets, whichever return is taken)
+        let _made = crate::dlss::FgAllocating;
         // (FSR frame generation's pacing thread ended first: it polls the
         // device beside this work, `quiet_fsr_fg`; the next frame starts it
         // again at the targets' new size)
@@ -11100,6 +11148,13 @@ impl Backend {
         }
         if (width, height) != (self.config.width, self.config.height) {
             self.frame_gen_resized = Some(std::time::Instant::now());
+            // frame generation's feature is of the old size: given back
+            // before the targets of the new one are made, as it went with
+            // the upscaler's viewport before it had its own (made again,
+            // memory allowing, once the size holds)
+            if !self.external && !self.lost.get() {
+                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, crate::dlss::FG_RESIZED);
+            }
         }
         self.config.width = width;
         self.config.height = height;
@@ -11416,6 +11471,9 @@ impl Backend {
             _ => false,
         };
         let done = scene && water && stochastic;
+        if let Some(pipes) = &mut self.st_pipes {
+            pipes.scene_matches = scene && stochastic;
+        }
         if !done {
             // what was made or asked meanwhile (a settings change, a resize
             // of the water) may come from the files before the reload
@@ -12572,6 +12630,8 @@ impl Backend {
             return false;
         }
         (self.fg, self.fg_refused) = (Some(made), None);
+        // (frame generation's feature waits for a reading that counts them)
+        crate::dlss::fg_allocated();
         true
     }
 
@@ -12701,6 +12761,11 @@ impl Backend {
                     status.reflex_failed = presenter.reflex_failed();
                 }
                 None => status.shown = FgShown::TwoPresents(self.fg_present_refused.clone()),
+            }
+            // (its feature not made: the frames as drawn alone)
+            #[cfg(feature = "dlss")]
+            if crate::dlss::fg_held_for_memory() {
+                status.shown = FgShown::HeldForMemory;
             }
         }
         // (Windows: Streamline paces and counts its presents, `fg_totals`;
@@ -14422,6 +14487,38 @@ impl Backend {
                 _ => None,
             }
         };
+        // frame generation's feature, kept while it is only paused, goes
+        // once it is off, its images were refused at the window's size (a
+        // refusal at an older size is not this one's: with the prototype's
+        // two presents the new size's images are made below), the render
+        // targets were short of memory, the window's DLSS failed, or a
+        // resize found Streamline's lock busy (before the returns below:
+        // they wait for memory it may hold; it is made again, memory
+        // allowing, once DLSS and its images are back). Never on a
+        // lost device: that renderer goes
+        if window_frame && !self.lost.get() {
+            let why = if !self.settings.frame_generation() {
+                Some("off")
+            } else if self.oom.targets || self.targets_shrunk {
+                Some("the render targets short of video memory")
+            } else if self
+                .fg_refused
+                .is_some_and(|(size, _)| size == (self.config.width, self.config.height))
+            {
+                Some("its images refused by the video memory")
+            } else if crate::dlss::fg_dropped() {
+                Some("the window's DLSS failed")
+            } else if self.fg_resize_owed {
+                Some(crate::dlss::FG_RESIZED)
+            } else {
+                None
+            };
+            if let Some(why) = why
+                && crate::dlss::fg_let_go(&self.device, &self.queue, why)
+            {
+                self.fg_resize_owed = false;
+            }
+        }
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
@@ -14527,8 +14624,16 @@ impl Backend {
         // (and runs on it: through the presenter, or the prototype's two
         // presents; not where the video memory refused its images)
         let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
+        // (not while its feature is held for video memory, nor while it
+        // waits for a reading of it: none is made; nor while a resize's
+        // release is owed: the evaluate below is skipped, the frame as
+        // drawn)
         if window_frame {
-            crate::dlss_fg::set_running(fg_linux);
+            crate::dlss_fg::set_running(crate::dlss_fg::runs_on_frame(
+                fg_linux,
+                crate::dlss::fg_held_for_memory() || crate::dlss::fg_waiting_for_memory(),
+                self.fg_resize_owed,
+            ));
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
         let t0 = Instant::now();
@@ -15054,6 +15159,13 @@ impl Backend {
             main.motion_prev_vp = eye_view_proj(prev_proj, prev_view, eye, false).to_cols_array_2d();
             main.motion_reproj = camera_reproj(prev_proj * prev_view, unjittered_vp).to_cols_array_2d();
         }
+        // while the depth is jittered, the world labels are steadied over the
+        // frames (label_depth.rs); their history goes with TAA's and DLSS's
+        let label_steady = self.taa.as_ref().map(|taa| crate::label_depth::Steady {
+            reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
+            frame: self.frame_index,
+            reset: taa.reset || self.motion_cut || self.prev_motion_view.is_none(),
+        });
         if let Some((view, proj)) = air_view {
             main.water_air_vp = air_vp.to_cols_array_2d();
             main.water_air_inv_vp = air_vp.inverse().to_cols_array_2d();
@@ -15253,6 +15365,7 @@ impl Backend {
         let depth_face_cull = *DEPTH_FACE_CULL.get_or_init(|| match std::env::var("AURORA_DEPTH_FACE_CULL").as_deref().map(str::trim) {
             Ok("off") => 1,
             Ok("alt") => 2,
+            Ok("vertex") => 3,
             _ => 0,
         });
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
@@ -15411,11 +15524,29 @@ impl Backend {
         paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         // the pipelines compiled for these switches, once they are made:
-        // scene pass A and the exact blend order draw with them, and they
+        // scene pass A and the active blend method draw with them, and they
         // read this buffer alone (pipeline_fold.rs)
         // (the probes' set, which they read too, is written further down:
         // the set is chosen after it)
+        let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
+        let method = crate::oit_stochastic::method(self.settings.oit);
+        let plain_view =
+            f.photo_tile == Mat4::IDENTITY && f.photo_context == crate::types::PhotoContext::None && self.snapshot_window.is_none();
+        // Keep this stable as faces enter and leave the frustum. The actual
+        // draw checks the method and sample count again after allocation.
+        let blend = if method == crate::oit_stochastic::Method::Stochastic
+            && plain_view
+            && let Some(p) = &self.st_pipes
+        {
+            pipeline_fold::Blend::Stochastic(p.pass_samples)
+        } else if exact_mode && self.targets.depth_msaa.is_none() {
+            pipeline_fold::Blend::Exact
+        } else {
+            pipeline_fold::Blend::Sorted
+        };
         let mut fold_words = pipeline_fold::Words {
+            blend,
+            dry_avatars: scene.dry_avatars,
             light_mode_w: main.light_sets.mode[3],
             sky_ll: main.sky_ll,
             contact: main.contact,
@@ -16468,13 +16599,14 @@ impl Backend {
         };
         // draw commands recorded (AURORA_PROFILE)
         let calls = std::cell::Cell::new(0u32);
-        let draw = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32)| {
+        let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
             if r.1 > 0 {
                 calls.set(calls.get() + 1);
                 pass.set_pipeline(pipe);
-                pass.multi_draw_indexed_indirect(&self.indirect, r.0, r.1);
+                pass.multi_draw_indexed_indirect(buf, r.0, r.1);
             }
         };
+        let draw = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r| draw_from(pass, pipe, &self.indirect, r);
         let draw_selection_wire =
             |pass: &mut wgpu::RenderPass, pipes: &SelectionWirePipelines, child: (u64, u32), root: (u64, u32), size| {
                 if child.1 == 0 && root.1 == 0 {
@@ -16505,33 +16637,33 @@ impl Backend {
         } else {
             &[]
         };
-        let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool], test| {
+        let draw_sided_list = |pass: &mut wgpu::RenderPass,
+                               pipes: &SidedPipelines,
+                               r: (u64, u32),
+                               first: u32,
+                               sided: &[bool],
+                               test,
+                               buffer: &wgpu::Buffer| {
             let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
             for (run, double_sided) in blend_runs(sided, first..first + r.1) {
                 for part in covered_runs(run, coverage, test, &lists.blend) {
-                    draw(
+                    draw_from(
                         pass,
                         &pipes[usize::from(double_sided)],
+                        buffer,
                         (r.0 + u64::from(part.start - first) * stride, part.end - part.start),
                     );
                 }
             }
         };
         let draw_covered = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first, test| {
-            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided, test);
+            draw_sided_list(pass, pipes, r, first, &lists.blend_double_sided, test, &self.indirect);
         };
         let draw_sided = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r, first| {
             draw_covered(pass, pipes, r, first, Coverage::All);
         };
         let draw_under = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r| {
-            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided, Coverage::All);
-        };
-        let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
-            if r.1 > 0 {
-                calls.set(calls.get() + 1);
-                pass.set_pipeline(pipe);
-                pass.multi_draw_indexed_indirect(buf, r.0, r.1);
-            }
+            draw_sided_list(pass, pipes, r, 0, &lists.blend_under_double_sided, Coverage::All, &self.indirect);
         };
         // a GPU bin (argument `region`, count of `bin`); nothing on the CPU lists
         let cull = &self.cull;
@@ -17379,6 +17511,41 @@ impl Backend {
             }
         }
         if let Some((tex, view)) = &self.targets.ao_depth {
+            // Both occlusion prepasses are over. Their first indirect buffer
+            // is free until next frame. Leave colour and shadow draws intact.
+            let filtered = blend_in_ao_depth
+                && occl
+                && stats.blend_triangles >= depth_commands::MIN_TRIANGLES
+                && depth_face_cull != 3
+                && main.light_sets.mode[3] & 0x1000 == 0
+                && (main.misc[0] > 0.5 || main.light_sets.mode[3] & 0x400 != 0)
+                && self.pipelines.depth_commands.as_ref().is_some_and(|filter| {
+                    filter.encode(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        &rg,
+                        depth_commands::Inputs {
+                            frame: &self.frame_buffer,
+                            scene: &scene,
+                            source: &self.indirect,
+                            output: &self.occlusion.pre1,
+                        },
+                    )
+                });
+            let depth_draws = if filtered { &self.occlusion.pre1 } else { &self.indirect };
+            let draw_receivers = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines| {
+                draw_sided_list(pass, pipes, rg.blend, 0, &lists.blend_double_sided, Coverage::All, depth_draws);
+                draw_sided_list(
+                    pass,
+                    pipes,
+                    rg.blend_under,
+                    0,
+                    &lists.blend_under_double_sided,
+                    Coverage::All,
+                    depth_draws,
+                );
+            };
             encoder.copy_texture_to_texture(
                 self.targets.depth_ss_tex.as_image_copy(),
                 tex.as_image_copy(),
@@ -17410,8 +17577,7 @@ impl Backend {
                     (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
                 };
                 bind_mesh(&mut pass, group);
-                draw_sided(&mut pass, pipeline, rg.blend, 0);
-                draw_under(&mut pass, pipeline, rg.blend_under);
+                draw_receivers(&mut pass, pipeline);
             }
             if let (true, Some((solid_tex, _))) = (blend_in_ao_depth, &self.targets.solid_depth) {
                 encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
@@ -17433,8 +17599,7 @@ impl Backend {
                         multiview_mask: None,
                     });
                     bind_mesh(&mut pass, &self.groups.a);
-                    draw_sided(&mut pass, &self.pipelines.pre_contact_normal, rg.blend, 0);
-                    draw_under(&mut pass, &self.pipelines.pre_contact_normal, rg.blend_under);
+                    draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
                 }
                 // and the fainter ones that rise out of a solid surface,
                 // which they read (object.wgsl `risen_depth`): the depth
@@ -17456,8 +17621,7 @@ impl Backend {
                     multiview_mask: None,
                 });
                 bind_mesh(&mut pass, &self.groups.blend);
-                draw_sided(&mut pass, &self.pipelines.pre_contact, rg.blend, 0);
-                draw_under(&mut pass, &self.pipelines.pre_contact, rg.blend_under);
+                draw_receivers(&mut pass, &self.pipelines.pre_contact);
             }
         }
         // ---- SSAO
@@ -19027,7 +19191,6 @@ impl Backend {
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
         // (the size of the scene depth)
-        let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
         if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
@@ -19075,9 +19238,6 @@ impl Backend {
         // own multisampled targets) instead of the sorted order below. The
         // plain main view only: a photo, its tiles and a snapshot have a
         // size and a history of their own.
-        let method = crate::oit_stochastic::method(self.settings.oit);
-        let plain_view =
-            f.photo_tile == Mat4::IDENTITY && f.photo_context == crate::types::PhotoContext::None && self.snapshot_window.is_none();
         let want_st = crate::oit_stochastic::frame_wants_method(method, bn, plain_view);
         // the glowing blended faces (their glow accumulated with the
         // method, as `blended` adds it after each face in order)
@@ -19148,12 +19308,26 @@ impl Backend {
         let split = (n_depth > 0 || exact.is_some()) && !st_on;
         // the first blended face the last part still draws over the others
         let rest_from = if exact.is_some() { bn } else { n_depth };
-        let blend_pipe = self
-            .pipelines
-            .blend_late
-            .as_ref()
-            .filter(|_| f.blend_late_discard)
-            .unwrap_or(&self.pipelines.blend);
+        let folded_blend = folded.map(|s| &s.blend);
+        let (colour, solid, fringe) = match folded_blend {
+            Some(pipeline_fold::Blended::Sorted { colour, solid, fringe }) => (colour, solid, fringe),
+            _ => (
+                &self.pipelines.blend_depth_color,
+                &self.pipelines.blend_depth_solid,
+                &self.pipelines.blend_depth_fringe,
+            ),
+        };
+        // The early static pass and the rigged colour pass have the same
+        // descriptor. Leave the late-discard diagnostic on its own pipeline.
+        let blend_pipe = if stats.blend_early_discard && matches!(folded_blend, Some(pipeline_fold::Blended::Sorted { .. })) {
+            colour
+        } else {
+            self.pipelines
+                .blend_late
+                .as_ref()
+                .filter(|_| f.blend_late_discard)
+                .unwrap_or(&self.pipelines.blend)
+        };
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
@@ -19478,7 +19652,24 @@ impl Backend {
             mark(&mut encoder, MARK_ST_DEPTH_END);
             if let Some(mut pass) = st.begin_accum(&mut encoder) {
                 bind_mesh(&mut pass, &self.groups.b);
-                draw_sided(&mut pass, &pipes.accum, (b0, bn), 0);
+                // The stochastic module includes every optional path. Keep
+                // its accumulation during a settings change or partial
+                // shader reload, and until all paths in use are back.
+                let accum = match folded_blend {
+                    Some(pipeline_fold::Blended::Stochastic(samples, accum))
+                        if *samples == st_pipes.pass_samples
+                            && st_pipes.scene_matches
+                            && !remade
+                            && self.reload_seen == crate::shader_reload::promoted()
+                            && self
+                                .shader_paths
+                                .contains(paths.with(ShaderPaths::WATER_FX, water_settings.flags() != 0)) =>
+                    {
+                        accum
+                    }
+                    _ => &pipes.accum,
+                };
+                draw_sided(&mut pass, accum, (b0, bn), 0);
             }
             if !st_glow.is_empty()
                 && let Some(mut pass) = st.begin_glow(&mut encoder)
@@ -19575,7 +19766,10 @@ impl Backend {
                     }
                     draw_sided(
                         &mut pass,
-                        folded.map_or(&self.pipelines.blend_once, |s| &s.blend_once),
+                        match folded_blend {
+                            Some(pipeline_fold::Blended::Exact(once)) => once,
+                            _ => &self.pipelines.blend_once,
+                        },
                         (b0 + u64::from(from) * stride, to - from),
                         from,
                     );
@@ -19605,7 +19799,7 @@ impl Backend {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
                     draw_covered(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0, Coverage::Half);
-                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth, Coverage::All);
+                    blended(&mut pass, colour, 0, n_depth, Coverage::All);
                 }
                 RiggedBlendDepth::Layered => {
                     // their colour as the Legacy Viewer draws it, each
@@ -19638,14 +19832,8 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
-                        draw_covered(
-                            &mut pass,
-                            &self.pipelines.blend_depth_fringe,
-                            (b0 + from as u64 * stride, end - from),
-                            from,
-                            fringe_test,
-                        );
+                        blended(&mut pass, solid, from, end, Coverage::Half);
+                        draw_covered(&mut pass, fringe, (b0 + from as u64 * stride, end - from), from, fringe_test);
                         from = end;
                     }
                 }
@@ -19676,10 +19864,10 @@ impl Backend {
                                 // the hair drawn after them in straight
                                 // edges (#2121)
                                 draw_covered(&mut pass, &self.pipelines.blend_depth_opaque, run, from, Coverage::Opaque);
-                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
+                                blended(&mut pass, colour, from, end, Coverage::All);
                             } else {
-                                blended(&mut pass, &self.pipelines.blend_depth_solid, from, end, Coverage::Half);
-                                draw_covered(&mut pass, &self.pipelines.blend_depth_fringe, run, from, fringe_test);
+                                blended(&mut pass, solid, from, end, Coverage::Half);
+                                draw_covered(&mut pass, fringe, run, from, fringe_test);
                                 // Only subsequent runs read this temporary
                                 // depth. The last one's colour is complete.
                                 if end < n_depth {
@@ -19706,7 +19894,7 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end, Coverage::All);
+                        blended(&mut pass, colour, from, end, Coverage::All);
                         draw_covered(
                             &mut pass,
                             &self.pipelines.blend_depth_mask,
@@ -20797,6 +20985,7 @@ impl Backend {
                         pixels_per_point: scale,
                         size,
                         jitter: depth_jitter,
+                        steady: label_steady,
                     },
                 );
             } else {
@@ -20883,23 +21072,7 @@ impl Backend {
                 }
             }
         } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world labels"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &surface_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            self.label_depth.render(&mut pass, &self.egui);
+            self.label_depth.render(&mut encoder, &surface_view, &self.egui);
         }
         if !f.rlva_overlays.is_empty() {
             self.rlva_overlays
@@ -21223,8 +21396,21 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
-                Ok((commands, generated)) => {
+            // (not while the old size's feature is still owed back, its
+            // release having found Streamline busy: this evaluate would
+            // make the new size's on the old viewport, and the release
+            // that follows would give that one back)
+            let evaluated = if self.fg_resize_owed {
+                Ok(None)
+            } else {
+                dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
+            };
+            match evaluated {
+                // (not made for want of video memory, said once by
+                // `dlss::fg_room_for`, or a resize's release owed: the
+                // frame as drawn)
+                Ok(None) => {}
+                Ok(Some((commands, generated))) => {
                     fg_ran = true;
                     fg.ran();
                     fg.generated += u64::from(generated);
@@ -21260,12 +21446,19 @@ impl Backend {
                     }
                     fg_cmds.push(commands);
                 }
-                Err(e) => {
+                Err(failed) => {
                     // (the first of a run of failures, then one in 600:
                     // `runs` does not move while it fails)
                     if let Some(n) = fg.failed() {
-                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
+                        log::error!(
+                            "DLSS frame generation failed after {} runs ({n} in a row): {}",
+                            fg.runs,
+                            failed.error
+                        );
                     }
+                    // (what the evaluate recorded, the feature's creation
+                    // among it: `dlss::FgFailed`)
+                    fg_cmds.extend(failed.commands);
                 }
             }
             prof.mark("fg");

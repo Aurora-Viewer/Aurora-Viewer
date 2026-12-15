@@ -1120,6 +1120,111 @@ fn depth_contact_none(rec: DrawRecord) -> bool {
         && (rec.flags.x & FLAG_PORTAL_EFFECT) == 0u && rec.base_color.a < DEPTH_CONTACT_ALPHA;
 }
 
+fn uses_fiber_guide(rec: DrawRecord) -> bool {
+    return (rec.flags.x & FLAG_SKINNED) != 0u &&
+        (frame_misc().x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
+}
+
+// Use the bound view, including its actual mip count after streaming and
+// page changes. An incomplete chain can end with more than one texel.
+fn texture_last_extent(slot: u32) -> vec2<u32> {
+    let loc = tex_loc.values[slot];
+    let last = textureNumLevels(tex_pages[texture_page_index(loc)]) - 1u;
+    return textureDimensions(tex_pages[texture_page_index(loc)], last);
+}
+
+// The three receiver passes discard raw alpha under 0.5. For higher
+// alpha, a single last texel below SCREEN_BLEND_ALPHA gives zero coverage
+// at every UV. The rising pass then writes zero, failing Greater in
+// reverse Z. Leave a margin for filtering and decoding around the cutoff.
+fn depth_fiber_none(rec: DrawRecord) -> bool {
+    if (!DEPTH_FACE_CULL || (frame_light_mode_w() & DEPTH_FACE_CULL_OFF) != 0u ||
+            (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u || !uses_fiber_guide(rec)) {
+        return false;
+    }
+    if (any(texture_last_extent(rec.tex.x) != vec2<u32>(1u))) {
+        return false;
+    }
+    return sample_tex_level(rec.tex.x, vec2<f32>(0.5), 32.0).a < 0.85;
+}
+
+// Test dense blended faces once per draw before running the receiver
+// vertices. Preserve all slots (including culled commands) for sided runs.
+struct DepthDraw {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+};
+@group(1) @binding(7) var<storage, read> depth_draws: array<DepthDraw>;
+@group(1) @binding(8) var<storage, read_write> filtered_draws: array<DepthDraw>;
+@group(1) @binding(9) var<uniform> depth_runs: vec4<u32>;
+
+@compute @workgroup_size(64)
+fn cs_depth_commands(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if (i >= depth_runs.y + depth_runs.w) {
+        return;
+    }
+    var at = depth_runs.x + i;
+    if (i >= depth_runs.y) {
+        at = depth_runs.z + (i - depth_runs.y);
+    }
+    var d = depth_draws[at];
+    if (d.index_count != 0u && d.instance_count == 1u) {
+        let rec = records[d.first_instance];
+        if (depth_contact_none(rec) || depth_fiber_none(rec)) {
+            d.index_count = 0u;
+        }
+    }
+    filtered_draws[at] = d;
+}
+
+@vertex
+fn vs_fiber_depth(in: VsIn) -> VsOut {
+    let rec = records[in.instance];
+    if (depth_contact_none(rec) || depth_fiber_none(rec)) {
+        var none: VsOut;
+        none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return none;
+    }
+    let model = eye_model(rec, in);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
+    var out: VsOut;
+    out.clip = eye_clip(rec, ep);
+    out.world_pos = ep.xyz + frame.eye.xyz;
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.record = in.instance;
+    return out;
+}
+
+@vertex
+fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
+    let rec = records[in.instance];
+    if (depth_contact_none(rec) || depth_fiber_none(rec)) {
+        var none: DepthMaskOut;
+        none.clip = vec4<f32>(2.0, 2.0, 0.5, 1.0);
+        return none;
+    }
+    let model = eye_model(rec, in);
+    let morph = lip_delta(rec, in);
+    let rest = vec4<f32>(in.pos + morph[0], 1.0);
+    let ep = model * rest;
+    var out: DepthMaskOut;
+    out.clip = eye_clip(rec, ep);
+    out.world_pos = ep.xyz + frame.eye.xyz;
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
+    out.record = in.instance;
+    let motion = motion_clips(rec, in, rest, ep);
+    out.motion_cur = motion[0];
+    out.motion_prev = motion[1];
+    return out;
+}
+
 // Tinted glass and uniformly translucent textures keep their usual
 // receiver. At a texel close to the mean, another part of the image can
 // distinguish a real alpha gradient from a constant texture.
@@ -1127,8 +1232,7 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
     // A single solid strand must not promote an entire fur shell to the depth
     // used for AO and direct shadows. Colour blending still uses the original
     // texel alpha. A decal on skin can still receive the skin's AO via its depth.
-    let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
-        (frame_misc().x > 0.5 || traced_mode(TRACED_BLEND_DEPTH));
+    let fiber_guide = uses_fiber_guide(rec);
     let traced_fade = traced_mode(TRACED_BLEND_DEPTH) &&
         alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
     if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
@@ -2179,6 +2283,11 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
 }
 
 fn eval_material(in: VsOut, front: bool) -> Material {
+    // Both effects return the base material when no uploaded palette
+    // carries either mark. snow_glint starts at zero for each fragment.
+    if (FOLD_AVATAR_DRY) {
+        return eval_material_base(in, front);
+    }
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
@@ -4342,6 +4451,74 @@ fn blend_walk(pixel: u32, head: vec4<u32>, mixed: vec4<f32>, range: vec4<f32>, l
     return out;
 }
 
+// With only the pixel's own slots there are no page addresses to keep.
+// Pack the slot in the sort key itself. Later slots at the same place
+// still come first, even if some slots are hidden by the cut. In the
+// absence of haze, every intervening slab transmits exactly one.
+fn blend_short(pixel: u32, head: vec4<u32>, count: u32, lit: bool) -> BlendPixel {
+    let pixels = blend_order.width * blend_order.height;
+    let k = blend_front_r[pixels + pixel];
+    var l = vec4<u32>(0u);
+    if (lit) {
+        l = blend_front_r[3u * pixels + pixel];
+    }
+    var more = vec4<u32>(0u);
+    if (count > 4u) {
+        more = blend_front_r[2u * pixels + pixel];
+    }
+    let keys = array<u32, 6>(k.x, k.y, k.z, k.w, more.x, more.y);
+    var sorted: array<u32, 6>;
+    var n = 0u;
+    for (var i = 0u; i < count; i++) {
+        let place = keys[i] >> 8u;
+        if (keys[i] == 0u || place < (head.y >> 8u)) {
+            continue;
+        }
+        let word = (place << 3u) | i;
+        var at = n;
+        for (; at > 0u && sorted[at - 1u] < word; at--) {
+            sorted[at] = sorted[at - 1u];
+        }
+        sorted[at] = word;
+        n++;
+    }
+    var out: BlendPixel;
+    out.through = 1.0;
+    var at = 0u;
+    while (at < n) {
+        let place = sorted[at] >> 3u;
+        var tie_t = 1.0;
+        var tie_a = 0.0;
+        var sum = vec3<f32>(0.0);
+        var glow = 0.0;
+        // Tied slots share the light stopped by all of them together.
+        loop {
+            let code = sorted[at] & 7u;
+            let a = f32(keys[code] & 0xffu) / 255.0;
+            tie_t *= 1.0 - a;
+            tie_a += a;
+            if (code < 4u) {
+                sum += blend_unpack(l[code]);
+                glow += blend_glow_unpack(head.z >> (code * 8u));
+            } else {
+                sum += blend_unpack(more[code - 2u]);
+                glow += blend_glow_unpack(head.x >> (code * 8u - 16u));
+            }
+            at++;
+            if (at == n || (sorted[at] >> 3u) != place) {
+                break;
+            }
+        }
+        out.light += sum * (out.through * (1.0 - tie_t) / max(tie_a, 1.0e-6));
+        out.glow += glow * out.through;
+        out.through *= tie_t;
+        if (out.through < BLEND_CULL) {
+            break;
+        }
+    }
+    return out;
+}
+
 // The blended fragments of the pixel of `clip`, composed. `lit`: with their
 // light (their glow alone otherwise).
 fn blend_compose(clip: vec4<f32>, lit: bool) -> BlendPixel {
@@ -4372,7 +4549,20 @@ fn blend_compose(clip: vec4<f32>, lit: bool) -> BlendPixel {
         let summed = textureLoad(blend_haze, vec2<i32>(clip.xy), 0);
         mixed = vec4<f32>(blend_finite(summed.rgb), blend_finite1(summed.a));
     }
-    out = blend_walk(pixel, head, mixed, vec4<f32>(range.xyz, blend_finite1(range.w)), lit);
+    // With no pages or slots only the haze remains. Even a single
+    // slot uses the same alpha subtraction as the full walk below.
+    let no_pages = head.w == 0u;
+    if (no_pages && count == 0u) {
+        let stops = blend_finite1(range.w);
+        let shown = blend_slab(stops, 0.0, 1.0);
+        out.light = mixed.rgb * shown;
+        out.glow = mixed.a * shown;
+        out.through = exp(-stops);
+    } else if (no_pages && !hazy && count <= BLEND_SLOTS && count <= blend_order.most) {
+        out = blend_short(pixel, head, count, lit);
+    } else {
+        out = blend_walk(pixel, head, mixed, vec4<f32>(range.xyz, blend_finite1(range.w)), lit);
+    }
     out.light = blend_finite(out.light);
     out.glow = blend_finite1(out.glow);
     out.through = select(clamp(out.through, 0.0, 1.0), 1.0, blend_nan(out.through));

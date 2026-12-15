@@ -313,12 +313,20 @@ fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
         }
     }
     let loaded = out.len();
+    // AURORA_UI_STEADY=0|alt: the list walked for each coarse place, to compare
+    let old = crate::ui_steady::old();
+    let mut listed: std::collections::HashSet<Uuid> = if old {
+        Default::default()
+    } else {
+        out.iter().map(|e| e.0).collect()
+    };
     for (h, list) in &world.coarse {
         let Some(off) = world.region_offset(*h) else {
             continue;
         };
         for (id, p) in list {
-            if *id == world.agent_id || out.iter().any(|e| e.0 == *id) {
+            let twice = if old { out.iter().any(|e| e.0 == *id) } else { !listed.insert(*id) };
+            if *id == world.agent_id || twice {
                 continue;
             }
             let known = p.z > 0.0 && p.z < COARSE_MAX_Z;
@@ -326,6 +334,30 @@ fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
         }
     }
     (out, loaded)
+}
+
+/// The avatars of this pass (`avatars`) as the mini-map and People's map
+/// both draw them: the second map drawn takes those of the first. The pass
+/// is the main window's; a map in a window drawn outside gathers its own.
+type PassAvatars = (egui::ViewportId, u64, std::sync::Arc<Vec<(Uuid, Vec3, bool)>>, usize);
+
+/// `avatars`, gathered once a pass for every map that draws them.
+fn avatars_of_pass(ctx: &egui::Context, world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
+    // AURORA_UI_STEADY=0|alt: each map gathers them for itself, to compare
+    if crate::ui_steady::old() {
+        return avatars(world);
+    }
+    let id = egui::Id::unique("minimap_avatars_of_pass");
+    let (viewport, pass) = (ctx.viewport_id(), ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    if let Some((v, p, dots, loaded)) = ctx.data(|d| d.get_temp::<PassAvatars>(id))
+        && (v, p) == (viewport, pass)
+    {
+        return (dots.to_vec(), loaded);
+    }
+    let (dots, loaded) = avatars(world);
+    let shared: PassAvatars = (viewport, pass, std::sync::Arc::new(dots.clone()), loaded);
+    ctx.data_mut(|d| d.insert_temp(id, shared));
+    (dots, loaded)
 }
 
 /// Where the dots of the avatars known only by their coarse location are
@@ -419,7 +451,11 @@ fn fallback_name(world: &World, id: &Uuid) -> Option<String> {
 /// does (stricter there: the Legacy Viewer's hitbox does not ask RLVa).
 pub(crate) fn avatar_color(world: &World, id: &Uuid) -> Color32 {
     if names_allowed(world, id) {
-        super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default())
+        // AURORA_UI_STEADY=0|alt: the name made for every dot, to compare
+        if crate::ui_steady::old() {
+            return super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default());
+        }
+        super::colors::map_color_by(world, id, || fallback_name(world, id).unwrap_or_default())
     } else {
         super::colors::c(super::colors::get().map_other)
     }
@@ -1568,7 +1604,7 @@ impl MiniMap {
         let pointer = resp.hover_pos();
         let mut closest: Option<(f32, Uuid, Vec3, bool)> = None;
         let mut under: Vec<Uuid> = Vec::new();
-        let (mut dots, loaded) = avatars(world);
+        let (mut dots, loaded) = avatars_of_pass(ui.ctx(), world);
         self.glide.step(&mut dots[loaded..], now);
         for (id, pos, known) in dots {
             let g = to_global(world, pos);
