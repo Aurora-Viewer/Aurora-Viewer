@@ -1761,9 +1761,12 @@ fn the_import_block_shortcut_follows_the_floating_bar_setting() {
 
 /// The queue's top row (Add files, or the type strip when the floating bar
 /// brings the files), the first card's title and the preview's tools share
-/// one line (human request, round 14 grid test).
+/// one line, and the strip takes Add files' place exactly: same top (the
+/// first card's, all columns having the same top margin) and same height
+/// (human request and choice, round 14 grid test).
 #[test]
 fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line() {
+    let mut rows = Vec::new();
     for floating_bar in [false, true] {
         let mut f = Fixture::new();
         f.prefs.use_import_bar = floating_bar;
@@ -1788,10 +1791,17 @@ fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line()
                 _ => None,
             })
             .expect("Checked for you");
+        rows.push(if floating_bar {
+            f.rect("import_category_strip")
+        } else {
+            f.rect("import_queue_top_row")
+        });
         let tools = f.rect("import_preview_tools").center().y;
         assert!((queue - title).abs() <= 1.0, "queue {queue} and card title {title} (floating bar {floating_bar})");
         assert!((tools - title).abs() <= 1.0, "preview tools {tools} and card title {title} (floating bar {floating_bar})");
     }
+    assert_eq!(rows[1].top(), rows[0].top(), "the strip starts where Add files does");
+    assert_eq!(rows[1].height(), rows[0].height(), "and is as tall");
 }
 
 #[test]

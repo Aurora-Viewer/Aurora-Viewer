@@ -1522,12 +1522,11 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
         if add {
             add_buttons(ui, p, imports, can_choose, actions);
             ui.add_space(10.0);
-        } else {
-            // the type strip is the top row: centred on Add files' line, the
-            // first card's title and the preview's tools (round 14 grid test)
-            ui.add_space((ADD_ROW - CATEGORY_STRIP) / 2.0);
         }
-        category_switch(ui, p, imports);
+        // the type strip as the top row takes Add files' place: its top on
+        // the first card's top, its labels on the card title's line and the
+        // preview's tools' (human choice, round 14 grid test)
+        category_switch(ui, p, imports, if add { CATEGORY_STRIP } else { ADD_ROW });
     }
     imports.reconcile_active();
     let groups = groups(imports);
@@ -1740,7 +1739,7 @@ fn rail_heading(ui: &mut egui::Ui, p: &Palette, group: &Group) {
 /// The height of the Add files row, at the queue's top: the preview's tool
 /// bar is centred on the same line.
 pub(super) const ADD_ROW: f32 = 44.0;
-/// The height of the type strip under it.
+/// The height of the type strip under it (Add files' when it is the top row).
 const CATEGORY_STRIP: f32 = 36.0;
 
 fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bool, actions: &mut Vec<Action>) {
@@ -1931,7 +1930,7 @@ fn queue_heading(ui: &mut egui::Ui, p: &Palette, imports: &Imports, shown: usize
 
 /// Everything and each type, as icons with their counts
 /// on a sliding pill.
-fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports) {
+fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height: f32) {
     let current = category(imports);
     let mut options: Vec<(Category, &str, String, usize)> = vec![(
         Category::All,
@@ -1951,7 +1950,7 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports) {
             options.push((Category::Type(choice), icon, choice.label().to_owned(), count));
         }
     }
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CATEGORY_STRIP), egui::Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), egui::Sense::hover());
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_category_strip"), bar));
     let radius = ui.visuals().widgets.inactive.corner_radius;
