@@ -17091,7 +17091,7 @@ impl Backend {
             let n_rigged_blend = (lists.blend_depth as u32).min(rg.blend.1);
             sort_range((rg.blend.0, n_rigged_blend));
             sort_range((rg.blend.0 + u64::from(n_rigged_blend) * stride as u64, rg.blend.1 - n_rigged_blend));
-            for r in [rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
+            for r in [rg.refl_water, rg.water_air, rg.probe, rg.probe_shadow] { sort_range(r); }
             for &r in &rg.shadow { sort_range(r); }
             for &r in &rg.shadow_alpha { sort_range(r); }
             for &r in &rg.spot { sort_range(r); }
