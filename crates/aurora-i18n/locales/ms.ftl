@@ -17231,3 +17231,27 @@ ui-options-bar-scale = Skala bar
 ui-options-aurora-ground-sit = Duduk mengikut permukaan tanah
 ui-options-aurora-ground-sit-experimental = Laraskan tangan, lutut dan belakang badan (percubaan)
 ui-options-aurora-ground-sit-height = Pelarasan ketinggian maksimum
+
+app-gpu-software-title = CPU memaparkan Viewer sebagai ganti kad grafik
+app-gpu-software-dismiss = Faham
+app-gpu-software-reason = Sebab: { $why }
+app-gpu-software-no-gpu = Vulkan tidak menemui kad grafik, jadi pemproses (CPU) memaparkan setiap bingkai. Viewer akan menjadi sangat perlahan dan mungkin berhenti bertindak balas. Pemacu grafik mungkin tiada atau belum dimuatkan. Pasang semula pemacu, kemudian mulakan semula komputer.
+app-gpu-software-lacks-storage-buffers = Pemacu grafik menyokong { $found } penimbal storan bagi setiap peringkat pelorek. Aurora memerlukan { $needed }.
+app-gpu-stall-software-title = Paparan Aurora Viewer sangat perlahan
+ui-options-mesh-optimization = Pengoptimuman jejaring
+ui-options-lod-lighten = Ringkaskan jejaring padat yang dilihat dari jauh
+ui-options-lod-repair = Baiki tahap perincian yang rendah mutunya
+ui-options-lod-test-bar = Papar bar ujian pengoptimuman
+ui-options-lod-worn-distance = Jarak pandangan dekat avatar
+ui-options-lod-worn-distance-hint = Apabila lebih dekat daripada jarak ini, jejaring yang dipakai avatar dipaparkan seperti yang dimuat naik. Nilai lalai ialah 2.5 m. Zum masuk dikira sebagai menghampiri avatar.
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-failed = MetalFX tidak dapat meningkatkan resolusi pada saiz tetingkap atau mod kualiti ini. Semak log untuk mengetahui sebabnya.
+ui-options-metalfx-fallback = MetalFX tidak dapat membuat paparan, jadi Viewer beralih kepada FSR. Sebab: { $why }
+ui-options-metalfx-no-device = Perkakasan grafik Mac ini atau versi macOS-nya tidak menyokong peningkatan resolusi MetalFX.
+ui-options-metalfx-reactive = Topeng reaktif MetalFX
+ui-options-metalfx-reactive-needs = Topeng reaktif MetalFX memerlukan macOS 14.4 atau lebih baharu.
+ui-options-object-chat-bubbles = Papar sembang dalam gelembung di atas objek
+ui-options-object-chat-bubbles-hint = Papar kata-kata objek berdekatan di atasnya selama 24 saat, dalam warna Objek di Kemunculan › Mesej. Hanya tersedia dalam Aurora.
+
+ui-options-power-saving-heat = Suhu komputer meningkat. Kadar bingkai dihadkan kepada { $fps } FPS.
+ui-options-power-saving-low-power = Mod Kuasa Rendah dihidupkan. Kadar bingkai dihadkan kepada { $fps } FPS.
