@@ -17214,3 +17214,27 @@ ui-options-bar-scale = Skala bilah
 ui-options-aurora-ground-sit = Duduk menyesuaikan permukaan tanah
 ui-options-aurora-ground-sit-experimental = Sesuaikan tangan, lutut, dan punggung (eksperimental)
 ui-options-aurora-ground-sit-height = Penyesuaian ketinggian maksimum
+
+app-gpu-software-title = CPU merender Viewer sebagai pengganti kartu grafis
+app-gpu-software-dismiss = Mengerti
+app-gpu-software-reason = Alasan: { $why }
+app-gpu-software-no-gpu = Vulkan tidak menemukan kartu grafis sehingga prosesor (CPU) merender setiap bingkai. Viewer akan sangat lambat dan mungkin berhenti merespons. Driver grafis mungkin belum terpasang atau belum dimuat. Pasang ulang driver, lalu mulai ulang komputer.
+app-gpu-software-lacks-storage-buffers = Driver grafis mendukung { $found } buffer penyimpanan per tahap shader. Aurora memerlukan { $needed }.
+app-gpu-stall-software-title = Aurora Viewer merender dengan sangat lambat
+ui-options-mesh-optimization = Pengoptimalan mesh
+ui-options-lod-lighten = Sederhanakan mesh padat yang terlihat dari jauh
+ui-options-lod-repair = Perbaiki tingkat detail yang buruk
+ui-options-lod-test-bar = Tampilkan bilah uji pengoptimalan
+ui-options-lod-worn-distance = Jarak tampilan dekat avatar
+ui-options-lod-worn-distance-hint = Jika lebih dekat daripada jarak ini, mesh yang dikenakan avatar ditampilkan sesuai unggahannya. Nilai bawaan 2,5 m. Memperbesar tampilan dihitung sebagai mendekat.
+ui-options-metalfx = Apple MetalFX
+ui-options-metalfx-failed = MetalFX tidak dapat meningkatkan resolusi pada ukuran jendela atau mode kualitas ini. Lihat alasannya di log.
+ui-options-metalfx-fallback = MetalFX tidak dapat merender, sehingga Viewer beralih ke FSR. Alasan: { $why }
+ui-options-metalfx-no-device = Perangkat grafis Mac ini atau versi macOS-nya tidak mendukung peningkatan resolusi MetalFX.
+ui-options-metalfx-reactive = Masker reaktif MetalFX
+ui-options-metalfx-reactive-needs = Masker reaktif MetalFX memerlukan macOS 14.4 atau yang lebih baru.
+ui-options-object-chat-bubbles = Tampilkan obrolan dalam balon di atas objek
+ui-options-object-chat-bubbles-hint = Tampilkan ucapan objek di sekitar dalam balon di atasnya selama 24 detik, menggunakan warna Objek di Tampilan › Pesan. Hanya di Aurora.
+
+ui-options-power-saving-heat = Komputer terlalu panas. Laju bingkai dibatasi hingga { $fps } FPS.
+ui-options-power-saving-low-power = Mode Hemat Daya aktif. Laju bingkai dibatasi hingga { $fps } FPS.
