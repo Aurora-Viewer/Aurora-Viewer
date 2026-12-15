@@ -1508,6 +1508,45 @@ fn rule(v:vec4<f32>)->f32 {{
 /// normal.
 #[test]
 fn an_impostor_card_clears_the_motion_behind_it_and_keeps_the_normal_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(false)) else {
+        return;
+    };
+    assert_eq!(
+        pixel[0],
+        [CARD_SURFACE[0], CARD_SURFACE[1], 0, 0],
+        "under a card: the surface's normal, no motion"
+    );
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// DLSS super resolution and MetalFX take a pixel for drawn by the prepass,
+/// and its stored motion for its own, when its normal is not 0
+/// (dlss_motion.wgsl `motion_of`): a card that cleared the motion alone, in
+/// front of a surface, read there as a thing that moves with the camera.
+/// For them the card clears the normal too, and the pixel is moved by the
+/// camera through the card's depth.
+#[test]
+fn an_impostor_card_leaves_no_drawn_pixel_where_the_normal_tells_one_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(true)) else {
+        return;
+    };
+    assert_eq!(pixel[0], [0; 4], "under a card: not drawn, no motion");
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// The surface the prepass drew under the cards of `card_motion_pixels`
+/// (half floats: 0.25, 0.75, 0.5, -0.5).
+const CARD_SURFACE: [u16; 4] = [0x3400, 0x3a00, 0x3800, 0xb800];
+
+/// Four pixels of the mesh normals' target after three impostor cards, one
+/// a column, were drawn with `write_mask` through their production
+/// fragment over a moving surface: nearer and covered, nearer and clear,
+/// behind and covered; the fourth column has no card. None without a GPU.
+fn card_motion_pixels(write_mask: wgpu::ColorWrites) -> Option<[[u16; 4]; 4]> {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     let source = format!(
         "struct SpriteOut {{@builtin(position) clip:vec4<f32>,@location(0) alpha:f32}};
@@ -1523,7 +1562,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        return;
+        return None;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("card motion GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1574,7 +1613,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: None,
-                write_mask: crate::renderer::CARDS_MOTION_WRITES,
+                write_mask,
             })],
         }),
         multiview_mask: None,
@@ -1637,15 +1676,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
     readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("card motion readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("card motion completion");
     let pixels = readback.get_mapped_range(..).expect("card motion pixels");
-    // (half floats: 0.25, 0.75, 0.5, -0.5)
-    const SURFACE: [u16; 4] = [0x3400, 0x3a00, 0x3800, 0xb800];
-    let pixel = |column: usize| -> [u16; 4] { bytemuck::pod_read_unaligned(&pixels[column * 8..column * 8 + 8]) };
-    assert_eq!(
-        pixel(0),
-        [SURFACE[0], SURFACE[1], 0, 0],
-        "under a card: the surface's normal, no motion"
-    );
-    assert_eq!(pixel(1), SURFACE, "where the card's picture is clear");
-    assert_eq!(pixel(2), SURFACE, "where the surface is in front of the card");
-    assert_eq!(pixel(3), SURFACE, "beside the cards");
+    Some(std::array::from_fn(|column| {
+        bytemuck::pod_read_unaligned(&pixels[column * 8..column * 8 + 8])
+    }))
 }

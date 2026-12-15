@@ -1086,6 +1086,27 @@ fn fsr_blend_motion() -> bool {
 /// of its own (`sprite_still`).
 pub(crate) const CARDS_MOTION_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::BLUE.union(wgpu::ColorWrites::ALPHA);
 
+/// What an impostor card writes of the mesh normals' target for the
+/// resolve that reads it. TAA and FSR test the motion alone, and move a
+/// pixel without one by the camera, through its depth: the card clears the
+/// motion and leaves the normal (`CARDS_MOTION_WRITES`). DLSS super
+/// resolution and MetalFX take a pixel for drawn by the prepass, and its
+/// stored motion for its own, a 0 included, when its normal is not 0
+/// (`drawn_by_normal`; dlss_motion.wgsl `motion_of`): a card in front of
+/// the ground read there as a thing that moves with the camera. For them
+/// the card clears the normal too, as in Ray Reconstruction's copy
+/// (`sprite_still`). The traced reflections of the surface behind that
+/// card then find a normal that is not its own and take the triangle's
+/// from the depth, as they do wherever the prepass's is another face's
+/// (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl `kept_above`).
+pub(crate) fn cards_motion_writes(drawn_by_normal: bool) -> wgpu::ColorWrites {
+    if drawn_by_normal {
+        wgpu::ColorWrites::ALL
+    } else {
+        CARDS_MOTION_WRITES
+    }
+}
+
 /// `AURORA_TAA_BLEND_MOTION=0`: the blended faces give TAA no depth and no
 /// motion of their own, as before (read once).
 fn taa_blend_motion() -> bool {
@@ -1100,6 +1121,14 @@ fn taa_blend_motion() -> bool {
 /// the cards already (`RrInputs`).
 fn cards_give_motion(upscaler: bool, rr_copies: bool, taa_on: bool, upscaler_on: bool) -> bool {
     if upscaler { upscaler_on && !rr_copies } else { taa_on }
+}
+
+/// Whether the resolve tells a pixel the prepass drew by its normal, not
+/// by its motion: DLSS and MetalFX, whose motion input is made by
+/// dlss_motion.wgsl (`motion_of`); TAA and FSR test the motion alone
+/// (taa.wgsl, fsr/prepare_inputs.wgsl).
+fn drawn_by_normal(dlss: bool, metalfx: bool) -> bool {
+    dlss || metalfx
 }
 
 /// `AURORA_FSR_CARDS_MOTION=0`: the impostor cards give FSR, DLSS super
@@ -5544,8 +5573,9 @@ struct Impostors {
     /// without the mesh normals' target).
     sprite_depth: wgpu::RenderPipeline,
     /// Their depth, and no motion in the mesh normals' target where they
-    /// are drawn (TAA; `CARDS_MOTION_WRITES`).
-    sprite_motion: wgpu::RenderPipeline,
+    /// are drawn; the second clears the normal there too, for the resolves
+    /// that tell a drawn pixel by it (`cards_motion_writes`).
+    sprite_motion: [wgpu::RenderPipeline; 2],
     /// No motion where the cards are drawn, into Ray Reconstruction's copy
     /// of the motion (`RrInputs`); made with its guides' pipelines.
     sprite_still: Option<wgpu::RenderPipeline>,
@@ -5631,7 +5661,7 @@ type ImpostorPipelines = (
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
     wgpu::RenderPipeline,
-    wgpu::RenderPipeline,
+    [wgpu::RenderPipeline; 2],
     Option<wgpu::RenderPipeline>,
 );
 
@@ -5642,7 +5672,7 @@ type ImpostorSlots = (
     pipeline_batch::Slot,
     pipeline_batch::Slot,
     pipeline_batch::Slot,
-    pipeline_batch::Slot,
+    [pipeline_batch::Slot; 2],
     Option<pipeline_batch::Slot>,
 );
 
@@ -6021,17 +6051,20 @@ impl Impostors {
             },
         );
         // their depth and no motion of their own, in the mesh normals'
-        // target, for TAA: the motion's channels alone, the normal stays
-        let sprite_motion = batch.add(
-            &parts.module,
-            &parts.layout,
-            PipeDesc {
-                format: Some(crate::gtao::NORMAL_FORMAT),
-                write_mask: CARDS_MOTION_WRITES,
-                depth_compare: wgpu::CompareFunction::Greater,
-                ..desc("impostor cards motion", "vs_impostor", "fs_impostor_still", Vb::Sprite, 1, None)
-            },
-        );
+        // target: the motion's channels alone, the normal stays (TAA, FSR);
+        // or the normal cleared too (DLSS, MetalFX), `cards_motion_writes`
+        let sprite_motion = [false, true].map(|drawn_by_normal| {
+            batch.add(
+                &parts.module,
+                &parts.layout,
+                PipeDesc {
+                    format: Some(crate::gtao::NORMAL_FORMAT),
+                    write_mask: cards_motion_writes(drawn_by_normal),
+                    depth_compare: wgpu::CompareFunction::Greater,
+                    ..desc("impostor cards motion", "vs_impostor", "fs_impostor_still", Vb::Sprite, 1, None)
+                },
+            )
+        });
         // no motion of their own, into Ray Reconstruction's copy of the
         // motion, where a card is nearer than the prepass's depth (tested,
         // not written); the normal cleared too, so the motion input takes
@@ -18162,8 +18195,10 @@ impl Backend {
         // of what shows through; nothing reads this depth or this motion
         // between the contact shadows and here)
         // (FSR, DLSS super resolution and MetalFX read the same depth and
-        // motion, and a pixel without motion as moved by the camera through
-        // its depth too: fsr/prepare_inputs.wgsl, dlss_motion.wgsl)
+        // motion. FSR moves a pixel without motion by the camera through
+        // its depth too (fsr/prepare_inputs.wgsl); DLSS and MetalFX do so
+        // for a pixel without a normal (dlss_motion.wgsl), so for them the
+        // card clears that as well, `cards_motion_writes`)
         let cards_motion = n_sprites > 0
             && self.taa.as_ref().is_some_and(|t| {
                 cards_give_motion(
@@ -18209,7 +18244,11 @@ impl Backend {
                 // (without the normals' target the pass has no color: their
                 // depth alone)
                 pass.set_pipeline(if normals.is_some() {
-                    &self.impostors.sprite_motion
+                    let by_normal = self
+                        .taa
+                        .as_ref()
+                        .is_some_and(|t| drawn_by_normal(t.dlss.is_some(), t.metalfx.is_some()));
+                    &self.impostors.sprite_motion[usize::from(by_normal)]
                 } else {
                     &self.impostors.sprite_depth
                 });
@@ -21860,6 +21899,14 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dlss_and_metalfx_tell_a_drawn_pixel_by_its_normal() {
+        // (TAA, FSR, DLSS, MetalFX)
+        assert!(!drawn_by_normal(false, false));
+        assert!(drawn_by_normal(true, false), "DLSS super resolution");
+        assert!(drawn_by_normal(false, true), "MetalFX");
+    }
 
     #[test]
     fn the_impostor_cards_give_their_depth_and_no_motion_to_taa_and_to_the_upscalers() {

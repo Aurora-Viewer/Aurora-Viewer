@@ -16447,10 +16447,17 @@ What the inventory must show with these scenarios:
     MetalFX, as they give TAA (`AURORA_TAA_BLEND_MOTION` above, the same
     scenario with `AURORA_AA=7`): with `0` a card's pixel keeps the depth
     and the motion of the ground or the wall behind it, and its history
-    is moved with that surface while the camera turns. Ray Reconstruction
-    is not concerned: it reads copies of its own, which hold the cards.
-    Depth of field and what else reads that depth after the resolve see
-    the card at its own distance too.
+    is moved with that surface while the camera turns. Under DLSS and
+    MetalFX the card clears the mesh normal under it too: they take a
+    pixel for drawn by that normal, and read a card that cleared the
+    motion alone, in front of the ground, as a thing that moves with the
+    camera. With ray-traced reflections (`AURORA_RT_REFLECTIONS=1`) the
+    surface behind a card is then mirrored by its triangles' normal: a
+    card in front of a polished floor is the case to look at, with the
+    switch on and at `0`. Ray Reconstruction is not concerned: it reads
+    copies of its own, which hold the cards. Depth of field and what else
+    reads that depth after the resolve see the card at its own distance
+    too.
   - `AURORA_FSR_COMPOSITION=0` drops the transparency and composition
     mask, which marks the faces with a running texture animation
     (llSetTextureAnim): with `AURORA_DEMO_TEXANIM=1` and
