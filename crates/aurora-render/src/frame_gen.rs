@@ -977,10 +977,7 @@ impl FrameGen {
         // nobody, the window keeping its last image. The window presents
         // its own, and frame generation stays off a while (`presents`).
         if self.presenter.as_ref().is_some_and(|p| p.ended()) {
-            log::warn!("frame gen: the pacing thread ended, off for {PRESENT_HOLD:?} (the window presents its own frames)");
-            self.presenter = None;
-            self.generated = None;
-            self.present_failed = Some(std::time::Instant::now());
+            self.pacing_ended();
         }
         // (asked here too: the renderer turns it off for that while, but
         // not the test modes)
@@ -1020,13 +1017,27 @@ impl FrameGen {
         }
         let target = self.presenter.as_mut()?.target(device, frame);
         if target.is_none() {
-            // (its image still held by a hung GPU, and no memory for the
-            // spare one: the pacing thread ends and the window presents its
-            // own frames; noted, frame generation stays off a while,
+            if self.presenter.as_ref().is_some_and(|p| p.ended()) {
+                // (the pacing thread ended while this frame waited for its
+                // image, which a copy still queued may read)
+                self.pacing_ended();
+            }
+            // (or its image still held by a hung GPU, and no memory for
+            // the spare one: the pacing thread ends and the window presents
+            // its own frames; noted, frame generation stays off a while,
             // `memory_settled`)
             self.presenter = None;
         }
         target
+    }
+
+    /// The pacing thread ended by itself: its presenter goes, and frame
+    /// generation stays off a while (`presents`).
+    fn pacing_ended(&mut self) {
+        log::warn!("frame gen: the pacing thread ended, off for {PRESENT_HOLD:?} (the window presents its own frames)");
+        self.presenter = None;
+        self.generated = None;
+        self.present_failed = Some(std::time::Instant::now());
     }
 
     /// Whether its frames can be shown at `now`: not for a while after the

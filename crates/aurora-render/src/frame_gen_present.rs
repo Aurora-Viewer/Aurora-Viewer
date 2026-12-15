@@ -482,8 +482,9 @@ impl Presenter {
     /// short of a loss), the frame is drawn aside, into a spare image, and
     /// is not presented (`present`): the window does not freeze, and the
     /// copy still queued does not read an image being drawn again. `None`
-    /// when the image is held and video memory refuses the spare: no image
-    /// can be drawn into, and the caller ends this presenter.
+    /// when the image is held and video memory refuses the spare, or when
+    /// the pacing thread ended without releasing it: no image can be drawn
+    /// into, and the caller ends this presenter.
     pub(crate) fn target(&mut self, device: &wgpu::Device, frame: u64) -> Option<wgpu::Texture> {
         let slot = (frame % SLOTS as u64) as usize;
         if let Some(wanted) = self.held.before(frame) {
@@ -507,12 +508,19 @@ impl Presenter {
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
+            let image = image_after_wait(*done, wanted, held);
             drop(done);
             *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()) += t.elapsed().as_secs_f32() * 1000.0;
-            if held {
-                let spare = self.spare(device)?;
-                self.held.aside(frame);
-                return Some(spare);
+            match image {
+                ImageFor::Frame => {}
+                ImageFor::Aside => {
+                    let spare = self.spare(device)?;
+                    self.held.aside(frame);
+                    return Some(spare);
+                }
+                // (the pacing thread ended with the image unreleased: a
+                // copy still queued behind the one that failed can read it)
+                ImageFor::None => return None,
             }
         }
         Some(self.real[slot].clone())
@@ -735,6 +743,30 @@ fn mean_sd(v: &[f32]) -> (f32, f32) {
     }
     let m = v.iter().sum::<f32>() / v.len() as f32;
     (m, (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt())
+}
+
+/// The image a frame is drawn into once its wait in `Presenter::target`
+/// is over.
+#[derive(Debug, PartialEq)]
+enum ImageFor {
+    /// Its own, released by the pacing thread.
+    Frame,
+    /// The spare one: its own is still held past the wait's limit.
+    Aside,
+    /// None: the pacing thread ended before it released the image.
+    None,
+}
+
+/// `done`: the last frame the pacing thread released; `wanted`: the one
+/// whose release frees the image; `held`: the wait reached its limit.
+fn image_after_wait(done: Option<u64>, wanted: u64, held: bool) -> ImageFor {
+    if done.is_some_and(|d| d >= wanted) {
+        ImageFor::Frame
+    } else if held {
+        ImageFor::Aside
+    } else {
+        ImageFor::None
+    }
 }
 
 /// What the pacing thread does next.
@@ -987,6 +1019,11 @@ impl Pacer {
                 continue;
             };
             self.release();
+            // (the presenter went while this frame waited for wgpu's queue:
+            // no drawable asked for, the generated frame's neither)
+            if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             let Some(raw) = self.raw.as_mut() else { break };
             let mut generated_copy = None;
             // (how long before its aim the real frame's copy is started)
@@ -2058,6 +2095,23 @@ mod tests {
         // the wait's limit is no copy's time: a stalled GPU would start
         // the next copies as early as they can be
         assert_eq!(late_learnt(1.0, 1000.0, false), 1.0);
+    }
+
+    /// The pacing thread gone before it released an image (a copy failed
+    /// on its queue and ended it, `RawPresent::failed`): a copy still
+    /// queued behind the failed one can read that image, so the frame is
+    /// given none, and the caller ends the presenter.
+    #[test]
+    fn a_frame_is_given_no_image_the_ended_pacing_thread_never_released() {
+        // released: drawn into
+        assert_eq!(image_after_wait(Some(4), 4, false), ImageFor::Frame);
+        assert_eq!(image_after_wait(Some(7), 4, false), ImageFor::Frame);
+        // still held past the wait's limit: drawn aside
+        assert_eq!(image_after_wait(Some(3), 4, true), ImageFor::Aside);
+        assert_eq!(image_after_wait(None, 4, true), ImageFor::Aside);
+        // the thread ended first
+        assert_eq!(image_after_wait(Some(3), 4, false), ImageFor::None);
+        assert_eq!(image_after_wait(None, 0, false), ImageFor::None);
     }
 
     /// The render thread joins the pacing thread when the presenter goes:
