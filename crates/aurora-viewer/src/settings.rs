@@ -4614,6 +4614,9 @@ impl Settings {
             window_fullscreen: old.window_fullscreen,
             // a newer build's own values are not this build's to reset
             newer_file: old.newer_file,
+            // a file this session could not read is not this session's to
+            // reset either: what it held was never loaded
+            save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
@@ -6238,6 +6241,11 @@ mod tests {
         assert!(session.save_blocked);
         session.save_to(&path);
         session.clone().save_to(&path);
+        // Reset everything starts from what this session holds, not from the
+        // file it could not read: still not saved over it
+        let mut reset = session.clone();
+        reset.reset_keeping_account();
+        reset.save_to(&path);
         assert_eq!(
             std::fs::read(&path).expect("file kept"),
             before,
