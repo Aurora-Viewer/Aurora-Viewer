@@ -214,11 +214,16 @@ impl MapSurveys {
         self.decoding.clear();
     }
 
-    /// A region forgotten (Saved regions › Forget): its picture goes at
-    /// once, and one being made is let go.
-    pub fn forget(&mut self, cell: Cell) {
-        self.shown.remove(&cell);
-        self.decoding.remove(&cell);
+    /// A region of `grid` forgotten (Saved regions › Forget): its picture
+    /// goes at once, and one being made is let go. Not while the pictures
+    /// held are another grid's (on OpenSim, those of the last grid stay a
+    /// moment while the window already lists the login grid's,
+    /// `grid_unsure`): the same cell there is another region.
+    pub fn forget(&mut self, grid: &str, cell: Cell) {
+        if self.grid == grid {
+            self.shown.remove(&cell);
+            self.decoding.remove(&cell);
+        }
     }
 
     /// The pictures made, and those no map drew lately dropped. Once a frame.
@@ -464,6 +469,19 @@ mod tests {
         maps.set_grid("one");
         assert_eq!(maps.decoding.len(), 1);
         maps.set_grid("two");
+        assert!(maps.decoding.is_empty());
+    }
+
+    #[test]
+    fn a_forget_takes_the_picture_of_its_own_grid_only() {
+        let mut maps = super::MapSurveys::default();
+        maps.set_grid("one");
+        maps.decoding.insert((1000, 1000), 1);
+        maps.forget("two", (1000, 1000));
+        assert_eq!(maps.decoding.len(), 1);
+        maps.forget("one", (1000, 1001));
+        assert_eq!(maps.decoding.len(), 1);
+        maps.forget("one", (1000, 1000));
         assert!(maps.decoding.is_empty());
     }
 

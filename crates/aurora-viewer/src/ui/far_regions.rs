@@ -39,8 +39,10 @@ fn column(ui: &mut egui::Ui, width: f32, label: egui::Label) {
 pub struct FarRegionsUi {
     pub listing: Listing,
     filter: String,
-    /// The region whose Forget was pressed once: a second press deletes it.
-    confirm: Option<Cell>,
+    /// The region whose Forget was pressed once, and the grid listed then:
+    /// a second press deletes it (not the region at the same place of
+    /// another grid, listed since).
+    confirm: Option<(String, Cell)>,
 }
 
 /// `names`: the world map's regions, by their place on the grid; `place`:
@@ -116,7 +118,7 @@ pub fn show(
                                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         );
                         let ui = &mut row;
-                        let sure = state.confirm == Some(region.cell);
+                        let sure = state.confirm.as_ref().is_some_and(|(g, c)| g == grid && *c == region.cell);
                         let (label, kind) = if sure {
                             (tr!("far-regions-forget-sure"), widgets::ActionKind::Danger)
                         } else {
@@ -126,7 +128,7 @@ pub fn show(
                             if sure {
                                 forget = Some(region.cell);
                             } else {
-                                state.confirm = Some(region.cell);
+                                state.confirm = Some((grid.to_owned(), region.cell));
                             }
                         }
                         let kept = if region.objects {
