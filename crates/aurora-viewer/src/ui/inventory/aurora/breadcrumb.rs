@@ -92,12 +92,20 @@ pub(crate) fn chain(inv: &Inventory, base: Uuid, folder: Uuid) -> Vec<Uuid> {
     path
 }
 
-/// The path of `folder` from `base`, `base`'s own name first:
-/// "My Inventory/Clothing/Shirts".
+/// Reusable path text uses stored folder names so a translated alias
+/// cannot send Copy Path or the address bar to a different folder.
 pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     let names: Vec<String> = chain(inv, base, folder)
         .into_iter()
-        .map(|id| if id == inv.root { HOME.to_owned() } else { folder_name(inv, id) })
+        .map(|id| {
+            if id == inv.root {
+                HOME.to_owned()
+            } else if id == inv.lib_root {
+                folder_name(inv, id)
+            } else {
+                rules::name(inv, id)
+            }
+        })
         .collect();
     names.join(&SEPARATOR.to_string())
 }
@@ -157,6 +165,18 @@ fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&
             strip_name(rest, &rules::name(inv, top))
         });
         if let Some(after) = after {
+            // A bare translated alias must not hide a child's stored name.
+            if top != inv.root
+                && top != inv.lib_root
+                && after.trim_start_matches(SEPARATOR).is_empty()
+                && strip_name(rest, &rules::name(inv, top)).is_none()
+                && let Some(child) = subfolders_with(inv, top, |inv, id| rules::name(inv, id))
+                    .into_iter()
+                    .find(|(_, name)| strip_name(rest, name).is_some_and(|suffix| suffix.trim_start_matches(SEPARATOR).is_empty()))
+                    .map(|(id, _)| id)
+            {
+                return Some(child);
+            }
             // Try the explicit top first. The same name may also belong
             // to a child of the window's top, so retry the relative path.
             if let Some(folder) = resolve_from(inv, top, after, &display_name) {
@@ -218,7 +238,7 @@ pub(crate) fn several(inv: &Inventory, base: Uuid, text: &str) -> Option<(Uuid, 
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
     };
-    let tail = tail.trim();
+    let tail = tail.trim().to_lowercase();
     if tail.is_empty() {
         return None;
     }
@@ -231,12 +251,11 @@ pub(crate) fn several(inv: &Inventory, base: Uuid, text: &str) -> Option<(Uuid, 
             head
         },
     )?;
-    let same: Vec<String> = subfolders(inv, parent)
+    let mut same = subfolders_with(inv, parent, |inv, id| rules::name(inv, id))
         .into_iter()
-        .map(|(_, name)| name)
-        .filter(|name| name.to_lowercase() == tail.to_lowercase())
-        .collect();
-    (same.len() > 1).then(|| (parent, same[0].clone()))
+        .filter(|(_, name)| name.to_lowercase() == tail);
+    let (first, _) = same.next()?;
+    same.next().map(|_| (parent, folder_name(inv, first)))
 }
 
 /// The folders a typed path could go on with: the subfolders of its
@@ -463,8 +482,8 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             edit.pick = edit.pick.and_then(|n| n.checked_sub(1));
         }
     }
-    if tab && let Some((_, path)) = options.get(edit.pick.unwrap_or(0)) {
-        edit.text = format!("{path}{SEPARATOR}");
+    if tab && let Some((id, _)) = options.get(edit.pick.unwrap_or(0)) {
+        edit.text = format!("{}{SEPARATOR}", path_text(inv, base, *id));
         edit.pick = None;
         edit.focus = true;
     }
@@ -663,6 +682,9 @@ mod tests {
         let shirts = folder(&mut inv, 6, 5, "Shirts");
         folder(&mut inv, 7, 5, "Shared");
         assert_eq!(french_name(&inv, custom), french_name(&inv, system));
+        assert_eq!(path_text(&inv, root, system), "~/Clothing");
+        assert_eq!(resolve_with(&inv, root, &path_text(&inv, root, system), french_name), Some(system));
+        assert_eq!(several(&inv, root, "~/Habits"), None);
 
         for (text, folder) in [
             ("~/Habits/Archive", archive),
@@ -684,7 +706,8 @@ mod tests {
         let reserve = folder(&mut inv, 13, 12, "Reserve");
         assert_eq!(resolve_with(&inv, clothing, "Habits/Archive", french_name), Some(archive));
         assert_eq!(resolve_with(&inv, clothing, "Clothing/Reserve", french_name), Some(reserve));
-        assert_eq!(resolve_with(&inv, clothing, "Habits", french_name), Some(clothing));
+        assert_eq!(resolve_with(&inv, clothing, "Habits", french_name), Some(habits));
+        assert_eq!(resolve_with(&inv, clothing, "Clothing", french_name), Some(clothing));
         assert_eq!(inv.folders[&archive].info.parent, habits);
         assert_eq!(inv.folders[&reserve].info.parent, custom_clothing);
     }
