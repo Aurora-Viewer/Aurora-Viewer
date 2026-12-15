@@ -1095,10 +1095,12 @@ pub(crate) const CARDS_MOTION_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::BLU
 /// (`drawn_by_normal`; dlss_motion.wgsl `motion_of`): a card in front of
 /// the ground read there as a thing that moves with the camera. For them
 /// the card clears the normal too, as in Ray Reconstruction's copy
-/// (`sprite_still`). The traced reflections of the surface behind that
-/// card then find a normal that is not its own and take the triangle's
-/// from the depth, as they do wherever the prepass's is another face's
-/// (rt_history.wgsl `smooth_normal`, rt_reflect.wgsl `kept_above`).
+/// (`sprite_still`). The traced reflections then read that pixel as one
+/// the prepass did not draw (a cleared normal decodes to straight down): a
+/// mirror ray is kept above the triangle's normal from the depth, except
+/// one that already points down, which is left as it is (rt_reflect.wgsl
+/// `kept_above`; rt_history.wgsl `smooth_normal`). These are pixels the
+/// card's own picture covers.
 pub(crate) fn cards_motion_writes(drawn_by_normal: bool) -> wgpu::ColorWrites {
     if drawn_by_normal {
         wgpu::ColorWrites::ALL
