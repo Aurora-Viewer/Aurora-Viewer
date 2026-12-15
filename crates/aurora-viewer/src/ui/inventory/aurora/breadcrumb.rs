@@ -104,6 +104,10 @@ pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
 
 /// The subfolders of `folder` in natural order of their names.
 pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
+    subfolders_with(inv, folder, folder_name)
+}
+
+fn subfolders_with(inv: &Inventory, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<(Uuid, String)> {
     let mut list: Vec<(Uuid, String)> = inv
         .folders
         .get(&folder)
@@ -111,7 +115,7 @@ pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
         .unwrap_or_default()
         .iter()
         .filter(|id| inv.folders.contains_key(id))
-        .map(|id| (*id, folder_name(inv, *id)))
+        .map(|id| (*id, display_name(inv, *id)))
         .collect();
     list.sort_by_cached_key(|(_, name)| crate::natural_order::key(name));
     list
@@ -128,6 +132,10 @@ fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 /// the path or not; a leading `/` is the top). Case does not count. None
 /// when a level is not found.
 pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
+    resolve_with(inv, base, text, folder_name)
+}
+
+fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
     let text = text.trim();
     let mut rest = text.trim_start_matches(SEPARATOR);
     let mut at = base;
@@ -141,7 +149,7 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
     }
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
-        let after = strip_name(rest, &folder_name(inv, top));
+        let after = strip_name(rest, &display_name(inv, top));
         // A folder window can start at a system folder with a translated label.
         let after = after.or_else(|| {
             if top == inv.root || top == inv.lib_root {
@@ -163,7 +171,7 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
         }
         // Try longer matches first. At equal lengths an actual stored name
         // takes precedence over another folder's translated alias.
-        let mut matches: Vec<_> = subfolders(inv, at)
+        let mut matches: Vec<_> = subfolders_with(inv, at, &display_name)
             .into_iter()
             .flat_map(|(id, label)| {
                 let stored = rules::name(inv, id);
@@ -606,23 +614,23 @@ mod tests {
         assert_eq!(resolve(&inv, root, "Clothing/Hats"), None);
     }
 
+    fn french_name(inv: &Inventory, id: Uuid) -> String {
+        folder_name_with(inv, id, "fr", |key| aurora_i18n::text_in("fr", key))
+    }
+
     #[test]
     fn a_system_folder_path_accepts_the_displayed_and_stored_names() {
         let (mut inv, root) = tree();
         let clothing = Uuid::from_u128(2);
         let shirts = Uuid::from_u128(3);
-        let folder = inv.folders.get_mut(&clothing).expect("clothing fixture");
-        folder.info.type_default = 5;
-        folder.info.name = "Stored clothing".into();
-
-        let displayed = path_text(&inv, root, shirts);
-        assert_ne!(displayed, "~/Stored clothing/Shirts");
-        assert_eq!(resolve(&inv, root, &displayed), Some(shirts));
-        assert_eq!(resolve(&inv, root, "~/Stored clothing/Shirts"), Some(shirts));
-        let scoped = path_text(&inv, clothing, shirts);
-        assert_eq!(resolve(&inv, clothing, &scoped), Some(shirts));
-        assert_eq!(resolve(&inv, clothing, "Stored clothing/Shirts"), Some(shirts));
-        assert_eq!(resolve(&inv, clothing, "Shirts"), Some(shirts));
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        assert_eq!(french_name(&inv, clothing), "Habits");
+        for text in ["~/Habits/Shirts", "~/Clothing/Shirts"] {
+            assert_eq!(resolve_with(&inv, root, text, french_name), Some(shirts));
+        }
+        for text in ["Habits/Shirts", "Clothing/Shirts", "Shirts"] {
+            assert_eq!(resolve_with(&inv, clothing, text, french_name), Some(shirts));
+        }
     }
 
     #[test]
@@ -630,22 +638,24 @@ mod tests {
         let mut inv = Inventory::default();
         let root = folder(&mut inv, 1, 0, "My Inventory");
         inv.root = root;
-        let custom = folder(&mut inv, 2, 1, "Custom");
+        let custom = folder(&mut inv, 2, 1, "Habits");
         let archive = folder(&mut inv, 3, 2, "Archive");
         let custom_shared = folder(&mut inv, 4, 2, "Shared");
-        let system = folder(&mut inv, 5, 1, "Stored clothing");
+        let system = folder(&mut inv, 5, 1, "Clothing");
         inv.folders.get_mut(&system).unwrap().info.type_default = 5;
         let shirts = folder(&mut inv, 6, 5, "Shirts");
         folder(&mut inv, 7, 5, "Shared");
-        let alias = folder_name(&inv, system);
-        inv.folders.get_mut(&custom).unwrap().info.name = alias.clone();
+        assert_eq!(french_name(&inv, custom), french_name(&inv, system));
 
-        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Archive")), Some(archive));
-        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Shared")), Some(custom_shared));
-        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Shirts")), Some(shirts));
-        assert_eq!(resolve(&inv, root, "~/Stored clothing/Shirts"), Some(shirts));
+        for (text, folder) in [
+            ("~/Habits/Archive", archive),
+            ("~/Habits/Shared", custom_shared),
+            ("~/Habits/Shirts", shirts),
+            ("~/Clothing/Shirts", shirts),
+        ] {
+            assert_eq!(resolve_with(&inv, root, text, french_name), Some(folder));
+        }
     }
-
     #[test]
     fn the_library_has_a_path_of_its_own() {
         let (mut inv, root) = tree();

@@ -17826,3 +17826,25 @@ world-ban-wall-banned = Accès interdit
 world-ban-wall-group = Réservé au groupe
 world-ban-wall-list = Accès sur liste
 world-ban-wall-pass = Pass disponible
+
+# Standard system folder display labels.
+inventory-system-folder-textures = Textures
+inventory-system-folder-sounds = Sons
+inventory-system-folder-calling-cards = Cartes de visite
+inventory-system-folder-landmarks = Repères
+inventory-system-folder-clothing = Habits
+inventory-system-folder-objects = Objets
+inventory-system-folder-notecards = Notes
+inventory-system-folder-scripts = Scripts
+inventory-system-folder-body-parts = Parties du corps
+inventory-system-folder-photo-album = Albums photo
+inventory-system-folder-lost-and-found = Objets trouvés
+inventory-system-folder-animations = Animations
+inventory-system-folder-gestures = Gestes
+inventory-system-folder-favorites = Mes favoris
+inventory-system-folder-current-outfit = Tenue actuelle
+inventory-system-folder-my-outfits = Mes tenues
+inventory-system-folder-meshes = Maillages
+inventory-system-folder-settings = Paramètres
+inventory-system-folder-materials = Materials
+inventory-system-folder-trash = Corbeille

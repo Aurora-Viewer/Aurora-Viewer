@@ -17,7 +17,7 @@
 //   newview/llinventorybridge.cpp, newview/llinventoryfilter.cpp,
 //   newview/llinventoryfilter.h, newview/llinventoryfunctions.cpp,
 //   newview/llinventoryicon.cpp, newview/llinventoryicon.h,
-//   llinventory/llinventorysettings.cpp, llinventory/llinventorytype.cpp,
+//   llinventory/llfoldertype.cpp, llinventory/llinventorysettings.cpp, llinventory/llinventorytype.cpp,
 //   llinventory/llinventorytype.h, newview/llpanelmaininventory.cpp,
 //   newview/llpanelmaininventory.h, newview/llpanelplaces.cpp,
 //   newview/llpanelplaces.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
@@ -2409,10 +2409,11 @@ fn folder_response(
 }
 
 pub(crate) fn folder_name(inv: &Inventory, id: Uuid) -> String {
-    folder_name_with(inv, id, aurora_i18n::text)
+    folder_name_with(inv, id, aurora_i18n::language(), aurora_i18n::text)
 }
 
-fn folder_name_with(inv: &Inventory, id: Uuid, translate: impl Fn(&'static str) -> &'static str) -> String {
+fn folder_name_with(inv: &Inventory, id: Uuid, language: &str, translate: impl Fn(&'static str) -> &'static str) -> String {
+    const FT_TRASH: i32 = 14;
     if id == inv.root {
         return translate("common-my-inventory").to_owned();
     }
@@ -2420,87 +2421,54 @@ fn folder_name_with(inv: &Inventory, id: Uuid, translate: impl Fn(&'static str) 
         return translate("common-library").to_owned();
     }
     if let Some(folder) = inv.folders.get(&id) {
+        use category::Category;
         let kind = folder.info.type_default;
-        if kind == 50 {
+        let category = Category::of_folder(kind);
+        if category == Some(Category::Received) {
             return translate("received-marketplace-folder").to_owned();
         }
-        // Recognize stock folders by their type under the inventory root.
-        // Other folders, including outfits and marketplace listing folders,
-        // can have resident-chosen names.
-        if folder.info.parent == inv.root {
-            use category::Category;
-            let key = match category::Category::of_folder(kind) {
-                Some(Category::Textures) => Some("common-textures"),
-                Some(Category::Sounds) => Some("common-sounds"),
-                Some(Category::CallingCards) => Some("ui-inventory-view-calling-cards"),
-                Some(Category::Landmarks) => Some("common-landmarks"),
-                Some(Category::Clothing) => Some("common-clothing"),
-                Some(Category::Objects) => Some("common-objects"),
-                Some(Category::Notecards) => Some("texture-library-notecards"),
-                Some(Category::Scripts) => Some("common-scripts"),
-                Some(Category::BodyParts) => Some("content-perms-body-parts"),
-                Some(Category::PhotoAlbum) => Some("demo-photo-album"),
-                Some(Category::LostAndFound) => Some("common-lost-and-found"),
-                Some(Category::Animations) => Some("common-animations"),
-                Some(Category::Gestures) => Some("ui-inventory-view-gestures"),
-                Some(Category::Favorites) => Some("common-favorites"),
-                Some(Category::CurrentOutfit) => Some("common-current-outfit"),
-                Some(Category::Outfits) if kind == crate::world::appearance::FT_MY_OUTFITS => Some("common-my-outfits"),
-                Some(Category::Meshes) => Some("ui-inventory-view-meshes"),
-                Some(Category::Marketplace) if kind == 53 => Some("common-marketplace-listings"),
-                Some(Category::Settings) => Some("content-perms-environment"),
-                Some(Category::Materials) => Some("ui-inventory-view-materials"),
-                None if kind == 14 => Some("common-trash"),
+        // Firestorm's buildDisplayName requires both a protected folder type
+        // and a recognized stored name. Keep that eligibility for inventory
+        // root children, with the official stored names in every English locale.
+        // Japanese Clothing follows Second Life; French and Japanese Settings
+        // follow Firestorm, which supplies translations missing in Second Life.
+        if folder.info.parent == inv.root && !matches!(language, "en" | "en-GB" | "en-AU") {
+            let key = match (category, folder.info.name.as_str()) {
+                (Some(Category::Textures), "Textures") => Some("inventory-system-folder-textures"),
+                (Some(Category::Sounds), "Sounds") => Some("inventory-system-folder-sounds"),
+                (Some(Category::CallingCards), "Calling Cards") => Some("inventory-system-folder-calling-cards"),
+                (Some(Category::Landmarks), "Landmarks") => Some("inventory-system-folder-landmarks"),
+                (Some(Category::Clothing), "Clothing") => Some("inventory-system-folder-clothing"),
+                (Some(Category::Objects), "Objects") => Some("inventory-system-folder-objects"),
+                (Some(Category::Notecards), "Notecards") => Some("inventory-system-folder-notecards"),
+                (Some(Category::Scripts), "Scripts") => Some("inventory-system-folder-scripts"),
+                (Some(Category::BodyParts), "Body Parts") => Some("inventory-system-folder-body-parts"),
+                (Some(Category::PhotoAlbum), "Photo Album") => Some("inventory-system-folder-photo-album"),
+                (Some(Category::LostAndFound), "Lost And Found") => Some("inventory-system-folder-lost-and-found"),
+                (Some(Category::Animations), "Animations") => Some("inventory-system-folder-animations"),
+                (Some(Category::Gestures), "Gestures") => Some("inventory-system-folder-gestures"),
+                (Some(Category::Favorites), "Favorite" | "favorite" | "Favorites" | "favorites") => {
+                    Some("inventory-system-folder-favorites")
+                }
+                (Some(Category::CurrentOutfit), "Current Outfit") => Some("inventory-system-folder-current-outfit"),
+                (Some(Category::Outfits), "My Outfits") if kind == crate::world::appearance::FT_MY_OUTFITS => {
+                    Some("inventory-system-folder-my-outfits")
+                }
+                (Some(Category::Meshes), "Meshes") => Some("inventory-system-folder-meshes"),
+                (Some(Category::Settings), "Settings") => Some("inventory-system-folder-settings"),
+                (Some(Category::Materials), "Material" | "Materials") => Some("inventory-system-folder-materials"),
+                (None, "Trash") if kind == FT_TRASH => Some("inventory-system-folder-trash"),
                 _ => None,
             };
             if let Some(key) = key {
-                return translate(key).to_owned();
+                let label = translate(key);
+                if label != aurora_i18n::text_in("en", key) {
+                    return label.to_owned();
+                }
             }
         }
     }
     rules::name(inv, id)
-}
-
-#[test]
-fn system_inventory_folder_labels_use_type_without_renaming_resident_folders() {
-    use aurora_net::inventory::InvFolder;
-
-    let mut inv = Inventory {
-        root: Uuid::from_u128(1),
-        ..Default::default()
-    };
-    let folders = [
-        (2, "Clothes", 5),
-        (3, "Body Parts", 13),
-        (4, "Clothes", -1),
-        (5, "Weekend Outfit", 47),
-        (6, "A listing's stock", 54),
-    ];
-    inv.created_folders(
-        folders
-            .iter()
-            .map(|&(id, name, type_default)| InvFolder {
-                id: Uuid::from_u128(id),
-                parent: inv.root,
-                name: name.to_owned(),
-                type_default,
-                ..Default::default()
-            })
-            .collect(),
-    );
-    let german = |key| aurora_i18n::text_in("de", key);
-    for (id, expected) in [
-        (2, "Kleidung"),
-        (3, "Körperteile"),
-        (4, "Clothes"),
-        (5, "Weekend Outfit"),
-        (6, "A listing's stock"),
-    ] {
-        assert_eq!(folder_name_with(&inv, Uuid::from_u128(id), german), expected);
-    }
-    for (id, original, _) in folders {
-        assert_eq!(rules::name(&inv, Uuid::from_u128(id)), original);
-    }
 }
 
 pub(crate) fn inventory_path(inv: &Inventory, mut id: Uuid) -> String {
@@ -4296,6 +4264,62 @@ fn headless_output(mut output: egui::FullOutput) -> egui::FullOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_inventory_labels_keep_official_and_resident_names() {
+        use aurora_net::inventory::InvFolder;
+
+        let mut inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folders = [
+            (2, "Clothing", 5, "Habits", "服装"),
+            (3, "Body Parts", 13, "Parties du corps", "身体部位"),
+            (4, "Settings", 56, "Paramètres", "自然環境の設定"),
+            (5, "Favorites", 23, "Mes favoris", "お気に入り"),
+            (6, "favorite", 23, "Mes favoris", "お気に入り"),
+            (7, "Clothes", 5, "Clothes", "Clothes"),
+            (8, "Clothing", -1, "Clothing", "Clothing"),
+            (9, "Marketplace Listings", 53, "Marketplace Listings", "Marketplace Listings"),
+            (10, "Weekend Outfit", 47, "Weekend Outfit", "Weekend Outfit"),
+            (11, "My Outfits", 48, "Mes tenues", "アウトフィット"),
+            (12, "Materials", 57, "Materials", "マテリアル"),
+            (13, "Trash", 14, "Corbeille", "ごみ箱"),
+            (14, "A listing's stock", 54, "A listing's stock", "A listing's stock"),
+        ];
+        inv.created_folders(
+            folders
+                .iter()
+                .map(|&(id, name, type_default, _, _)| InvFolder {
+                    id: Uuid::from_u128(id),
+                    parent: inv.root,
+                    name: name.to_owned(),
+                    type_default,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+
+        for (id, stored, _, french, japanese) in folders {
+            let id = Uuid::from_u128(id);
+            for (language, expected) in [
+                ("en", stored),
+                ("en-GB", stored),
+                ("en-AU", stored),
+                ("de", stored),
+                ("fr", french),
+                ("ja", japanese),
+            ] {
+                assert_eq!(
+                    folder_name_with(&inv, id, language, |key| aurora_i18n::text_in(language, key)),
+                    expected,
+                    "{language}: {stored}"
+                );
+            }
+            assert_eq!(rules::name(&inv, id), stored);
+        }
+    }
 
     #[test]
     fn an_upload_is_selected_on_recent_items_only_while_that_tab_is_shown() {

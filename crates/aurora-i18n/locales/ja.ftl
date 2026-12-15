@@ -17579,3 +17579,25 @@ world-ban-wall-banned = 立入禁止
 world-ban-wall-group = グループのメンバーのみ
 world-ban-wall-list = アクセスリストのみ
 world-ban-wall-pass = 入場許可を販売中
+
+# Standard system folder display labels.
+inventory-system-folder-textures = テクスチャ
+inventory-system-folder-sounds = サウンド
+inventory-system-folder-calling-cards = コーリングカード
+inventory-system-folder-landmarks = ランドマーク
+inventory-system-folder-clothing = 服装
+inventory-system-folder-objects = オブジェクト
+inventory-system-folder-notecards = ノートカード
+inventory-system-folder-scripts = スクリプト
+inventory-system-folder-body-parts = 身体部位
+inventory-system-folder-photo-album = フォトアルバム
+inventory-system-folder-lost-and-found = 遺失物
+inventory-system-folder-animations = アニメーション
+inventory-system-folder-gestures = ジェスチャー
+inventory-system-folder-favorites = お気に入り
+inventory-system-folder-current-outfit = 着用中のアウトフィット
+inventory-system-folder-my-outfits = アウトフィット
+inventory-system-folder-meshes = メッシュ
+inventory-system-folder-settings = 自然環境の設定
+inventory-system-folder-materials = マテリアル
+inventory-system-folder-trash = ごみ箱
