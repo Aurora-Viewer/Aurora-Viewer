@@ -344,7 +344,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             o.blocked,
             true,
             CtxAction::ToggleBlockObject { id, name: o.name.clone() },
@@ -908,21 +908,21 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         // indra/newview/llviewermenu.cpp).
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             f.blocked,
             !f.name_hidden,
             CtxAction::ToggleBlock(id),
         );
-        // Local mute of their nearby/call voice only (flagVoiceChat), same as
-        // People › Block voice and the menu volume row — not land moderation.
-        // An Aurora entry: it files the resident in the same block list, so
-        // it follows the same rule (stricter than the Legacy Viewer, whose
-        // menu has no such entry).
+        // Their voice only, the mute of People › Block voice and of the voice
+        // row's microphone (LLAvatarActions::toggleMuteVoice and
+        // isVoiceMuted, indra/newview/llavataractions.cpp). Greyed for a
+        // Linden (canBlock) and, like Ignore, while `@shownames` hides the
+        // resident.
         ui.check(
             "microphone-off",
             aurora_i18n::tr!("ui-people-block-voice"),
-            f.voice_blocked,
-            f.can_block_voice && !f.name_hidden,
+            f.voice_muted,
+            !f.name_hidden && !f.voice_mute_refused,
             CtxAction::ToggleVoiceMute(id),
         );
         ui.separator();
@@ -2268,18 +2268,8 @@ mod tests {
             }
             // blocking would file their real name in the block list
             // (enable_object_mute, LLObjectMute)
-            let voice = Facts {
-                can_block_voice: true,
-                ..open.clone()
-            };
-            let hidden_voice = Facts {
-                name_hidden: true,
-                ..voice.clone()
-            };
-            for key in ["common-ignore", "ui-people-block-voice"] {
-                assert!(find(world_menu(&target, &voice, Vec3::ZERO), key).enabled, "{key}");
-                assert!(!find(world_menu(&target, &hidden_voice, Vec3::ZERO), key).enabled, "{key}");
-            }
+            assert!(find(world_menu(&target, &open, Vec3::ZERO), "common-block").enabled);
+            assert!(!find(world_menu(&target, &hidden, Vec3::ZERO), "common-block").enabled);
             // @startim and @shownames each grey IM and Call on their own
             let startim = Facts {
                 im_blocked: true,
@@ -2288,12 +2278,52 @@ mod tests {
             for key in ["ui-context-send-im", "common-voice-call"] {
                 assert!(!find(world_menu(&target, &startim, Vec3::ZERO), key).enabled, "{key}");
             }
-            // a friend is never offered "Become friends"
+            // a friend is never offered "Add friend"
             let friend = Facts {
                 friend: true,
                 ..open.clone()
             };
             assert!(!find(world_menu(&target, &friend, Vec3::ZERO), "common-become-friends").enabled);
+        }
+    }
+
+    /// Disturbance › Block voice, on the avatar and on what they wear: the
+    /// voice mute alone (LLAvatarActions::toggleMuteVoice), checked while it
+    /// is set, greyed for a Linden (canBlock) and while `@shownames` hides
+    /// the resident, as Ignore is.
+    #[test]
+    fn the_disturbance_menu_blocks_a_residents_voice_alone() {
+        let id = Uuid::from_u128(7);
+        let block_voice = |target: &Target, f: &Facts| row(world_menu(target, f, Vec3::ZERO), "ui-people-block-voice");
+        for attachment in [None, Some(Uuid::from_u128(8))] {
+            let target = Target::Avatar {
+                id,
+                own: false,
+                attachment,
+            };
+            let heard = block_voice(&target, &Facts::default());
+            assert!(heard.enabled);
+            assert_eq!(heard.checked, Some(false));
+            assert!(matches!(heard.kind, Kind::Action(CtxAction::ToggleVoiceMute(who)) if who == id));
+            let muted = Facts {
+                voice_muted: true,
+                ..Facts::default()
+            };
+            let entry = block_voice(&target, &muted);
+            assert!(entry.enabled);
+            assert_eq!(entry.checked, Some(true));
+            // a full block is another row: muting the voice leaves Block unchecked
+            assert_eq!(row(world_menu(&target, &muted, Vec3::ZERO), "common-block").checked, Some(false));
+            let linden = Facts {
+                voice_mute_refused: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &linden).enabled);
+            let hidden = Facts {
+                name_hidden: true,
+                ..Facts::default()
+            };
+            assert!(!block_voice(&target, &hidden).enabled);
         }
     }
 
@@ -2338,7 +2368,7 @@ mod tests {
             let invite = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-invite-to-group");
             assert!(invite.enabled);
             assert!(matches!(invite.kind, Kind::Action(CtxAction::InviteToGroup(i)) if i == id));
-            // "Give my calling card": enabled, OfferCallingCard to them
+            // "Give calling card": enabled, OfferCallingCard to them
             let card = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-give-my-calling-card");
             assert!(card.enabled);
             assert!(matches!(card.kind, Kind::Action(CtxAction::GiveCallingCard(i)) if i == id));
@@ -2381,18 +2411,6 @@ mod tests {
             assert!(row.enabled);
             assert_eq!(row.checked, Some(blocked));
             assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleOwnerParticleFilter(i)) if i == id));
-        }
-        // Disturbance › Block voice: mute list voice flag, greyed for Lindens
-        for (voice_blocked, can_block_voice) in [(false, true), (true, true), (false, false)] {
-            let f = Facts {
-                voice_blocked,
-                can_block_voice,
-                ..Facts::default()
-            };
-            let row = find(world_menu(&target, &f, Vec3::ZERO), "ui-people-block-voice");
-            assert_eq!(row.enabled, can_block_voice);
-            assert_eq!(row.checked, Some(voice_blocked));
-            assert!(matches!(row.kind, Kind::Action(CtxAction::ToggleVoiceMute(i)) if i == id));
         }
     }
 }

@@ -62,7 +62,7 @@ pub fn content(
                 // favourites (FSPanelLogin::onUsernameTextChanged)
                 let key = options.key();
                 let mut favorites = super::StartFavorites::of(&form.favorites, &form.start_favorite, &key);
-                let edited = super::carousel::controls(ui, &mut options, &mut form.start_slurl, &mut favorites, &settings.grids);
+                let edited = super::carousel::controls(ui, p, icons, &mut options, &mut form.start_slurl, &mut favorites, &settings.grids);
                 favorites.keep(&mut form.start_favorite, key);
                 if edited {
                     let changed_grid = options.uri != settings.login_uri();
@@ -429,10 +429,11 @@ mod tests {
         let first = draw(true, false, false);
         assert!(first.iter().any(|text| text == aurora_i18n::tr!("common-username")));
         assert!(first.iter().any(|text| text == aurora_i18n::tr!("ui-login-password")));
-        assert!(first.iter().any(|text| text == aurora_i18n::tr!("ui-login-grid")));
+        // the grid menu (its icon stands for its label), only in the full form
+        assert!(first.iter().any(|text| text == "Second Life"));
         let compact = draw(false, false, false);
         assert!(!compact.iter().any(|text| text == aurora_i18n::tr!("common-username")));
-        assert!(!compact.iter().any(|text| text == aurora_i18n::tr!("ui-login-grid")));
+        assert!(!compact.iter().any(|text| text == "Second Life"));
         assert!(compact.iter().any(|text| text == aurora_i18n::tr!("ui-login-remember-password")));
         let mfa = draw(false, true, false);
         assert!(!mfa.iter().any(|text| text == aurora_i18n::tr!("ui-login-password")));

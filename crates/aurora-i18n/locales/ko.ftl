@@ -1137,7 +1137,7 @@ import-explode-hulls = 갑판을 폭발시킵니다
 import-local-free = 무료 로컬 미리보기
 import-local-apply = 선택 영역에 적용
 import-local-images-only = 로컬 미리보기에 대한 텍스처 또는 재질을 선택합니다.
-import-local-staging-busy = GPU 준비가 바쁘므로 곧 다시 시도하십시오.
+
 import-base-standing = 서서
 import-base-walking = 걷기
 import-base-sitting = 앉아
@@ -2021,7 +2021,7 @@ keybinds-numpad-2 = + (잠시 멈춤)
 keybinds-numpad-3 = - 괜찮아요
 ui-land-dialogs-select = - 선택하세요 -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit는 1과 500 사이의 값을 필요로 합니다.
-cli-login-requires-three-values = --login 은 이름, 성과 비밀번호를 요구합니다.
+
 cli-unknown-grid = -- grid에 대한 알 수 없는 그리드: { $grid } (agni, aditi, 저장된 그리드 이름 또는 로그인 URI)
 keybinds-numpad-4 = - 괜찮아요
 keybinds-numpad-5 = nbsp; - 그래요?
@@ -3498,8 +3498,8 @@ common-debug = 디버그
 world-mod-requesting-teleport = 텔레포트 요청...
 common-request-teleport = 텔레포트 요청
 ui-contacts-ask-to-teleport-you = { "물어보기 " }{ $value0 }{ " 당신을 텔레포트할까요?" }
-ui-contacts-message-hint = 메시지 (선택 사항)
-ui-contacts-enter-to-confirm = Enter 키를 눌러 확인
+
+
 ui-contacts-offer-teleport-to = { "도구 " }{ $value0 }{ " 다음과 같은 메시지로 당신의 위치로 텔레포트?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
@@ -3514,7 +3514,7 @@ ui-environment-blue-density = 파란색 밀도
 ui-environment-haze-density = 안개 밀도
 build-ui-features-density-in-100-kg-m-3 = { "Density in\u000A100 kg/m^3" }
 ui-inventory-controls-since-last-logout = 마지막 로그아웃 이후
-ui-login-latest = 최신
+
 ui-land-covenant-last-modified = 마지막 수정: { $when }
 ui-login-last-location = 마지막 위치
 ui-login-favorites = 즐겨찾기
@@ -4806,7 +4806,7 @@ inspect-creator-profile-tip = 강조된 개체의 원래 작성자 프로필
 inspect-totals-visible = 보이는 얼굴
 inspect-totals-complexity = 복잡도
 inspect-totals-textures = 텍스처
-ui-login-installed = 설치됨
+
 world-inventory-demo-instructions = 지침
 build-ui-features-intensity = 강도
 ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies = 현실적인 밝은 하늘과 동적 노출과 같은 조명 효과의 강도입니다. 기본값은 1.0이며, 0은 비활성화합니다. 0과 1 사이의 값은 주변 조명과 HDR 조명을 혼합합니다.
@@ -5254,7 +5254,7 @@ ui-options-stream-title-announce = 채널에 제목 보내기
 ui-options-stream-title-announce-help = 또한 이 채널의 제목을 속삭여, 스크립트가 그것을 듣고
 ui-options-stream-title-channel = 채널
 ui-options-mute-when-minimized = 최소화할 때 음소거
-ui-options-mute-when-minimized-help = 뷰어가 작업 표시줄로 최소화되면 전혀 소리가 나지 않습니다. (초점을 잃는 것만으로는 부족합니다) Wayland에서는 없습니다. Wayland는 창이 최소化되었음을 알려주지 않기 때문입니다.
+
 ui-options-camera-smoothing = 부드럽게
 build-land-smooth = 부드럽게
 ui-bars-block-list = 차단 목록
@@ -6974,7 +6974,7 @@ ui-options-mouse = 마우스
 keybinds-mouse-back = 마우스 뒤로
 keybinds-mouse-forward = 마우스 앞으로 이동
 keybinds-mouse = { "마우스 " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = 이름 태그에서 이름 아래, 채팅에서 옆에
+
 ui-options-below-the-name-from-green-to-red-based-on = 이름 아래, 복잡도 제한에 따라 녹색에서 빨간색으로 표시(레거시 뷰어와 같음)
 ui-options-below-the-name-from-green-to-red-based-on-2 = 이름 아래, 복잡도 제한을 기반으로 녹색에서 빨간색으로(레거시 뷰어와 같이); 회색은 자신
 common-subdivide = 분할
@@ -7692,7 +7692,7 @@ build-ui-features-glass = 유리
 build-ui-object-locked = 잠겨 있음
 ui-options-commands-to-an-avatar = 아바타로
 ui-options-commands-to-a-region = 지역으로
-ui-login-version = 버전
+
 ui-perf-compact-version = 컴팩트한 버전
 ui-login-development-version = 개발 버전
 ui-minimap-green = 녹색
@@ -8062,7 +8062,7 @@ photo-quality-warning-title = 최대로 그래픽을 밀어?
 photo-quality-warning-text = 사진 품질은 사진창이 열려 있는 동안 모든 그래픽 설정을 최대로 올립니다: 그리기 거리, 세부 수준 (LOD), 그림자, 반사, 전체 해상도 텍스처, MSAA 8x 및 두 배의 크기로 그린 이미지. 평범한 컴퓨터 또는 비디오 카드에서는 뷰어가 느려지거나 정지하거나 충돌할 수 있습니다. 꺼두거나 사진윈도우를 닫으면 설정이 다시 복원됩니다.
 photo-quality-warning-ok = 그럼에도 불구하고 켜기
 photo-quality-loading = 세부 정보 로드 중...{ $count } 텍스처)
-photo-quality-reduced = 품질 저하: 비디오 메모리가 거의 가득 차 있습니다.
+
 photo-quality-off-after-crash = 충돌 후 사진 품질 끄기
 photo-quality-off-after-crash-help = 사진 품질이 켜져 있는 동안 Aurora가 충돌하거나 중단되면 다음 시작 시 로그인 화면에서 꺼지고 이렇게 표시됩니다.
 photo-freeze-hint = 지금 촬영하고 저장할 때까지 화면에 보관
@@ -9053,8 +9053,8 @@ common-scale = 크기
 demo-scale-scale-alpha-mask = 스케일 (SCALE), 알파 마스크
 ui-environment-hdr-scale = HDR 규모
 ui-land-media-automatic-scaling = 자동 확대/ 축소
-ui-options-interface-scale = 인터페이스 크기
-ui-options-interface-scale-help = 드래그하여 실시간 인터페이스의 크기를 조정합니다. 중앙은 기본 크게(100%)입니다. 백분율을 입력하고 Enter를 누르십시오.
+
+
 ui-environment-personal-lighting = 개인용 조명
 common-personal-lighting = 개인 조명...
 ui-options-listen = 듣기
@@ -9320,7 +9320,7 @@ hud-move-locked = 빠른 이동 잠그기
 hud-local-scale-reset = 100%로 재설정
 hud-local-scale-forget = 저장된 크기 잊어버리기
 hud-local-scale-help = HUD 키를 누르고 있으면: 이동하려면 왼쪽으로 드래그, 크기 조정을 위해서는 휠, Shift를 눌러 더 정교한 단계로 이동할 수 있습니다. 이 계정에 대한 크게는 이름과 작성자에 따라 PC에 저장됩니다. HUD를 편집하는 동안, 이 키가 없는 휠은 모든 HUD의 보기를 확대합니다.
-cli-help = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last> <password>  Log in with this account at once\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -9926,13 +9926,10 @@ update-title = 업데이트를 사용할 수 있습니다
 update-downloading-title = 업데이트 다운로드 중
 update-ready-title = 업데이트 준비 완료
 update-intro = Aurora 새 버전을 사용할 수 있습니다.
-update-current = 현재 버전
-update-new = 새 버전
+
+
 update-release-notes = 변경 사항
-update-demo-notes =
-    • 사용하기 쉬워진 영어 및 프랑스어 인터페이스
-    • 안정성과 성능 개선
-    • 검증된 설치 및 시작 실패 시 이전 버전 복구
+
 update-downloading = 다운로드 중…
 update-transfer = { $downloaded } / { $total } MB
 update-ready = 다운로드가 완료되었습니다.
@@ -11360,19 +11357,11 @@ ui-land-mod-objects-over-capacity =
     }
 ui-land-overview-tab = 개요
 ui-land-overview-manage-tab = 관리
-ui-land-overview-people-tab = 사람과 물체
+
 ui-land-overview-change-picture = 그림 변경
 ui-land-overview-public-land = 공공 토지
-ui-land-overview-group-owner = 그룹이 소유
-ui-land-overview-group-word = 그룹
-ui-land-overview-objects-free =
-    { $n ->
-        [one] { $count } 자유
-       *[other] { $count } 자유
-    }
-ui-land-overview-access = 접근
-ui-land-overview-arrival = 도착
-ui-land-overview-open-to-all = 모두에게 개방
+
+
 ui-land-overview-group-and-list = 그룹 및 목록
 ui-land-overview-list-only = 목록만
 ui-land-overview-arrival-blocked = 차단됨
@@ -11380,11 +11369,8 @@ ui-land-overview-arrival-fixed = 착륙 지점
 ui-land-overview-arrival-fixed-at = 착륙 지점 ({ $position })
 ui-land-overview-arrival-anywhere = 어디든지
 ui-land-overview-build = 빌드
-ui-land-overview-build-group = 빌드: 그룹
-ui-land-overview-no-build = 건물 없음
-ui-land-overview-scripts = 스크립트
-ui-land-overview-scripts-group = 스크립트: 그룹
-ui-land-overview-no-scripts = 스크립트 없음
+
+
 ui-land-overview-fly = 비행기
 ui-land-overview-no-fly = 비행 금지
 ui-land-overview-push = 밀어내기
@@ -11394,21 +11380,20 @@ ui-land-overview-damage = 손상
 ui-land-overview-damage-tip = 피해 허용 : 당신은 여기에 다치게 될 수 있습니다
 ui-land-overview-voice = 음성
 ui-land-overview-no-voice = 목소리 없음
-ui-land-overview-object-entry = 개체 입력
-ui-land-overview-object-entry-group = 개체 입력: 그룹
-ui-land-overview-no-object-entry = 개체 항목 없음
+
+
 ui-land-overview-no-object-entry-tip = 다른 토지 구획의 물체는 이것에 들어갈 수 없습니다.
 ui-land-overview-go-to-landing-point = 착륙 지점으로 이동
 ui-land-overview-go-to-parcel = 토지 구획로 이동
 ui-land-overview-slurl = SLURL
 ui-land-overview-landmark-here = 랜드마크를 만들기 위해이 토지 구획에 서.
-ui-land-overview-buy = 구입하기...
+
 ui-land-overview-report = 보고서
 ui-land-overview-more = 더 많은 작업
 ui-land-overview-copy-land-id = 토지 ID를 복사
 ui-land-overview-description = 설명
 ui-land-overview-no-description = 설명이 없습니다.
-ui-land-overview-covenant = 부동산 협약
+
 ui-land-overview-read-all = 모두 읽기 ›
 ui-land-overview-read-less = 덜 보기 ‹
 ui-land-overview-resell =
@@ -11426,22 +11411,20 @@ ui-land-overview-never-modified = 수정되지 않음
 ui-land-overview-date = { $year }년 { $month } { $day }일
 ui-land-overview-info = 정보
 ui-land-overview-estate = 재산
-ui-land-overview-region = 지역
-ui-land-overview-in-search = 검색 중
+
+
 ui-land-overview-traffic = 트래픽
-ui-land-overview-acquired = 취득일
-ui-land-overview-sale = 판매
-ui-land-overview-for-sale-price = 판매용: L$ { $price }
+
+
 ui-land-overview-land-id = 국가 ID
-ui-land-overview-click-to-copy = 복사하려면 클릭
-ui-land-overview-media-and-sound = 미디어 및 사운드
-ui-land-overview-media = 미디어
+
+
 ui-land-overview-none = 없음
-ui-land-overview-no-page = 페이지 없음
+
 ui-land-overview-visitor = 방문자
 ui-land-overview-officer = 장교
 ui-land-overview-view-as = 다음으로 보기
-ui-land-overview-view-as-tip = 방문자가 보는 것처럼 토지 구획을 보세요: 이 기능이 켜져 있는 동안 아무것도 변경할 수 없습니다.
+
 region-title = 지역 / 부동산
 region-help = 현재 위치한 지역과 그 부동산: 규칙, 시뮬레이터 건강, 계약
 region-people-tab = 사람들
@@ -11927,24 +11910,20 @@ region-grid-position = 위치
 region-server = 서버
 region-experiences-value = { $trusted } 신뢰할 수 있는 · { $allowed } 허용됨
 ui-land-manage-access = 누가 올 수 있습니까?
-ui-land-manage-rules = 방문자가 할 수 있는 일
-ui-land-manage-objects = 객체와 prims
-ui-land-manage-visibility = 가시성 및 검색
-ui-land-manage-media = 미디어 및 사운드
-ui-land-manage-environment = 환경
+
+
 ui-land-manage-experiences = 경험
-ui-land-manage-sale = 판매 및 소유권
+
 ui-land-manage-build = 빌드
 ui-land-manage-group = 그룹
 ui-land-manage-apparent-time = 하루의 겉보기 시간
-ui-land-manage-home-page = 홈페이지
+
 ui-land-manage-replace-texture = 대체된 텍스처
 ui-land-manage-avatar-sounds = 아바타 소리
 ui-land-manage-size = 크기
 ui-land-manage-type = 종류
-ui-land-manage-xp-allowed = 허용된 경험
-ui-land-manage-xp-blocked = 차단된 환경
-ui-land-manage-sold-to = 둘 { $who }
+
+
 ui-land-scripts-parcel-tab = 이 땅
 ui-land-scripts-mine-tab = 첨부 파일
 ui-land-scripts-waiting = 정보 요청 중...
@@ -11971,7 +11950,7 @@ ui-land-scripts-attachments-search = 개체 이름...
 ui-land-scripts-results = 개체: { $shown } / { $total }
 ui-land-scripts-sort-tip = 정렬하려면 클릭한 다음 순서를 반전하기 위해 다시 클리크하십시오.
 ui-land-manage-choose = 선택...
-ui-land-manage-env-custom-tip = "인벤토리에서" 설정 선택기를 열고, "사용자 지정" 토지 구획의 하루에 일 주기 편집기.
+
 ui-land-picker-experience-title = 경험을 선택하세요
 ui-land-picker-experience-hint = 경험 이름
 ui-land-picker-experience-rating = 최대
@@ -11999,62 +11978,50 @@ ui-land-manage-lock-public = 설정을 변경할 수 없는 상태로 설정이 
 ui-land-manage-lock-group = 당신은 그들을 변경할 수없는 설정을 볼 수 있습니다: 오직 장교의 { $group } 일치하는 능력을 가진 사람은 할 수 있습니다.
 ui-land-manage-lock-owner = 설정을 볼 수 있지만 변경할 수는 없습니다. 토지 구획의 소유자만이 변환할 수 있습니다.
 ui-land-manage-missing-power = 읽기 전용: 그룹 파워가 필요합니다 "{ $power }".
-ui-land-manage-access-why = "모두"를 선택하지 않으면, 다른 사람들을 위해 빨간색 선이 토지 구획 주위에 나타납니다.
+
 ui-land-manage-access-estate = 집은 접근을 제한하는 토지 구획을 허용하지 않습니다.
 ui-land-manage-set-by-estate = 부동산에 의해 요구됩니다.
 ui-land-manage-see-in-region = 지역 / 에스테이트에서 보기
 ui-land-manage-age = 18세 이상이어야 합니다.
 ui-land-manage-age-desc = 부동산 설정도 : 부동물 소유자는 그것을 요구할 수 있습니다.
 ui-land-manage-payment = 파일에 결제 정보
-ui-land-manage-group-enters = 그룹 { $group } 제한 없이 입력
-ui-land-manage-passes = 패스 판매
-ui-land-manage-passes-desc = 패스는 리스트에 없는 사람들에게 일시적인 액세스를 제공합니다.
+
+
 ui-land-manage-routing = 텔레포트 경로
-ui-land-manage-routing-desc = 여기로 텔레포트된 사람들이 도착하는 곳이죠
+
 ui-land-manage-landing-point = 착륙 지점
-ui-land-manage-landing-point-at = ({ $position }그들은 얼굴을 마주 보며 { $heading }°. 설정하려면 토지 구획에 있어야 합니다.
-ui-land-manage-landing-point-none = 없어요, 설정하려면 토지 구획에 있어야 합니다
+
+
 ui-land-manage-clear = 지우기
-ui-land-manage-set-here = 여기에 설정
-ui-land-manage-lists-elsewhere = 액세스 및 차단 목록: "사람과 물체"에서
-ui-land-manage-rules-why = "모두"는 그룹을 포함합니다. 부동산은 일부 설정 (피해, 밀어)을 적용할 수 있습니다.
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
+
+
 ui-land-manage-object-entry = 개체 들여오기
 ui-land-manage-run-scripts = 스크립트 실행
-ui-land-manage-use-with-care = 조심스럽게 사용
+
 ui-land-manage-safe = 손상 없음(안전)
-ui-land-manage-safe-desc = 싸움은 여기서 건강을 취하지 않습니다.
+
 ui-land-manage-push-desc = 다른 사람의 스크립트는 당신을 밀어 수 없습니다.
 ui-land-manage-push-region = 지역의 규칙이 우선합니다.
 ui-land-manage-see-avatars = 이웃 집단에서 보고 이야기
-ui-land-manage-others = 기타
-ui-land-manage-impact = 충격 { $impact } / { $capacity } 토지 구획에 · 지역 { $used } / { $max }
-ui-land-manage-selected-sat = 선택하거나 앉은: { $count }
+
+
 ui-land-manage-auto-return = 다른 거주자의 물건 자동 반환
-ui-land-manage-auto-return-desc = 이 지연 시간이 지나면 비회원에 의해 남겨진 개체는 소유자에게 돌아갑니다. 0 = 결코.
-ui-land-manage-return = 반환 객체
-ui-land-manage-return-desc = 카테고리별로; "사람과 물체"에서 한 번에 하나의 소유자.
-ui-land-manage-return-others = 기타
-ui-land-manage-return-group = 그룹의
-ui-land-manage-return-owner = 소유자의
+
+
 ui-land-manage-show-tip = 세계에서 이러한 개체를 강조
 ui-land-people-show-tip = 세계에서 이 소유자의 개체를 강조
 ui-land-manage-search-desc = L$ { $fee } 카테고리, 등급, 사진 및 설명이 결과에 사용됩니다.
-ui-land-manage-category-rating = 카테고리 및 등급
-ui-land-manage-visibility-advanced = 고급: 이름, 설명, 사진 (헤더에도 이름과 사진)
-ui-land-manage-name = 이름
+
+
 ui-land-manage-picture-desc = 검색과 헤더에 표시됩니다.
-ui-land-manage-show = 보이기
-ui-land-manage-hide = 숨기기
-ui-land-manage-media-why = 음악 (URL, 즐겨찾기), 포장의 미디어 (유형, 페이지, 대체 텍스처, 크기, 루프), 제스처 및 개체 소리, 아바타 소리 (모두 / 그룹), 음성 (온, 포장에 국한), MOAP를 숨깁니다.
-ui-land-manage-parcel-media = 토지 구획 미디어
+
+
 ui-land-manage-env-region = 지역의
 ui-land-manage-env-inventory = 인벤토리에서
 ui-land-manage-env-custom = 사용자 정의
-ui-land-manage-environment-why = 하늘, 물 및 일 주기는 토지 구획에 볼 수 있습니다.
+
 ui-land-manage-environment-advanced = 고급: 하루 길이 및 오프셋, 하늘 고도
-ui-land-manage-ground-water = 토양과 물
+
 ui-land-manage-experiences-count =
     { $allowed ->
         [one] { $allowed } 허용됨
@@ -12063,12 +12030,11 @@ ui-land-manage-experiences-count =
         [one] { $blocked } 차단됨
        *[other] { $blocked } 차단됨
     }
-ui-land-manage-sale-why = 판매 (가격, 누구에게, 개체와 함께), 취소, 그룹을 선택 그룹에 행위 및 기여, 포기, 복구, 스크립트 정보.
-ui-land-manage-ownership = 소유권
-ui-land-manage-acquired-on = 취득일 { $date }
+
+
 ui-land-people-allowed = 항상 허용
 ui-land-people-banned = 금지됨
-ui-land-people-ban = 금지
+
 ui-land-people-left = { $left } 왼쪽
 ui-land-people-allowed-hint = 접근이 제한되어 있을 때에도 들어옵니다.
 ui-land-people-banned-hint = 금지된 거주자는 입국이나 비행을 할 수 없습니다.
@@ -12078,7 +12044,7 @@ ui-land-people-selected =
        *[other] { $count } 선택됨
     }
 ui-land-people-remove = 삭제
-ui-land-people-duration = 기간...
+
 ui-land-people-owners = 소유자별 개체
 ui-land-people-owners-count =
     { $objects ->
@@ -13413,7 +13379,7 @@ water-effects-title = 물
 water-effects-enabled = 강화된 물 효과
 water-effects-help = 지역의 물에 대한 지역 물 효과. 개체와 아바타는 시뮬레이터 물리학을 유지합니다.
 water-effects-quality = 효과 품질
-water-effects-quality-help = 상호 작용 거리, 시뮬레이션 세부 사항 및 방울과 거품의 수를 제어합니다. 개별 선택은 유지됩니다.
+
 water-effects-waves = 기하학적 파도
 water-effects-shore = 해안선 거품
 water-effects-contact = 개체 주위의 거품
@@ -13653,7 +13619,7 @@ poser-bone-toe = 발가락
 poser-mode-rotation = 회전
 poser-mode-position = 위치
 poser-mode-scale = 크기
-poser-delta = 슬라이더는 내 변경만 보여줍니다 (손대지 않은 0을 읽습니다)
+
 poser-mirror = 다른 쪽으로 거울
 poser-flip = 뒤집기
 poser-symmetry-lr = 왼쪽 → 우측
@@ -13773,8 +13739,8 @@ poser-options-overwrite = 포즈를 교체하기 전에 물어보기
 poser-show-gizmo = 선택한 조인트의 핸들 보이기
 poser-handles = 핸들
 poser-values-total = 합계
-poser-tip-values-total = 각 슬라이더는 시작 벤드를 포함한 조인트의 전체 각도를 보여줍니다.
-poser-tip-values-change = 각 슬라이더는 포즈를 취하기 시작한 이후로 변경된 내용만 보여줍니다.
+
+
 poser-values-change = 변경
 poser-handles-show = 보이기
 poser-handles-hide = 숨기기
@@ -14596,7 +14562,7 @@ wearable-not-worn = 편집하기 전에 이 아이템을 입으십시오.
 wearable-changed = 이 외관 아이템은 변경되었거나 더 이상 입지 않습니다. 편집하려면 다시 엽니다.
 wearable-error = 이 외관 자산을 읽거나 저장할 수 없습니다.
 wearable-readonly = 이 항목은 수정할 수 없습니다.
-wearable-texture-inventory = 인벤토리에서 텍스처를 선택합니다.
+
 wearable-local-preview = 저장은 이미지를 업로드하지 않고도 로컬 텍스처 참조를 유지합니다.
 wearable-loading = 외관 항목 로드 중...
 wearable-saving = 저장 중...
@@ -14802,7 +14768,7 @@ about-commit = 빌드 커밋
 about-build = 프로필 빌드
 about-language = 언어
 about-window-size = 창 크기
-about-ui-scale = UI 크기 조정
+
 about-rlva = 리스트레인드러브 API
 about-off = 꺼짐
 about-os = OS 버전
@@ -15118,7 +15084,7 @@ ui-weather-northern-lights-direction-tip = 오로라가 있는 곳, 나침반과
 ui-weather-northern-lights-height = 높이
 ui-weather-northern-lights-height-tip = 발이 얼마나 높게 보이는지: 지평선 위에서 낮거나 머리 위에서 고도
 ui-weather-northern-lights-colours = 색상
-ui-weather-northern-lights-colours-tip = 전체적으로 녹색, 또는 보라색 아래에 초록색, 강력한 폭풍과 같이 빨간색
+
 ui-weather-northern-lights-green = 녹색
 ui-weather-northern-lights-violet = 보라색
 ui-weather-northern-lights-red = 빨간색
@@ -16468,7 +16434,7 @@ teleport-hint-hypergrid-visitors-refused = 그 격자는 어떤 격이 있는 �
 teleport-hint-hypergrid-destination-gone = 대상 영역이 더 이상 존재하지 않거나 이동되었습니다. 랜드마크 및 다른 격자에 대한 링크가 오래되어질 수 있습니다.
 toolbar-edit = 버튼과 메뉴 사용자화하기...
 toolbar-title = 단추 및 메뉴
-toolbar-interface-locked = 인터페이스가 잠겨 있습니다
+
 toolbar-help = 단추나 메뉴 항목을 상단, 하단 또는 사이드바로 끌어다 놓습니다. 단추를 여기에 다시 놓으면 제거됩니다. 어떤 단추든 오른쪽 클릭하면 모양을 바꿉니다.
 toolbar-help-classic = 단추나 메뉴 항목을 상단, 하단 또는 사이드바로 끌어다 놓습니다. 단추를 여기에 다시 놓으면 제거됩니다. 어떤 단추든 오른쪽 클릭하면 모양을 바꿉니다.
 toolbar-help-modes = 아이콘, 레이블, 두 가지 모두 또는 각 단추에 대한 바 기본값을 선택합니다. Aurora 메뉴 안에서 항목을 끌어서 재정렬합니다.
@@ -16559,7 +16525,7 @@ toolbar-edit-bottom = 아래쪽
 toolbar-edit-left = 왼쪽
 toolbar-edit-right = 오른쪽
 toolbar-edit-help = 항목을 클릭하여 선택하거나, 이동하려면 드래그하고, 편집 옵션을 보려면 마우스 오른쪽 단추로 누르십시오. 마치려면 이 창을 닫습니다.
-toolbar-edit-locked = 바는 잠겨 있습니다. 인터페이스를 변경하려면 아래에서 잠금을 해제합니다.
+
 toolbar-edit-move = 다음으로 이동
 toolbar-edit-split-before = 이전에 분할
 toolbar-edit-split-after = 다음으로 나누기
@@ -16676,7 +16642,7 @@ toolbar-notecard-help = 도구 모음, 버튼, 서랍 및 메뉴의 레이아웃
 toolbar-notecard-saved = 인벤토리에 저장된 인터페이스 레이아웃.
 toolbar-notecard-invalid = 이 노트카드에는 호환 가능한 인터페이스 레이아웃이 포함되어 있지 않습니다.
 toolbar-notecard-unavailable = 이 노트카드는 더 이상 사용할 수 없거나 복사 할 수 없습니다.
-toolbar-notecard-layout-changed = 노트카드를 불러오는 동안 인터페이스가 변경되었습니다. 레이아웃을 적용하려면 다시 불러옵니다.
+
 toolbar-notecard-demo-valid = 사진 작가 인터페이스
 toolbar-notecard-demo-invalid = 기타 노트카드
 toolbar-notecard-too-large = 이 인터페이스 구성은 노트카드에 너무 큽니다.
@@ -16692,8 +16658,7 @@ toolbar-preset-save-name = 인터페이스 이름
 toolbar-preset-save-new = 새로운 개인 인터페이스
 toolbar-preset-save-replace = 이 개인 인터페이스 바꾸기
 toolbar-preset-save-unavailable = 이 인터페이스를 여기에 저장할 수 없습니다. 다른 이름을 선택하거나 사용 가능한 편집 가능한 개인 인터프리터를 선택합니다.
-toolbar-interface-delete-unavailable = 이 개인 인터페이스는 삭제할 수 없습니다.
-toolbar-interface-delete-confirm = 개인 인터페이스 “{ $name }”을(를) 휴지통으로 이동할까요?
+
 
 ### Weather, graphics, chat and contacts refresh
 
@@ -17186,3 +17151,66 @@ ao-cycle-off = 꺼짐
 ao-switches-every = { $time }회마다 스위치
 ao-tile-swimming = 수영
 ao-tile-water-walk = 물에 걸어
+
+# Carried forward from the existing language pack.
+ui-contacts-message-optional-hint = 메시지 (선택 사항)
+login-vr-start-off-back-on = 시작 시 VR 설정
+hover-height-crouching = 엎드려
+update-notes-maintenance = 유지 관리
+ui-land-overview-covenant = 코벤트
+ui-land-covenant-none = 이 부동산은 약속이 없어요
+ui-land-facts-rating = 평가
+ui-land-facts-category = 범주
+ui-land-foot-create-landmark = 랜드마크
+ui-land-m-category = 범주
+ui-land-m-empty = 비어 있음
+ui-land-m-media-url = 미디어 URL
+ui-land-m-selected = 선택됨
+ui-land-m-pass-price = 가격
+ui-land-m-put-back = 다시 넣어
+ui-land-m-rating = 평가
+ui-land-m-sec-rules = 규칙
+ui-land-m-env-source = 사용
+ui-land-m-sec-ownership = 소유권
+ui-land-m-sell-passes = 패스 판매
+ui-land-p-nearby = 근처
+ui-sea-tab-weather = 날씨
+ui-sea-source-mine = 여기에 설정
+ui-sea-preset = 미리 설정
+ui-sea-preset-breeze = 바람
+ui-sea-limits = 한계
+ui-sea-wet-darken = 어두워짐
+ui-weather-fall-opacity = 불투명도
+ui-weather-thickness = 안개 밀도
+vehicle-drift = 바람과 함께 움직임
+world-ban-wall-group = 그룹 구성원 전용
+
+ui-options-far-terrain = 원거리 지형
+ui-options-far-terrain-help = 그리기 거리 너머에서 안개 대신 해안선, 언덕, 산을 표시합니다. 처음에는 평평합니다. 이 옵션을 켠 상태에서 지역을 방문하면 실제 지형이 표시되고 다음에 사용할 수 있도록 이 PC에 저장됩니다. 방문하지 않은 지역에는 월드 지도의 평평한 지형이 표시됩니다. 원거리에서는 아바타가 표시되지 않으며, 물체는 ‘원거리 지형의 물체’를 켠 경우에만 표시됩니다. 원거리 지형과 물체는 클릭할 수 없습니다. Firestorm과 동작이 다릅니다.
+ui-options-far-terrain-distance = 원거리 지형 표시 거리
+ui-options-far-terrain-distance-help = 원거리 지형을 표시할 거리를 km 단위로 지정합니다. 0.25 km는 주변 한 지역 정도를 채웁니다. 행성 곡률을 켜면 지평선까지만 표시됩니다.
+ui-options-far-objects = 원거리 지형의 물체
+ui-options-far-objects-help = 방문한 지역의 건물과 기타 대형 물체를 간소화하여 표시합니다. 최대 약 2.5 km까지 표시되며, 원거리 지형 표시 거리를 넘지 않습니다. 방문할 때 이 PC에 저장되므로 현재 모습과 다를 수 있습니다. 물체는 클릭할 수 없습니다. Firestorm과 동작이 다릅니다.
+ui-options-far-regions = 저장된 지역
+ui-options-far-regions-help = 현재 그리드에서 원거리 지형용으로 지형과 물체가 이 PC에 저장된 지역을 표시합니다. 마지막 방문 시점과 저장 공간을 확인할 수 있습니다. 목록에서 지역을 지우면 저장본이 삭제되고 다음 방문 때 다시 저장됩니다.
+ui-options-far-regions-open = 표시
+ui-options-chat-usernames = 채팅에 사용자 이름 표시
+ui-options-chat-usernames-hint = 근처 채팅 및 모든 대화에서 각 메시지의 표시 이름 옆에 사용자 이름을 표시합니다. 이름표와 대화 상단 표시줄에는 사용자 이름이 계속 표시됩니다. 아바타 › 이름에서 사용자 이름이 포함된 옵션을 선택해야 합니다.
+ui-options-chat-people-look = 사용자 메시지 표시 방식
+ui-options-chat-people-look-hint = 사용자 메시지에는 환경설정 › Aurora › 창의 대화 스타일이 적용됩니다. 이 페이지의 두 가지 간소화 옵션은 사용자 메시지에 영향을 주지 않습니다. 간소화 스타일을 선택하면 근처 채팅 및 모든 대화에서 이미지 없이 메시지당 한 줄씩 표시됩니다.
+ui-options-chat-thumbnails-scroll = 화살표로 미리보기 스크롤
+ui-options-chat-thumbnails-scroll-hint = 열린 대화가 모두 들어가지 않으면 두 화살표로 대화 미리보기를 스크롤합니다. 하단 표시줄 가운데의 버튼 위치는 고정됩니다. 끄면 ‘+N’ 버튼에 나머지 대화가 표시되고 미리보기 개수에 따라 가운데 버튼이 옆으로 밀립니다.
+ui-options-low-power-limit = 저전력 모드에서 프레임 제한
+ui-options-low-power-limit-tip = 시스템 설정에서 저전력 모드를 켜면 Aurora가 초당 프레임 수를 낮춰 전력을 절약합니다. 화질은 그대로 유지됩니다. 기본적으로 켜져 있습니다.
+ui-options-low-power-limit-value = 저전력 모드에서 프레임 제한
+ui-options-heat-limit = 컴퓨터가 뜨거워지면 프레임 제한
+ui-options-heat-limit-tip = macOS가 컴퓨터의 온도가 높다고 알리면 Aurora가 초당 프레임 수를 낮춰 macOS가 성능을 제한하기 전에 컴퓨터의 열을 식힙니다. 컴퓨터가 여전히 따뜻하면 이 제한이 2분간 더 유지됩니다. 온도가 심각한 수준에 이르면 최대 { $critical } FPS로 제한됩니다. 화질은 그대로 유지됩니다. 실험 기능이며 기본적으로 꺼져 있습니다.
+ui-options-heat-limit-value = 온도가 높을 때 프레임 제한
+ui-options-bar-scale = 표시줄 크기
+ui-options-bar-scale-help = 슬라이더를 드래그하면 상단 표시줄, 도구 모음, 채팅 표시줄 및 여기서 여는 메뉴의 크기가 즉시 바뀝니다. 가운데가 기본 크기(100%)입니다. 백분율을 입력하고 Enter 키를 누를 수도 있습니다.
+ui-options-aurora-ground-sit = 지면에 맞춰 앉기
+ui-options-aurora-ground-sit-help = Aurora 전용입니다. 사용자 지정 앉기 애니메이션은 특정 신체 크기와 평평한 지면을 기준으로 만들어지므로 아바타가 지면에 뜨거나 파묻힐 수 있습니다. 애니메이션의 각 구간에서 엉덩이, 무릎 또는 발 중 가장 먼저 닿는 부분이 지면에 닿도록 몸을 낮춥니다. 경사면에서 다리가 뜨거나 파묻히면 다리를 굽혀 지면에 맞춥니다. 쪼그려 앉거나 웅크릴 때 발 위치는 유지됩니다. 자신과 가까운 아바타에 적용되며, 적용 인원은 발 설정의 ‘다른 아바타 최대 수’에서 지정합니다. 이 보정은 Aurora에서만 보입니다. 다른 뷰어에도 자신의 앉은 높이를 표시하려면 ‘호버 높이’ 창의 ‘앉은 높이 자동 조정’을 사용하세요. 기본적으로 꺼져 있습니다.
+ui-options-aurora-ground-sit-experimental = 손, 무릎, 등을 지면에 맞추기 (실험 기능)
+ui-options-aurora-ground-sit-experimental-help = Aurora 전용 실험 기능입니다. ‘지면에 맞춰 앉기’에 더해 손이 지면에 닿게 하고, 들린 무릎을 펴서 발을 내리고, 등을 대고 누운 자세를 경사에 맞춥니다. 일부 자세에는 어색하게 보일 수 있습니다. 상체를 세우거나 등을 대고 누운 자세에만 적용됩니다. 기본적으로 꺼져 있습니다.
+ui-options-aurora-ground-sit-height = 최대 높이 보정
+ui-options-aurora-ground-sit-height-help = ‘지면에 맞춰 앉기’와 ‘앉은 높이 자동 조정’에서 위아래로 보정할 수 있는 최대 높이입니다. 기본값은 0.25 m이며, 최댓값은 0.5 m입니다.

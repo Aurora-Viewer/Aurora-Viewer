@@ -265,9 +265,12 @@ impl App {
         }
     }
 
-    /// `--login <first> <last> <password>`: logs in as soon as the login
-    /// screen allows it, on the `--grid` (AutoLogin with the command line's
-    /// credential; the password follows the usual remember choice).
+    /// `--login <first> <last>`: selects the account and logs in as soon as
+    /// the login screen allows it, on the `--grid` (AutoLogin). The Legacy
+    /// Viewer takes the password from the command line too, where the process
+    /// list, the shell history and launcher logs show it: Aurora uses only
+    /// the password remembered for this account on this grid. Without one,
+    /// the screen stays on the account, waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
         if self.login_form.busy || self.external.login.is_none() {
             return;
@@ -288,8 +291,13 @@ impl App {
         };
         apply_grid(&mut self.settings);
         self.login_form.editing = false;
-        self.login_form.password = login.password;
+        self.login_form.password.clear();
         self.sync_remembered_password();
+        if self.login_form.stored.is_none() {
+            log::info!("command line login: no remembered password, waiting for it to be typed");
+            self.login_form.editing = true;
+            return;
+        }
         self.start_login();
     }
 }

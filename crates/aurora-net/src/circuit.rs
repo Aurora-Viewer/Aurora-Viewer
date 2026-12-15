@@ -144,6 +144,12 @@ pub struct Circuit {
 }
 
 impl Circuit {
+    /// Acks waiting to go out (tests).
+    #[cfg(test)]
+    pub fn pending_ack_count(&self) -> usize {
+        self.pending_acks.len()
+    }
+
     pub fn new(addr: SocketAddr) -> Self {
         Self {
             addr,

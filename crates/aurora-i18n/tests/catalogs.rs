@@ -443,7 +443,7 @@ fn english_regional_locales_use_consistent_spelling() {
         ("import-cancelled", "Canceled", "Cancelled"),
         ("shape-meters", "Meters", "Metres"),
         ("about-tab-licences", "Licenses", "Licences"),
-        ("photo-looks-catalogue", "Effects catalog", "Effects catalogue"),
+        ("photo-looks-catalogue", "Filter catalog", "Filter catalogue"),
         ("joystick-zoom", "Zoom (analog axis)", "Zoom (analogue axis)"),
         ("toolbar-command-wearable-favorites", "Favorite wearables", "Favourite wearables"),
         (
@@ -548,6 +548,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("analogue", "analog"),
     ("analyse", "analyze"),
     ("analysing", "analyzing"),
+    ("anticlockwise", "counterclockwise"),
     ("artefact", "artifact"),
     ("artefacts", "artifacts"),
     ("authorisation", "authorization"),
@@ -584,12 +585,15 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("neighbour", "neighbor"),
     ("neighbouring", "neighboring"),
     ("neighbours", "neighbors"),
+    ("optimisation", "optimization"),
+    ("optimisations", "optimizations"),
     ("optimiser", "optimizer"),
     ("organise", "organize"),
     ("organising", "organizing"),
     ("posterise", "posterize"),
     ("recognise", "recognize"),
     ("recognised", "recognized"),
+    ("stylised", "stylized"),
     ("synchronisation", "synchronization"),
     ("synchronise", "synchronize"),
     ("synchronised", "synchronized"),
@@ -811,4 +815,13 @@ fn english_regional_catalogs_cover_american_spellings() {
         "Missing British English spelling overrides:\n{}",
         missing.into_iter().collect::<Vec<_>>().join("\n")
     );
+}
+
+#[test]
+fn korean_is_available_by_choice_and_system_locale() {
+    let codes: Vec<_> = SOURCES.iter().map(|&(code, _)| code).collect();
+    assert!(aurora_i18n::available_languages().any(|language| language == ("ko", "한국어")));
+    assert_eq!(resolve_language("default", "ko-KR", &codes), "ko");
+    assert_eq!(resolve_language("ko", "en-US", &codes), "ko");
+    assert_eq!(aurora_i18n::text_in("ko_KR", "ui-options-proxy"), "프록시");
 }

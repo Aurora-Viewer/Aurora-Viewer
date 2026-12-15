@@ -259,9 +259,40 @@ pub(super) fn kind(settings: &ToolbarSettings, command: &str) -> Kind {
     }
 }
 
-/// The block's type, one of three rows. `command` is a
-/// fixed block's button, a drawer's or a floating block's id; `from` is the
-/// bar and the button it stands at, where a new floating block appears
+/// The types a block may take from its right click besides its own:
+/// `command` is a fixed block's button, a drawer's or a floating block's
+/// id; `from` is the bar it stands in (none for a floating block).
+fn kind_choices(settings: &ToolbarSettings, command: &str, from: Option<Bar>) -> Vec<Kind> {
+    let layout = Layout::default();
+    let current = kind(settings, command);
+    if settings.locked {
+        return Vec::new();
+    }
+    [Kind::Fixed, Kind::Drawer, Kind::Floating]
+        .into_iter()
+        .filter(|&choice| {
+            // the Interfaces block keeps no buttons of its own to lay in a bar
+            choice != current
+                && !(command == drawers::INTERFACES && choice == Kind::Fixed)
+                && match (current, choice, from) {
+                    (Kind::Fixed, Kind::Drawer, Some(bar)) => edit_mode::fold_allowed(settings.bar(bar, &layout), command),
+                    (Kind::Fixed | Kind::Drawer, Kind::Floating, Some(bar)) => drawers::floatable(settings, &layout, bar, command),
+                    (Kind::Drawer, Kind::Fixed, Some(_)) | (Kind::Floating, _, _) => true,
+                    _ => false,
+                }
+        })
+        .collect()
+}
+
+/// Whether the block's right click has a type to offer: a choice the block
+/// can never take is not listed, and a block with no other type has no
+/// type rows at all (human request, 2026-11-29).
+pub(super) fn kind_has_choice(settings: &ToolbarSettings, command: &str, from: Option<Bar>) -> bool {
+    !kind_choices(settings, command, from).is_empty()
+}
+
+/// The block's type: its own, checked, and the types it may take. `from` is
+/// the bar and the button it stands at, where a new floating block appears
 /// (none for a floating block).
 pub(super) fn kind_menu(
     ui: &mut egui::Ui,
@@ -271,26 +302,20 @@ pub(super) fn kind_menu(
     command: &str,
     from: Option<(Bar, Rect)>,
 ) {
-    let layout = Layout::default();
     let current = kind(settings, command);
-    let unlocked = !settings.locked;
+    let choices = kind_choices(settings, command, from.map(|(bar, _)| bar));
+    if choices.is_empty() {
+        return;
+    }
     for (choice, icon, key) in [
         (Kind::Fixed, "layout-navbar-filled", "toolbar-block-kind-fixed"),
         (Kind::Drawer, "folder-filled", "toolbar-block-kind-drawer"),
         (Kind::Floating, drawers::FLOATING_ICON, "toolbar-block-kind-floating"),
     ] {
-        // the Interfaces block keeps no buttons of its own to lay in a bar
-        let interfaces = command == drawers::INTERFACES && choice == Kind::Fixed;
-        let allowed = choice == current
-            || unlocked
-                && !interfaces
-                && match (current, choice, from) {
-                    (Kind::Fixed, Kind::Drawer, Some((bar, _))) => edit_mode::fold_allowed(settings.bar(bar, &layout), command),
-                    (Kind::Fixed | Kind::Drawer, Kind::Floating, Some((bar, _))) => drawers::floatable(settings, &layout, bar, command),
-                    (Kind::Drawer, Kind::Fixed, Some(_)) | (Kind::Floating, _, _) => true,
-                    _ => false,
-                };
-        if !menu::check(ui, p, icon, aurora_i18n::text(key), choice == current, allowed) || choice == current {
+        if choice != current && !choices.contains(&choice) {
+            continue;
+        }
+        if !menu::check(ui, p, icon, aurora_i18n::text(key), choice == current, true) || choice == current {
             continue;
         }
         toolbar.pending = match (current, from) {
@@ -311,6 +336,15 @@ fn float_position(bar: Bar, rect: Rect) -> egui::Pos2 {
         Bar::Left => rect.right_top() + Vec2::new(12.0, 0.0),
         Bar::Right => rect.left_top() - Vec2::new(240.0, 0.0),
     }
+}
+
+/// Whether a fixed block's right click offers its type: a block holding a
+/// drawer stays a fixed block, and one with no other type it may take has
+/// no type rows.
+pub(super) fn kind_offered(settings: &ToolbarSettings, layout: &Layout, bar: Bar, command: &str) -> bool {
+    let buttons = settings.bar(bar, layout);
+    edit_mode::group(buttons, command).is_some_and(|range| !buttons[range].iter().any(|button| drawers::is_drawer(&button.command)))
+        && kind_has_choice(settings, command, Some(bar))
 }
 
 /// A fixed block's part of a right click (human request, 2026-11-26: the
@@ -335,46 +369,60 @@ pub(super) fn group_items(
     let Some(range) = edit_mode::group(buttons, command) else { return };
     let members = &buttons[range];
     let unlocked = !settings.locked;
-    if !members.iter().any(|button| drawers::is_drawer(&button.command)) {
+    if kind_offered(settings, layout, bar, command) {
         kind_menu(ui, p, toolbar, settings, command, Some((bar, rect)));
+        if !toolbar.open {
+            return;
+        }
         menu::separator(ui, p);
+    }
+    // Outside "Customize interface", a right click keeps the block's type
+    // only (human request, 2026-11-29: the layout rows cluttered every
+    // button's menu); its splits, merges, editor and removal wait for it.
+    if !toolbar.open {
+        return;
     }
     // The block splits at the right-clicked button, before or after it
     // (human request, 2026-11-26: no submenu listing every button).
+    // a row that cannot be chosen is not listed (human request, 2026-11-29)
     for before in [true, false] {
-        if menu::item_if(
-            ui,
-            p,
-            "separator-vertical",
-            aurora_i18n::text(if before {
-                "toolbar-edit-split-before"
-            } else {
-                "toolbar-edit-split-after"
-            }),
-            unlocked && edit_mode::split_allowed(buttons, command, before),
-        ) {
+        if unlocked
+            && edit_mode::split_allowed(buttons, command, before)
+            && menu::item(
+                ui,
+                p,
+                "separator-vertical",
+                aurora_i18n::text(if before {
+                    "toolbar-edit-split-before"
+                } else {
+                    "toolbar-edit-split-after"
+                }),
+            )
+        {
             toolbar.pending = Some(Edit::Split(bar, command.into(), before));
         }
     }
     for before in [true, false] {
-        if menu::item_if(
-            ui,
-            p,
-            "arrows-join",
-            aurora_i18n::text(if before {
-                "toolbar-edit-merge-before"
-            } else {
-                "toolbar-edit-merge-after"
-            }),
-            unlocked && edit_mode::merge_range(buttons, command, before).is_some(),
-        ) {
+        if unlocked
+            && edit_mode::merge_range(buttons, command, before).is_some()
+            && menu::item(
+                ui,
+                p,
+                "arrows-join",
+                aurora_i18n::text(if before {
+                    "toolbar-edit-merge-before"
+                } else {
+                    "toolbar-edit-merge-after"
+                }),
+            )
+        {
             toolbar.pending = Some(Edit::Merge(bar, command.into(), before));
         }
     }
-    if menu::item_if(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-block-edit"), unlocked) {
+    if unlocked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-block-edit")) {
         toolbar.edit_block(bar, command, base);
     }
-    if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove"), unlocked) {
+    if unlocked && menu::item(ui, p, "trash-filled", aurora_i18n::tr!("toolbar-block-remove")) {
         toolbar.pending = Some(Edit::RemoveBlock(members.iter().map(|button| button.command.clone()).collect()));
     }
 }
@@ -388,18 +436,22 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, settings: &ToolbarSettings)
     if !ToolbarUi::editing(ctx) || ToolbarUi::dragging(ctx) {
         return;
     }
-    let pointer = ctx.pointer_hover_pos();
+    let pointer = ctx.pointer_hover_pos().map(|pos| crate::ui::bar_scale::local_pos(ctx, pos));
     let targets = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     for target in targets {
         let Some(first) = target.members.iter().find(|button| !structure::is_divider(&button.command)) else {
             continue;
         };
-        let rect = control_bounds(target.bar, target.rect, ctx.content_rect());
+        let rect = control_bounds(target.bar, target.rect, crate::ui::bar_scale::screen(ctx));
         let near = target.rect.union(rect).expand(NEAR);
         if !pointer.is_some_and(|pos| near.contains(pos)) {
             continue;
         }
-        egui::Area::new(Id::unique(("toolbar_block_grip_area", target.bar, &first.command)))
+        let grip_area = Id::unique(("toolbar_block_grip_area", target.bar, &first.command));
+        // placed from the bar's rects: at the bars' scale (`bar_scale`)
+        crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, grip_area));
+        egui::Area::new(grip_area)
+            .constrain_to(crate::ui::bar_scale::screen(ctx))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .constrain(false)

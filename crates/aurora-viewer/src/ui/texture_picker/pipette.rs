@@ -14,7 +14,7 @@
 //! (indra/newview/lltexturectrl.cpp, lltoolpipette.cpp, originally LGPL 2.1).
 //! A session belongs to the picker that armed it, regardless of its caller.
 
-use super::{BLANK_MATERIAL, TexturePicker, can_preview, inventory_asset};
+use super::{BLANK_MATERIAL, TexturePicker, can_preview, inventory_asset, row_locked};
 use crate::world::inventory::Inventory;
 use egui::{Context, Id};
 use uuid::Uuid;
@@ -99,7 +99,7 @@ pub(crate) fn failed(ctx: &Context) -> bool {
 }
 
 impl TexturePicker {
-    pub(super) fn pipette_input(&mut self, ctx: &Context, inv: &Inventory) {
+    pub(super) fn pipette_input(&mut self, ctx: &Context, inv: &Inventory, agent: Uuid) {
         let Some(id) = self.pipette_id else { return };
         if !self.open || self.source != 0 {
             self.stop_pipette(ctx);
@@ -110,17 +110,28 @@ impl TexturePicker {
             && recipient == id
         {
             state.sample = None;
-            let lookup = (inv.generation, asset);
-            if self.pipette_lookup.map(|(generation, asset, _)| (generation, asset)) != Some(lookup) {
-                let item = inv
+            let required = self.required_permissions;
+            let lookup = (inv.generation, asset, required);
+            if self.pipette_lookup.map(|(key, ..)| key) != Some(lookup) {
+                // A copyable item of the sampled asset (findItemID with
+                // copyable_only), and one the list does not grey out.
+                // Stricter than Firestorm, whose onPipetteSelect
+                // does not ask the control's immediate filter: the
+                // eyedropper takes only what a click on a row could.
+                let copyable: Vec<Uuid> = inv
                     .items
                     .keys()
                     .copied()
                     .filter(|&id| inventory_asset(inv, id, self.materials) == Some(asset) && can_preview(inv, id))
-                    .min();
-                self.pipette_lookup = Some((inv.generation, asset, item));
+                    .collect();
+                let item = copyable.iter().copied().filter(|&id| !row_locked(inv, agent, id, required)).min();
+                let restricted = item.is_none() && !copyable.is_empty();
+                self.pipette_lookup = Some((lookup, item, restricted));
             }
-            let item = self.pipette_lookup.and_then(|(_, _, item)| item);
+            let (item, restricted) = self
+                .pipette_lookup
+                .map_or((None, false), |(_, item, restricted)| (item, restricted));
+            self.pipette_restricted = restricted;
             self.pipette_error = item.is_none() && !(self.materials && asset == BLANK_MATERIAL);
             if !self.pipette_error {
                 self.select(asset, item, true);
