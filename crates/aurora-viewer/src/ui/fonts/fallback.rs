@@ -109,10 +109,14 @@ pub const CANDIDATES: &[Candidate] = &[
     // the upstream file Debian and Fedora ship too). Every face has every
     // character: without an index each line would find face 0 again, the
     // Japanese one, drop it as already taken and never reach the next file.
-    candidate("Japanese", 'あ', "meiryo.ttc#2|YuGothM.ttc#1|msgothic.ttc#1|meiryo.ttc|YuGothR.ttc|YuGothM.ttc|msgothic.ttc|ヒラギノ角ゴシック W3.ttc|NotoSansCJK-Regular.ttc#0|NotoSansCJKjp-Regular.otf"),
-    candidate("Korean", '한', "malgun.ttf|gulim.ttc|AppleSDGothicNeo.ttc|NotoSansCJK-Regular.ttc#1|NotoSansCJKkr-Regular.otf"),
-    candidate("Chinese (simplified)", '们', "msyh.ttc|simsun.ttc|simhei.ttf|PingFang.ttc|NotoSansCJK-Regular.ttc#2|NotoSansCJKsc-Regular.otf"),
-    candidate("Chinese (traditional)", '們', "msjh.ttc|mingliub.ttc|PingFang.ttc|NotoSansCJK-Regular.ttc#3|NotoSansCJKtc-Regular.otf"),
+    // Fedora ships the collection as the variable file `NotoSansCJK-VF.ttc`
+    // only (google-noto-sans-cjk-vf-fonts, the same faces in the same order,
+    // checked with fc-query on Fedora 45); the static file stays first where
+    // both are installed.
+    candidate("Japanese", 'あ', "meiryo.ttc#2|YuGothM.ttc#1|msgothic.ttc#1|meiryo.ttc|YuGothR.ttc|YuGothM.ttc|msgothic.ttc|ヒラギノ角ゴシック W3.ttc|NotoSansCJK-Regular.ttc#0|NotoSansCJK-VF.ttc#0|NotoSansCJKjp-Regular.otf"),
+    candidate("Korean", '한', "malgun.ttf|gulim.ttc|AppleSDGothicNeo.ttc|NotoSansCJK-Regular.ttc#1|NotoSansCJK-VF.ttc#1|NotoSansCJKkr-Regular.otf"),
+    candidate("Chinese (simplified)", '们', "msyh.ttc|simsun.ttc|simhei.ttf|PingFang.ttc|NotoSansCJK-Regular.ttc#2|NotoSansCJK-VF.ttc#2|NotoSansCJKsc-Regular.otf"),
+    candidate("Chinese (traditional)", '們', "msjh.ttc|mingliub.ttc|PingFang.ttc|NotoSansCJK-Regular.ttc#3|NotoSansCJK-VF.ttc#3|NotoSansCJKtc-Regular.otf"),
     candidate("Devanagari and other Indic scripts", 'ॐ', "Nirmala.ttc|Nirmala.ttf|mangal.ttf|Kohinoor.ttc|NotoSansDevanagari-Regular.ttf"),
     // One file per script. Nirmala is a collection: the face that draws the
     // probe is the one kept, and a face already taken (Devanagari) is not
@@ -203,8 +207,32 @@ impl SystemFace {
         if let (Some(primary), Some(own)) = (primary, RowMetrics::of(&self.face)) {
             data.tweak.y_offset_factor = primary_shift + baseline_shift(primary, own);
         }
+        // A variable face draws its default weight unless told otherwise,
+        // and Noto Sans CJK's variable collection defaults to Thin. A text's
+        // own weight (`semibold_format`) comes after this one and wins.
+        if let Some(regular) = regular_weight(&self.face) {
+            data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", regular)]);
+        }
         data
     }
+}
+
+/// The `wght` a variable face is set to so that it draws its Regular: `None`
+/// for a static face and for one whose default weight is already that.
+fn regular_weight(face: &ttf_parser::Face<'_>) -> Option<f32> {
+    let wght = ttf_parser::Tag::from_bytes(b"wght");
+    let axis = face.variation_axes().into_iter().find(|axis| axis.tag == wght)?;
+    regular_in(axis.min_value, axis.def_value, axis.max_value)
+}
+
+/// Regular (400), or the end of the axis nearest to it, when the axis
+/// `min..=max` does not already default to it.
+fn regular_in(min: f32, default: f32, max: f32) -> Option<f32> {
+    if min.is_nan() || max.is_nan() || min > max {
+        return None;
+    }
+    let regular = 400.0_f32.clamp(min, max);
+    ((regular - default).abs() >= 1.0).then_some(regular)
 }
 
 /// Vertical metrics of a face, in em: what egui builds a text row from.
@@ -516,6 +544,8 @@ mod tests {
         assert!(has("box drawing, dingbats", "NotoSansMono[wght].ttf"));
         assert!(!has("box drawing, dingbats", "NotoSansSymbols2-Regular.ttf"));
         assert!(has("Chinese (traditional)", "NotoSansCJK-Regular.ttc"));
+        // Fedora ships the collection as a variable file only.
+        assert!(has("Chinese (traditional)", "NotoSansCJK-VF.ttc"));
         assert!(has("Vai", "NotoSansVai-Regular.ttf"));
         assert!(has("Egyptian hieroglyphs", "NotoSansEgyptianHieroglyphs-Regular.ttf"));
         assert!(has("Tai Le", "NotoSansTaiLe-Regular.ttf"));
@@ -587,6 +617,26 @@ mod tests {
             .find(|c| c.2 == "Chinese (traditional)")
             .expect("traditional Chinese face");
         assert_eq!((tc.0, tc.1), ("NotoSansCJK-Regular.ttc", 3));
+        // only the variable collection installed (Fedora): the same faces
+        let variable = |spec: &str| match face_spec(spec) {
+            ("NotoSansCJK-VF.ttc", Some(i)) => (i < 10).then_some(i),
+            ("NotoSansCJK-VF.ttc", None) => Some(0),
+            _ => None,
+        };
+        let chosen = select(CANDIDATES, |spec, _| variable(spec));
+        assert_eq!(
+            chosen.iter().map(|c| (c.0, c.1, c.2)).collect::<Vec<_>>(),
+            CJK_FACES.map(|(script, i, _)| ("NotoSansCJK-VF.ttc", i, script))
+        );
+        // both collections installed: the static one, as before
+        let chosen = select(CANDIDATES, |spec, _| match face_spec(spec) {
+            ("NotoSansCJK-Regular.ttc", Some(i)) => (i < 10).then_some(i),
+            _ => variable(spec),
+        });
+        assert_eq!(
+            chosen.iter().map(|c| (c.0, c.1, c.2)).collect::<Vec<_>>(),
+            CJK_FACES.map(|(script, i, _)| ("NotoSansCJK-Regular.ttc", i, script))
+        );
         // without the collection, each region's .otf
         let chosen = select(CANDIDATES, |spec, _| {
             (spec.starts_with("NotoSansCJK") && spec.ends_with(".otf")).then_some(0)
@@ -602,27 +652,49 @@ mod tests {
         );
     }
 
-    /// The installed collection, when there is one, has the faces in the
-    /// order the lines ask for.
+    /// The installed collections, static and variable, have the faces in
+    /// the order the lines ask for; the variable one, whose default weight
+    /// is Thin, is set to its Regular.
     #[test]
     fn installed_cjk_collection_has_the_faces_the_lines_ask_for() {
         let mut dirs = super::super::font_dirs();
         let extra = super::super::extra_font_dirs(&dirs);
         dirs.extend(extra);
-        let Some(map) = index_files(&dirs).get("notosanscjk-regular.ttc").and_then(|path| map_file(path)) else {
-            eprintln!("NotoSansCJK-Regular.ttc not installed: not checked");
-            return;
-        };
-        for (script, index, region) in CJK_FACES {
-            let face = ttf_parser::Face::parse(&map, index).expect("face of the collection");
-            let family = face
-                .names()
-                .into_iter()
-                .filter(|name| name.name_id == ttf_parser::name_id::FAMILY)
-                .find_map(|name| name.to_string())
-                .expect("family name");
-            assert!(family.ends_with(region), "{script}: face {index} is {family}");
+        let files = index_files(&dirs);
+        for (file, variable) in [("NotoSansCJK-Regular.ttc", false), ("NotoSansCJK-VF.ttc", true)] {
+            let Some(map) = files.get(&file.to_lowercase()).and_then(|path| map_file(path)) else {
+                eprintln!("{file} not installed: not checked");
+                continue;
+            };
+            for (script, index, region) in CJK_FACES {
+                let face = ttf_parser::Face::parse(&map, index).expect("face of the collection");
+                let family = face
+                    .names()
+                    .into_iter()
+                    .filter(|name| name.name_id == ttf_parser::name_id::FAMILY)
+                    .find_map(|name| name.to_string())
+                    .expect("family name");
+                assert!(family.ends_with(region), "{file}, {script}: face {index} is {family}");
+                assert_eq!(regular_weight(&face), variable.then_some(400.0), "{file}, {script}");
+            }
         }
+    }
+
+    /// A variable face is drawn at its Regular whatever its default weight;
+    /// a face already there, or without the axis, is left alone.
+    #[test]
+    fn a_variable_face_is_set_to_its_regular_weight() {
+        // Noto Sans CJK's variable collection: Thin by default
+        assert_eq!(regular_in(100.0, 100.0, 900.0), Some(400.0));
+        assert_eq!(regular_in(200.0, 250.0, 900.0), Some(400.0));
+        // Regular by default (Noto Sans Mono, Noto Sans Symbols)
+        assert_eq!(regular_in(100.0, 400.0, 900.0), None);
+        // no Regular in the axis: its nearest end, when that is not the default
+        assert_eq!(regular_in(500.0, 700.0, 900.0), Some(500.0));
+        assert_eq!(regular_in(500.0, 500.0, 900.0), None);
+        // a broken axis is left alone
+        assert_eq!(regular_in(900.0, 400.0, 100.0), None);
+        assert_eq!(regular_in(f32::NAN, 100.0, 900.0), None);
     }
 
     #[test]
