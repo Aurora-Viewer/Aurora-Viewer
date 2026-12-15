@@ -17287,3 +17287,17 @@ ui-weather-fall-opacity = انعدام الشفافية
 ui-weather-thickness = كثافة الضباب
 vehicle-drift = الحركة مع الرياح
 world-ban-wall-group = أعضاء المجموعة فقط
+
+ui-options-far-terrain = التضاريس البعيدة
+ui-options-far-terrain-distance = مدى عرض التضاريس البعيدة
+ui-options-far-objects = العناصر على التضاريس البعيدة
+ui-options-far-regions = المناطق المحفوظة
+ui-options-far-regions-open = عرض
+ui-options-chat-people-look = مظهر رسائل الآخرين
+ui-options-low-power-limit = الحد من معدل الإطارات في وضع الطاقة المنخفضة
+ui-options-low-power-limit-value = الحد في وضع الطاقة المنخفضة
+ui-options-heat-limit = الحد من معدل الإطارات عند ارتفاع حرارة الحاسوب
+ui-options-heat-limit-value = الحد عند ارتفاع الحرارة
+ui-options-aurora-ground-sit = الجلوس المتكيف مع الأرض
+ui-options-aurora-ground-sit-experimental = ملاءمة اليدين والركبتين والظهر (تجريبي)
+ui-options-aurora-ground-sit-height = الحد الأقصى لتعديل الارتفاع
