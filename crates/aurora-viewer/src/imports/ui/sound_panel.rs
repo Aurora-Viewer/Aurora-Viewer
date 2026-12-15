@@ -722,11 +722,13 @@ pub(super) fn preview(
         return;
     }
     let fixed = CARD_PAD * 2.0 + TABS + STRIP + CONTROLS + SPACE * 3.0;
-    let stage_height = (column.height() - 24.0 - fixed).clamp(STAGE_LEAST, STAGE);
-    let card = egui::Rect::from_min_size(
-        column.min + Vec2::splat(12.0),
-        Vec2::new(column.width() - 24.0, fixed + stage_height),
-    );
+    let stage_height = (column.height() - fixed).clamp(STAGE_LEAST, STAGE);
+    // on the column's edges, as the other types' stages: its top on the
+    // queue's top row and the first card's (human request, round 15 test)
+    let card = egui::Rect::from_min_size(column.min, Vec2::new(column.width(), fixed + stage_height));
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(egui::Id::unique("import_sound_preview_card"), card));
     ui.painter()
         .rect_filled(card, ui.visuals().window_corner_radius, p.bar.lerp_to_gamma(p.raised, 0.2));
     preview_body(ui, p, id, source, editor, card.shrink(CARD_PAD), stage_height, true, actions);
