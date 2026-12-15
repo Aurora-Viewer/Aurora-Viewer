@@ -475,10 +475,12 @@ not remembered for the next launch. The actual size is at the start of the
 `perf settings` line.
 
 `AURORA_FPS_LIMIT`: user cap for tests (0 disables the user cap; positive
-values are brought back into 10–500 fps, an invalid value is ignored). The lower cap in
-the background still applies outside screenshots, and so does power saving's
-on a Mac in Low Power Mode (`AURORA_LOW_POWER_MODE=0` leaves it out, "Forced
-settings and diagnostics").
+values are brought back into 10–500 fps, an invalid value is ignored). Outside a
+timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) the lower cap in the background
+still applies, and so does power saving's on a Mac in Low Power Mode
+(`AURORA_LOW_POWER_MODE=0` leaves it out, "Forced settings and diagnostics").
+A timed run has neither: it keeps the user cap alone, and power saving's only
+when `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for it.
 
 ## Screenshots
 
@@ -15738,8 +15740,11 @@ What the inventory must show with these scenarios:
   captures the notification (5 s in at 30 fps; later it is in the bell's
   list), and
   `AURORA_LOW_POWER_MODE=0` gives a test on a laptop in Low Power Mode its
-  full rate. The unfocused limit, gaming mode and a lower user limit still
-  apply: the lowest wins. A headset that presents is left alone.
+  full rate. A lower user limit still applies, in a timed run too: the
+  lowest wins. So do the unfocused limit and gaming mode outside a timed
+  run; a timed run has neither (it counts or measures frames, often in a
+  window that never had the focus: `frame_cap`, `gaming_mode::cap`). A
+  headset that presents is left alone.
 - **`AURORA_LOD_FADE=0|1`** (`scene/lod_fade.rs`, `lod_fade_hides` in
   object.wgsl): with 1, an object that changes its level of detail shows
   its old level and its new one through a complementary dither for a
