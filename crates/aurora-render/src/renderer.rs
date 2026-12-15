@@ -17091,12 +17091,50 @@ impl Backend {
             let n_rigged_blend = (lists.blend_depth as u32).min(rg.blend.1);
             sort_range((rg.blend.0, n_rigged_blend));
             sort_range((rg.blend.0 + u64::from(n_rigged_blend) * stride as u64, rg.blend.1 - n_rigged_blend));
-            for r in [rg.blend_under, rg.glow, rg.glow_alpha, rg.water_exclusion, rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
+            for r in [rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
             for &r in &rg.shadow { sort_range(r); }
             for &r in &rg.shadow_alpha { sort_range(r); }
             for &r in &rg.spot { sort_range(r); }
-            self.instance_records_cpu.clear();
-            for d in &mut self.indirect_cpu { let base = self.instance_records_cpu.len() as u32; for k in 0..d.instance_count { self.instance_records_cpu.push(d.first_instance + k); } d.first_instance = base; }
+            let slots = scene.record_slots.max(1) as usize;
+            self.instance_records_cpu = (0..slots as u32).collect();
+            let mut coalesce_range = |r: (u64, u32)| {
+                if r.1 == 0 { return; }
+                let a = (r.0 as usize) / stride;
+                let b = (a + r.1 as usize).min(self.indirect_cpu.len());
+                let mut lead: Option<usize> = None;
+                for idx in a..b {
+                    let d = self.indirect_cpu[idx];
+                    if d.index_count == 0 || d.instance_count == 0 { continue; }
+                    let base = self.instance_records_cpu.len() as u32;
+                    for k in 0..d.instance_count {
+                        self.instance_records_cpu.push(d.first_instance + k);
+                    }
+                    if let Some(li) = lead {
+                        let l = &mut self.indirect_cpu[li];
+                        if l.index_count == d.index_count && l.first_index == d.first_index && l.base_vertex == d.base_vertex && l.first_instance + l.instance_count == base {
+                            l.instance_count += d.instance_count;
+                            self.indirect_cpu[idx].instance_count = 0;
+                            continue;
+                        }
+                    }
+                    self.indirect_cpu[idx].first_instance = base;
+                    lead = Some(idx);
+                }
+            };
+            let mut shadow_ranges = vec![rg.probe_shadow];
+            shadow_ranges.extend_from_slice(&rg.shadow);
+            shadow_ranges.extend_from_slice(&rg.shadow_alpha);
+            shadow_ranges.extend_from_slice(&rg.shadow_terrain);
+            shadow_ranges.extend_from_slice(&rg.spot);
+            shadow_ranges.extend_from_slice(&rg.spot_terrain);
+            for r in shadow_ranges { coalesce_range(r); }
+            for d in &mut self.indirect_cpu[main_count..] {
+                if d.instance_count > 0 && (d.first_instance as usize + d.instance_count as usize) > self.instance_records_cpu.len() {
+                    let base = self.instance_records_cpu.len() as u32;
+                    for k in 0..d.instance_count { self.instance_records_cpu.push(d.first_instance + k); }
+                    d.first_instance = base;
+                }
+            }
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -17295,6 +17333,14 @@ impl Backend {
             #[cfg(target_os = "macos")]
             if std::ptr::eq(buf, &self.indirect) {
                 let stride = std::mem::size_of::<DrawIndexedIndirect>();
+                let main_bytes = (main_count * stride) as u64;
+                if occl && off < main_bytes {
+                    for idx in 0..count {
+                        pass.draw_indexed_indirect(&self.indirect, off + u64::from(idx) * stride as u64);
+                    }
+                    calls.set(calls.get() + count);
+                    return;
+                }
                 let start = (off as usize) / stride;
                 let end = (start + count as usize).min(self.indirect_cpu.len());
                 let slice = &self.indirect_cpu[start..end];
@@ -17320,8 +17366,19 @@ impl Backend {
                 }
                 return;
             }
-            pass.multi_draw_indexed_indirect(buf, off, count);
-            calls.set(calls.get() + 1);
+            #[cfg(target_os = "macos")]
+            {
+                let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                for idx in 0..count {
+                    pass.draw_indexed_indirect(buf, off + u64::from(idx) * stride);
+                }
+                calls.set(calls.get() + count);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                pass.multi_draw_indexed_indirect(buf, off, count);
+                calls.set(calls.get() + 1);
+            }
         };
         let emit_indirect = |pass: &mut wgpu::RenderPass, off: u64, count: u32| {
             emit_indirect_from(pass, &self.indirect, off, count);

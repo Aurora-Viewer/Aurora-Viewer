@@ -4008,8 +4008,9 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         a = m.color.a * rez;
         glare = m.color.a < 0.004 && legacy_may_glare(rec, m, in.world_pos, in.clip.xy);
     }
+    let alpha_floor = select(0.004, select(0.025, 0.045, in.view_depth > 4.0), WBOIT_MACOS);
     var a8 = u32(clamp(a, 0.0, 1.0) * 255.0 + 0.5);
-    let shows = (a >= 0.004 && a8 != 0u) || glare;
+    let shows = (a >= alpha_floor && a8 != 0u) || glare;
     // its glow (LLDrawPoolAlpha's emissives): what is in front of it dims
     // it, its own alpha does not
     var glow = 0.0;
