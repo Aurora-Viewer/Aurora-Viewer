@@ -188,6 +188,31 @@ fn one_step(event: &egui::Event, mac: bool) -> Option<(bool, bool)> {
     }
 }
 
+/// A Mac Ctrl+B/F as the plain Left/Right arrow it stands for: egui moves
+/// the primary end of a selection one code point for Ctrl+B/F before
+/// collapsing it, where an arrow collapses it to its side, the one move
+/// `step` predicts (a letter typed after it in the same frame would split a
+/// character otherwise).
+fn as_arrow(event: egui::Event, forward: bool) -> egui::Event {
+    use egui::{Event, Key, Modifiers};
+    match event {
+        Event::Key {
+            key: Key::B | Key::F,
+            physical_key,
+            pressed,
+            repeat,
+            ..
+        } => Event::Key {
+            key: if forward { Key::ArrowRight } else { Key::ArrowLeft },
+            physical_key,
+            pressed,
+            repeat,
+            modifiers: Modifiers::NONE,
+        },
+        event => event,
+    }
+}
+
 /// `range` after one step over a whole character, and the number of egui's
 /// one-code-point steps that make it: without Shift a selection collapses to
 /// the side of the arrow in one press, as egui does.
@@ -230,7 +255,7 @@ pub(super) fn step_arrows(ui: &mut egui::Ui, id: egui::Id, text: &str) -> bool {
         if leading && let (Some((forward, shift)), Some(current)) = (one_step(&event, mac), range) {
             let (moved, presses) = step(text, current, forward, shift);
             range = Some(moved);
-            out.extend(std::iter::repeat_n(event, presses.max(1)));
+            out.extend(std::iter::repeat_n(as_arrow(event, forward), presses.max(1)));
             continue;
         }
         leading = leading && !acts(&event);

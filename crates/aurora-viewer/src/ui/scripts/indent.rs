@@ -376,6 +376,21 @@ mod tests {
     }
 
     #[test]
+    fn mac_ctrl_b_and_f_step_like_the_arrows() {
+        // #5753: on a Mac, Ctrl+B / Ctrl+F with a selection collapse it to
+        // its side like Left / Right, so a letter typed in the same frame
+        // never lands inside the emoji
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mut source = "x\u{1F3F5}\u{FE0F}y".to_owned();
+        setup(&ctx, &mut source, 1, 3);
+        frame(&ctx, &mut source, vec![key(Key::B, Modifiers::CTRL), Event::Text("a".into())], 0.1);
+        assert_eq!(source, "xa\u{1F3F5}\u{FE0F}y");
+        let cursor = frame(&ctx, &mut source, vec![key(Key::F, Modifiers::CTRL)], 0.2);
+        assert_eq!(cursor.primary.index.0, 4, "over the whole emoji");
+    }
+
+    #[test]
     fn real_keyboard_multiline_tab_comments_and_undo_preserve_the_selection() {
         let ctx = egui::Context::default();
         let mut source = "éあ\n  second\nthird".to_owned();
