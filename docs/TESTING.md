@@ -483,7 +483,10 @@ A timed run has neither of those two, and power saving's only when
 `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for it. Its other caps
 stay, and the lowest wins: the user cap, the `--fps-limit` argument's, and on
 the login screen, as in every run, the screen's refresh rate, even with the
-user cap off (`frame_cap`).
+user cap off (`frame_cap`). A headset that presents is the one exception: it
+paces the frames itself, so of these caps only `--fps-limit` holds it, not the
+user cap (`AURORA_FPS_LIMIT` included), the background cap nor the screen's
+rate.
 
 ## Screenshots
 
@@ -15746,8 +15749,9 @@ What the inventory must show with these scenarios:
   full rate. A lower user limit or `--fps-limit` still applies, in a timed
   run too: the lowest wins. So do the unfocused limit and gaming mode outside a timed
   run; a timed run has neither (it counts or measures frames, often in a
-  window that never had the focus: `frame_cap`, `gaming_mode::cap`). A
-  headset that presents is left alone.
+  window that never had the focus: `frame_cap`, `gaming_mode::cap`). Power
+  saving leaves a headset that presents alone, and so does the user limit:
+  of the limits above only `--fps-limit` applies to it.
 - **`AURORA_LOD_FADE=0|1`** (`scene/lod_fade.rs`, `lod_fade_hides` in
   object.wgsl): with 1, an object that changes its level of detail shows
   its old level and its new one through a complementary dither for a
