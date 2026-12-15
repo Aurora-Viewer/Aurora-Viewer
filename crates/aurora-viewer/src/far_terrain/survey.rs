@@ -596,12 +596,13 @@ impl Square {
 }
 
 const MAGIC: [u8; 4] = *b"AFSV";
+/// 7: the cuts up to 450 m over the ground (96 m before);
 /// 6: what floats up to the last cut (a sky platform) in the pictures;
 /// 5: blended metal among the see-through faces (a lake's water made with a
 /// glTF material); 4: see-through faces in the pictures; 3: the prints of
 /// the squares' objects; 2: the parts of the squares (1
 /// kept whole squares only).
-const VERSION: u16 = 6;
+const VERSION: u16 = 7;
 
 /// Whose a survey file is, without the rest of it: the grid's mark, the
 /// region and when it was last added to (`heights::heights_header`'s for
@@ -654,10 +655,11 @@ impl Kept for RegionSurvey {
                 _ => u16_at(32 + k * 2)?,
             };
         }
-        // (a picture of before the sixth version, without what floats,
-        // keeps no print: pictured again once, on the next visit)
+        // (a picture of before the seventh version, without what floats or
+        // without what is more than 96 m up, keeps no print: pictured again
+        // once, on the next visit)
         let mut prints = [0; 16];
-        if version >= 6 {
+        if version >= 7 {
             for (k, p) in prints.iter_mut().enumerate() {
                 *p = u64_at(64 + k * 8)?;
             }
@@ -1012,6 +1014,16 @@ mod tests {
         assert_eq!((standing(20.0, &over_house), shown(1, 20.0, &over_house)), ((6.0, 1), 3));
         assert_eq!(shown(1, 20.0, &[26.0; 4]), 1, "the house alone");
         assert_eq!(shown(4, 20.0, &[31.0, 43.0, 67.0, 100.0]), 4, "the tower");
+        // a sky platform 300 m over bare land, in the last cut only: shown,
+        // with no height
+        let sky = [none, none, none, none, none, 320.0];
+        assert_eq!((standing(20.0, &sky), shown(0, 20.0, &sky)), ((0.0, 0), 6));
+        // the same over a tower of 100 m: the tower's height, the
+        // platform's colour
+        let over_tower = [32.0, 44.0, 68.0, 116.0, 120.0, 320.0];
+        assert_eq!((standing(20.0, &over_tower), shown(5, 20.0, &over_tower)), ((100.0, 5), 6));
+        // a tower of 300 m stands that high
+        assert_eq!(standing(20.0, &[32.0, 44.0, 68.0, 116.0, 212.0, 320.0]), (300.0, 6));
         assert_eq!(shown(0, 20.0, &[19.95; 4]), 1);
         assert_eq!(shown(0, 20.0, &[19.5; 4]), 0);
         assert_eq!(shown(0, 20.0, &[none; 4]), 0);
@@ -1061,6 +1073,8 @@ mod tests {
                 layer(&house),
                 layer(&house),
                 layer(&house),
+                layer(&high),
+                layer(&high),
                 layer(&high),
             ],
         }
@@ -1185,10 +1199,10 @@ mod tests {
         assert_eq!(RegionSurvey::decode(&data, 7, 8), None);
         assert_eq!(RegionSurvey::decode(&data[..data.len() / 2], 7, 9), None);
         assert_eq!(RegionSurvey::decode(&[], 7, 9), None);
-        // a file of the fifth version, without what floats: its prints
-        // dropped, pictured again once
+        // a file of the sixth version, without what is more than 96 m up:
+        // its prints dropped, pictured again once
         let mut fourth = data.clone();
-        fourth[4..6].copy_from_slice(&5u16.to_le_bytes());
+        fourth[4..6].copy_from_slice(&6u16.to_le_bytes());
         assert_eq!(
             RegionSurvey::decode(&fourth, 7, 9).map(|s| (s.parts, s.prints)),
             Some((two.parts, [0; 16]))

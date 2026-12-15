@@ -5968,6 +5968,7 @@ impl Scene {
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
             see_through: Vec::new(),
+            cuts: aurora_render::far_survey::FIRST_CUT,
             tag,
             reply,
         };
@@ -5996,6 +5997,9 @@ impl Scene {
         if survey.range[0] > survey.range[1] {
             return None;
         }
+        // (how low and how high the ground, or the sea, may be under an
+        // object: which cuts it adds to, `cuts_reached`)
+        let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
@@ -6053,6 +6057,7 @@ impl Scene {
             // survey's shader: roads and decals are often blended; those
             // parts drawn again apart, laid over what is under them: a
             // lake's water)
+            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
             survey
                 .objects
                 .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));

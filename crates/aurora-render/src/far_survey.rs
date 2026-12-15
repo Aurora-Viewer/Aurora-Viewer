@@ -18,8 +18,28 @@ use std::sync::mpsc::Sender;
 
 /// Pixels along a survey's side.
 pub const PIXELS: u32 = 128;
-/// How far over the ground each layer is cut (m).
-pub const CUTS: [f32; 4] = [12.0, 24.0, 48.0, 96.0];
+/// How far over the ground each layer is cut (m). Each about twice the one
+/// before, so that what stands is told from what hangs over it
+/// (`far_terrain/survey.rs`, `standing`); the last is how high the pictures
+/// go: a sky platform up to 450 m over the land shows, as on the grid's own
+/// map, what is higher does not (human choice, 2026-12-15).
+pub const CUTS: [f32; 6] = [12.0, 24.0, 48.0, 96.0, 192.0, 450.0];
+/// Every cut drawn (`Survey::cuts`).
+pub const ALL_CUTS: u8 = (1 << CUTS.len()) - 1;
+/// The lowest cut alone, always drawn: where `Survey::cuts` starts.
+pub const FIRST_CUT: u8 = 1;
+
+/// The cuts (a bit each, `Survey::cuts`) that something reaching from `low`
+/// to `high` (m) adds to: those it shows in more than in the cut below.
+/// `base`: the lowest and highest the ground (or the sea) may be under it.
+/// A cut nothing adds to is the one below it again, and is not drawn. The
+/// lowest cut is not told here: it is always drawn.
+pub fn cuts_reached(base: [f32; 2], low: f32, high: f32) -> u8 {
+    (1..CUTS.len())
+        .filter(|&k| high > base[0] + CUTS[k - 1] && low <= base[1] + CUTS[k])
+        .fold(0, |mask, k| mask | 1 << k)
+}
+
 /// The ground, then the cuts.
 const LAYERS: u32 = 1 + CUTS.len() as u32;
 /// What a pixel with nothing holds.
@@ -45,6 +65,9 @@ pub struct Survey {
     pub objects: Vec<DrawCmd>,
     /// The blended faces of `objects` again, for their see-through parts.
     pub see_through: Vec<DrawCmd>,
+    /// The cuts to draw, a bit each (`FIRST_CUT`, `cuts_reached`): one that
+    /// nothing adds to takes the picture of the cut below it.
+    pub cuts: u8,
     pub tag: u64,
     pub reply: Sender<Picture>,
 }
@@ -66,6 +89,7 @@ pub struct Picture {
     pub layers: Vec<Layer>,
 }
 
+#[derive(Clone)]
 pub struct Layer {
     /// sRGB colours; alpha 0 where nothing was drawn, or where the texture is
     /// still loading.
@@ -87,6 +111,7 @@ struct Flight {
     buffer: wgpu::Buffer,
     tag: u64,
     water: f32,
+    cuts: u8,
     reply: Sender<Picture>,
     state: Arc<AtomicU8>,
 }
@@ -377,6 +402,11 @@ impl Surveyor {
             [(0, a), (a, b), (a + b, c), (a + b + c, d)].map(|(first, n)| (first as u64 * stride, n as u32))
         };
         for index in 0..LAYERS {
+            // (a cut nothing adds to: not drawn, `read` gives it the cut
+            // below)
+            if index > 0 && survey.cuts & 1 << (index - 1) == 0 {
+                continue;
+            }
             let (color, height) = (layer(&t.colors, index), layer(&t.heights, index));
             let clear = |value: wgpu::Color| wgpu::Operations {
                 load: wgpu::LoadOp::Clear(value),
@@ -491,6 +521,7 @@ impl Surveyor {
             buffer: readback,
             tag: survey.tag,
             water: survey.water,
+            cuts: survey.cuts | FIRST_CUT,
             reply: survey.reply.clone(),
             state: Arc::new(AtomicU8::new(ENCODED)),
         });
@@ -522,7 +553,7 @@ impl Surveyor {
                             .buffer
                             .get_mapped_range(..)
                             .ok()
-                            .and_then(|view| read(&view, flight.tag, flight.water));
+                            .and_then(|view| read(&view, flight.tag, flight.water, flight.cuts));
                         flight.buffer.unmap();
                         if let Some(picture) = picture {
                             let _ = flight.reply.send(picture);
@@ -541,13 +572,20 @@ impl Surveyor {
     }
 }
 
-/// The layers of a readback; None when it is too short.
-fn read(data: &[u8], tag: u64, water: f32) -> Option<Picture> {
+/// The layers of a readback; None when it is too short. A cut not drawn
+/// (`cuts`, a bit each) is the one below it.
+fn read(data: &[u8], tag: u64, water: f32, cuts: u8) -> Option<Picture> {
     let size = (ROW * PIXELS) as usize;
     let part = |k: usize| data.get(k * size..(k + 1) * size);
-    let layers = (0..LAYERS as usize)
-        .map(|k| {
-            Some(Layer {
+    let mut layers: Vec<Layer> = Vec::with_capacity(LAYERS as usize);
+    for k in 0..LAYERS as usize {
+        if k > 1 && cuts & 1 << (k - 1) == 0 {
+            let below = layers.last()?.clone();
+            layers.push(below);
+            continue;
+        }
+        layers.push({
+            Layer {
                 rgba: part(k)?.to_vec(),
                 heights: part(LAYERS as usize + k)?
                     .as_chunks::<4>()
@@ -559,9 +597,9 @@ fn read(data: &[u8], tag: u64, water: f32) -> Option<Picture> {
                     0 => Vec::new(),
                     _ => part(2 * LAYERS as usize + k - 1)?.to_vec(),
                 },
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
+            }
+        });
+    }
     Some(Picture { tag, water, layers })
 }
 
@@ -659,12 +697,32 @@ mod tests {
         data[at..at + 4].copy_from_slice(&42.5f32.to_le_bytes());
         // the see-through faces of the second cut (layer 2)
         data[size * (LAYERS as usize * 2 + 1) + 3] = 76;
-        let p = read(&data, 9, 20.0).expect("picture");
+        let p = read(&data, 9, 20.0, ALL_CUTS).expect("picture");
         assert_eq!((p.tag, p.layers.len()), (9, LAYERS as usize));
         assert_eq!(p.layers[2].rgba[0], 77);
         assert_eq!(p.layers[3].heights[1], 42.5);
         assert!(p.layers[0].veil.is_empty(), "none for the ground");
         assert_eq!((p.layers[2].veil[3], p.layers[1].veil[3]), (76, 0));
-        assert!(read(&data[..data.len() - 1], 9, 20.0).is_none());
+        assert!(read(&data[..data.len() - 1], 9, 20.0, ALL_CUTS).is_none());
+        // a cut not drawn is the one below it, whatever was left there
+        data[size * 4] = 55;
+        let p = read(&data, 9, 20.0, ALL_CUTS & !(1 << 3)).expect("picture");
+        assert_eq!((p.layers[3].rgba[0], p.layers[4].rgba[0], p.layers[5].rgba[0]), (0, 0, 0));
+        assert_eq!((p.layers[4].heights[1], p.layers[4].veil.len()), (42.5, p.layers[3].veil.len()));
+    }
+
+    #[test]
+    fn a_cut_is_drawn_only_where_something_adds_to_it() {
+        // the ground between 20 and 30 m: a house up to 40 m adds to the
+        // 24 m cut at most (it may stand where the ground is at 20)
+        assert_eq!(cuts_reached([20.0, 30.0], 20.0, 40.0), 1 << 1);
+        // under the lowest cut everywhere: nothing more than it
+        assert_eq!(cuts_reached([20.0, 30.0], 20.0, 31.0), 0);
+        // a platform 300 m up: the last cut alone, not the 192 m one
+        assert_eq!(cuts_reached([20.0, 20.0], 319.0, 321.0), 1 << 5);
+        // a tower from the ground to 300 m: every cut
+        assert_eq!(cuts_reached([20.0, 20.0], 20.0, 320.0) | FIRST_CUT, ALL_CUTS);
+        // over the last cut: none
+        assert_eq!(cuts_reached([20.0, 20.0], 500.0, 520.0), 0);
     }
 }
