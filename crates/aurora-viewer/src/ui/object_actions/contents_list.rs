@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only

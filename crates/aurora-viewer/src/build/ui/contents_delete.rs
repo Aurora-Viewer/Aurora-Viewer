@@ -1,9 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llinventoryfunctions.cpp, newview/llpanelobjectinventory.cpp
-//     Copyright (C) 2010, Linden Research, Inc.
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llinventoryfunctions.cpp,
+//     newview/llpanelobjectinventory.cpp, llui/llfolderview.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/notifications.xml,
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
