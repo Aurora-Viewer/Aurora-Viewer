@@ -1363,9 +1363,9 @@ inventory-move-selection-count = खिसकाएँ { $count } वस्त�
 inventory-move-no-folders = इस फ़िल्टर के लिए कोई फ़ोल्डर उपलब्ध नहीं है.
 inventory-widen = विंडो चौड़ा करें
 inventory-additional-window = अतिरिक्त सूची विंडो
-inventory-items-count =
-    { $count ->
-       *[other] { $number } आइटम
+inventory-items-count = { $count ->
+    [one] { $number } आइटम
+   *[other] { $number } आइटम
     }
 inventory-count-tooltip =
     वस्तुएँ: { $items }
@@ -1975,8 +1975,14 @@ language-file-browse = ब्राउज़ करें…
 language-file-choose = भाषा फ़ाइल चुनें
 language-file-filter = Fluent भाषा फ़ाइल
 language-file-none = अभी कोई फ़ाइल नहीं चुनी गई है। सूची में चुनी हुई भाषा इस्तेमाल हो रही है।
-language-file-in-use = इस्तेमाल में: { $name } ({ $count } संदेश)
-language-file-errors = { $count } अनुवाद प्रविष्टियाँ पढ़ी नहीं जा सकीं। उनका टेक्स्ट अंग्रेज़ी में दिखेगा।
+language-file-in-use = इस्तेमाल में: { $name } ({ $count ->
+    [one] { $count } संदेश
+   *[other] { $count } संदेश
+    })
+language-file-errors = { $count ->
+    [one] { $count } अनुवाद प्रविष्टि पढ़ी नहीं जा सकी। उसका टेक्स्ट अंग्रेज़ी में दिखेगा।
+   *[other] { $count } अनुवाद प्रविष्टियाँ पढ़ी नहीं जा सकीं। उनका टेक्स्ट अंग्रेज़ी में दिखेगा।
+    }
 language-file-unnamed = फ़ाइल का नाम de.ftl या pt-BR.ftl जैसा भाषा कोड नहीं है। बहुवचन के लिए अंग्रेज़ी के नियम इस्तेमाल होंगे।
 language-file-next = अगली बार शुरू होने पर: { $name }
 language-file-failed = { $name } इस्तेमाल नहीं हो सकती ({ $reason })। सूची की भाषा इस्तेमाल होगी।
@@ -1985,7 +1991,10 @@ language-file-unreadable = फ़ाइल पढ़ी नहीं जा स�
 language-file-too-large = फ़ाइल बहुत बड़ी है
 language-file-not-text = फ़ाइल में UTF-8 टेक्स्ट नहीं है
 language-file-empty = फ़ाइल में कोई संदेश नहीं है
-language-item-count = { $count } आइटम
+language-item-count = { $count ->
+    [one] { $count } आइटम
+   *[other] { $count } आइटम
+    }
 ui-inventory-failed = { "  (विफल)" }
 cmdline-dice-exploded = { "  ^-- विस्फोट" }
 cmdline-dice-penetrated = { "  ^-- प्रवेश किया" }
@@ -3554,7 +3563,10 @@ ui-options-backup-restore-from = { $date } का बैकअप, Aurora { $ver
 ui-options-backup-part-settings = प्राथमिकताएँ, रंग, शॉर्टकट और बार
 ui-options-backup-part-layout = विंडो की व्यवस्था
 ui-options-backup-part-skin = स्किन (थीम और लेआउट फ़ाइलें)
-ui-options-backup-part-accounts = { $count } खातों की फ़ाइलें
+ui-options-backup-part-accounts = { $count ->
+    [one] { $count } खाते की सेटिंग फ़ाइलें
+   *[other] { $count } खातों की सेटिंग फ़ाइलें
+    }
 ui-options-backup-account-kept = जिस खाते में लॉग इन है, उसकी फ़ाइलें बनी रहती हैं। उन्हें भी बहाल करने के लिए लॉगिन स्क्रीन से बहाली शुरू करें।
 ui-options-backup-restore-confirm = बहाल करें
 ui-options-backup-restored = बैकअप से सेटिंग बहाल हो गई।
@@ -8651,7 +8663,7 @@ ui-places-no-match = कोई जगह मेल नहीं खाती “
 ui-places-no-favorites = अपने पसंदीदा में जोड़ने के लिए किसी स्थलचिह्न का तारा क्लिक करें.
 ui-places-no-landmarks = अभी तक कोई लैंडमार्क नहीं है. जहाँ आप खड़े हैं वहाँ एक बनाएँ "Landmark here" के साथ.
 ui-places-choose = सूची में से एक स्थान चुनें.
-ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "आप छोड़ने वाले हैं " }{ $value0 }{ " m² of land. If you abandon this parcel, it will no longer belong to you, but you will receive no L$.\u000A\u000AAbandon this land?" }
+ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "आप " }{ $value0 }{ " वर्ग मीटर भूमि का स्वामित्व छोड़ने वाले हैं। अगर आप इस भूखंड का स्वामित्व छोड़ते हैं, तो यह आपका नहीं रहेगा और आपको कोई L$ नहीं मिलेगा।\u000A\u000Aक्या आप इस भूमि का स्वामित्व छोड़ना चाहते हैं?" }
 ui-worldmap-you-are-here = आप यहाँ हैं
 ui-land-dialogs-you-are-about-to-remove-all-applied-settings-do = आप सभी लागू विन्यासों को मिटाने वाले हैं. क्या आप सचमुच जारी रखना चाहते हैं?
 ui-emoji-travel = यात्रा
@@ -9956,7 +9968,10 @@ update-check = अपडेट देखें
 update-check-hint = उपलब्ध अद्यतन दिखाएँ, छोड़े गए संस्करणों सहित.
 update-required-title = अद्यतन आवश्यक है
 update-required = यह संस्करण अब समर्थित नहीं है. लॉगइन करने से पहले ऑरोरा अद्यतन करें.
-update-grace = यह संस्करण अब समर्थित नहीं है. आप अभी भी इसके लिए लॉगइन कर सकते हैं { $hours } h, तो अद्यतन की आवश्यकता होगी.
+update-grace = { $hours ->
+    [one] यह संस्करण अब समर्थित नहीं है। आप अगले { $hours } घंटे तक लॉग इन कर सकते हैं। उसके बाद आपको Aurora अपडेट करना होगा।
+   *[other] यह संस्करण अब समर्थित नहीं है। आप अगले { $hours } घंटे तक लॉग इन कर सकते हैं। उसके बाद आपको Aurora अपडेट करना होगा।
+    }
 update-grace-later = जैसे भी हो लॉगइन करें ({ $hours } बायाँ
 update-grace-later-hint = इस विंडो को बंद करें तथा लॉगइन करें. अगले प्रारंभ में अद्यतन फिर से प्रस्तावित किया जाएगा.
 update-login-required = लॉगइन अवरुद्ध: जारी रखने के लिए आवश्यक अद्यतन संस्थापित करें.
@@ -10537,9 +10552,9 @@ people-sort = क्रमबद्ध करें
 people-sort-arrival = आने का समय
 people-sum-nearby = आपके आस-पास
 people-sum-earshot = सुनने की सीमा में
-people-sum-friends =
-    { $count ->
-       *[other] मित्र
+people-sum-friends = { $count ->
+    [one] मित्र
+   *[other] मित्र
     }
 people-band-whisper = फुसफुसाहट · { $range } m
 people-band-say = सामान्य बातचीत · { $range } m
@@ -17241,3 +17256,686 @@ ui-options-object-chat-bubbles-hint = आस-पास की वस्तुओ
 
 ui-options-power-saving-heat = कंप्यूटर गर्म है। फ़्रेम दर { $fps } FPS तक सीमित है।
 ui-options-power-saving-low-power = कम ऊर्जा मोड चालू है। फ़्रेम दर { $fps } FPS तक सीमित है।
+
+render-types-load-objects = ऑब्जेक्ट लोड करें
+toolbar-interface-lock = इंटरफ़ेस लॉक करें
+login-news-all = सभी समाचार
+login-news-read = लेख पढ़ें
+import-local-gpu-refused = वीडियो मेमोरी में इस टेक्सचर के लिए जगह नहीं है। थोड़ी देर बाद फिर कोशिश करें।
+import-quick-preview = “टेक्सचर आयात करें” से अपलोड करने से पहले चित्र का पूर्वावलोकन दिखाएँ
+import-quick-preview-help = हर बार फ़ाइलें चुनने पर उनके चित्र, नाम, विवरण और अपलोड का आकार दिखता है। इसके बाद आप अपलोड कर सकते हैं या रद्द कर सकते हैं, भले ही अपलोड मुफ़्त हो। बंद होने पर मुफ़्त चित्र तुरंत अपलोड होते हैं और शुल्क वाले चित्रों के लिए केवल कीमत की पुष्टि माँगी जाती है।
+import-quick-preview-position = { $count } में से चित्र { $index }
+import-quick-preview-upload = { $count ->
+    [one] अपलोड करें (L${ $cost })
+   *[other] { $count } चित्र अपलोड करें (L${ $cost })
+    }
+ui-profile-pick-saving = पसंदीदा स्थान सहेजा जा रहा है…
+ui-profile-pick-location-pending = पसंदीदा स्थान की जानकारी की प्रतीक्षा है
+ui-profile-pick-unconfirmed = पसंदीदा स्थान की पुष्टि नहीं हुई। हो सकता है वह सहेजा न गया हो। फिर कोशिश करने पर स्थान की जानकारी दोबारा माँगी जाएगी। स्थान का पता चलने पर आप बदलाव सहेज सकते हैं।
+cli-login-requires-two-values = --login के लिए पहला नाम और उपनाम देना ज़रूरी है
+cli-login-password-ignored = --login में दिया गया पासवर्ड अब अनदेखा किया जाता है। Aurora इस खाते के लिए याद रखा गया पासवर्ड इस्तेमाल करता है।
+ui-options-dlss-fg-status-held-room = फ़्रेम जेनरेशन फ़िलहाल बंद है, क्योंकि वीडियो मेमोरी में जगह नहीं है। पर्याप्त जगह मिलने पर यह अपने आप शुरू हो जाएगा। जगह खाली करने के लिए “टेक्सचर मेमोरी” कम करें, विंडो छोटी करें या ग्राफ़िक्स कार्ड इस्तेमाल करने वाले दूसरे प्रोग्राम बंद करें।
+ui-options-metalfx-reactive-help = MetalFX हर फ़्रेम में काँच, कणों और पानी के बनते ही उन्हें ध्यान में रखता है ताकि उनके पीछे निशान न छूटें। यह प्रयोगात्मक है और डिफ़ॉल्ट रूप से बंद है। इसमें फ़्रेम के समय का कुछ प्रतिशत अतिरिक्त लगता है और अब तक कोई दिखने वाला सुधार नहीं मिला है।
+ui-options-far-terrain-help = दृश्य दूरी से परे समुद्र तट, पहाड़ियाँ और पर्वत दिखाता है। शुरू में वहाँ की ज़मीन सपाट दिखती है। इस विकल्प को चालू रखकर किसी क्षेत्र में जाने पर उसका वास्तविक आकार इस कंप्यूटर पर अगली बार के लिए सहेज लिया जाता है। जिन क्षेत्रों में आप नहीं गए हैं, उन्हें विश्व मानचित्र से बनी सपाट ज़मीन के रूप में दिखाया जाता है। इतनी दूरी पर अवतार नहीं दिखते। ऑब्जेक्ट केवल “दूर के भूभाग पर मौजूद वस्तुएँ” चालू होने पर दिखते हैं। वहाँ किसी चीज़ पर क्लिक नहीं किया जा सकता। इसका व्यवहार Firestorm से अलग है।
+ui-options-far-terrain-distance-help = दूर का भूभाग कितने किलोमीटर तक दिखाई देगी। 0.25 किमी में आपके आसपास का लगभग एक क्षेत्र भर जाता है। ग्रह की वक्रता चालू होने पर यह क्षितिज तक जाती है।
+ui-options-far-objects-help = आप जिन क्षेत्रों में जा चुके हैं, वहाँ की इमारतों और बड़े ऑब्जेक्ट की सरल प्रतिकृतियाँ दिखाता है। ये लगभग 2.5 किमी तक और दूर के भूभाग की तय सीमा के भीतर ही दिखती हैं। आपके वहाँ रहने के दौरान ये इस कंप्यूटर पर सहेजी जाती हैं, इसलिए कुछ प्रतिकृतियाँ पुरानी हो सकती हैं। इन पर क्लिक नहीं किया जा सकता। इसका व्यवहार Firestorm से अलग है।
+ui-options-far-regions-help = मौजूदा ग्रिड के वे क्षेत्र देखें जिनकी ज़मीन और ऑब्जेक्ट इस कंप्यूटर पर दूर के भूभाग के लिए सहेजे गए हैं। सूची बताती है कि हर क्षेत्र आख़िरी बार कब देखा गया और उसने कितनी जगह ली है। किसी क्षेत्र को हटाने पर वह अगली बार वहाँ जाने पर फिर सहेज लिया जाएगा।
+far-regions-title = सहेजे गए क्षेत्र
+far-regions-help = इस ग्रिड में दूर के भूभाग के लिए इस कंप्यूटर पर सहेजे गए क्षेत्र। सबसे हाल में देखे गए क्षेत्र ऊपर हैं। “हटाएँ” से किसी क्षेत्र का सहेजा गया डेटा मिटता है, जैसे तब का डेटा जब क्षेत्र अभी लोड हो रहा था। अगली बार वहाँ जाने पर यह फिर सहेजा जाएगा।
+far-regions-offline = किसी ग्रिड के सहेजे गए क्षेत्र देखने के लिए उसमें लॉग इन करें।
+far-regions-reading = सहेजे गए क्षेत्र पढ़े जा रहे हैं…
+far-regions-none = { $grid } के लिए अभी कुछ सहेजा नहीं गया है। दूर का भूभाग चालू रखने पर आपके दौरे के दौरान क्षेत्र सहेजे जाते हैं।
+far-regions-summary = { $count ->
+    [one] 1 क्षेत्र, { $size }
+   *[other] { $count } क्षेत्र, { $size }
+    }
+far-regions-search = क्षेत्र के नाम से खोजें
+far-regions-land = ज़मीन
+far-regions-land-objects = ज़मीन और ऑब्जेक्ट
+far-regions-forget = हटाएँ
+far-regions-forget-sure = मिटाएँ?
+app-gpu-stall-software =
+    { $seconds } सेकंड से कोई नया फ़्रेम नहीं बना है। ग्राफ़िक्स कार्ड उपलब्ध न होने से CPU दृश्य बना रहा है। जटिल दृश्य में इतना समय लग सकता है। Aurora अभी चल रहा है और दुनिया, आवाज़ और चैट काम कर रही हैं।
+
+    आप ये उपाय कर सकते हैं
+    • थोड़ी देर प्रतीक्षा करें। दृश्य धीरे-धीरे वापस आएगा।
+    • Aurora को अगली बार शुरू करते समय उसका सुझाया सुरक्षित ग्राफ़िक्स विकल्प चुनें।
+    • ग्राफ़िक्स कार्ड दोबारा इस्तेमाल करने के लिए पहले देखें कि अभी उसका इस्तेमाल क्यों नहीं हो रहा है। लॉगिन स्क्रीन और प्राथमिकताएँ › ग्राफ़िक्स › ग्राफिक्स कार्ड में इसका कारण मिलेगा।
+
+    और प्रतीक्षा करें? “हाँ” चुनने पर प्रतीक्षा जारी रहेगी। “नहीं” चुनने पर Aurora आपको ठीक से लॉग आउट करके बंद हो जाएगा।
+app-gpu-stall-software-chosen =
+    { $seconds } सेकंड से कोई नया फ़्रेम नहीं बना है। आपने सॉफ़्टवेयर रेंडरर चुना है, इसलिए CPU दृश्य बना रहा है। जटिल दृश्य में इतना समय लग सकता है। Aurora अभी चल रहा है और दुनिया, आवाज़ और चैट काम कर रही हैं।
+
+    आप ये उपाय कर सकते हैं
+    • थोड़ी देर प्रतीक्षा करें। दृश्य धीरे-धीरे वापस आएगा।
+    • अगली बार से ग्राफ़िक्स कार्ड इस्तेमाल करने के लिए प्राथमिकताएँ › ग्राफ़िक्स › ग्राफिक्स कार्ड में “स्वचालित” चुनें। अगर AURORA_GPU सेट है, तो उसे हटाएँ।
+
+    और प्रतीक्षा करें? “हाँ” चुनने पर प्रतीक्षा जारी रहेगी। “नहीं” चुनने पर Aurora आपको ठीक से लॉग आउट करके बंद हो जाएगा।
+app-gpu-software-failed = Aurora { $gpu } को शुरू नहीं कर सका, इसलिए CPU हर फ़्रेम बना रहा है। व्यूअर बहुत धीमा चलेगा और प्रतिक्रिया देना बंद कर सकता है। कारण नीचे दिया गया है। अगर कार्ड Aurora के साथ संगत है, तो नया ग्राफ़िक्स ड्राइवर मदद कर सकता है।
+app-gpu-software-cannot-present = { $gpu } व्यूअर की विंडो में चित्र नहीं बना सकता, इसलिए CPU हर फ़्रेम बना रहा है। व्यूअर बहुत धीमा चलेगा और प्रतिक्रिया देना बंद कर सकता है। मॉनिटर की केबल मदरबोर्ड से निकालकर ग्राफ़िक्स कार्ड में लगाएँ।
+app-gpu-software-asked-gone = प्राथमिकताओं में या AURORA_GPU से चुना गया { $gpu } नहीं मिला। Vulkan को कोई दूसरा ग्राफ़िक्स कार्ड भी नहीं मिला, इसलिए CPU हर फ़्रेम बना रहा है। व्यूअर बहुत धीमा चलेगा और प्रतिक्रिया देना बंद कर सकता है। हो सकता है कार्ड का ड्राइवर मौजूद न हो या लोड न हुआ हो। उसे दोबारा इंस्टॉल करें और कंप्यूटर रीस्टार्ट करें।
+app-gpu-software-chosen = आपने यहाँ या AURORA_GPU से सॉफ़्टवेयर रेंडरर चुना है, इसलिए CPU हर फ़्रेम बना रहा है और व्यूअर बहुत धीमा चलता है। अगली बार से ग्राफ़िक्स कार्ड इस्तेमाल करने के लिए यहाँ “स्वचालित” चुनें और अगर AURORA_GPU सेट है, तो उसे हटाएँ।
+app-gpu-software-lacks-descriptor-indexing = ग्राफ़िक्स ड्राइवर में Aurora के लिए ज़रूरी डेस्क्रिप्टर इंडेक्सिंग (टेक्सचर बाइंडिंग ऐरे) का समर्थन नहीं है।
+app-gpu-software-lacks-first-instance = ग्राफ़िक्स ड्राइवर चुने हुए इंस्टेंस से इंडायरेक्ट ड्रॉ शुरू नहीं कर सकता (indirect first instance)। Aurora के लिए यह सुविधा ज़रूरी है।
+ui-options-chat-usernames-hint = आस-पास की चैट और हर बातचीत में प्रत्येक संदेश के प्रदर्शन नाम के साथ उपयोगकर्ता नाम दिखाता है। नाम टैग और बातचीत की शीर्ष पट्टी में उपयोगकर्ता नाम बना रहता है। इसके लिए अवतार › नाम में उपयोगकर्ता नाम वाला विकल्प चुनें।
+ui-options-recent-emojis-toggle = हाल के इमोजी दिखाने या छिपाने का तरीका
+ui-options-recent-emojis-toggle-hint = चैट पट्टी और बातचीत विंडो में हाल के इमोजी की पंक्ति दिखाने या छिपाने का तरीका चुनें। “केवल प्राथमिकताओं से” चुनने पर ऊपर वाला स्विच लागू होता है।
+ui-options-recent-emojis-toggle-arrow = इमोजी बटन के पहले का तीर
+ui-options-recent-emojis-toggle-right-click = इमोजी बटन पर दायाँ क्लिक
+ui-options-recent-emojis-toggle-off = केवल प्राथमिकताओं से
+ui-options-chat-people-look-hint = लोगों के संदेशों की शैली प्राथमिकताएँ › Aurora › विंडो में चुनी गई बातचीत की शैली पर निर्भर है। इस पेज के दो संक्षिप्त पंक्ति विकल्प उन पर लागू नहीं होते। संक्षिप्त शैली में आस-पास की चैट और सभी बातचीत में हर संदेश एक पंक्ति में बिना चित्र के दिखता है।
+ui-options-unread-mark = सूची में अपठित बातचीत
+ui-options-unread-mark-hint = बातचीत सूची में अपठित संदेशों का संकेत चुनें। बाईं ओर सही का निशान, प्रविष्टि के पीछे धूसर स्पंदन या चित्र के चारों ओर धूसर चमक दिखाई जा सकती है। नया संदेश आने पर स्पंदन और चमक कुछ समय के लिए गतिशील होते हैं और बातचीत पढ़े जाने तक हल्के दिखाई देते हैं।
+ui-options-unread-mark-tick = सही का निशान
+ui-options-unread-mark-pulse = स्पंदन
+ui-options-unread-mark-glow = चमक
+ui-options-chat-thumbnails-scroll-hint = जब सभी खुली बातचीत के थंबनेल एक साथ न समाएँ, तो उन्हें दो तीरों से स्क्रॉल करें। नीचे की पट्टी के बीच वाले बटन अपनी जगह बने रहते हैं। विकल्प बंद होने पर “+N” वाले खाने में बाकी बातचीत दिखती हैं और थंबनेल बटनों को खिसका देते हैं।
+ui-contacts-enter-confirms-tip = नीचे के बटन की तरह Enter दबाने से पुष्टि होती है।
+dev-toolbox-kind-action = कार्रवाई
+dev-toolbox-t2 = शेडर फिर से लोड करें
+dev-toolbox-shader-reload-started = सोर्स कोड की वर्किंग कॉपी से शेडर फिर लोड किए जा रहे हैं…
+dev-toolbox-shader-reload-done = शेडर { $ms } ms में फिर लोड हो गए। बदली गई फ़ाइलें: { $files }
+dev-toolbox-shader-reload-failed = शेडर फिर लोड नहीं हो सके। मौजूदा शेडर रखे गए हैं: { $error }
+monitor-gpu-by-pass = इस ग्राफ़िक्स कार्ड पर हर रेंडर पास का समय अलग मापा जाता है। ज़मीन और आसमान “ऑब्जेक्ट और अवतार” में गिने जाते हैं, और पानी की सतह, चमक और गीली ज़मीन “पारदर्शी ऑब्जेक्ट और कण” में।
+ui-chat-recent-emojis-right-click-show = दायाँ क्लिक करें: हाल के इमोजी दिखाएँ
+ui-chat-recent-emojis-right-click-hide = दायाँ क्लिक करें: हाल के इमोजी छिपाएँ
+ui-appearance-portrait-wait = स्वचालित सामूहिक फ़ोटो लेने से पहले रुकें
+ui-appearance-portrait-wait-help = हर पोशाक लोड होने के बाद, फ़ोटो लेने से पहले अल्फ़ा या पैरों की मुद्रा ठीक करने के लिए अतिरिक्त समय दें। पैरों की मुद्रा बदलने के लिए “मौजूदा मुद्रा” चुनें।
+ui-appearance-batch-adjusting = अल्फ़ा या मुद्रा ठीक करें…
+build-copy-no-permission = “{ $name }” की प्रतिलिपि नहीं बन सकी, क्योंकि आपके पास उस ऑब्जेक्ट को कॉपी करने की अनुमति नहीं है।
+build-copy-no-permission-unnamed = ऑब्जेक्ट की प्रतिलिपि नहीं बन सकी, क्योंकि आपके पास उसे कॉपी करने की अनुमति नहीं है।
+world-inventory-actions-the-selection-contains-a-protected-item = चुनी गई चीज़ों में एक संरक्षित आइटम है।
+shader-notice-compiling = शेडर संकलित हो रहा है
+shader-notice-loading = शेडर लोड हो रहा है
+ui-options-low-power-limit-tip = सिस्टम सेटिंग्स में कम ऊर्जा मोड चालू होने पर Aurora बिजली की खपत कम करने के लिए प्रति सेकंड कम फ़्रेम बनाता है। चित्र की गुणवत्ता नहीं बदलती। यह विकल्प डिफ़ॉल्ट रूप से चालू है।
+ui-options-heat-limit-tip = जब macOS बताता है कि कंप्यूटर गरम है, तब Aurora प्रति सेकंड कम फ़्रेम बनाता है, ताकि macOS के कंप्यूटर को धीमा करने से पहले वह ठंडा हो सके। कंप्यूटर गरम रहने तक यह सीमा दो मिनट और लागू रहती है। तापमान गंभीर स्तर पर पहुँचने पर अधिकतम { $critical } FPS रहते हैं। चित्र की गुणवत्ता नहीं बदलती। यह प्रयोगात्मक है और डिफ़ॉल्ट रूप से बंद है।
+power-saving-title = फ़्रेम दर सीमित है
+power-saving-low-power = कम ऊर्जा मोड चालू है। कम ऊर्जा इस्तेमाल करने के लिए Aurora प्रति सेकंड अधिकतम { $fps } फ़्रेम बनाता है। चित्र की गुणवत्ता नहीं बदलती। इसे बदलने के लिए प्राथमिकताएँ › ग्राफ़िक्स › मृदुता में “कम ऊर्जा मोड में फ़्रेम दर सीमित करें” देखें।
+power-saving-heat = कंप्यूटर गरम है। उसके ठंडा होने तक Aurora प्रति सेकंड अधिकतम { $fps } फ़्रेम बनाता है। चित्र की गुणवत्ता नहीं बदलती। इसे बदलने के लिए प्राथमिकताएँ › ग्राफ़िक्स › मृदुता में “कंप्यूटर के गर्म होने पर फ़्रेम दर सीमित करें” देखें।
+ui-options-mute-when-minimized-or-hidden-help = व्यूअर की विंडो छोटी करके टास्कबार में रखने पर आवाज़ पूरी तरह बंद हो जाती है। किसी दूसरी विंडो में जाना भर काफ़ी नहीं है। Wayland पर यह तब भी लागू होता है जब विंडो दिख नहीं रही हो, जैसे किसी अन्य वर्कस्पेस पर होने या कुछ डेस्कटॉप में दूसरी विंडो से पूरी तरह ढक जाने पर। इस दौरान माइक्रोफ़ोन बंद रहता है।
+ui-options-lod-test-bar-hint = स्क्रीन के नीचे की पट्टी से एक क्लिक में हर ऑप्टिमाइज़ेशन चालू या बंद करें, उससे प्रभावित ऑब्जेक्ट को चमकाकर पहचानें और हर संयोजन का असर देखें (फ़्रेम दर, ग्राफ़िक्स कार्ड का समय और त्रिभुजों की संख्या)।
+ui-inventory-controls-clear-filters = फ़िल्टर हटाएँ
+ui-minimap-scale-m = { $d }{ " m" }
+ui-minimap-height-above = { $d } मीटर ऊपर
+ui-minimap-height-below = { $d } मीटर नीचे
+ui-options-with-username-hint = नाम टैग में नाम के नीचे, और चैट › चैट में उपयोगकर्ता नाम दिखाएँ चालू होने पर चैट में नाम के साथ
+ui-options-fun-classic-pay = भुगतान टर्मिनल Aurora की भुगतान विंडो का हिस्सा है। Aurora पेज पर क्लासिक भुगतान विंडो चुनने पर क्लिक करते ही भुगतान हो जाता है।
+ui-options-ground-sit = ज़मीन पर बैठें
+login-vr-start-off-title = VR के बिना शुरू हुआ
+login-vr-start-off = पिछली बार VR सॉफ़्टवेयर (जैसे SteamVR) ग्राफ़िक्स कार्ड इस्तेमाल करने की तैयारी कर रहा था, तभी Aurora अचानक बंद हो गया। इसलिए इस बार यह VR के बिना शुरू हुआ। “प्रारंभ में वीआर सेटअप करें” अब बंद है (प्राथमिकताएँ › कैमरा › VR)। VR बटन से Aurora को VR के साथ दोबारा शुरू कर सकते हैं। जब चाहें, शुरू करते समय VR आज़माने के लिए यह विकल्प फिर चालू करें।
+
+login-vr-start-off-ok = ठीक है
+hover-height-separate-crouching = उकड़ूँ बैठने के लिए अलग ऊँचाई
+hover-height-separate-crouching-tip = जब भी आप उकड़ूँ बैठते हैं या फिर खड़े होते हैं, चाहे एक जगह हों या उकड़ूँ चल रहे हों, ऊँचाई क्षेत्र को भेजी जाती है। विकल्प बंद होने पर खड़े होने की ऊँचाई लागू होती है।
+hover-height-crouch-glide = मुद्रा बदलने का समय (सेकंड)
+hover-height-crouch-glide-tip = इस व्यूअर में आपके अवतार को खड़े होने और उकड़ूँ बैठने की ऊँचाइयों के बीच जाने में इतना समय लगता है। 0 पर बदलाव तुरंत होता है। दूसरे निवासियों को बदलाव उनके अपने व्यूअर के अनुसार दिखता है।
+hover-height-ground-automatic = ज़मीन पर बैठने की ऊँचाई अपने आप तय करें
+hover-height-ground-automatic-tip = केवल Aurora में। जब भी आप ज़मीन, ढलान या प्रिम के फ़र्श पर बैठते हैं, क्षेत्र को भेजी गई ऊँचाई समायोजित होती है ताकि शरीर सतह पर टिका रहे। अन्य सभी लोगों को भी यह दिखता है, चाहे वे कोई भी व्यूअर इस्तेमाल करें। अधिकतम समायोजन प्राथमिकताएँ › अवतार › एनीमेशन › ज़मीन पर बैठें में तय होता है। डिफ़ॉल्ट सीमा 0.25 m है। विकल्प चालू हो तो शरीर सतह पर टिका रहता है और ऊपर किया गया कोई भी बदलाव अगली बार बैठने या ऐनिमेशन चलने पर हट जाता है।
+hover-height-ground-automatic-now = मौजूदा स्वचालित समायोजन: { $value } m
+photo-quality-capped = वीडियो मेमोरी में जगह बचाने के लिए फ़ोटो की गुणवत्ता सीमित है
+ui-worldmap-globe = ग्लोब
+ui-worldmap-globe-hint = हर ज़ूम स्तर पर मानचित्र को ग्लोब के रूप में दिखाएँ
+ui-worldmap-keep-place-on-teleport = टेलीपोर्ट के बाद मानचित्र में वही जगह रखें
+ui-worldmap-keep-place-on-teleport-help = टेलीपोर्ट के बाद भी मानचित्र वही जगह दिखाता है। वह आपकी नई जगह पर नहीं जाता।
+login-timed-out = लॉगिन सर्वर ने { $seconds } सेकंड में जवाब नहीं दिया। अपना नेटवर्क कनेक्शन जाँचें, जैसे लॉगिन के दौरान किसी VPN या प्रॉक्सी के चालू या बंद होने की स्थिति, और फिर कोशिश करें। समस्या बनी रहे तो ग्रिड के स्थिति पेज पर ज्ञात समस्याएँ देखें।
+ui-options-window-scale = विंडो का आकार
+ui-options-window-scale-help = विंडो, संवाद और सूचनाओं का आकार तुरंत बदलने के लिए स्लाइडर खींचें। बीच में डिफ़ॉल्ट आकार (100%) है। आप प्रतिशत लिखकर Enter भी दबा सकते हैं।
+ui-options-bar-scale-help = ऊपर की पट्टी, टूलबार, चैट पट्टी और उनसे खुलने वाले मेनू का आकार तुरंत बदलने के लिए स्लाइडर खींचें। बीच में डिफ़ॉल्ट आकार (100%) है। आप प्रतिशत लिखकर Enter भी दबा सकते हैं।
+monitor-info-textures-given-back = { $place ->
+    [gaming] गेमिंग मोड: टेक्सचर की वीडियो मेमोरी दूसरे प्रोग्राम के लिए खाली कर दी गई है। गेमिंग मोड बंद होने पर टेक्सचर फिर लोड होंगे।
+    [minimized] विंडो छोटी की गई है: टेक्सचर की वीडियो मेमोरी दूसरे प्रोग्राम के लिए खाली कर दी गई है। विंडो में लौटने पर टेक्सचर फिर लोड होंगे।
+   *[behind] विंडो पृष्ठभूमि में है: टेक्सचर की वीडियो मेमोरी दूसरे प्रोग्राम के लिए खाली कर दी गई है। विंडो में लौटने पर टेक्सचर फिर लोड होंगे।
+    }
+monitor-textures-given-back = वापस दी गई
+monitor-folder-terrain = दूर की ज़मीन
+update-installed-version = आपका संस्करण { $version } है
+update-released-installed = { $date } को जारी हुआ · आपका संस्करण { $version } है
+update-notes-breaking = संगतता तोड़ने वाले बदलाव
+update-notes-features = नई सुविधाएँ
+update-notes-fixes = सुधार
+update-notes-performance = प्रदर्शन
+update-notes-docs = दस्तावेज़
+update-notes-other = अन्य बदलाव
+script-recompile = दोबारा संकलित करें
+script-recompile-hint = स्क्रिप्ट में कोई बदलाव न होने पर भी उसे दोबारा संकलित करें
+script-error-in-include = ({ $file } में, पंक्ति { $line })
+ui-title-buttons-collapse = समेटें या संक्षिप्त दृश्य
+ui-title-buttons-expand = फैलाएँ या पूरा दृश्य
+ui-title-buttons-help = सहायता
+ui-title-buttons-menu = शीर्षक पट्टी के बटन
+ui-title-buttons-sync = सभी विंडो में एक जैसे बटन रखें
+ui-title-buttons-preferences = शीर्षक पट्टी की प्राथमिकताएँ…
+ui-title-buttons-sample-title = विंडो
+ui-options-title-bars = विंडो की शीर्षक पट्टियाँ
+ui-options-title-bars-note = बंद करने वाला बटन और हर विंडो के अपने बटन हमेशा दिखते हैं। छिपे बटन की कार्रवाई शीर्षक पट्टी पर दायाँ क्लिक करके खोले गए मेनू में रहती है। वहीं से आप हर तरह की विंडो के लिए अलग बटन भी चुन सकते हैं।
+ui-options-title-bars-sample = सभी विंडो
+ui-options-title-bars-sample-hint = सभी विंडो की सामान्य शीर्षक पट्टी। जिन विंडो के अपने बटन चुने गए हैं, वे अलग दिखेंगी।
+ui-options-title-bars-sync-hint = चालू होने पर किसी भी शीर्षक पट्टी में किया गया बदलाव सभी विंडो पर लागू होता है और सबमें वही बटन दिखते हैं। किसी शीर्षक पट्टी से इसे चालू करने पर उसी विंडो के बटन सभी पर लागू हो जाते हैं। विंडो के हर प्रकार के अलग चुनाव सहेजे रहते हैं और विकल्प बंद करने पर फिर लागू हो जाते हैं।
+ui-options-title-bars-button-hint = जिन विंडो की शीर्षक पट्टी में यह बटन उपलब्ध है, उनमें यह दिखाई देता है। किसी प्रकार की विंडो के लिए चुनी अलग सेटिंग लागू रहेगी।
+ui-options-title-bars-windows-like = { $title } और इसी तरह की विंडो
+ui-options-title-bars-window-hint = इस प्रकार की विंडो के लिए चुने गए बटन सामान्य सेटिंग पर प्राथमिकता लेते हैं। बदलाव करने के लिए उसकी शीर्षक पट्टी पर दायाँ क्लिक करें। फिर से सामान्य सेटिंग लागू करने के लिए यह पंक्ति रीसेट करें।
+ui-options-title-bars-hidden = छिपे हैं: { $buttons }
+ui-options-title-bars-shown = दिख रहे हैं: { $buttons }
+ui-options-title-bars-none = किसी प्रकार की विंडो के लिए अलग बटन नहीं चुने गए हैं। किसी प्रकार के बटन चुनने के लिए उसकी शीर्षक पट्टी पर दायाँ क्लिक करें।
+ui-options-title-bars-synced = सभी विंडो में एक जैसे बटन दिख रहे हैं। अलग-अलग चुनाव सहेजे हुए हैं। “सभी विंडो में एक जैसे बटन रखें” बंद करने पर वे फिर लागू होंगे।
+ui-options-title-bars-reset = हर विंडो में सभी बटन
+ui-options-title-bars-reset-hint = हर विंडो में सभी बटन फिर से दिखाता है और हर प्रकार की विंडो के लिए किए गए अलग चुनाव मिटा देता है।
+ui-options-title-bars-reset-button = सभी दिखाएँ
+ui-options-windows-tear-off = विंडो को व्यूअर की विंडो के बाहर खींचें
+ui-options-windows-tear-off-help = चालू होने पर किसी विंडो की शीर्षक पट्टी को व्यूअर के किनारे से बाहर खींचने से वह अलग विंडो बन जाती है। उसे दूसरी स्क्रीन पर भी ले जा सकते हैं। बंद होने पर विंडो Firestorm की तरह स्क्रीन से बाहर खिसकती है। शीर्षक पट्टी का “व्यूअर की विंडो से बाहर ले जाएँ” बटन दोनों स्थितियों में काम करता है।
+ui-options-aurora-ground-sit-help = केवल Aurora में। ज़मीन पर बैठने के कस्टम ऐनिमेशन किसी एक शरीर के आकार और सपाट ज़मीन के लिए बनाए जाते हैं। इसलिए अवतार सतह के ऊपर तैर सकते हैं या उसमें धँस सकते हैं। यह ऐनिमेशन के हर चरण में शरीर को तब तक नीचे लाता है जब तक नितंब, घुटना या पैर सतह को छू न ले। इसके बाद यह ढलान के ऊपर उठे या उसमें धँसे पैर को सतह के अनुसार मोड़ता है। चालू होने पर उकड़ूँ बैठने और पंजों या तलवों पर भार वाली मुद्राओं में पैर अपनी जगह टिके रहते हैं। यह आपके अवतार और सबसे नज़दीकी अवतारों पर लागू होता है। उनकी संख्या “फीट” में “अधिकतम अन्य अवतार” से तय होती है। इसे Aurora उपयोगकर्ता देख सकते हैं। होवर की ऊँचाई वाली विंडो का “ज़मीन पर बैठने की ऊँचाई अपने आप तय करें” विकल्प आपकी ऊँचाई क्षेत्र को भेजता है, ताकि सभी उसे देख सकें। डिफ़ॉल्ट रूप से बंद।
+ui-options-aurora-ground-sit-experimental-help = केवल Aurora में, प्रयोगात्मक। “ज़मीन के अनुरूप बैठना” विकल्प के साथ, ज़मीन पर टिके हाथ सतह तक पहुँचते हैं, उठा हुआ घुटना सीधा होता है ताकि पैर नीचे आए और पीठ के बल लेटने पर शरीर ढलान के अनुसार मुड़ता है। कुछ मुद्राएँ अभी भी सही नहीं दिखतीं। यह केवल धड़ सीधा रखने और पीठ के बल लेटने की मुद्राओं को ढालता है। डिफ़ॉल्ट रूप से बंद।
+ui-options-aurora-ground-sit-height-help = “ज़मीन के अनुरूप बैठना” और “ज़मीन पर बैठने की ऊँचाई अपने आप तय करें” में ऊपर या नीचे किया जा सकने वाला अधिकतम समायोजन। डिफ़ॉल्ट: 0.25 m। अधिकतम: 0.5 m।
+chat-service-teleport-request-sent = { $name } को टेलीपोर्ट का अनुरोध भेजा गया
+chat-service-inventory-offer-sent = { $name } को इन्वेंटरी से { $item } देने की पेशकश की गई
+chat-service-friendship-offer-sent = आपने { $name } को मित्रता का अनुरोध भेजा है
+ui-land-overview-objects-free = { $n ->
+    [one] { $count } उपलब्ध
+   *[other] { $count } उपलब्ध
+    }
+ui-land-overview-in-search = खोज में
+ui-land-state-on = चालू
+
+ui-land-state-off = बंद
+ui-land-head-rename-tip = भूखंड का नाम बदलें
+ui-land-head-region-tip = क्षेत्र / एस्टेट खोलें
+ui-land-head-previewing-visitor = आगंतुक के रूप में पूर्वावलोकन। सेटिंग बदलने की अनुमति नहीं है।
+ui-land-head-previewing-officer = { $group } के अधिकारी के रूप में पूर्वावलोकन। सेटिंग बदलने की अनुमति नहीं है।
+ui-land-manage-lock-preview-officer = आप यह भूखंड { $group } के अधिकारी के दृष्टिकोण से देख रहे हैं। सेटिंग बदलने के लिए “इस रूप में देखें” फिर से अपनी भूमिका पर सेट करें।
+ui-land-manage-officers-can-all = अधिकारी इस पेज की सभी सेटिंग बदल सकते हैं।
+ui-land-manage-officers-cannot = अधिकारी ये सेटिंग नहीं बदल सकते: { $powers }।
+ui-land-who-can = किसे अनुमति है
+ui-land-on-this-land = इस ज़मीन पर
+ui-land-who-everyone = सभी
+ui-land-who-group = समूह
+ui-land-who-owner-only = केवल मालिक
+ui-land-who-nobody = किसी को नहीं
+ui-land-who-bring-objects = ऑब्जेक्ट लाएँ
+ui-land-who-run-scripts = स्क्रिप्ट चलाएँ
+ui-land-who-edit-terrain = भू-आकृति संपादित करें
+ui-land-who-terrain-everyone-tip = कोई भी इस भूखंड की भू-आकृति संपादित कर सकता है।
+ui-land-who-terrain-owner-tip = केवल मालिक और अधिकार प्राप्त समूह सदस्य भू-आकृति संपादित कर सकते हैं।
+ui-land-who-terrain-region-tip = इस क्षेत्र में किसी को भी भू-आकृति संपादित करने की अनुमति नहीं है।
+ui-land-who-comes-anyone = सभी
+ui-land-who-comes-group-and-list = समूह और अनुमति प्राप्त निवासी
+ui-land-who-comes-list-only = केवल अनुमति प्राप्त निवासी
+ui-land-covenant-updated = { $date } को अपडेट हुआ
+ui-land-covenant-read = एस्टेट के नियम पढ़ें
+ui-land-covenant-resale-allowed = दोबारा बेचने की अनुमति है
+ui-land-covenant-resale-not-allowed = दोबारा बेचने की अनुमति नहीं है
+ui-land-covenant-join-allowed = जोड़ने और बाँटने की अनुमति है
+ui-land-covenant-join-not-allowed = जोड़ने या बाँटने की अनुमति नहीं है
+ui-land-facts-owner = मालिक
+ui-land-facts-passes = प्रवेश पास: { $hours } घंटे के लिए L$ { $price }
+ui-land-facts-area = क्षेत्रफल
+ui-land-facts-whole-region = पूरा क्षेत्र
+ui-land-facts-region-fraction = क्षेत्र का 1/{ $parts } भाग
+ui-land-facts-region-percent = क्षेत्र का { $percent }%
+ui-land-facts-land-impact = भूमि पर प्रभाव
+ui-land-facts-of = कुल { $max } में से
+ui-land-facts-for-sale = बिक्री के लिए
+ui-land-facts-type = प्रकार
+ui-land-facts-claimed = स्वामित्व की शुरुआत
+ui-land-foot-show-on-map = मानचित्र पर दिखाएँ
+ui-land-foot-home-here = इस भूखंड को अपना घर बनाने के लिए इस पर खड़े हों।
+ui-land-foot-buy-pass = प्रवेश पास खरीदें
+ui-land-foot-buy-land = ज़मीन खरीदें
+ui-land-overview-read-more = और देखें
+ui-land-covenant-view = देखें
+ui-land-facts-traffic-daily = रोज़ अपडेट होता है
+ui-land-details = विवरण
+ui-land-details-access = प्रवेश
+ui-land-details-you = { $name } (आप)
+ui-land-foot-set-home = घर के रूप में सेट करें
+ui-land-read-description = विवरण
+ui-land-m-a-picture = चित्र सेट है
+ui-land-m-no-picture = कोई चित्र नहीं
+ui-land-m-access-all-sub = प्रतिबंधित निवासियों को छोड़कर सभी प्रवेश कर सकते हैं।
+ui-land-m-access-group-sub = { $n ->
+    [one] अनुमति सूची में { $n } व्यक्ति भी
+   *[other] अनुमति सूची में { $n } लोग भी
+    }
+ui-land-m-people = { $n ->
+    [one] { $n } व्यक्ति
+   *[other] { $n } लोग
+    }
+ui-land-m-av-sounds-all = यहाँ सभी के जेस्चर और अटैचमेंट आवाज़ चला सकते हैं।
+ui-land-m-av-sounds-group = यहाँ केवल समूह सदस्यों के जेस्चर और अटैचमेंट आवाज़ चला सकते हैं।
+ui-land-m-av-sounds-none = यहाँ जेस्चर और अटैचमेंट की आवाज़ बंद है।
+ui-land-m-available = { $n } उपलब्ध
+ui-land-m-build-all = यहाँ सभी लोग ऑब्जेक्ट रख सकते हैं (रेज़ कर सकते हैं)।
+ui-land-m-build-group = यहाँ केवल समूह सदस्य ऑब्जेक्ट रख सकते हैं (रेज़ कर सकते हैं)।
+ui-land-m-build-you = यहाँ केवल आप ऑब्जेक्ट रख सकते हैं (रेज़ कर सकते हैं)।
+ui-land-m-entry-all = दूसरे भूखंडों से ऑब्जेक्ट यहाँ आ सकते हैं।
+
+ui-land-m-entry-group = दूसरे भूखंडों से केवल समूह सदस्यों के ऑब्जेक्ट यहाँ आ सकते हैं।
+ui-land-m-entry-you = दूसरे भूखंडों से ऑब्जेक्ट यहाँ नहीं आ सकते।
+ui-land-m-scripts-all = यहाँ सभी की स्क्रिप्ट चल सकती हैं।
+ui-land-m-scripts-group = यहाँ केवल समूह सदस्यों की स्क्रिप्ट चल सकती हैं।
+ui-land-m-scripts-here = इस ज़मीन पर चल रही स्क्रिप्ट
+ui-land-m-scripts-here-says = देखें कि कौन-सी स्क्रिप्ट सबसे ज़्यादा मेमोरी और समय लेती हैं।
+ui-land-m-scripts-you = यहाँ केवल आपकी स्क्रिप्ट चल सकती हैं।
+ui-land-m-buy-group-says = यह भूखंड अपने किसी समूह के लिए खरीदें।
+ui-land-m-cap-allow = किसे अनुमति है
+ui-land-m-cap-auto-return = अपने आप लौटाएँ
+ui-land-m-cap-cannot-undo = इसे वापस नहीं लिया जा सकता
+ui-land-m-cap-damage = सुरक्षा
+ui-land-m-cap-day = दिन का चक्र
+ui-land-m-cap-impact = भूमि पर प्रभाव
+ui-land-m-cap-media = मीडिया
+ui-land-m-cap-music = संगीत
+ui-land-m-cap-on-land = इस ज़मीन पर
+ui-land-m-cap-owner = मालिक · { $owner } · { $date } से
+ui-land-m-cap-owner-only = मालिक · { $owner }
+ui-land-m-cap-owners = ऑब्जेक्ट के मालिक
+ui-land-m-cap-search = खोज
+ui-land-m-cap-sell = बिक्री
+ui-land-m-cap-xp-allowed = अनुमति प्राप्त अनुभव
+ui-land-m-cap-xp-blocked = प्रतिबंधित अनुभव
+ui-land-m-category-says = खोज में भूखंड किस श्रेणी में दिखता है।
+ui-land-m-count-of = { $max } में से { $n } वर्ण
+ui-land-m-day-cycle = दिन का चक्र
+ui-land-m-day-words = { $length } घंटे का दिन, { $offset } घंटे का समयांतर
+ui-land-m-days = { $n ->
+    [one] { $n } दिन
+   *[other] { $n } दिन
+    }
+ui-land-m-hours = { $n ->
+    [one] { $n } घंटा
+   *[other] { $n } घंटे
+    }
+ui-land-m-minutes = { $n ->
+    [one] { $n } मिनट
+   *[other] { $n } मिनट
+    }
+ui-land-m-deed-abandon = समूह को हस्तांतरित करें या स्वामित्व छोड़ें
+ui-land-m-deed-abandon-says = भूखंड उसके समूह को हस्तांतरित करें या उसे क्षेत्र को वापस कर दें। दोनों में से किसी भी कार्रवाई को वापस नहीं लिया जा सकता।
+ui-land-m-discard = बदलाव छोड़ें
+ui-land-m-discard-close = बदलाव छोड़कर बंद करें
+ui-land-m-edit-sale = बिक्री की शर्तें बदलें
+ui-land-m-env-custom-sub = इसी भूखंड का अलग दिन-चक्र, जिसे यहाँ संपादित किया जा सकता है।
+ui-land-m-env-info = सहेजने पर परिवेश में किए गए बदलाव भेजे जाते हैं।
+ui-land-m-env-inventory-sub = आपकी इन्वेंटरी में मौजूद दिन का चक्र।
+ui-land-m-env-region-sub = क्षेत्र का आसमान और पानी।
+ui-land-m-fix-auto-return = { $time } बाद लौटाएँ
+ui-land-m-fix-terrain = केवल आप
+ui-land-m-fly-on = यहाँ सभी उड़ सकते हैं।
+ui-land-m-fly-off = यहाँ केवल आप उड़ सकते हैं।
+ui-land-m-foot-changes = { $n ->
+    [one] { $n } बदलाव सहेजा नहीं गया है
+   *[other] { $n } बदलाव सहेजे नहीं गए हैं
+    }
+ui-land-m-foot-locked = यहाँ कुछ भी बदलने की अनुमति नहीं है।
+ui-land-m-foot-quiet = सहेजने पर बदलाव लागू होंगे।
+ui-land-m-foot-saved = सहेज लिया गया
+ui-land-m-foot-waiting = क्षेत्र के जवाब का इंतज़ार है…
+ui-land-m-for-sale = बिक्री के लिए
+ui-land-m-forget-stream = हटाएँ
+ui-land-m-group-says = इस समूह के सदस्यों पर नीचे दिए गए समूह विकल्प लागू होते हैं।
+ui-land-m-impact-n = भूमि पर प्रभाव: { $n }
+ui-land-m-in-search = खोज में दिखाएँ
+ui-land-m-keep-old = पिछली सेटिंग बहाल करें
+ui-land-m-media-desc = मीडिया का विवरण
+ui-land-m-media-none = कोई मीडिया सेट नहीं है।
+ui-land-m-music-says = भूखंड पर मौजूद सभी लोगों के लिए बजता है।
+ui-land-m-music-url = संगीत स्ट्रीम
+ui-land-m-name = नाम
+ui-land-m-no-group-choice = इस सेटिंग में समूह के लिए अलग विकल्प नहीं है।
+ui-land-m-no-group-set = इस भूखंड का कोई समूह तय नहीं है।
+ui-land-m-no-one = कोई नहीं
+ui-land-m-only-you = केवल आप
+ui-land-m-out-of = कुल { $max } में से
+ui-land-m-owned-by-owner = मालिक
+ui-land-m-set-to-group = समूह
+ui-land-m-owned-by-others = अन्य
+ui-land-m-parcel-only = केवल इस भूखंड में
+ui-land-m-pass-to = किसे बेचा जाएगा
+ui-land-m-pass-words = { $hours } घंटे के लिए L${ $price }
+ui-land-m-passes-on = जिन आगंतुकों के नाम सूची में नहीं हैं, वे प्रवेश पास खरीद सकते हैं।
+ui-land-m-passes-off = जिन आगंतुकों के नाम सूची में नहीं हैं, वे प्रवेश पास नहीं खरीद सकते।
+ui-land-m-payment-says = केवल वे निवासी प्रवेश कर सकते हैं जिनकी भुगतान जानकारी दर्ज है।
+ui-land-m-rating-says = खोज में भूखंड की रेटिंग “मध्यम” (Moderate) रखें।
+ui-land-m-rating-region = क्षेत्र की रेटिंग के अनुसार तय होता है।
+ui-land-m-reclaim-says = भूखंड क्षेत्र के मालिक के स्वामित्व में वापस लें।
+ui-land-m-recommended = { $value } (सुझाया गया)
+ui-land-m-remove = हटाएँ
+ui-land-m-return = लौटाएँ
+ui-land-m-return-after = इतने समय बाद लौटाएँ
+ui-land-m-return-on = अन्य निवासियों के ऑब्जेक्ट { $time } बाद उन्हें वापस भेज दिए जाते हैं।
+ui-land-m-return-off = अन्य निवासियों के ऑब्जेक्ट तब तक यहीं रहेंगे जब तक आप उन्हें वापस नहीं भेजते।
+ui-land-m-risk-access = अब प्रतिबंधित निवासियों को छोड़कर कोई भी प्रवेश कर सकता है।
+ui-land-m-risk-auto-return = 15 मिनट से कम की सीमा होने पर आगंतुकों के ऑब्जेक्ट उनके इस्तेमाल के दौरान ही वापस भेजे जा सकते हैं।
+ui-land-m-risk-build = अब कोई भी यहाँ ऑब्जेक्ट रख सकता है (रेज़ कर सकता है)।
+ui-land-m-risk-damage = अब यहाँ अवतारों को चोट लग सकती है।
+ui-land-m-risk-sale-anyone = कोई भी यह भूखंड L${ $price } में खरीद सकता है।
+ui-land-m-risk-sale-buyer = { $who } यह भूखंड L${ $price } में खरीद सकते हैं।
+ui-land-m-risk-sale-objects = इस पर रखे ऑब्जेक्ट भी भूखंड के साथ बिकेंगे।
+ui-land-m-risk-scripts = अब यहाँ किसी की भी स्क्रिप्ट चल सकती हैं।
+ui-land-m-risk-search = खोज में सूचीबद्ध करने का शुल्क L${ $fee } प्रति सप्ताह है।
+ui-land-m-risk-terrain = अब कोई भी यहाँ की भू-आकृति बदल सकता है।
+ui-land-m-routing-point = आगंतुक हमेशा तय आगमन स्थल पर पहुँचते हैं।
+ui-land-m-routing-anywhere = आगंतुक उसी जगह पहुँचते हैं जहाँ वे टेलीपोर्ट करते हैं।
+
+ui-land-m-routing-blocked = आगंतुक यहाँ टेलीपोर्ट करके नहीं आ सकते।
+ui-land-m-safe-on = यहाँ किसी को चोट नहीं लग सकती।
+ui-land-m-safe-off = यहाँ अवतारों को चोट लग सकती है।
+ui-land-m-sale-words = { $who } को L${ $price } में
+ui-land-m-save-stream = स्ट्रीम सहेजें
+ui-land-m-saved-streams = सहेजी गई स्ट्रीम:
+ui-land-m-holds-general = नाम, विवरण और खोज।
+ui-land-m-holds-access = कौन प्रवेश कर सकता है और कहाँ पहुँचेगा।
+ui-land-m-holds-rules = आगंतुक यहाँ क्या कर सकते हैं।
+ui-land-m-holds-objects = क्षमता और अपने आप लौटाने की सेटिंग।
+ui-land-m-holds-media = वॉइस, संगीत और मीडिया।
+ui-land-m-holds-experiences = आगंतुकों पर कार्रवाई करने वाली स्क्रिप्ट।
+ui-land-m-holds-environment = आसमान और पानी।
+ui-land-m-holds-ownership = बेचें, समूह को हस्तांतरित करें या स्वामित्व छोड़ें।
+ui-land-m-save-first = पहले अपने बदलाव सहेजें या छोड़ दें।
+ui-land-m-day-elsewhere = सहेजा नहीं गया। दिन का चक्र केवल उसी क्षेत्र की ज़मीन पर बदला जा सकता है जहाँ आप अभी हैं।
+ui-land-m-undo-elsewhere = बदलाव वापस लेने का अनुरोध नहीं भेजा गया। दिन का चक्र केवल उसी क्षेत्र की ज़मीन पर बदला जा सकता है जहाँ आप अभी हैं।
+ui-land-env-other-region = आपके मौजूदा क्षेत्र से बाहर की ज़मीन का परिवेश यहाँ से नहीं बदला जा सकता। पहले उस क्षेत्र में जाएँ।
+ui-land-m-review-save = { $n ->
+    [one] { $n } बदलाव सहेजें?
+   *[other] { $n } बदलाव सहेजें?
+    }
+ui-land-m-access-allowed-only = केवल अनुमति प्राप्त निवासी
+ui-land-m-cap-visitors = आगंतुक
+ui-land-m-cap-arrival = आगमन
+ui-land-m-people-row = लोग
+ui-land-m-people-counts = { $allowed } को अनुमति · { $banned } पर प्रतिबंध
+ui-land-m-pass-hours = अवधि (घंटे)
+ui-land-m-sec-general = सामान्य
+ui-land-m-sec-access = प्रवेश
+ui-land-m-sec-objects = ऑब्जेक्ट
+ui-land-m-sec-media = ध्वनि और मीडिया
+ui-land-m-sec-environment = परिवेश
+ui-land-m-see-says = अन्य भूखंडों के अवतार यहाँ के अवतारों को देख सकते हैं और उनसे चैट कर सकते हैं।
+ui-land-m-set = सेट करें
+ui-land-m-sound-local-on = जेस्चर और ऑब्जेक्ट की आवाज़ केवल इस भूखंड पर सुनाई देती है।
+ui-land-m-sound-local-off = जेस्चर और ऑब्जेक्ट की आवाज़ इस भूखंड के बाहर भी सुनाई देती है।
+ui-land-m-teleport = वहाँ जाएँ
+ui-land-m-terrain-on = कोई भी भू-आकृति संपादित कर सकता है।
+ui-land-m-terrain-off = केवल आप भू-आकृति संपादित कर सकते हैं।
+ui-land-m-type-name = पुष्टि के लिए “{ $name }” लिखें।
+ui-land-m-undo = वापस लें
+ui-land-m-unit-minutes = मिनट
+ui-land-m-unit-hours = घंटे
+ui-land-m-voice = वॉइस
+ui-land-m-voice-on = अवतार यहाँ वॉइस चैट कर सकते हैं।
+ui-land-m-voice-parcel = वॉइस केवल इस भूखंड पर सुनाई देती है।
+ui-land-m-voice-off = यहाँ वॉइस बंद है।
+ui-land-m-was = पहले { $value } था
+ui-land-m-who-comes-in = कौन प्रवेश कर सकता है
+ui-land-m-worth-a-look = इन सेटिंग पर ध्यान दें
+ui-land-m-worth-build = कोई भी यहाँ निर्माण कर सकता है और ऑब्जेक्ट अपने आप वापस नहीं जाते, इसलिए बेकार चीज़ें जमा हो सकती हैं।
+ui-land-m-worth-terrain = कोई भी भू-आकृति बदल सकता है।
+ui-land-m-xp-allow = अनुमति दें
+ui-land-m-xp-block = रोकें
+ui-land-m-xp-info = अनुभवों के बदलाव सहेजने पर भेजे जाते हैं।
+ui-land-manage-impact-region = क्षेत्र: { $max } में से { $used }
+ui-land-p-of-max = कुल { $max } में से
+ui-land-p-for = अवधि
+ui-land-p-nearby-tip = ऊपर चुनी गई अवधि के लिए उन पर अभी प्रतिबंध लगाएँ।
+ui-land-p-permanent = स्थायी
+ui-land-p-sent = प्रतिबंध और सूची के बदलाव तुरंत भेजे जाते हैं। हर बदलाव वापस लिया जा सकता है।
+ui-land-people-tab = लोग
+ui-land-p-undo-full = बदलाव वापस लेने पर सूची में { $max } से ज़्यादा निवासी हो जाएँगे। कोई बदलाव नहीं किया गया।
+ui-land-p-did-ban = { $name } पर प्रतिबंध लगाया गया है।
+ui-land-p-did-allow = { $name } को हमेशा प्रवेश की अनुमति है।
+ui-land-p-did-remove = { $count ->
+    [one] { $count } निवासी को सूची से हटाया गया।
+   *[other] { $count } निवासियों को सूची से हटाया गया।
+    }
+ui-land-p-ban-hint = प्रतिबंध लगाने के लिए नाम लिखें, फिर Enter दबाएँ
+ui-land-p-allow-hint = अनुमति देने के लिए नाम लिखें, फिर Enter दबाएँ
+ui-land-p-dur-hour = 1 घंटा
+ui-land-p-dur-day = 1 दिन
+ui-land-p-dur-week = 1 सप्ताह
+ui-land-p-change-duration = अवधि बदलें
+ui-land-p-remove-tip = सूची से हटाएँ
+ui-land-p-duration-tip = प्रतिबंध की अवधि बदलें
+ui-land-p-searching = खोज जारी है…
+ui-land-p-type-more = नाम से खोजने के लिए कम से कम 3 अक्षर लिखें।
+ui-land-p-nobody = इस नाम का कोई निवासी नहीं मिला।
+ui-group-admin-bans-filter = प्रतिबंधित निवासी फ़िल्टर करें…
+ui-group-admin-bans-col-resident = निवासी
+ui-group-admin-bans-col-date = प्रतिबंध की तारीख
+ui-group-admin-bans-none-found = कोई प्रतिबंधित निवासी नहीं मिला।
+gesture-demo-voice-level = वॉइस का स्तर { $level }
+water-effects-quality-detail-help = पानी से प्रतिक्रिया की दूरी, सिमुलेशन का विवरण और बूँदों व बुलबुलों की संख्या तय करता है। “कम” पर लहरों का आकार 500 m के भीतर ही बनाए रखा जाता है, पास का झाग बारीक लहरियों के बिना सरल दिखता है और हर लहर के रेत पर चढ़ने के बजाय तट पर गीली रेत की एक स्थिर पट्टी दिखाई देती है। अलग-अलग विकल्प सहेजे रहते हैं।
+water-effects-wet-avatars = गीले अवतार
+water-effects-wet-avatars-help = अवतार का जो हिस्सा पानी में था, वह गीला, गहरा और चमकदार दिखता है। लगभग एक मिनट में सूख जाता है।
+poser-scale-change = स्लाइडर केवल मेरा बदलाव दिखाएँ (बदलाव न होने पर 1)
+poser-saved-with-bvh = मुद्रा { $path } में और .bvh फ़ाइल { $bvh } में सहेजी गई।
+poser-export-shown = बदले गए जोड़ अब वैसे ही दिखते हैं जैसे निर्यात की गई फ़ाइल में होंगे। इसमें आपके बदलाव शामिल हैं, पहले चल रहा ऐनिमेशन शामिल नहीं है।
+poser-lock-needs-export = .bvh निर्यात भी चालू है। किसी जोड़ को तभी लॉक कर सकते हैं जब उसे लॉक करने से मुड़ने वाले सभी जोड़ निर्यात वाली स्थिति दिखा रहे हों। पहले ये जोड़ घुमाएँ: { $joints }।
+poser-tip-values-total-scale = हर स्लाइडर जोड़ का कुल आकार दिखाता है, जिसमें शुरुआती आकार भी शामिल है।
+poser-tip-values-change-scale = हर स्लाइडर सिर्फ़ मुद्रा बदलना शुरू करने के बाद किया गया बदलाव दिखाता है। बदलाव न होने पर मान 1 है।
+wearable-texture-not-material = मटीरियल फ़ाइल टेक्सचर के स्लॉट में इस्तेमाल नहीं की जा सकती। कोई टेक्सचर चुनें।
+about-window-scale = विंडो का आकार
+about-bar-scale = पट्टियों का आकार
+vr-restart-crashed-title = VR में दोबारा शुरू करें?
+vr-restart-crashed-body = पिछली बार VR सॉफ़्टवेयर ग्राफ़िक्स कार्ड इस्तेमाल करने की तैयारी कर रहा था, तभी Aurora अचानक बंद हो गया। इसलिए इस बार यह VR के बिना शुरू हुआ। VR फिर आज़माने के लिए दोबारा शुरू करें। “प्रारंभ में वीआर सेटअप करें” फिर चालू हो जाएगा और दुनिया में लौटने पर Aurora अपने आप VR में चला जाएगा। अगर यह फिर अचानक बंद हुआ, तो अगली बार VR के बिना शुरू होगा।
+ui-weather-northern-lights-colours-choice-tip = पूरा हरा, बैंगनी के नीचे हरा, तेज़ सौर तूफ़ान की तरह लाल के नीचे हरा, या बैंगनी के नीचे Aurora का फ़िरोज़ी रंग
+
+ui-weather-northern-lights-aurora = Aurora
+ui-sea = समुद्र
+ui-sea-source = लहरों का स्रोत
+ui-sea-source-tip = उन्नत जल प्रभाव में लहरें उठाने वाली हवा चुनें। मौसम की हवा चलने पर उसे और बाकी समय क्षेत्र की हवा इस्तेमाल करें, हमेशा क्षेत्र की हवा या मौसम की हवा इस्तेमाल करें, या समुद्र की दशा यहीं तय करें।
+ui-sea-source-auto = स्वचालित
+ui-sea-source-region = क्षेत्र की हवा
+ui-sea-source-weather = मौसम की हवा
+ui-sea-state = समुद्र की दशा
+ui-sea-state-tip = “यहाँ तय करें” चुना हो, तो लहरें उठाने वाली हवा के आधार पर समुद्र की दशा तय करें। यह शीशे जैसी शांत सतह से तूफ़ान तक हो सकती है।
+ui-sea-state-value = { $speed } m/s · बोफ़र्ट { $force }
+ui-sea-from-tip = “यहाँ तय करें” चुना हो, तो कंपास की तरह वह दिशा चुनें जिससे लहरें उठाने वाली हवा आती है।
+ui-sea-preset-tip = तैयार या अपना सहेजा प्रीसेट चुनें। यह समुद्र की दशा और सभी उन्नत सेटिंग लागू करता है।
+ui-sea-preset-calm = शांत झील
+ui-sea-preset-swell = खुले समुद्र की लंबी लहरें
+ui-sea-preset-storm = तूफ़ान
+ui-sea-preset-stylized = शैलीबद्ध
+ui-sea-preset-custom = कस्टम
+ui-sea-forget-tip = यह सहेजा हुआ प्रीसेट मिटाएँ
+ui-sea-style = शैली
+ui-sea-style-tip = हवा से उठने वाली लहरें कैसे दिखें। बढ़ती हुई लहरें, खुले समुद्र की पूरी तरह विकसित लहरें या एक-दूसरे को काटती कुछ साफ़ लहरें।
+ui-sea-style-natural = प्राकृतिक
+ui-sea-style-ocean = खुला समुद्र
+ui-sea-style-stylized = शैलीबद्ध
+ui-sea-swell = लंबी लहरें
+ui-sea-swell-tip = तट तक आकर टूटने वाली लंबी लहरों की ऊँचाई
+ui-sea-chop = छोटी लहरें
+ui-sea-chop-tip = हवा से उठने वाली छोटी लहरों की ऊँचाई
+ui-sea-fetch = खुले पानी पर हवा की दूरी
+ui-sea-fetch-tip = खुले पानी पर हवा कितनी दूर तक बहती है। कम दूरी पर लहरें छोटी और नीची रहती हैं। ज़्यादा दूरी पर वे बड़ी हो जाती हैं।
+ui-sea-sharpness = लहरों की चोटियाँ
+ui-sea-sharpness-tip = लहरों की चोटियाँ कितनी नुकीली हों, गोल से लेकर खड़ी और मुड़ती हुई तक
+ui-sea-foam = झाग
+ui-sea-foam-tip = लहरों की चोटियों पर बनने वाले झाग की मात्रा
+ui-sea-spray = फुहार
+ui-sea-spray-tip = लहरें हवा में कितना पानी उछालती हैं। मान बढ़ाने से ज़्यादा फुहार उठती है और शांत समुद्र में भी दिखती है। 100 % पर फुहार वास्तविक समुद्र जैसी है।
+ui-sea-save = इस नाम से सहेजें
+ui-sea-save-tip = समुद्र की मौजूदा सेटिंग को प्रीसेट के रूप में सहेजें। उसी नाम का प्रीसेट बदल दिया जाएगा।
+ui-sea-save-hint = प्रीसेट का नाम
+ui-sea-limit = ऊँचाई की सीमा
+ui-sea-limit-tip = हवा और स्लाइडर की सेटिंग चाहे जो हो, लहर के सबसे निचले बिंदु से चोटी तक की अधिकतम ऊँचाई। स्लाइडर के अधिकतम मान पर कोई सीमा नहीं है।
+ui-sea-limit-none = कोई सीमा नहीं
+ui-sea-extreme = अत्यधिक ऊँची लहरें
+ui-sea-extreme-tip = स्लाइडर वास्तविक समुद्र से कहीं अधिक तीव्र दशाएँ तय कर सकते हैं। लंबी और छोटी लहरें छह गुना तक बढ़ सकती हैं, तूफ़ानी हवाएँ चल सकती हैं और लहरें कई दर्जन मीटर ऊँची हो सकती हैं। नाव और तैराक भी इन लहरों के साथ ऊपर-नीचे होते हैं।
+ui-sea-now = समुद्र की मौजूदा दशा
+ui-sea-now-tip = उन्नत जल प्रभाव से बने समुद्र का बगल से दृश्य। लंबी और हवा से उठी छोटी लहरें सही अनुपात में दिखती हैं। पीली-नारंगी टूटी रेखा ऊँचाई की सीमा दिखाती है।
+ui-sea-now-summary = बोफ़र्ट { $force } · { $speed } m/s · लंबी लहरें { $swell } m ऊँची, { $length } m लंबी · छोटी लहरें { $chop } m ऊँची
+ui-sea-shape = आकार
+ui-sea-foam-spray = झाग और फुहार
+ui-sea-water-on = Aurora के अपने जल प्रभाव इस पेज की सेटिंग के अनुसार समुद्र दिखाते हैं। यही स्विच प्राथमिकताएँ › ग्राफ़िक्स में भी है।
+ui-sea-water-off = बंद होने पर Second Life का सामान्य पानी दिखता है। इस पेज की समुद्र सेटिंग और अवतारों का गीलापन इस्तेमाल करने के लिए चालू करें।
+ui-sea-wet-darken-tip = भीगी त्वचा या कपड़े कितने गहरे दिखें। 100 % पर सामान्य प्रभाव दिखता है। बाईं ओर हल्का और दाईं ओर गहरा होता जाता है।
+ui-sea-wet-shine = चमक
+ui-sea-wet-shine-tip = गीली त्वचा और पानी न सोखने वाली सतहों पर पानी की परत कितनी चमके। 100 % पर Radiance Viewer के गीले प्रभाव की आधी चमक दिखती है। 200 % पर कपड़ों समेत प्रभाव Radiance Viewer जैसा दिखता है।
+ui-sea-wet-drying = सूखने का समय
+ui-sea-wet-drying-tip = पानी से बाहर आने के बाद अवतार कितनी देर गीले रहें। “जल्दी” पर वे “सामान्य” से दोगुनी रफ़्तार से सूखते हैं। “धीरे” में दोगुना समय लगता है।
+ui-sea-wet-drying-quick = जल्दी
+ui-sea-wet-drying-normal = सामान्य
+ui-sea-wet-drying-slow = धीरे
+ui-sea-wet-beads = सतह पर बूँदें
+ui-sea-wet-beads-tip = त्वचा, चमड़े और पानी न सोखने वाली अन्य सतहों पर इकट्ठी होकर बहने वाली बूँदें
+ui-sea-wet-drips = टपकता पानी
+ui-sea-wet-drips-tip = गीले अवतारों से टपकता पानी और भीगे हाथों से बहता पानी। प्राथमिकताएँ › ग्राफ़िक्स में “स्प्लैश तथा स्प्रे” चालू होना चाहिए।
+ui-sea-wet-line = जलरेखा
+ui-sea-wet-line-tip = पानी में खड़े अवतारों और ऑब्जेक्ट पर पानी की सतह के मिलने की जगह पतली चमकीली रेखा, जो लहरों के साथ चलती है
+ui-sea-wet-others = दूसरे अवतार भी गीले हों
+ui-sea-wet-others-tip = बंद होने पर केवल आपका अवतार गीला होता है
+ui-weather-tint = रंग
+ui-weather-rain-colour = बारिश का रंग
+ui-weather-snow-colour = बर्फ़ का रंग
+ui-weather-fall-colour-tip = गिरती बूँदों या कणों और ज़मीन व अवतारों पर उनके छोड़े रंग को तय करता है। सफ़ेद पर बारिश या बर्फ़ अपने सामान्य रंग में दिखती है।
+ui-weather-presets = प्रीसेट
+ui-weather-presets-tip = गिरती बूँदों या कणों का रंग और ढंग, पोखर, कोहरा, हवा की ताक़त और उड़ते मलबे को एक साथ सेट करता है। “सादा” उन सभी को उनकी शुरुआती सेटिंग पर वापस लाता है।
+ui-weather-preset-saved-tip = आपका सहेजा हुआ प्रीसेट हवा की दिशा और चित्रों समेत पूरा मौसम सेट करता है। दृश्य की दूरी और उसकी गुणवत्ता की सेटिंग बनी रहती हैं।
+ui-weather-preset-forget-tip = यह सहेजा हुआ प्रीसेट मिटाएँ
+ui-weather-preset-save = इस नाम से सहेजें
+ui-weather-preset-save-tip = मौजूदा मौसम को प्रीसेट के रूप में सहेजें। उसी नाम का प्रीसेट बदल दिया जाएगा।
+ui-weather-preset-save-hint = प्रीसेट का नाम
+ui-weather-fall-opacity-tip = गिरती बूँदें या कण कितने स्पष्ट दिखें। 100 % पर पहले जैसे दिखते हैं। मान घटाने पर हल्के और बढ़ाने पर दोगुने तक स्पष्ट दिखते हैं।
+ui-weather-thickness-tip = बारिश कितनी गाढ़ी हो। साफ़ पानी पारदर्शी है और उसमें आसमान झलकता है। ख़ून या पेंट जैसा गाढ़ा तरल अपारदर्शी है और उसके पोखर अपने ही रंग में गहरे और कम चमकदार दिखते हैं।
+ui-weather-thickness-clear = साफ़ पानी
+ui-weather-thickness-thick = गाढ़ा तरल
+ui-weather-fall-speed = गिरने की रफ़्तार
+ui-weather-fall-speed-tip = कण कितनी तेज़ी से गिरते हैं। राख के कण बर्फ़ के फाहों से धीरे गिरते हैं।
+ui-weather-flutter = डोलना
+ui-weather-flutter-tip = गिरते समय कण एक तरफ़ से दूसरी तरफ़ कितनी दूर डोलते हैं
+
+ui-weather-fall-melts = पिघलता है
+ui-weather-fall-melts-tip = बूँदें या कण गिरना बंद होने के बाद ज़मीन पर जमा परत पिघल जाती है। विकल्प बंद होने पर वह बनी रहती है, जैसे राख। बारिश उसे फिर भी धो देती है।
+ui-weather-fog-follows-fall = कोहरा यही रंग ले
+ui-weather-fog-follows-fall-tip = बारिश या बर्फ़ गिरते समय कोहरा उसका रंग ले लेता है। सफ़ेद रंग पर यह लागू नहीं होता।
+ui-weather-debris = उड़ता मलबा
+ui-weather-debris-on-tip = हवा पत्ते, रेत, कागज़ या अंगारे उड़ाती है। इसके लिए “हवा” वाले कार्ड की सेटिंग लागू होती है। रेत और कागज़ तभी चलते हैं जब हवा चल रही हो। यह सिर्फ़ आपके दृश्य में दिखता है।
+ui-weather-debris-leaves = पत्ते
+ui-weather-debris-sand = रेत
+ui-weather-debris-paper = कागज़
+ui-weather-debris-embers = अंगारे
+ui-weather-debris-motes = धूल
+ui-weather-debris-pictures = चित्र
+ui-weather-debris-pictures-tip = अपने अधिकतम 8 चित्र जोड़ें। हर उड़ते टुकड़े के लिए एक चित्र यादृच्छिक रूप से चुना जाता है और उसके पारदर्शी हिस्से हटा दिए जाते हैं। पत्तों के चित्र में डंठल नीचे रखें। कोई चित्र न चुनने पर व्यूअर के अपने पत्ते और कागज़ इस्तेमाल होंगे। फ़ाइलें इसी कंप्यूटर पर रहती हैं।
+ui-weather-debris-pictures-add = जोड़ें…
+ui-weather-debris-pictures-type = चित्र
+ui-weather-debris-pictures-remove = इस चित्र को हटाएँ
+ui-weather-debris-density = मात्रा
+ui-weather-debris-density-tip = हवा कितना मलबा उड़ाती है। तेज़ हवा और झोंकों में ज़्यादा मलबा उड़ता है।
+ui-weather-debris-few = थोड़े
+ui-weather-debris-many = बहुत
+ui-weather-debris-stream = हवा में उड़ते पत्ते
+ui-weather-debris-stream-tip = पास में कोई पेड़ न हो, तब भी हवा की दिशा से कुछ पत्ते उड़कर आते हैं। बंद होने पर पत्ते केवल पास के पेड़ों से गिरते हैं।
+ui-weather-tumbleweeds = लुढ़कती सूखी झाड़ियाँ
+ui-weather-tumbleweeds-tip = सूखी झाड़ियाँ खुले मैदान में हवा के साथ लुढ़कती हैं और दीवार से टकराकर रुक जाती हैं।
+weather-preset-clear = सादा
+weather-preset-blood-rain = ख़ून की बारिश
+weather-preset-ash = राख
+weather-preset-acid-rain = अम्लीय वर्षा
+weather-preset-dust-storm = धूल भरी आँधी
+weather-preset-autumn = पतझड़
+toolbar-edit-lock-paused = इंटरफ़ेस लॉक है। यह विंडो खुली रहने तक आप उसे संपादित कर सकते हैं। विंडो बंद करते ही वह फिर लॉक हो जाएगा।
+toolbar-shortcut-overrides-gesture = यह कुंजी { $names } जेस्चर के लिए तय है। इस शॉर्टकट से टूलबार की कार्रवाई चलेगी और कुंजी से जेस्चर नहीं चलेगा।
+ui-options-smooth-lod = विवरण स्तर धीरे-धीरे बदलें
+ui-options-smooth-lod-hint = किसी ऑब्जेक्ट के विवरण का स्तर बदलने पर दोनों स्तर एक चौथाई सेकंड में धीरे-धीरे एक-दूसरे में मिलते हैं। दूरी की सीमा पर मौजूद ऑब्जेक्ट बार-बार स्तर नहीं बदलता।
+ui-options-object-fade = ऑब्जेक्ट धीरे-धीरे दिखें और ओझल हों
+ui-options-object-fade-help = जब ऑब्जेक्ट दृश्य दूरी के अंदर आते हैं, उससे परे जाते हैं या आपके सामने लोड होते हैं, तो वे थोड़ी देर में धीरे-धीरे दिखते या ओझल होते हैं। अवतारों और उनके पहने आइटम पर यह लागू नहीं होता। TAA या FSR के साथ असर सबसे सहज है। व्यवहार Firestorm से अलग है।
+ui-options-lod-repair-hint = अगर किसी मेश के दूर के रूप लगभग खाली हैं (कुछ मीटर दूर से मेश पिचकता या गायब होता है), पास के रूप से अलग आकार के हैं या उतने ही भारी हैं, तो Aurora उनके नए रूप बनाता है जो मूल रूप से लगभग एक पिक्सेल के भीतर रहते हैं। किसी मेश को पहली बार देखने पर CPU ये रूप पृष्ठभूमि में बनाता है और उन्हें कैश में रखता है। नई जगह पहुँचने पर CPU पर अधिक भार पड़ता है।
+lod-repair-bar-show = { $count ->
+    [0] दृश्य में सुधारा गया कोई ऑब्जेक्ट नहीं है
+    [one] सुधारा गया ऑब्जेक्ट दिखाएँ
+   *[other] सुधारे गए { $count } ऑब्जेक्ट दिखाएँ
+    }
+lod-repair-bar-show-hint = सुधारे गए विवरण स्तर से दिखाए गए ऑब्जेक्ट कुछ देर के लिए चमकते हैं।
+lod-repair-bar-repaired = सुधारा गया, LOD गुणक { $factor }: { $fps } fps · { $triangles } त्रिभुज
+lod-repair-bar-uploaded = अपलोड किया गया संस्करण, LOD गुणक { $factor }: { $fps } fps · { $triangles } त्रिभुज
+ui-options-lod-lighten-hint = ज़्यादा त्रिभुज वाले मेश जो स्क्रीन को नहीं भरते, और अवतारों के पहने मेश जो कुछ मीटर दूर हैं, Aurora के बनाए हल्के रूप में दिखते हैं। इनका रूप मूल से लगभग एक पिक्सेल के भीतर रहता है। पास से देखने पर अपलोड किया गया रूप दिखता है। किसी मेश को पहली बार देखने पर CPU ये रूप पृष्ठभूमि में बनाता है और उन्हें कैश में रखता है। नई जगह पहुँचने पर CPU पर अधिक भार पड़ता है।
+lod-repair-bar-show-light = { $count ->
+    [0] दृश्य में हल्का किया गया कोई ऑब्जेक्ट नहीं है
+    [one] हल्का किया गया ऑब्जेक्ट दिखाएँ
+   *[other] हल्के किए गए { $count } ऑब्जेक्ट दिखाएँ
+    }
+lod-repair-bar-show-light-hint = जिन ऑब्जेक्ट का सबसे विस्तृत रूप हल्का करके दिखाया गया है, वे कुछ देर के लिए चमकते हैं।
+lod-repair-bar-both = सुधारा और हल्का किया गया, LOD गुणक { $factor }: { $fps } fps · { $triangles } त्रिभुज
+lod-repair-bar-lightened = हल्का किया गया, LOD गुणक { $factor }: { $fps } fps · { $triangles } त्रिभुज
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = पिछले { $seconds } s: मेश के कामों में CPU के { $ms } ms ({ $levels ->
+    [one] { $levels } स्तर
+   *[other] { $levels } स्तर
+    }) · { $slow } ms से लंबे फ़्रेम: { $count }, सबसे धीमा { $worst } ms
+ui-options-lod-worn-original = पास के अवतारों के पहने मेश अपलोड किए गए रूप में रखें
+ui-options-lod-worn-original-hint = “दूर से दिखने वाले घने मेश को सरल बनाएँ” चालू हो, तो नीचे तय दूरी से पास के अवतारों के मेश अपलोड किए गए रूप में दिखते हैं। यह विकल्प बंद होने पर हर दूरी पर उनका हल्का रूप दिखता है।
+lod-repair-bar-worn-original = इस दूरी से पास के अवतारों के पहने मेश मूल रूप में
+lod-repair-bar-worn-original-hint = बंद होने पर अवतारों के पहने मेश हर दूरी पर हल्के रूप में दिखते हैं।
+toolbar-saved-missing = यह इंटरफ़ेस लेआउट अब सूची में नहीं है।
+toolbar-saved-delete-confirm = इंटरफ़ेस लेआउट “{ $name }” मिटाएँ? यह इस कंप्यूटर के हर खाते से हट जाएगा। आपकी इन्वेंटरी के नोटकार्ड नहीं बदलेंगे।
+toolbar-import-notecard = नोटकार्ड से आयात करें
+toolbar-import-notecard-short = आयात करें
+toolbar-import-notecard-tip = अपनी इन्वेंटरी के किसी नोटकार्ड में रखा इंटरफ़ेस लेआउट सूची में जोड़ें।
+toolbar-import-notecard-confirm = आयात करें
+toolbar-imported = इंटरफ़ेस “{ $name }” लेआउट की सूची में जोड़ दिया गया।
+toolbar-import-existing = इंटरफ़ेस “{ $name }” लेआउट की सूची में पहले से है।
+toolbar-export-notecard = नोटकार्ड में निर्यात करें
+toolbar-export-notecard-short = निर्यात करें
+toolbar-export-notecard-tip = चुना गया इंटरफ़ेस लेआउट { $folder } में नोटकार्ड पर लिखें, ताकि उसे साझा कर सकें या किसी दूसरे कंप्यूटर पर ले जा सकें।
+toolbar-export-notecard-select = निर्यात करने के लिए एक इंटरफ़ेस लेआउट चुनें। किसी प्रीसेट या बिना सहेजे बदलाव को पहले सहेजा जाएगा।
+toolbar-exported = इंटरफ़ेस “{ $name }” को { $folder } में एक नोटकार्ड में निर्यात किया गया।
+toolbar-export-failed = इंटरफ़ेस को नोटकार्ड में निर्यात नहीं किया जा सका।
+toolbar-export-unavailable = “{ $name }” निर्यात नहीं किया जा सकता। { $folder } में इसी नाम का नोटकार्ड है जिसे बदला नहीं जा सकता। इंटरफ़ेस या नोटकार्ड का नाम बदलें।
+toolbar-item-source = इन्वेंटरी आइटम: { $name }
+toolbar-item-place = इस खाते की इन्वेंटरी में नाम से यहाँ खोजा जाता है: { $folder }
+toolbar-item-missing = इस खाते के { $folder } फ़ोल्डर में “{ $name }” नहीं है।
+toolbar-item-loading = इन्वेंटरी में इसका फ़ोल्डर अभी लोड नहीं हुआ है।
+# वाहन उपकरण (भेड़िया मेनू › वाहन)
+vehicle-menu = वाहन
+vehicle-mode-boating = नौकायन
+vehicle-mode-flying = उड़ान
+vehicle-mode-driving = वाहन चलाना
+vehicle-show-boating = नौकायन के उपकरण दिखाएँ
+vehicle-show-flying = उड़ान के उपकरण दिखाएँ
+vehicle-show-driving = वाहन चलाने के उपकरण दिखाएँ
+vehicle-speed = रफ़्तार
+vehicle-wind = हवा
+vehicle-depth = पानी की गहराई
+vehicle-heel = नाव का पार्श्व झुकाव
+vehicle-horizon = क्षितिज
+vehicle-altitude = ऊँचाई
+vehicle-lap = चक्कर का टाइमर
+vehicle-navigation = नेविगेशन
+vehicle-radar = वाहन रडार
+vehicle-unit-knots = नॉट
+vehicle-unit-kmh = km/h
+vehicle-unit-mph = mph
+vehicle-unit-ms = m/s
+vehicle-unit-metres = m
+vehicle-unit-feet = ft
+vehicle-calibrate = कैलिब्रेट करें: अभी वाहन सीधा और समतल है
+vehicle-aboard = केवल वाहन पर सवार होने पर
+vehicle-feet = ऊँचाई और दूरी फ़ुट में
+vehicle-top-speed = अधिकतम { $speed }
+vehicle-top-speed-clear = अधिकतम रफ़्तार रीसेट करें
+vehicle-hide-instrument = यह उपकरण छिपाएँ
+vehicle-hide-all = सभी उपकरण छिपाएँ
+vehicle-wind-true = क्षेत्र की हवा { $speed }
+vehicle-wind-felt = महसूस होने वाली हवा { $speed }
+vehicle-depth-dry = सूखी ज़मीन
+vehicle-depth-ahead = आगे { $depth }
+vehicle-pitch-bank = आगे-पीछे का झुकाव { $pitch }° · पार्श्व झुकाव { $bank }°
+vehicle-terrain = ज़मीन से टकराने में { $seconds } s
+vehicle-above-ground = ज़मीन से { $height } ऊपर
+vehicle-lap-last = पिछला { $time }
+vehicle-lap-best = सबसे अच्छा { $time }
+vehicle-lap-count = चक्कर { $laps }
+vehicle-lap-set = समाप्ति रेखा यहाँ रखें और चक्कर शुरू करें
+vehicle-lap-clear = समाप्ति रेखा हटाएँ
+vehicle-course = दिशा { $course }
+vehicle-no-waypoint = मानचित्र पर कोई गंतव्य नहीं
+vehicle-no-region = आगे कोई क्षेत्र नहीं है
+vehicle-next-region = अगला क्षेत्र
+vehicle-radar-restricted = RLVa प्रतिबंध
+vehicle-radar-risk = टक्कर का ख़तरा
+world-ban-wall-banned = प्रवेश की अनुमति नहीं
+world-ban-wall-list = केवल प्रवेश सूची में शामिल लोगों के लिए
+world-ban-wall-pass = प्रवेश पास उपलब्ध है
+
+cli-usage = { "Aurora Viewer\u000A\u000Aइस्तेमाल का तरीका: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   इस विंडो (\"Aurora Viewer <version> - <text>\") और उसकी लॉग फ़ाइल का नाम दें\u000A                   (aurora-<text>.log, डेमो मोड में aurora-demo-<text>.log)\u000A  --fps-limit <fps>  प्राथमिकताएँ सहेजे बिना इस प्रोसेस को 1..500 FPS तक सीमित करें\u000A  --language <code>  इस प्रोसेस के इंटरफ़ेस की भाषा बदलें (" }{ $languages }{ ")\u000A  --grid <name>    agni, aditi, किसी सहेजे गए ग्रिड के नाम या लॉगिन URI पर शुरू करें (या --loginuri <uri>)\u000A  --login <first> <last>  इस खाते के याद रखे गए पासवर्ड से सीधे लॉग इन करें\u000A  <slurl>, --url <slurl>  इस जगह से शुरू करें। इसके बाद का कोई आर्ग्युमेंट नहीं पढ़ा जाता।\u000A                   कोई व्यूअर पहले से चल रहा हो तो उसे यह जगह भेजी जाती है\u000A  --vr             दुनिया दिखने के बाद VR में जाएँ (हेडसेट जुड़ा हो)\u000A  -V, --version   व्यूअर शुरू किए बिना उसका संकलित संस्करण दिखाएँ\u000A  --uninstall      Aurora ने अपने फ़ोल्डरों के बाहर जो पंजीकृत किया है, उसे हटाएँ (लिंक हैंडलर,\u000A                   क्रेडेंशियल स्टोर, Blender ऐड-ऑन)। हटाई गई चीज़ें और बचे फ़ोल्डर दिखाकर बाहर निकलें\u000A  -h, --help       यह सहायता दिखाएँ\u000A\u000Aपरीक्षण के स्विच एनवायरनमेंट वैरिएबल हैं (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000AREADME.md देखें।" }
