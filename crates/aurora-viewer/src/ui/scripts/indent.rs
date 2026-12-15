@@ -164,11 +164,6 @@ pub(crate) fn edit_scoped<R>(
     show: impl FnOnce(&mut egui::Ui, &mut dyn TextBuffer) -> R,
 ) -> (R, bool) {
     let focused = ui.memory(|m| m.has_focus(id));
-    // egui moves the cursor one code point at a time: around an emoji each
-    // frame moves it
-    // once at most, and it goes back to the edge of the character it lands
-    // in (#5753, graphemes.rs)
-    let backward = focused && super::graphemes::one_move_per_frame(ui, id, source);
     // an input method's composition is egui's range to replace, not a
     // cursor: aligning it would type the next preedit twice
     let composing = super::graphemes::composing(ui, id, focused);
@@ -181,7 +176,17 @@ pub(crate) fn edit_scoped<R>(
                 && !i.events.iter().any(|e| matches!(e, Event::Ime(_)))
         });
     let changed = super::editing::keyboard(ui, id, source, scope);
-    // the events that reach `show`, those `keyboard` held aside excluded
+    // egui moves the cursor one code point at a time (#5753, graphemes.rs):
+    // a command's cursor goes to a character's edge, the leading Left /
+    // Right step over whole characters, and what egui moves itself is
+    // aligned after `show`
+    let mut backward = false;
+    if focused && !composing {
+        if changed {
+            super::graphemes::align_cursor(ui.ctx(), id, source, false);
+        }
+        backward = super::graphemes::step_arrows(ui, id, source);
+    }
     let input = focused && !composing && ui.input(|i| !i.events.is_empty());
     let active = focused
         && ui.input(|i| {
@@ -336,6 +341,38 @@ mod tests {
         // Let code_editor register its focus filter before sending Tab, as it
         // does on the real mouse-focus frame in the viewer.
         frame(ctx, source, vec![], 0.01);
+    }
+
+    #[test]
+    fn arrows_and_commands_keep_the_cursor_on_whole_characters_like_alchemy() {
+        // #5753: Left / Right step over a whole emoji, Shift extends the
+        // selection over it, and an arrow with a selection collapses it
+        let ctx = egui::Context::default();
+        let mut source = "x\u{1F3F5}\u{FE0F}y".to_owned();
+        setup(&ctx, &mut source, 1, 1);
+        let cursor = frame(&ctx, &mut source, vec![key(Key::ArrowRight, Modifiers::SHIFT)], 0.1);
+        assert_eq!((cursor.secondary.index.0, cursor.primary.index.0), (1, 3));
+        let cursor = frame(&ctx, &mut source, vec![key(Key::ArrowLeft, Modifiers::NONE)], 0.2);
+        assert_eq!((cursor.secondary.index.0, cursor.primary.index.0), (1, 1), "collapsed to its start");
+        // an arrow and a letter in the same frame: the letter goes where the
+        // arrow left the cursor, in that frame
+        let cursor = frame(
+            &ctx,
+            &mut source,
+            vec![key(Key::ArrowRight, Modifiers::NONE), Event::Text("a".into())],
+            0.3,
+        );
+        assert_eq!(source, "x\u{1F3F5}\u{FE0F}ay");
+        assert_eq!(cursor.primary.index.0, 4);
+        // a command (Ctrl+/) that leaves the cursor inside a character: the
+        // space it adds joins the accent after it, and the next letter goes
+        // after both instead of taking the accent
+        let mut source = "\u{301}a".to_owned();
+        setup(&ctx, &mut source, 0, 0);
+        frame(&ctx, &mut source, vec![key(Key::Slash, Modifiers::COMMAND)], 0.4);
+        assert_eq!(source, "// \u{301}a");
+        frame(&ctx, &mut source, vec![Event::Text("x".into())], 0.5);
+        assert_eq!(source, "// \u{301}xa");
     }
 
     #[test]

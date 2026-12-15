@@ -865,7 +865,7 @@ mod tests {
             frame(&ctx, &mut source, &mut text, true, vec![egui::Event::Text(" ".into())]);
             assert_eq!(text, sample.replace('y', " y"));
             // a move and an edit in the same frame (a low frame rate, a held
-            // key): the edit waits for the cursor to reach the emoji's edge
+            // key): the edit lands where the move left the cursor
             let emoji = &sample[1..sample.len() - 1];
             place(&mut text, sample, end);
             frame(
@@ -898,24 +898,8 @@ mod tests {
             frame(&ctx, &mut source, &mut text, true, vec![]);
             assert_eq!(at(), end, "two presses: past the x, then past the whole emoji");
         }
-        // an emoji pasted in the same frame as the move counts as one in the
-        // text: the letter waits for the cursor to reach its edge
-        place(&mut text, "x", 1);
-        frame(
-            &ctx,
-            &mut source,
-            &mut text,
-            true,
-            vec![
-                egui::Event::Paste("\u{1F3F5}\u{FE0F}".into()),
-                key(egui::Key::ArrowLeft, false),
-                egui::Event::Text("a".into()),
-            ],
-        );
-        frame(&ctx, &mut source, &mut text, true, vec![]);
-        assert_eq!(text, "xa\u{1F3F5}\u{FE0F}", "typed before the pasted emoji");
-        // a move held behind a command (Ctrl+/) replays through the same rule
-        // and is aligned on the frame it reaches the editor
+        // a Left that `editing::keyboard` held behind a command (Ctrl+/)
+        // reaches egui on the next frame and still steps over the emoji
         place(&mut text, "x\u{1F3F5}\u{FE0F}y", 4);
         frame(
             &ctx,

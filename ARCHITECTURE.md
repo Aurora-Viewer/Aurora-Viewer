@@ -3395,7 +3395,7 @@ The derez transition emits one login request after 0.1 seconds while centering t
 and keeps the indentation on Enter in both editors, with egui's native cursor
 and undo history. `ui/scripts/graphemes.rs` makes the cursor of both editors
 move and delete by whole characters (an emoji with its selectors and
-joiners), like Alchemy's LLTextEditor, one cursor move per frame. Pasting
+joiners), like Alchemy's LLTextEditor, without holding any key. Pasting
 stays exact. `ui/scripts/experiences.rs` tracks the association and the
 choices available in object scripts; `aurora-net/src/scripts/experiences.rs`
 loads GetMetadata / GetCreatorExperiences / GetExperienceInfo in the
