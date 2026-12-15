@@ -16104,7 +16104,8 @@ What the inventory must show with these scenarios:
   for themselves instead of once a frame. The picture is the same. `alt`:
   the old way one second in three, `xmode=old` / `xmode=new` at the end of the
   `perf summary` lines; it follows those lines, so it needs the profile on
-  (`AURORA_PROFILE=1`, or Dev Toolbox P6), and keeps the new way without it.
+  (`AURORA_PROFILE=1`, or Dev Toolbox P6): never on, `alt` keeps the new
+  way; turned off, it keeps the way of its last second, old or new.
   Compare `u_maps`, `u_people`, `u_tags` and
   `u_chat` with the mini-map, People and Conversations open: the walk
   costs most with many friends and many avatars around. Scene in demo:
