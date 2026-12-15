@@ -403,7 +403,12 @@ impl MediaPlugin {
         let env: Vec<(String, String)> = stream_volume.iter().map(crate::stream_volume::StreamVolume::env).collect();
         #[cfg(not(target_os = "linux"))]
         let env: Vec<(String, String)> = Vec::new();
-        let process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        let mut process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
+        if plugin == "media_plugin_cef" {
+            // no later process reads it: gone with this one, not at the next
+            // start as in the Second Life viewer (cef_profile.rs)
+            process.remove_profile_after_exit(&browser.cache_path);
+        }
         let mut m = MediaPlugin {
             process,
             file_picker: None,

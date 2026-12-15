@@ -26,6 +26,12 @@
 //! then deletes everything renamed, so a large cache never slows the start.
 //! A purge cut short by the exit carries on at the next start.
 //!
+//! During a session each profile is removed as soon as its plugin process
+//! has ended (`aurora-media/src/cef_profile.rs`, an Aurora addition: one
+//! session alone can leave more than 32 GB). What is left for this purge is
+//! the profiles of the plugins that were still running at the exit or a
+//! crash, and those a removal found still held or could not finish.
+//!
 //! On Windows the whole `cef_cache` folder is renamed `cef_cache_old` first;
 //! when that fails (another running viewer holds files in it, or an
 //! unfinished purge left the old one), each profile folder is renamed

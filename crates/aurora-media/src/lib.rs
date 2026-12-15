@@ -26,12 +26,15 @@
 //!   events, input, navigation, transport, volume).
 //! * [`process::PluginPaths`]: where SLPlugin and the plugins are found
 //!   (a folder chosen by the user, the viewer's own, else Aurora's pack).
+//! * `cef_profile`: a web page plugin's browser profile, removed once its
+//!   process has ended.
 //! * `stream_volume` (Linux): a web page's volume, on the sound server.
 //!
 //! Derived from indra/llplugin of the Second Life / Firestorm viewer source,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
 //! originally LGPL 2.1.
 
+mod cef_profile;
 mod file_picker;
 pub mod media;
 pub mod message;
