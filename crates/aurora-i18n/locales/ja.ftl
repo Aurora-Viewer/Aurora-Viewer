@@ -2560,6 +2560,7 @@ ui-options-far-regions-open = 表示
 far-regions-title = 保存済みのリージョン
 far-regions-help = 遠景の地形のためにこのPCがこのグリッドで保存しているリージョンです（最近見たものから順に表示）。「削除」はリージョンの保存内容を消去します。読み込みの途中で保存されたリージョンなどに使います。次に訪れたときに再び保存されます。
 far-regions-offline = そのグリッドで保存されたリージョンを見るには、ログインしてください。
+far-regions-unsure = 現在のリージョンがどのグリッドに属するかを通知していないため、保存済みのリージョンは表示されません。
 far-regions-reading = 保存済みのリージョンを読み込んでいます…
 far-regions-none = { $grid }ではまだ何も保存されていません。遠景の地形をオンにして訪れたリージョンが保存されます。
 far-regions-summary = { $count ->

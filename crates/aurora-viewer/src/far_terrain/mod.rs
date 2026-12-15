@@ -831,6 +831,15 @@ impl FarTerrain {
         true
     }
 
+    /// The squares' objects are not compared for now (the grid's name is
+    /// not sure, `grid_sure`): every visit starts again, so that a square
+    /// that left and came back meanwhile, which `square_prints` did not see
+    /// leave, is compared once they are.
+    pub fn prints_off(&mut self) {
+        self.prints.clear();
+        self.checked.clear();
+    }
+
     /// Whether the squares in range (`places`) need their objects' prints
     /// now: one of them is still to be compared this visit, or they are not
     /// those of the last prints (one came in range, one left it).
@@ -1525,6 +1534,33 @@ mod tests {
         // quiet a minute on: pictured again, no other wait
         far.square_prints(HashMap::from([(same, 9)]), at(490));
         assert_eq!(far.changed, HashSet::from([same]));
+        // pictured with print 9, compared this visit; then the grid's name
+        // is not sure for a while, during which it left and came back: no
+        // print was taken, so nothing saw it leave, and it is compared again
+        far.changed.clear();
+        far.surveys.put(
+            (6, 6),
+            RegionSurvey::with(
+                None,
+                (0, 0),
+                1,
+                &Square {
+                    print: 9,
+                    ..square.clone()
+                },
+                true,
+                false,
+            )
+            .expect("survey"),
+        );
+        far.square_prints(HashMap::from([(same, 9)]), at(500));
+        far.square_prints(HashMap::from([(same, 9)]), at(560));
+        assert!(far.changed.is_empty() && far.checked.contains(&same));
+        far.prints_off();
+        assert!(far.prints_needed(&HashSet::from([same])), "its visit starts again");
+        far.square_prints(HashMap::from([(same, 10)]), at(600));
+        far.square_prints(HashMap::from([(same, 10)]), at(660));
+        assert_eq!(far.changed, HashSet::from([same]), "compared once the name is sure again");
         // (a square of it with nothing kept: nothing to compare)
         far.changed.clear();
         far.square_prints(HashMap::from([(other, 3)]), at(1000));

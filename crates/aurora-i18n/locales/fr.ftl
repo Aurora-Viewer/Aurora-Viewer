@@ -2632,6 +2632,7 @@ ui-options-far-regions-open = Afficher
 far-regions-title = Régions enregistrées
 far-regions-help = Les régions que ce PC garde pour les terres lointaines sur cette grille, la dernière vue en premier. Oublier supprime ce qui est gardé d’une région, par exemple une région enregistrée avant la fin de son chargement ; elle est enregistrée de nouveau à votre prochaine visite.
 far-regions-offline = Connectez-vous pour voir les régions enregistrées pour cette grille.
+far-regions-unsure = La région où vous êtes n’a pas indiqué à quelle grille elle appartient : aucune région enregistrée n’est listée.
 far-regions-reading = Lecture des régions enregistrées…
 far-regions-none = Rien n’est encore enregistré pour { $grid }. Les régions sont enregistrées à mesure que vous les visitez avec les terres lointaines activées.
 far-regions-summary = { $count ->

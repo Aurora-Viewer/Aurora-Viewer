@@ -2626,6 +2626,7 @@ ui-options-far-regions-open = Show
 far-regions-title = Saved regions
 far-regions-help = The regions this PC keeps for the far terrain on this grid, the latest seen first. Forget deletes what is kept of a region, for example one saved while it was still loading; it is saved again when you next visit it.
 far-regions-offline = Log in to see the regions saved for that grid.
+far-regions-unsure = The region you are on has not said which grid it belongs to, so no saved regions are listed.
 far-regions-reading = Reading the saved regions…
 far-regions-none = Nothing is saved for { $grid } yet. Regions are saved as you visit them with the far terrain on.
 far-regions-summary = { $count ->

@@ -17,13 +17,34 @@ impl App {
         }
     }
 
+    /// What the region we are on has said of its grid, on OpenSim
+    /// (`far_terrain::grid_sure`); None on Second Life and in the demo,
+    /// whose name is always sure.
+    fn grid_said(&self) -> Option<far_terrain::GridSaid> {
+        (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
+            features: self.world.main().is_some_and(|r| r.features_known),
+            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
+            named_before: self.world.grid_named,
+        })
+    }
+
     /// The Saved regions window: the list of the grid we are on, and each
     /// region forgotten taken from the far terrain and the map's tint at once.
+    /// Nothing is listed while the grid's name is not sure
+    /// (`far_terrain::grid_sure`): the name is the login grid's then, and
+    /// its regions would be listed, and forgotten, from a region that may be
+    /// on another grid.
     pub(super) fn far_regions_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         if !self.panels.far_regions {
             return;
         }
-        let place = self.far_grid().filter(|_| self.in_world());
+        let sure = far_terrain::grid_sure(self.grid_said());
+        let place = self.far_grid().filter(|_| self.in_world() && sure);
+        let listed = match &place {
+            Some(grid) => ui::far_regions::Listed::Grid(grid),
+            None if self.in_world() && !sure => ui::far_regions::Listed::Unsure,
+            None => ui::far_regions::Listed::Offline,
+        };
         if let Some(grid) = &place {
             self.far_regions_ui.listing.update(grid, &crate::settings::asset_cache_dir());
         }
@@ -36,7 +57,7 @@ impl App {
             &mut open,
             &mut self.far_regions_ui,
             &self.world.map.sims,
-            place.as_deref(),
+            listed,
             restricted,
         );
         self.panels.far_regions = open;
@@ -94,11 +115,7 @@ impl App {
         // it, `far_terrain::maps_grid`; those shown go if it takes too long,
         // `MapSurveys::grid_unsure`)
         let grid = self.far_grid();
-        let said = (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
-            features: self.world.main().is_some_and(|r| r.features_known),
-            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
-            named_before: self.world.grid_named,
-        });
+        let said = self.grid_said();
         let keep = far_terrain::grid_sure(said);
         match far_terrain::maps_grid(said, grid.as_deref()) {
             Some(name) => self.map_tiles.surveys.set_grid(name),
@@ -217,8 +234,12 @@ impl App {
         // time, nothing)
         // (not while the grid's name is not sure, `keep`: a print adopted
         // then would be saved with a picture kept under the login grid's
-        // name, for a region that may be another grid's)
-        if whole && keep && far.prints_due(std::time::Instant::now()) {
+        // name, for a region that may be another grid's; and the visits
+        // start again then: a square that left and came back meanwhile is
+        // compared once the name is sure)
+        if !keep {
+            far.prints_off();
+        } else if whole && far.prints_due(std::time::Instant::now()) {
             let reach = self.scene.draw_distance * 0.9;
             if let Some(places) = squares_in_reach(&self.world, self.camera.position, reach)
                 && far.prints_needed(&places)
