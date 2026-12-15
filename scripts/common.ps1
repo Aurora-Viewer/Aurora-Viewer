@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Continue'
 
 # Main repository (also when called from a worktree) and its parent folder,
-# which holds work\ and phoenix-firestorm\. Found from the scripts' own
+# which holds work\ and the reference viewers' sources. Found from the scripts' own
 # folder, so a script works whatever the current folder (double-click…).
 function Get-AuroraPaths {
     $common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -393,6 +393,27 @@ function Get-MainRepo([string]$Dir) {
         $slug = Get-GitHubSlug (git -C $Dir remote get-url $r 2>$null)
         if ($slug) { return $slug }
     }
+}
+
+# Why PR $Number may not be built on this PC (build-release.ps1 -Pr), or
+# nothing when it may. Building a PR runs its code here (its build scripts,
+# procedural macros, packaging script), so only the PR of a branch of the
+# main repository, which only those with write access push to, or of the own
+# fork of its author when they are the repository's owner, a member of its
+# organisation or a collaborator. An outside contributor's fork is pushed to
+# from outside the team: their PR is read on GitHub, where its CI runs once a
+# maintainer approves it, never built here. $Info: the PR's head repository and its
+# owner, its author and author_association, as GitHub's API gives them
+# (repos/<main>/pulls/<n>); names are compared without case, like GitHub's,
+# the association exactly. A field that is missing refuses the PR.
+function Get-PrBuildRefusal([int]$Number, $Info, [string]$MainRepo) {
+    $repo = [string]$Info.repo
+    if (-not $repo) { return "PR #${Number}: its branch is gone (fork deleted), nothing to build." }
+    if ($MainRepo -and $repo -ieq $MainRepo) { return }
+    $owner = [string]$Info.owner
+    $team = 'OWNER', 'MEMBER', 'COLLABORATOR'
+    if ($owner -and $owner -ieq [string]$Info.author -and $team -ccontains [string]$Info.association) { return }
+    "PR #${Number}: its branch is on $repo, neither $MainRepo nor the own fork of a team member, so someone outside the team may have pushed to it. Building it would run its code on this PC: read it on GitHub instead."
 }
 
 # GitHub owners whose copy of the repository may hold the head of a task

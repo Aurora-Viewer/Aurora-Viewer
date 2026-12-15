@@ -549,6 +549,15 @@ impl App {
         }
     }
 
+    /// The GPU device is lost (app/gpu_recovery.rs): the cards' slots were
+    /// the lost renderer's, and the new one gives those numbers to other
+    /// textures. The cards are drawn again on the new renderer
+    /// (`director_cards`), and none of their slots is freed: freed there,
+    /// those numbers would free someone else's texture.
+    pub(super) fn director_cards_forget_gpu(&mut self) {
+        self.director.films.cards.clear();
+    }
+
     /// The renderer could not stage this slot's texels: the title card
     /// holding it is drawn again (`director_cards`).
     pub(super) fn director_card_lost(&mut self, slot: u32) -> bool {
