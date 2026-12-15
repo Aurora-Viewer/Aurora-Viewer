@@ -16,11 +16,7 @@ use super::{FolderContents, InvFolder, InvItem, folder_from_llsd, item_from_llsd
 use crate::probe::InventoryRead;
 use aurora_llsd::Llsd;
 use std::collections::HashSet;
-use std::sync::Arc;
 use uuid::Uuid;
-
-mod subtree_pacing;
-pub(crate) use subtree_pacing::SubtreePacer;
 
 pub(super) fn favorite(record: &Llsd) -> Result<bool, &'static str> {
     match &record["favorite"] {
@@ -165,7 +161,7 @@ pub const TREE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180
 /// A subtree read's whole time, its retries and their waits included:
 /// under the walk's own deadline (background.rs TREE_DEADLINE, 240 s).
 pub const TREE_TOTAL: std::time::Duration = std::time::Duration::from_secs(210);
-/// Keep paced shallow reads under the walk's 1,200 second deadline.
+/// Keep shallow reads under the walk's 1,200 second deadline.
 const WALK_FOLDER_TOTAL: std::time::Duration = std::time::Duration::from_secs(1100);
 
 /// Why an inventory read failed, enough for the background walk to decide.
@@ -304,7 +300,6 @@ pub(crate) async fn fetch_tree(
     parent: Uuid,
     children: &[Uuid],
     depth: i32,
-    pacer: Option<Arc<SubtreePacer>>,
 ) -> Result<Vec<FolderContents>, FetchError> {
     let mut url = format!("{}/category/{parent}/children?depth={depth}", cap.trim_end_matches('/'));
     if !children.is_empty() {
@@ -318,10 +313,7 @@ pub(crate) async fn fetch_tree(
     // reply takes longer than a folder's; one that times out, or that a
     // gateway gives up on, is never asked again as is: the walk reads it in
     // smaller parts)
-    let state = TryState {
-        pacer,
-        ..Default::default()
-    };
+    let state = TryState::default();
     let doc = if depth > 0 {
         // (one answer within TREE_TOTAL, retries and waits included: the
         // walk's deadline never frees a slot while its request still runs)
@@ -374,7 +366,6 @@ fn parse_tree_reply(doc: &Llsd, owner: Uuid, parent: Uuid, children: &[Uuid], de
 /// time ([`TREE_TOTAL`]) runs out.
 #[derive(Default)]
 struct TryState {
-    pacer: Option<Arc<SubtreePacer>>,
     /// A throttle or an overload (429 or 503) was answered.
     overloaded: std::sync::atomic::AtomicBool,
     retry_after_secs: std::sync::atomic::AtomicU64,
@@ -445,9 +436,6 @@ async fn get_with(
     let mut attempt = 0;
     let mut timeouts = 0;
     loop {
-        if let Some(pacer) = state.and_then(|state| state.pacer.as_ref()) {
-            pacer.wait().await;
-        }
         attempt += 1;
         if attempt > 1 {
             crate::probe::http_retry(crate::probe::HttpKind::Inventory);
@@ -498,9 +486,6 @@ async fn get_with(
             if let Some(state) = state {
                 state.sending(None);
                 if matches!(status, 429 | 503) {
-                    if let Some(pacer) = &state.pacer {
-                        pacer.overloaded(wait);
-                    }
                     use std::sync::atomic::Ordering::Relaxed;
                     state.overloaded.store(true, Relaxed);
                     state
@@ -752,6 +737,7 @@ mod tests {
     use super::*;
     use crate::inventory::operations::{Mutation, Operation, metadata_favorite, mutate};
     use aurora_llsd::{Llsd, llsd_map};
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use uuid::Uuid;
 
@@ -760,21 +746,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_overloaded_shallow_read_defers_a_subtree_on_the_same_capability() {
+    async fn retry_after_delays_the_failed_read_without_holding_its_sibling() {
         use std::time::Duration;
         use tokio::time::Instant;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local test server");
         let url = format!("http://{}", listener.local_addr().expect("address"));
+        let (rejected, wait_for_rejection) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
+            let mut rejected = Some(rejected);
             let mut rejected_at = None;
-            for (index, response) in [
-                &b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
-                &b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..],
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for path in ["/shallow", "/subtree", "/shallow"] {
                 let (mut stream, _) = listener.accept().await.expect("connection");
                 let mut request = Vec::new();
                 while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
@@ -783,39 +765,60 @@ mod tests {
                     assert_ne!(length, 0);
                     request.extend_from_slice(&buffer[..length]);
                 }
-                if index == 0 {
+                assert!(request.starts_with(format!("GET {path} ").as_bytes()));
+                if let Some(signal) = rejected.take() {
                     rejected_at = Some(Instant::now());
+                    stream
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .expect("rejection");
+                    signal.send(()).expect("notify sibling");
                 } else {
-                    assert!(rejected_at.expect("first rejection").elapsed() >= Duration::from_secs(1));
+                    if path == "/shallow" {
+                        assert!(rejected_at.expect("first rejection").elapsed() >= Duration::from_secs(2));
+                    }
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .expect("response");
                 }
-                stream.write_all(response).await.expect("response");
                 crate::test_http::finish(stream);
             }
         });
         let http = crate::test_http_client();
-        let pacer = SubtreePacer::for_cap(&mut None, &url);
-        let first = TryState {
-            pacer: Some(pacer.clone()),
-            ..Default::default()
-        };
-        let second = TryState {
-            pacer: Some(pacer),
-            ..Default::default()
-        };
         let timeout = Duration::from_secs(4);
-        let rejected = get_with(&http, url.clone(), timeout, 0, 0, Some(&first), InventoryRead::WalkFolder)
+        let shallow_state = TryState::default();
+        let subtree_state = TryState::default();
+        let shallow = get_with(
+            &http,
+            format!("{url}/shallow"),
+            timeout,
+            1,
+            0,
+            Some(&shallow_state),
+            InventoryRead::WalkFolder,
+        );
+        let subtree = async {
+            wait_for_rejection.await.expect("server sent first 503");
+            get_with(
+                &http,
+                format!("{url}/subtree"),
+                timeout,
+                0,
+                0,
+                Some(&subtree_state),
+                InventoryRead::Subtree,
+            )
             .await
-            .expect_err("the shallow read is overloaded");
-        assert_eq!(rejected.status, Some(503));
-        let received = tokio::time::timeout(
-            Duration::from_secs(5),
-            get_with(&http, url, timeout, 0, 0, Some(&second), InventoryRead::Subtree),
-        )
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (shallow, subtree) = tokio::join!(shallow, subtree);
+            assert_eq!(shallow.expect("retry succeeds"), Llsd::Undef);
+            assert_eq!(subtree.expect("sibling succeeds"), Llsd::Undef);
+            server.await.expect("server");
+        })
         .await
-        .expect("shared pacing releases the next request")
-        .expect("subtree response");
-        assert_eq!(received, Llsd::Undef);
-        server.await.expect("server");
+        .expect("both independent reads finish");
     }
 
     fn record(n: u128, folder: bool, kind: i32, favorite: bool) -> Llsd {
@@ -1318,7 +1321,7 @@ mod tests {
             }
             seen
         });
-        let contents = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0, None)
+        let contents = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0)
             .await
             .expect("a throttled or unavailable AIS read is retried");
         assert_eq!(fetched(&contents), [id(1)]);
@@ -1425,7 +1428,7 @@ mod tests {
                 .expect("response");
             1
         });
-        let error = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0, None)
+        let error = fetch_tree(&crate::test_http_client(), &url, id(2), id(1), &[], 0)
             .await
             .expect_err("a folder over the limit is refused");
         assert_eq!(error.kind, FetchFailure::TooBig);
