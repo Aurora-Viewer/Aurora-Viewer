@@ -924,7 +924,7 @@ fn arrangement(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mu
             ui.label(RichText::new(aurora_i18n::tr!("import-folders-arrange")).size(12.0).color(p.muted));
             let layouts = [folders::Layout::Mirror, folders::Layout::Type, folders::Layout::Flat];
             let mut index = layouts.iter().position(|l| *l == selected_layout).unwrap_or(0);
-            let labels = layouts.map(|l| (folder_panel::layout_label(l), false));
+            let labels = layouts.map(|l| (layout_label(l), false));
             if widgets::segmented(ui, p, &mut index, &labels) {
                 selected_layout = layouts[index];
             }
@@ -2033,8 +2033,7 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
     // a recess of the glass (`type_cards::recess`), no longer the
     // near-black field (human request, round 14 grid test), the chosen type
     // on the theme's button face, as Add files
-    ui.painter()
-        .rect_filled(bar, radius, super::type_cards::recess(p, p.panel));
+    ui.painter().rect_filled(bar, radius, super::type_cards::recess(p, p.panel));
     let inner = bar.shrink(2.0);
     let width = inner.width() / options.len() as f32;
     let selected = options.iter().position(|(c, ..)| *c == current).unwrap_or(0);
@@ -2724,6 +2723,16 @@ fn footer_figures(ui: &mut egui::Ui, p: &Palette, figures: &[(String, String, bo
     #[cfg(test)]
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_footer_figures"), figures[0].0.clone()));
+}
+
+/// A batch folder layout's name.
+fn layout_label(layout: crate::imports::folders::Layout) -> &'static str {
+    use crate::imports::folders::Layout;
+    match layout {
+        Layout::Mirror => aurora_i18n::tr!("import-folders-mirror"),
+        Layout::Type => aurora_i18n::tr!("import-folders-type"),
+        Layout::Flat => aurora_i18n::tr!("import-folders-flat"),
+    }
 }
 
 #[cfg(test)]

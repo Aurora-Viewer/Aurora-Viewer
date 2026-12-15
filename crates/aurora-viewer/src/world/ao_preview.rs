@@ -94,12 +94,6 @@ pub struct AoPreview {
     animations: Vec<PlayingAnimation>,
 }
 
-/// The AO copy's avatar id for `agent`: fixed, so that a copy made again
-/// finds the scene's state of the last one.
-pub fn preview_id(agent: Uuid) -> Uuid {
-    copy_id(CopySlot::Ao, agent)
-}
-
 fn copy_id(slot: CopySlot, agent: Uuid) -> Uuid {
     Uuid::from_u128(agent.as_u128() ^ slot.salt())
 }

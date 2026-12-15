@@ -1,27 +1,8 @@
-//! Snapshot checked local previews into independent, ordinary upload drafts.
+//! "Add to the upload": a local preview becomes an ordinary upload draft.
 
 use super::*;
 
 impl Imports {
-    pub fn selected_local_uploads(&self) -> impl Iterator<Item = &Entry> {
-        self.entries.iter().filter(|entry| {
-            entry.local && entry.selected && !entry.reloading && entry.source.is_some() && matches!(entry.status, Status::Ready)
-        })
-    }
-
-    pub fn stage_local_uploads(
-        &mut self,
-        world: &crate::world::World,
-        inventory: &crate::ui::inventory::InventoryPreferences,
-        prefs: &Preferences,
-    ) -> usize {
-        if self.choice != Choice::Local {
-            return 0;
-        }
-        let ids: Vec<Uuid> = self.selected_local_uploads().map(|entry| entry.id).collect();
-        self.stage_local(&ids, world, inventory, prefs)
-    }
-
     /// "Add to the upload" on a local preview's row (human design,
     /// 2026-12-04: the local previews are rows of the one queue): the row
     /// moves to the upload queue. An ordinary upload draft of it joins the

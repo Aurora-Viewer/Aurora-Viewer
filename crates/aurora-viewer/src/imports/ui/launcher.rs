@@ -22,7 +22,7 @@ pub(crate) const WINDOW: &str = crate::imports::LAUNCHER_WINDOW;
 pub(super) fn show(ctx: &egui::Context, imports: &mut Imports) {
     if imports.launcher_open
         && !widgets::interface_hidden(ctx)
-        && !imports.any_window_open()
+        && !imports.open
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         imports.launcher_open = false;
@@ -33,12 +33,10 @@ pub(super) fn keep_accessible(ctx: &egui::Context, imports: &Imports) {
     if imports.launcher_open
         && ctx.memory(|memory| {
             memory.area_rect(egui::Id::unique(WINDOW)).is_some_and(|bar| {
-                std::iter::once(Choice::Bulk).chain(windows::TYPES).any(|choice| {
-                    imports.window_open(choice)
-                        && memory
-                            .area_rect(egui::Id::unique(choice.window_id()))
-                            .is_some_and(|window| bar.intersects(window))
-                })
+                imports.open
+                    && memory
+                        .area_rect(egui::Id::unique(WINDOW))
+                        .is_some_and(|window| bar.intersects(window))
             })
         })
     {

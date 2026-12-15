@@ -3,24 +3,6 @@
 use super::*;
 use crate::ui::widgets::{TrackFace, TrackLit};
 
-/// The import window's Settings: the rights without their notes, which the
-/// inventory's Default Permissions window keeps (human request, 2026-11-25).
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
-    rights(ui, p, prefs, false);
-    ui.add_space(14.0);
-    widgets::section_header(ui, p, "adjustments-filled", aurora_i18n::tr!("import-other-options"));
-    checkbox(ui, p, &mut prefs.show_payment, aurora_i18n::tr!("import-show-payment"));
-    checkbox(
-        ui,
-        p,
-        &mut prefs.quick_free_full_size,
-        aurora_i18n::tr!("import-quick-free-full-size"),
-    )
-    .on_hover_text(aurora_i18n::tr!("import-quick-free-full-size-help"));
-    checkbox(ui, p, &mut prefs.quick_preview, aurora_i18n::tr!("import-quick-preview"))
-        .on_hover_text(aurora_i18n::tr!("import-quick-preview-help"));
-}
-
 pub(crate) fn defaults(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
     rights(ui, p, prefs, true);
 }

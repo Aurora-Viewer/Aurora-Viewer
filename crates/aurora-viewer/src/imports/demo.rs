@@ -133,9 +133,6 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     let type_windows = mode.starts_with("type-");
     if type_windows {
         mode = mode.trim_start_matches("type-").to_owned();
-        if mode == "windows" {
-            mode = "unified".into();
-        }
     }
     // LiveMesh objects in the queue: no files, the objects come from
     // AURORA_DEMO_BLENDER_LIVE (app/blender_live.rs, follow_live_rows)
@@ -197,26 +194,13 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     };
     imports.mesh_permission_denied = mode == "bulk-mesh-denied";
     let choice = imports.choice;
+    // a typed way in (the toolbar's typed import buttons): the import
+    // window on that type's category
     if type_windows {
         imports.open = false;
         imports.choice = Choice::Bulk;
         imports.launcher_open = true;
-        let types: &[Choice] = if mode == "unified" {
-            &[Choice::Texture, Choice::Sound]
-        } else {
-            std::slice::from_ref(&choice)
-        };
-        for (index, choice) in types.iter().enumerate() {
-            imports.open_type_window(ctx, *choice);
-            if types.len() > 1 {
-                crate::ui::widgets::place_floater(
-                    ctx,
-                    choice.window_id(),
-                    egui::pos2(16.0 + index as f32 * 776.0, 112.0),
-                    egui::vec2(760.0, 780.0),
-                );
-            }
-        }
+        imports.open_type_window(ctx, choice);
     }
     if mode.starts_with("folders") {
         imports.folders.enabled = true;

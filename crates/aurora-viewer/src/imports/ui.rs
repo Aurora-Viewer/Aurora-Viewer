@@ -29,16 +29,11 @@ use egui::{RichText, Vec2};
 const IMPORT_POSITION: egui::Pos2 = egui::Pos2 { x: 48.0, y: 80.0 };
 
 mod animation_controls;
-pub(super) mod destination;
-mod folder_panel;
-mod folder_preview;
-mod footer;
 mod inspector;
 pub(crate) mod launcher;
 mod live_card;
 pub(crate) mod local_status;
 mod preview_column;
-mod queue;
 mod source_root;
 mod studio;
 mod try_band;
@@ -160,10 +155,6 @@ pub enum Action {
     MeshFile(Uuid, usize),
     PhysicsPreset(Uuid, bool),
     Open(Uuid),
-    Local(Uuid),
-    ClearLocal(Uuid),
-    RezLocal(Uuid),
-    StageLocalUploads,
     /// "Add to the upload" on a local preview's row.
     StageLocal(Uuid),
     /// Try it on: a rigged row on the prim we wear that is selected.
@@ -185,7 +176,6 @@ pub enum Action {
     LargeMap(Uuid, usize),
     Remove(Uuid),
     Resume,
-    ResumeFor(Choice),
     /// The answer to a quick import's question (`quick`).
     Quick(super::quick::Answer),
 }
@@ -255,27 +245,6 @@ fn status(entry: &Entry) -> String {
         Status::Done(_) => aurora_i18n::tr!("import-done").into(),
         Status::Cancelled => aurora_i18n::tr!("import-cancelled").into(),
         Status::Error(error) => error.clone(),
-    }
-}
-
-fn file_status(ui: &mut egui::Ui, p: &Palette, entry: &Entry) {
-    let response = ui
-        .allocate_ui_with_layout(
-            Vec2::new(18.0, 26.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| match &entry.status {
-                Status::Ready => {}
-                Status::Preparing | Status::Uploading => {
-                    ui.add(egui::Spinner::new().size(16.0));
-                }
-                Status::Done(_) => widgets::glyph(ui, "check", p.success, 16.0),
-                Status::Cancelled => widgets::glyph(ui, "x", p.muted, 16.0),
-                Status::Error(_) => widgets::glyph(ui, "alert-triangle-filled", p.danger, 16.0),
-            },
-        )
-        .response;
-    if !matches!(entry.status, Status::Ready) {
-        response.on_hover_text(status(entry));
     }
 }
 
@@ -393,19 +362,6 @@ pub fn show(
     let prices = prices.with_fallback(world.upload_cost);
     launcher::show(ctx, imports);
     studio::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut actions);
-    for choice in windows::TYPES {
-        if imports.window_open(choice) {
-            let mut window_actions = Vec::new();
-            imports.with_window(choice, |imports| {
-                inspector::show(ctx, p, imports, prefs, world, inventory_prefs, &prices, &mut window_actions);
-            });
-            actions.extend(window_actions.into_iter().map(|action| match action {
-                Action::Files => Action::Choose(choice),
-                Action::Resume => Action::ResumeFor(choice),
-                action => action,
-            }));
-        }
-    }
     launcher::keep_accessible(ctx, imports);
     if prefs.permissions_for(Kind::Mesh) != old_permissions.permissions_for(Kind::Mesh) {
         for entry in &mut imports.entries {
@@ -685,12 +641,6 @@ fn lod_label(level: usize) -> &'static str {
 
 // LLFloaterModelPreview color swatches; Aurora's palette supplies defaults
 // so previews follow the active theme until a color is explicitly saved.
-fn preview_colors(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
-    fold(ui, p, aurora_i18n::tr!("import-preview-colors"), false, |ui| {
-        preview_colors_fields(ui, p, prefs);
-    });
-}
-
 fn preview_colors_fields(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
     for (label, stored, default) in [
         (

@@ -99,19 +99,6 @@ impl Choice {
             Self::Local => aurora_i18n::tr!("import-local"),
         }
     }
-
-    /// The full uploader and each quick-import type retain independent geometry.
-    pub fn window_id(self) -> &'static str {
-        match self {
-            Self::Texture => "import_textures",
-            Self::Sound => "import_sounds",
-            Self::Animation => "import_animations",
-            Self::Material => "import_materials",
-            Self::Mesh => "import_meshes",
-            Self::Local => "import_local",
-            Self::Bulk => ui::WINDOW,
-        }
-    }
 }
 
 /// An individual file may override the shared image limit in either direction.
@@ -325,7 +312,6 @@ pub enum Source {
 }
 #[derive(Clone, Copy)]
 pub struct BvhInfo {
-    pub frames: usize,
     pub frame_time: f32,
 }
 impl Source {
@@ -621,7 +607,6 @@ pub(super) enum Worker {
     MeshPrepared(
         Uuid,
         Uuid,
-        u64,
         Result<(Arc<mesh::Prepared>, Option<aurora_net::inventory::mesh_upload::Request>), String>,
     ),
     MeshFile(
@@ -694,8 +679,6 @@ struct Estimate {
 pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
-    pub windows: [windows::Window; 6],
-    window_scope: Option<Choice>,
     pub tab: ui::Tab,
     pub preview_zoom: Option<(Uuid, Option<usize>)>,
     pub mesh_permission_account: Uuid,
@@ -733,7 +716,6 @@ pub struct Imports {
     pub local_uploads: Vec<local::Prepared>,
     pub sound_limit: u32,
     pub map_picker: crate::ui::texture_picker::TexturePicker,
-    destination: ui::destination::Picker,
     pub map_target: Option<(Uuid, usize)>,
     map_before: Option<(Option<Uuid>, Option<LocalImage>)>,
     pub pending_remote: HashSet<Uuid>,
@@ -785,8 +767,6 @@ impl Default for Imports {
         Self {
             open: false,
             launcher_open: false,
-            windows: std::array::from_fn(|_| Default::default()),
-            window_scope: None,
             tab: Default::default(),
             preview_zoom: None,
             mesh_permission_account: Uuid::nil(),
@@ -818,7 +798,6 @@ impl Default for Imports {
             local_uploads: Vec::new(),
             sound_limit: 30,
             map_picker: Default::default(),
-            destination: Default::default(),
             map_target: None,
             map_before: None,
             pending_remote: HashSet::new(),
@@ -988,10 +967,6 @@ impl Imports {
     pub fn open(&mut self, choice: Choice) {
         self.open = true;
         self.select_type(choice);
-    }
-
-    pub fn window_choice(&self) -> Choice {
-        self.window_scope.unwrap_or(Choice::Bulk)
     }
 
     /// External editors may request a type; all paid assets share one queue.
@@ -1541,9 +1516,6 @@ impl Imports {
                         .flatten();
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
-                    if let Some(choice) = loaded_choice {
-                        self.reconcile_window(choice);
-                    }
                     self.sync_folder_plan(world);
                     demo::apply_quotes(ctx, &mut self.entries);
                     if let Some(id) = failed {
@@ -1773,7 +1745,7 @@ impl Imports {
                         }
                     }
                 }
-                Worker::MeshPrepared(id, request, _, result) => {
+                Worker::MeshPrepared(id, request, result) => {
                     // the request alone says the reply is still wanted: every
                     // change to what is sent retires it (invalidate_quote),
                     // while a change of view only (a level, the physics or
@@ -1782,7 +1754,7 @@ impl Imports {
                     // test: the land impact stayed on "Asking")
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
-                        && draft.pending.is_some_and(|(pending, _)| pending == request)
+                        && draft.pending == Some(request)
                     {
                         log::info!(
                             "import fee: {} prepared ({request}): {}",

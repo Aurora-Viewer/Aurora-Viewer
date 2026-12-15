@@ -75,8 +75,6 @@ login-accounts-confirm-mfa = Forget the 30-day 2FA authorisation for { $name }? 
 
 login-accounts-confirm-remove = Remove { $name } from this viewer and forget its saved password and 2FA authorisation?
 
-import-decompose = Analyse convex hulls
-
 import-local-meters = Assume units are metres
 
 import-physics-resolution-help = Adjust the precision of the 3D grid used to analyse the collision shape ({ $voxels } voxels). Higher settings can preserve finer details, but take longer and use more memory.
@@ -662,8 +660,6 @@ bridge-disabled = The Aurora bridge is turned off in Preferences › Aurora › 
 
 water-effects-absorption = Depth colour and underwater haze
 
-import-collision-analyze = Analyse
-
 import-collision-analyzing = Analysing…
 
 poser-bridge-disabled = Requests go through the Aurora bridge. The bridge is disabled in Preferences › Aurora › Behaviour.
@@ -811,8 +807,6 @@ inventory-folder-color-custom = Custom colour
 inventory-folder-color-private = Only you see these colours.
 
 inventory-folder-color-none = Select a folder to colour it.
-
-import-folders-enable = Organise upload folders
 
 ui-weather-northern-lights-colours = Colours
 

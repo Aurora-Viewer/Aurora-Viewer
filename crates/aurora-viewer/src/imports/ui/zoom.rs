@@ -10,9 +10,8 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, imports: &mut Imports, acti
         imports.preview_zoom = Some(target);
         ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("import_large_preview")));
     }
-    // The shared loupe also belongs to independent type windows. The unified
-    // queue can be closed while a Mesh or Material inspector is still open.
-    if !imports.any_window_open() {
+    // the loupe closes with the import window
+    if !imports.open {
         imports.preview_zoom = None;
     }
     // One enlarged map at a time; changing/closing the loupe frees its GPU handle.
@@ -116,7 +115,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn import_zoom_loupe_opens_from_independent_mesh_and_local_windows() {
+    fn import_zoom_loupe_opens_for_a_mesh_and_a_local_preview_and_closes_with_the_window() {
         let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for choice in [Choice::Mesh, Choice::Local] {
             let ctx = egui::Context::default();
@@ -160,10 +159,7 @@ mod tests {
             for _ in 0..4 {
                 frame(&mut imports, vec![]);
             }
-            assert!(
-                !imports.open && imports.window_open(choice),
-                "only the independent importer is open"
-            );
+            assert!(imports.open, "a typed way in opens the import window");
             let (rect, clip) = ctx
                 .data(|data| data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(("import_mesh_zoom_action", id))))
                 .expect("loupe hit target");
@@ -194,28 +190,24 @@ mod tests {
             let mut visible = false;
             for _ in 0..4 {
                 let (output, _) = frame(&mut imports, vec![]);
-                assert_eq!(
-                    imports.preview_zoom,
-                    Some((id, None)),
-                    "the unified queue must not close another window's preview"
-                );
+                assert_eq!(imports.preview_zoom, Some((id, None)), "the loupe stays while its window is open");
                 visible |= output
                     .shapes
                     .iter()
                     .any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text) if text.galley.text() == title));
             }
             assert!(visible, "the separate enlarged-preview window is painted");
-            imports.windows[choice.window_index().unwrap()].open = false;
+            imports.open = false;
             frame(&mut imports, vec![]);
             assert!(
                 imports.preview_zoom.is_none(),
-                "closing the last importer still closes its enlarged preview"
+                "closing the import window closes its enlarged preview"
             );
         }
     }
 
     #[test]
-    fn import_zoom_material_map_survives_with_only_its_type_window_and_releases_on_close() {
+    fn import_zoom_material_map_stays_while_shown_and_is_released_on_escape_and_on_close() {
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
@@ -287,7 +279,7 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert!(imports.window_open(Choice::Material) && imports.preview_zoom.is_none());
+        assert!(imports.open && imports.preview_zoom.is_none());
         assert!(imports.entries[0].material_large_previews[0].is_none());
         imports.preview_zoom = Some((id, Some(0)));
         imports.entries[0].material_large_previews[0] = Some((
@@ -299,9 +291,9 @@ mod tests {
                 Default::default(),
             ),
         ));
-        imports.windows[Choice::Material.window_index().unwrap()].open = false;
+        imports.open = false;
         frame(&mut imports, vec![]);
-        assert!(!imports.any_window_open() && imports.preview_zoom.is_none());
+        assert!(imports.preview_zoom.is_none());
         assert!(imports.entries[0].material_large_previews[0].is_none());
     }
 }

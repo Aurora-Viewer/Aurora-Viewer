@@ -562,7 +562,7 @@ fn authored_native_animation_opens_the_normal_inspector_without_starting_or_char
         animation,
     );
     assert!(imports.open);
-    assert_eq!(imports.window_choice(), Choice::Bulk);
+    assert_eq!(imports.choice, Choice::Bulk);
     assert_eq!(imports.entries.len(), 1);
     let entry = &imports.entries[0];
     assert_eq!(imports.active, Some(entry.id));
@@ -659,7 +659,7 @@ fn image_size_limit_defaults_to_2k_and_loaded_textures_and_materials_follow_the_
 }
 
 #[test]
-fn individual_image_limits_override_the_shared_choice_in_both_directions_in_every_window() {
+fn individual_image_limits_override_the_shared_choice_in_both_directions_for_every_type() {
     let pixels = image(4096, 2048);
     let material = Source::Material {
         value: PbrMaterial::default(),
@@ -679,8 +679,8 @@ fn individual_image_limits_override_the_shared_choice_in_both_directions_in_ever
             ..Default::default()
         };
         imports.sync_image_limits(&prefs);
-        for window in [Choice::Bulk, Choice::Texture, Choice::Material, Choice::Local] {
-            imports.with_window(window, |imports| {
+        for choice in [Choice::Bulk, Choice::Texture, Choice::Material, Choice::Local] {
+            imports.with_choice(choice, |imports| {
                 for entry in &imports.entries {
                     let expected = match entry.image_size_limit {
                         ImageSizeLimit::Default => {
@@ -790,7 +790,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
     let mut mesh = mesh_fixture();
     mesh.options.textures = false;
     let request = Uuid::new_v4();
-    mesh.pending = Some((request, 0));
+    mesh.pending = Some(request);
     let cancelled = mesh.cancel.clone();
     let entry = Entry::new(
         "mesh.dae".into(),
@@ -823,7 +823,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
 
     imports
         .tx
-        .send(Worker::MeshPrepared(id, request, 0, Err("Cancelled old preparation".into())))
+        .send(Worker::MeshPrepared(id, request, Err("Cancelled old preparation".into())))
         .expect("late worker reply");
     assert!(imports.poll(&ctx, &jobs, &world, &Default::default()).is_empty());
     assert!(imports.message.is_empty(), "late work cannot report an error on the current draft");
@@ -832,7 +832,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
     let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
         panic!("mesh")
     };
-    draft.pending = Some((next, 1));
+    draft.pending = Some(next);
     let token = Uuid::new_v4();
     imports.mesh_quoted(
         next,
@@ -861,7 +861,7 @@ fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() 
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let mut mesh = mesh_fixture();
     let request = Uuid::new_v4();
-    mesh.pending = Some((request, 0));
+    mesh.pending = Some(request);
     let entry = Entry::new(
         "mesh.dae".into(),
         Ok(Source::Mesh(Box::new(mesh))),
@@ -877,7 +877,7 @@ fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() 
     imports.entries[0].invalidate_preview();
     imports
         .tx
-        .send(Worker::MeshPrepared(id, request, 0, Err("no hull".into())))
+        .send(Worker::MeshPrepared(id, request, Err("no hull".into())))
         .expect("worker reply");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
@@ -888,7 +888,7 @@ fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() 
     assert_eq!(draft.quote_error.as_deref(), Some("no hull"), "the Land impact card says why");
     // the answer from Second Life likewise
     let asked = Uuid::new_v4();
-    draft.pending = Some((asked, 0));
+    draft.pending = Some(asked);
     imports.entries[0].invalidate_preview();
     let token = Uuid::new_v4();
     imports.mesh_quoted(
@@ -906,7 +906,7 @@ fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() 
     assert_eq!(draft.quote.as_ref().expect("the answer is kept").token, token);
     // a change to what is sent retires the request: its answer is dropped
     let retired = Uuid::new_v4();
-    draft.pending = Some((retired, 2));
+    draft.pending = Some(retired);
     draft.invalidate_quote();
     imports.mesh_quoted(
         retired,

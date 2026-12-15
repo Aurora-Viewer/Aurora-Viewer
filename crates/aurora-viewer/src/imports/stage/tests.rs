@@ -22,6 +22,25 @@ fn local(source: Source) -> Entry {
     entry
 }
 
+/// Stages the checked local rows ready to go, through the shared core of
+/// "Add to the upload" (`stage_local`), several at once.
+fn stage_checked(
+    imports: &mut Imports,
+    world: &crate::world::World,
+    inventory: &crate::ui::inventory::InventoryPreferences,
+    prefs: &Preferences,
+) -> usize {
+    let ids: Vec<Uuid> = imports
+        .entries
+        .iter()
+        .filter(|entry| {
+            entry.local && entry.selected && !entry.reloading && entry.source.is_some() && matches!(entry.status, Status::Ready)
+        })
+        .map(|entry| entry.id)
+        .collect();
+    imports.stage_local(&ids, world, inventory, prefs)
+}
+
 #[test]
 fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_the_previews() {
     let world = world();
@@ -35,7 +54,7 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         draft.physics_path = Some("collision.dae".into());
         draft.lods[1].source = mesh::LodSource::File;
         draft.lods[1].path = Some("low.dae".into());
-        draft.pending = Some((Uuid::new_v4(), 4));
+        draft.pending = Some(Uuid::new_v4());
         draft.quote = Some(aurora_net::inventory::mesh_upload::Quote {
             token,
             cost: 10,
@@ -65,7 +84,7 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
     };
     imports.type_filters[4] = false;
     let original_ids: Vec<_> = imports.entries.iter().map(|entry| entry.id).collect();
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Preferences::default()), 2);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Preferences::default()), 2);
     assert_eq!(imports.entries.len(), 6);
     assert_eq!(imports.entries[..4].iter().map(|entry| entry.id).collect::<Vec<_>>(), original_ids);
     assert_eq!(imports.choice, Choice::Bulk);
@@ -138,7 +157,7 @@ fn material_snapshots_keep_distinct_submaterials_from_the_same_file_and_follow_s
         folder_layout: Some(folders::Layout::Type),
         ..Default::default()
     };
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &prefs), 2);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &prefs), 2);
     for (index, copy) in imports.entries[2..].iter().enumerate() {
         let Some(Source::Material { value, images }) = &copy.source else {
             panic!("material")
@@ -160,7 +179,7 @@ fn material_snapshots_keep_distinct_submaterials_from_the_same_file_and_follow_s
 }
 
 #[test]
-fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
+fn local_staging_obeys_loading_and_confirmation_without_batch_caps() {
     let world = world();
     let mut imports = Imports {
         choice: Choice::Local,
@@ -168,23 +187,25 @@ fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
     };
     imports.entries.push(local(Source::Texture(crate::imports::tests::image(16, 16))));
     imports.pending_files = Some(Uuid::new_v4());
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 0);
     imports.pending_files = None;
     imports.confirm = true;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 0);
     imports.confirm = false;
-    imports.entries[0].selected = false;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
-    imports.entries[0].selected = true;
+    // a row still loading has no "Add to the upload" yet
     imports.entries[0].reloading = true;
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 0);
+    let still_loading = imports.entries[0].id;
+    assert_eq!(
+        imports.stage_local_entry(still_loading, &world, &Default::default(), &Default::default()),
+        0
+    );
     imports.entries[0].reloading = false;
     while imports.entries.len() < 512 {
         let mut entry = local(Source::Texture(crate::imports::tests::image(1, 1)));
         entry.selected = false;
         imports.entries.push(entry);
     }
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     assert_eq!(imports.entries.len(), 513);
     assert_eq!(imports.choice, Choice::Bulk);
     assert!(imports.message.is_empty());
@@ -202,7 +223,7 @@ fn local_staging_obeys_selection_loading_and_confirmation_without_batch_caps() {
         entry.selected = index == 0;
         imports.entries.push(entry);
     }
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     assert_eq!(imports.entries.len(), 257, "shared pixels do not prevent preparing an upload");
     assert!(imports.queue.is_empty() && imports.spent == 0);
 }
@@ -227,7 +248,7 @@ fn local_texture_references_become_upload_dependencies_and_server_references_sta
         entries: vec![texture, material],
         ..Default::default()
     };
-    assert_eq!(imports.stage_local_uploads(&world, &Default::default(), &Default::default()), 1);
+    assert_eq!(stage_checked(&mut imports, &world, &Default::default(), &Default::default()), 1);
     let Some(Source::Material { value, images }) = &imports.entries[2].source else {
         panic!("material")
     };

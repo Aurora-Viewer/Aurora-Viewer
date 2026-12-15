@@ -344,7 +344,7 @@ impl Imports {
     /// The import window open, in front, even reduced to its title bar.
     fn show_window(&mut self, ctx: &egui::Context) {
         self.open = true;
-        crate::ui::widgets::bring_floater_front(ctx, Choice::Bulk.window_id());
+        crate::ui::widgets::bring_floater_front(ctx, ui::WINDOW);
     }
 
     /// Where a LiveMesh row stands; `None` for any other row.
@@ -490,7 +490,7 @@ mod tests {
         imports.confirm = false;
         // its price being asked holds it too
         if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
-            draft.pending = Some((Uuid::new_v4(), 0));
+            draft.pending = Some(Uuid::new_v4());
         }
         assert_eq!(imports.next_live_ask(changed + QUIET * 3), None);
         if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {

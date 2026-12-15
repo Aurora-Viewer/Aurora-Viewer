@@ -367,25 +367,6 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
     }
 }
 
-/// `paint_with_pose` framed for a tall canvas: the camera fits the model's
-/// height, so a canvas taller than wide backs off until the sides fit too.
-/// The wheel's zoom is kept as the user left it. (The type windows' mesh
-/// preview; the column draws its own stage.)
-pub(super) fn paint_fitted(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    model: &Arc<aurora_render::preview::Model>,
-    view: &mut aurora_render::preview::View,
-    size: Vec2,
-    pose: Option<aurora_render::preview::Pose>,
-) -> egui::Response {
-    let narrow = (size.x / size.y.max(1.0)).clamp(0.1, 1.0);
-    view.distance /= narrow;
-    let response = aurora_render::preview::paint_with_pose(ui, id, model.clone(), view, size, pose);
-    view.distance *= narrow;
-    response
-}
-
 // ---------------------------------------------------------------- texture --
 
 /// A texture: on its own (as uploaded, tiled, or its alpha channel) over a

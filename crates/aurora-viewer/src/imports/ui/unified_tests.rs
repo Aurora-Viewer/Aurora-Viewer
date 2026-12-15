@@ -16,15 +16,15 @@ fn file_picker_closes_with_its_import_floater_and_reopening_keeps_existing_draft
             owner: Some(owner),
             cancellation: cancellation.clone(),
         });
-        widgets::close_floater(&f.ctx, owner.window_id());
+        widgets::close_floater(&f.ctx, WINDOW);
         f.frame(Vec::new());
-        assert!(!f.imports.window_open(owner));
+        assert!(!f.imports.open);
         assert!(cancellation.cancelled());
         assert!(f.imports.pending_files.is_none());
         assert_eq!(f.imports.entries.len(), 2);
         f.imports.open_type_window(&f.ctx, owner);
         let output = f.settle();
-        assert!(f.imports.window_open(owner));
+        assert!(f.imports.open);
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-loading"))));
         let pos = text_position(&output, aurora_i18n::tr!("import-choose-files")) + egui::vec2(5.0, 5.0);
@@ -154,105 +154,97 @@ fn text_position(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
 }
 
 #[test]
-fn import_queue_drag_reveals_names_and_remembers_each_window_without_changing_selection() {
-    for window in [Choice::Bulk, Choice::Material] {
-        let mut f = Fixture::new();
-        f.imports.entries = ["Laundry SPP (CABINETS 1001)", "Laundry SPP (CABINETS 1002)"]
-            .into_iter()
-            .map(|name| {
-                let mut entry = Entry::new(
-                    "laundry.glb".into(),
-                    Ok(Source::Material {
-                        value: PbrMaterial::default(),
-                        images: Box::new([None, None, None, None]),
-                    }),
-                    Default::default(),
-                );
-                entry.name = name.into();
-                entry
-            })
-            .collect();
-        if window != Choice::Bulk {
-            f.imports.open = false;
-            f.imports.open_type_window(&f.ctx, window);
-        }
-        f.settle();
-        let window_id = egui::Id::unique(window.window_id());
-        let key = window_id.with("queue_width");
-        let row_key = egui::Id::unique(("import_queue_row", f.imports.entries[0].id));
-        let row = |f: &Fixture| f.ctx.data(|data| data.get_temp::<egui::Rect>(row_key)).expect("queue row");
-        let handle = |f: &Fixture| {
-            f.ctx
-                .data(|data| data.get_temp::<egui::Rect>(key.with("handle")))
-                .expect("queue resize handle")
-        };
-        let initial_row = row(&f);
-        let initial_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
-        let active = f.imports.active_ids().collect::<Vec<_>>();
-        let from = handle(&f).center();
-        let to = from + Vec2::new(140.0, 0.0);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        f.frame(vec![egui::Event::PointerMoved(from)]);
-        f.frame(vec![button(from, true)]);
-        f.frame(vec![egui::Event::PointerMoved(to)]);
-        let (_, actions) = f.frame(vec![button(to, false)]);
-        f.settle();
-        assert!((row(&f).width() - initial_row.width() - 140.0).abs() < 1.0);
-        let full_name = f.ctx.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(
-                    f.imports.entries[0].name.clone(),
-                    egui::FontId::proportional(14.0),
-                    f.theme.palette().ink,
-                )
-                .size()
-                .x
-        });
-        assert!(row(&f).width() > full_name + 16.0, "the full material name fits");
-        assert_eq!(f.imports.active_ids().collect::<Vec<_>>(), active);
-        assert!(f.imports.entries.iter().all(|entry| entry.selected));
-        assert!(
-            !actions
-                .iter()
-                .any(|action| matches!(action, Action::Start | Action::StartFor(_) | Action::Remove(_)))
-        );
-        let after_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
-        assert!(
-            (after_window.size() - initial_window.size()).length() < 1.0,
-            "only the columns resize"
-        );
-        let saved_width = f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).expect("saved width");
-        let other = egui::Id::unique(Choice::Texture.window_id()).with("queue_width");
-        assert!(f.ctx.data_mut(|data| data.get_persisted::<f32>(other)).is_none());
-        let saved = ron::to_string(&f.ctx.memory(|memory| memory.clone())).expect("saved layout");
-        // layout::restore preserves the current theme/options around the memory.
-        let options = f.ctx.options(|options| options.clone());
-        f.ctx.memory_mut(|memory| *memory = ron::from_str(&saved).expect("restored layout"));
-        f.ctx.options_mut(|current| *current = options);
-        f.settle();
-        assert_eq!(f.ctx.data_mut(|data| data.get_persisted::<f32>(key)), Some(saved_width));
-        assert!(
-            (row(&f).width() - initial_row.width() - 140.0).abs() < 1.0,
-            "{window:?}: restored row {:?}, initial {initial_row:?}, saved {saved_width}",
-            row(&f)
-        );
-        let reset = handle(&f).center();
-        for _ in 0..2 {
-            f.frame(vec![egui::Event::PointerMoved(reset), button(reset, true)]);
-            f.frame(vec![button(reset, false)]);
-        }
-        f.settle();
-        assert!(
-            f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).is_none(),
-            "double-click resets the width"
-        );
-        assert!((row(&f).width() - initial_row.width()).abs() < 1.0);
+fn import_queue_drag_reveals_names_and_remembers_its_width_without_changing_selection() {
+    let mut f = Fixture::new();
+    f.imports.entries = ["Laundry SPP (CABINETS 1001)", "Laundry SPP (CABINETS 1002)"]
+        .into_iter()
+        .map(|name| {
+            let mut entry = Entry::new(
+                "laundry.glb".into(),
+                Ok(Source::Material {
+                    value: PbrMaterial::default(),
+                    images: Box::new([None, None, None, None]),
+                }),
+                Default::default(),
+            );
+            entry.name = name.into();
+            entry
+        })
+        .collect();
+    f.settle();
+    let window_id = egui::Id::unique(WINDOW);
+    let key = window_id.with("queue_width");
+    let row_key = egui::Id::unique(("import_queue_row", f.imports.entries[0].id));
+    let row = |f: &Fixture| f.ctx.data(|data| data.get_temp::<egui::Rect>(row_key)).expect("queue row");
+    let handle = |f: &Fixture| {
+        f.ctx
+            .data(|data| data.get_temp::<egui::Rect>(key.with("handle")))
+            .expect("queue resize handle")
+    };
+    let initial_row = row(&f);
+    let initial_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
+    let active = f.imports.active_ids().collect::<Vec<_>>();
+    let from = handle(&f).center();
+    let to = from + Vec2::new(140.0, 0.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    f.frame(vec![egui::Event::PointerMoved(from)]);
+    f.frame(vec![button(from, true)]);
+    f.frame(vec![egui::Event::PointerMoved(to)]);
+    let (_, actions) = f.frame(vec![button(to, false)]);
+    f.settle();
+    assert!((row(&f).width() - initial_row.width() - 140.0).abs() < 1.0);
+    let full_name = f.ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                f.imports.entries[0].name.clone(),
+                egui::FontId::proportional(14.0),
+                f.theme.palette().ink,
+            )
+            .size()
+            .x
+    });
+    assert!(row(&f).width() > full_name + 16.0, "the full material name fits");
+    assert_eq!(f.imports.active_ids().collect::<Vec<_>>(), active);
+    assert!(f.imports.entries.iter().all(|entry| entry.selected));
+    assert!(
+        !actions
+            .iter()
+            .any(|action| matches!(action, Action::Start | Action::StartFor(_) | Action::Remove(_)))
+    );
+    let after_window = f.ctx.memory(|memory| memory.area_rect(window_id)).unwrap();
+    assert!(
+        (after_window.size() - initial_window.size()).length() < 1.0,
+        "only the columns resize"
+    );
+    let saved_width = f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).expect("saved width");
+    let saved = ron::to_string(&f.ctx.memory(|memory| memory.clone())).expect("saved layout");
+    // layout::restore preserves the current theme/options around the memory.
+    let options = f.ctx.options(|options| options.clone());
+    f.ctx.memory_mut(|memory| *memory = ron::from_str(&saved).expect("restored layout"));
+    f.ctx.options_mut(|current| *current = options);
+    f.settle();
+    assert_eq!(f.ctx.data_mut(|data| data.get_persisted::<f32>(key)), Some(saved_width));
+    assert!(
+        (row(&f).width() - initial_row.width() - 140.0).abs() < 1.0,
+        "restored row {:?}, initial {initial_row:?}, saved {saved_width}",
+        row(&f)
+    );
+    let reset = handle(&f).center();
+    for _ in 0..2 {
+        f.frame(vec![egui::Event::PointerMoved(reset), button(reset, true)]);
+        f.frame(vec![button(reset, false)]);
     }
+    f.settle();
+    assert!(
+        f.ctx.data_mut(|data| data.get_persisted::<f32>(key)).is_none(),
+        "double-click resets the width"
+    );
+    assert!((row(&f).width() - initial_row.width()).abs() < 1.0);
 }
 
 #[test]
@@ -341,29 +333,8 @@ fn unified_import_shortcut_opens_one_window_without_opening_a_native_picker() {
     assert!(f.imports.open);
     let (_, actions) = f.frame(Vec::new());
     assert!(!actions.iter().any(|a| matches!(a, Action::Files)));
-    let mut windows = std::collections::HashSet::new();
-    for choice in [
-        Choice::Texture,
-        Choice::Sound,
-        Choice::Animation,
-        Choice::Material,
-        Choice::Mesh,
-        Choice::Bulk,
-        Choice::Local,
-    ] {
-        assert!(windows.insert(choice.window_id()), "each type has independent geometry");
-    }
-    assert_eq!(Choice::Bulk.window_id(), WINDOW);
     f.imports.toggle_window(&f.ctx);
     assert!(!f.imports.open);
-}
-
-/// A type's window, as the import menu opens it (the quick import bar's
-/// buttons are the toolbar's now: `ui::toolbar::floating`).
-fn open_type(f: &mut Fixture, choice: Choice) {
-    f.settle();
-    f.imports.open_type_window(&f.ctx, choice);
-    f.settle();
 }
 
 /// Import (Build › Import, its shortcut, the toolbar's "Import") opens the
@@ -383,49 +354,6 @@ fn import_opens_the_window_and_leaves_the_import_block_alone() {
     f.imports.toggle_import(&f.ctx, false);
     assert!(f.imports.launcher_open && !f.imports.open);
     assert_eq!(f.imports.entries.iter().map(|e| e.id).collect::<Vec<_>>(), ids);
-}
-
-#[test]
-fn type_windows_reuse_their_typed_drafts() {
-    let mut f = Fixture::new();
-    f.imports.open = false;
-    f.imports.launcher_open = true;
-    let mesh = f.imports.entries[0].id;
-    open_type(&mut f, Choice::Mesh);
-    assert!(!f.imports.open);
-    assert!(f.imports.window_open(Choice::Mesh));
-    f.imports.with_window(Choice::Mesh, |imports| {
-        assert_eq!(imports.active, Some(mesh));
-        assert_eq!(imports.visible_indices(), vec![0]);
-    });
-    assert!(f.imports.entries.iter().all(|e| e.selected));
-    for choice in [Choice::Sound, Choice::Animation, Choice::Material, Choice::Local] {
-        open_type(&mut f, choice);
-        assert!(!f.imports.open);
-        assert!(f.imports.window_open(choice));
-        assert!(f.imports.launcher_open);
-    }
-    open_type(&mut f, Choice::Texture);
-    let texture = f.imports.entries[1].id;
-    f.imports.with_window(Choice::Texture, |imports| {
-        assert_eq!(imports.active, Some(texture));
-        assert_eq!(imports.visible_indices(), vec![1]);
-    });
-    assert!(f.imports.window_open(Choice::Mesh) && f.imports.window_open(Choice::Texture));
-    f.settle();
-    let mesh_rect = f
-        .ctx
-        .memory(|memory| memory.area_rect(egui::Id::unique(Choice::Mesh.window_id())))
-        .unwrap();
-    let texture_rect = f
-        .ctx
-        .memory(|memory| memory.area_rect(egui::Id::unique(Choice::Texture.window_id())))
-        .unwrap();
-    assert_ne!(mesh_rect, texture_rect);
-    assert!(f.imports.open_folder_import(&f.ctx));
-    assert!(f.imports.open);
-    assert_eq!(f.imports.visible_indices(), vec![0, 1]);
-    assert_eq!(f.imports.entries.len(), 2);
 }
 
 #[test]
@@ -466,63 +394,6 @@ fn type_queue_actions_wrap_between_buttons_with_large_text_instead_of_breaking_t
             .expect("queue action label");
         assert_eq!(text.galley.rows.len(), 1, "{label} stays on one line");
     }
-}
-
-#[test]
-fn type_window_confirmation_keeps_its_price_and_action_when_another_type_is_opened() {
-    let mut f = Fixture::new();
-    f.world.inventory.root = Uuid::from_u128(1);
-    f.world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
-        id: f.world.inventory.root,
-        name: "Inventory".into(),
-        type_default: 8,
-        ..Default::default()
-    }]);
-    f.world.balance = Some(1000);
-    f.imports.demo_started = true;
-    f.imports.open = false;
-    f.imports.launcher_open = true;
-    open_type(&mut f, Choice::Texture);
-    let (rect, clip, enabled) = f.ctx.data(|data| {
-        data.get_temp::<(egui::Rect, egui::Rect, bool)>(egui::Id::unique("import_upload_action"))
-            .expect("type upload action")
-    });
-    assert!(
-        enabled && clip.contains_rect(rect),
-        "an unquoted mesh cannot block the texture window"
-    );
-    let click = |f: &mut Fixture, rect: egui::Rect| {
-        let mut actions = Vec::new();
-        for pressed in [true, false] {
-            actions.extend(
-                f.frame(vec![
-                    egui::Event::PointerMoved(rect.center()),
-                    egui::Event::PointerButton {
-                        pos: rect.center(),
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ])
-                .1,
-            );
-        }
-        actions
-    };
-    assert!(click(&mut f, rect).is_empty());
-    assert!(f.imports.confirm);
-    assert_eq!(f.imports.confirm_choice, Some(Choice::Texture));
-    assert_eq!(f.imports.choice, Choice::Bulk);
-    f.imports.open_type_window(&f.ctx, Choice::Mesh);
-    f.settle();
-    let rect = f.ctx.data(|data| {
-        data.get_temp::<egui::Rect>(egui::Id::unique("import_confirm_upload"))
-            .expect("confirmation stays above the type windows")
-    });
-    let actions = click(&mut f, rect);
-    assert!(matches!(actions.as_slice(), [Action::StartFor(Choice::Texture)]));
-    assert!(!f.imports.confirm && f.imports.confirm_choice.is_none());
-    assert!(f.imports.window_open(Choice::Mesh) && f.imports.window_open(Choice::Texture));
 }
 
 #[test]
@@ -1345,14 +1216,13 @@ fn the_price_request_has_one_line_on_the_land_impact_card_with_its_cancel() {
             .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
     };
     // the shape is ready, the request is with Second Life
-    let generation = f.imports.entries[0].preview_generation;
     {
         let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
             panic!("mesh fixture");
         };
         draft.invalidate_quote();
         draft.prepared = Some(Arc::new(crate::imports::mesh::prepare(draft).expect("shape")));
-        draft.pending = Some((Uuid::new_v4(), generation));
+        draft.pending = Some(Uuid::new_v4());
     }
     let output = f.frame(Vec::new()).0;
     assert!(has(&output, aurora_i18n::tr!("import-li-asking")));

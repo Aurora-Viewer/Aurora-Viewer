@@ -213,7 +213,9 @@ pub struct Draft {
     /// or Second Life refused): the Land impact card says it beside a
     /// fix's Undo. Cleared with the quote.
     pub quote_error: Option<String>,
-    pub pending: Option<(Uuid, u64)>,
+    /// The fee request asked for and not answered yet: a reply with another
+    /// id is a retired one.
+    pub pending: Option<Uuid>,
     pub cancel: Arc<AtomicBool>,
     pub progress: Arc<std::sync::atomic::AtomicU32>,
     pub preview_lod: usize,
@@ -356,10 +358,6 @@ impl Draft {
     pub fn invalidate(&mut self) {
         self.invalidate_quote();
         self.prepared = None;
-    }
-    /// The most triangles generated level `level` may keep: see [`lod_ceiling`].
-    pub fn lod_ceiling(&self, level: usize) -> usize {
-        lod_ceiling(&self.lods, level, self.scene.models.iter().map(Model::triangles).sum())
     }
     /// Sets a generated level's triangle target: see [`set_lod_target`].
     pub fn set_lod_target(&mut self, level: usize, triangles: usize) -> bool {
@@ -926,8 +924,7 @@ impl Imports {
         draft.upload_timeout = self.load_preferences.mesh_upload_timeout.max(1);
         draft.inspector.push(aurora_i18n::tr!("import-log-calculating"), false);
         let request_id = Uuid::new_v4();
-        let generation = entry.preview_generation;
-        draft.pending = Some((request_id, generation));
+        draft.pending = Some(request_id);
         log::info!("import fee: preparing {} ({request_id})", entry.name);
         let draft = draft.clone();
         let folder = planned_folder.unwrap_or(entry.folder);
@@ -953,7 +950,7 @@ impl Imports {
                     }
                 })
                 .map_err(|e| e.to_string());
-            let _ = tx.send(Worker::MeshPrepared(id, request_id, generation, result));
+            let _ = tx.send(Worker::MeshPrepared(id, request_id, result));
             wake.request_repaint();
         });
     }
@@ -961,7 +958,7 @@ impl Imports {
         for entry in &mut self.entries {
             // the request alone, as for its preparation (Imports::poll)
             if let Some(Source::Mesh(draft)) = &mut entry.source
-                && draft.pending.is_some_and(|(id, _)| id == request)
+                && draft.pending == Some(request)
             {
                 log::info!(
                     "import fee: {} answered ({request}): {}",

@@ -417,7 +417,6 @@ pub(super) fn load(
             Source::Animation {
                 bytes: Arc::new(Vec::new()),
                 bvh: Some(BvhInfo {
-                    frames: bvh.frames,
                     frame_time: bvh.frame_time,
                 }),
                 animation: Arc::new(bvh.animation),

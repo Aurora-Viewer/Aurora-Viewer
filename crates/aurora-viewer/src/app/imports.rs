@@ -419,7 +419,7 @@ impl App {
         }
         let before = self.settings.imports.clone();
         let active_before: std::collections::HashSet<_> = self.imports.active_ids().collect();
-        if self.imports.any_window_open() {
+        if self.imports.open {
             let animations: Vec<_> = self
                 .imports
                 .entries
@@ -485,7 +485,7 @@ impl App {
         if self.imports.open {
             self.imports.try_context = self.try_context();
         }
-        let was_open = self.imports.any_window_open();
+        let was_open = self.imports.open;
         self.import_own_stage(ctx);
         let mut actions = crate::imports::ui::show(
             ctx,
@@ -513,7 +513,7 @@ impl App {
             self.settings.save();
         }
         let active_after: std::collections::HashSet<_> = self.imports.active_ids().collect();
-        if was_open && !self.imports.any_window_open() {
+        if was_open && !self.imports.open {
             if let Some(request) = self.imports.play_request.take() {
                 self.world.preview_animation(request, false);
             }
@@ -555,10 +555,6 @@ impl App {
                     .imports
                     .choose_type_files(&self.scene.jobs, ctx, self.settings.imports.texture(), choice),
                 Action::Folder => self.imports.choose_folder(&self.scene.jobs, ctx, self.settings.imports.texture()),
-                Action::StageLocalUploads => {
-                    self.imports
-                        .stage_local_uploads(&self.world, &self.settings.inventory, &self.settings.imports);
-                }
                 Action::Zoom(id, slot) => {
                     self.imports.preview_zoom = Some((id, slot));
                     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("import_large_preview")));
@@ -698,28 +694,6 @@ impl App {
                     }
                 }
                 Action::Open(id) => self.inventory_ui.show_original(&self.world.inventory, id),
-                Action::Local(id) => self.put_local_on_selection(id, false, ctx),
-                Action::ClearLocal(entry) => {
-                    let ids: Vec<_> = self
-                        .build
-                        .sel_prims(&self.world)
-                        .into_iter()
-                        .filter_map(|index| self.world.objects.get(index))
-                        .map(|object| object.full_id)
-                        .collect();
-                    let meshes: Vec<_> = ids
-                        .iter()
-                        .copied()
-                        .filter(|id| self.imports.local_targets.get(id).is_some_and(|target| target.entry == entry))
-                        .collect();
-                    self.clear_local_mesh_targets(&meshes);
-                    self.imports.clear_appearance_targets(&mut self.world.objects, &ids, Some(entry));
-                }
-                Action::RezLocal(id) => {
-                    if self.place_local(id) {
-                        self.imports.message = aurora_i18n::tr!("import-local-mesh-rez-hint").into();
-                    }
-                }
                 // Try it on (human design, 2026-12-04): a row of the queue
                 // is shown through its twin, a local preview of its own
                 Action::TryOn(row) | Action::PutOnSelection(row) => {
@@ -754,12 +728,8 @@ impl App {
                 }
                 Action::AskLive(source) => self.imports.want_live(source),
                 Action::MapFile(id, slot) => self.imports.map_file(id, slot, &self.scene.jobs, ctx),
-                Action::Resume | Action::ResumeFor(_) => {
-                    let choice = if let Action::ResumeFor(choice) = action {
-                        choice
-                    } else {
-                        self.imports.choice
-                    };
+                Action::Resume => {
+                    let choice = self.imports.choice;
                     for entry in &mut self.imports.entries {
                         if choice.accepts(entry) && matches!(entry.status, crate::imports::Status::Cancelled) {
                             entry.status = crate::imports::Status::Ready;
@@ -882,7 +852,7 @@ impl App {
         }
         self.imports.save_local_registry(false);
         self.show_local_appearance_status(ctx, palette);
-        if self.avatar_studio.active && self.avatar_studio.animation_editor && !self.imports.any_window_open() {
+        if self.avatar_studio.active && self.avatar_studio.animation_editor && !self.imports.open {
             self.ik_editor.resume_after_upload(&self.world);
         }
     }
@@ -1262,21 +1232,6 @@ impl App {
             .filter(|(_, object)| object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0)
             .map(|(_, object)| object.full_id)
             .collect()
-    }
-
-    /// The next prim we rez with the Create tool takes this local mesh
-    /// (a support prim, as Firestorm's local mesh needs one to show on).
-    fn place_local(&mut self, id: uuid::Uuid) -> bool {
-        if !self.imports.entries.iter().any(|entry| entry.id == id && entry.source.is_some()) {
-            return false;
-        }
-        self.imports.local_rez = Some(crate::imports::local::Rez {
-            entry: id,
-            known: self.created_known(),
-            anchor: None,
-        });
-        self.build.open_by_user(crate::build::Tool::Create, &self.settings.build);
-        true
     }
 
     /// "Preview" (human design, 2026-12-04): the pointer is
