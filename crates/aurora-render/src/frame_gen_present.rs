@@ -816,7 +816,19 @@ fn next_job<T>(jobs: &Receiver<T>, ending: &std::sync::atomic::AtomicBool) -> Ne
     if ending.load(std::sync::atomic::Ordering::Relaxed) {
         return Next::End;
     }
-    match jobs.recv_timeout(Duration::from_millis(1)) {
+    received(
+        jobs.recv_timeout(Duration::from_millis(1)),
+        ending.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// What the pacing thread does with what its wait for a frame gave. A
+/// frame handed over while the presenter went (`ending`, read after the
+/// wait) is not shown: it would ask for its drawable while the render
+/// thread joins this one.
+fn received<T>(got: Result<T, std::sync::mpsc::RecvTimeoutError>, ending: bool) -> Next<T> {
+    match got {
+        Ok(_) if ending => Next::End,
         Ok(job) => Next::Job(job),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Next::Idle,
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Next::End,
@@ -2185,6 +2197,18 @@ mod tests {
         assert!(!wait_goes_on(GPU_WAIT_LIMIT + Duration::from_millis(1), false));
         assert!(!wait_goes_on(Duration::ZERO, true));
         assert!(!wait_goes_on(Duration::from_millis(500), true));
+    }
+
+    /// A frame handed over while the presenter went, after the pacing
+    /// thread had begun to wait for one, is not shown either: it would ask
+    /// for its drawable while the render thread joins this one.
+    #[test]
+    fn a_frame_handed_over_as_the_presenter_goes_is_not_shown() {
+        use std::sync::mpsc::RecvTimeoutError;
+        assert!(matches!(received(Ok(7), false), Next::Job(7)));
+        assert!(matches!(received(Ok(7), true), Next::End));
+        assert!(matches!(received::<u32>(Err(RecvTimeoutError::Timeout), false), Next::Idle));
+        assert!(matches!(received::<u32>(Err(RecvTimeoutError::Disconnected), false), Next::End));
     }
 
     /// The render thread joins the pacing thread when the presenter goes:

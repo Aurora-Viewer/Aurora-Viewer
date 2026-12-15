@@ -681,6 +681,8 @@ pub(crate) struct FrameGen {
     /// The frame before's index, and the one before it, when they follow.
     last: Option<u64>,
     before_last: Option<u64>,
+    /// The frame encoded and not yet taken for its submit (`take_commands`).
+    staged: Option<u64>,
     /// Interpolations since the last reset.
     since_reset: u32,
     /// The last frame's camera (`camera_jumped`).
@@ -793,6 +795,7 @@ impl FrameGen {
             sized: None,
             last: None,
             before_last: None,
+            staged: None,
             since_reset: 0,
             camera: None,
             mid_start: None,
@@ -910,6 +913,7 @@ impl FrameGen {
             sized: None,
             last: None,
             before_last: None,
+            staged: None,
             since_reset: 0,
             camera: None,
             mid_start: None,
@@ -1119,9 +1123,7 @@ impl FrameGen {
     /// Interpolate with this frame: called after the post-processing,
     /// before the interface is drawn over the scene.
     pub(crate) fn encode(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, f: FrameInputs) {
-        // (the pictures of a frame the renderer did not submit, its
-        // commands dropped: their copies never ran)
-        self.readbacks.retain(|r| r.taken);
+        self.drop_staged();
         self.harvest();
         self.generated = None;
         if !self.enabled {
@@ -1278,6 +1280,27 @@ impl FrameGen {
 
         self.before_last = self.last;
         self.last = Some(n);
+        self.staged = Some(n);
+    }
+
+    /// Forgets a frame that was encoded and never taken for its submit (an
+    /// encoder thread failed and the renderer dropped the frame): nothing
+    /// of it ran. Its pictures are not read, MetalFX's commands and the
+    /// generated frame's readback are not handed to a later frame, and it
+    /// is not the frame before of the next one, whose copy of the scene
+    /// would be an older frame's: the interpolation starts again.
+    fn drop_staged(&mut self) {
+        if self.staged.take().is_none() {
+            return;
+        }
+        self.readbacks.retain(|r| r.taken);
+        if let Some(m) = &mut self.metalfx {
+            m.commands = None;
+            m.read = None;
+        }
+        self.generated = None;
+        self.last = None;
+        self.before_last = None;
     }
 
     /// MetalFX's interpolation between this frame and the one before
@@ -1348,12 +1371,20 @@ impl FrameGen {
         }
     }
 
-    /// MetalFX's command buffer of the frame just encoded, then the
+    /// MetalFX's command buffer of frame `index`, just encoded, then the
     /// generated frame's readback for the files, to submit in this order
     /// after the frame's encoders and before `present`. Taken once the
-    /// frame is to be submitted, by every generator: the pictures asked
-    /// for while it was encoded are read from then on (`Readback::taken`).
-    pub(crate) fn take_commands(&mut self) -> impl Iterator<Item = wgpu::CommandBuffer> + use<> {
+    /// frame is to be submitted, by every generator: what it encoded counts
+    /// from then on, its pictures are read (`Readback::taken`) and it is
+    /// the frame before of the next one. A frame that encoded none (a
+    /// photo) is handed nothing, and nothing of a frame dropped before it
+    /// (`drop_staged`).
+    pub(crate) fn take_commands(&mut self, index: u64) -> impl Iterator<Item = wgpu::CommandBuffer> + use<> {
+        if self.staged != Some(index) {
+            self.drop_staged();
+            return None.into_iter().chain(None);
+        }
+        self.staged = None;
         for r in &mut self.readbacks {
             r.taken = true;
         }
@@ -1878,7 +1909,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn frame_of(fg: &mut FrameGen, device: &wgpu::Device, queue: &wgpu::Queue, index: u64, side: u32, colour: wgpu::Color) {
         let commands = frame_encoded(fg, device, queue, index, side, colour);
-        let commands: Vec<_> = std::iter::once(commands).chain(fg.take_commands()).collect();
+        let commands: Vec<_> = std::iter::once(commands).chain(fg.take_commands(index)).collect();
         queue.submit(commands);
     }
 
@@ -2073,6 +2104,58 @@ mod tests {
         still_frame(&mut fg, &device, &queue, skipped + 1, 256);
         assert_eq!(pictures(&fg, skipped), 0, "pictures of a frame whose copies never ran");
         assert_eq!(pictures(&fg, made), 2, "a submitted frame's pictures stay");
+    }
+
+    /// A photo after a frame the renderer dropped: the photo encodes no
+    /// frame generation and still takes its commands for its submit. The
+    /// dropped frame's are not handed to it (MetalFX's would run a frame
+    /// late, over inputs that were never drawn), and its pictures are not
+    /// read.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_frame_never_submitted_hands_nothing_to_a_frame_that_encoded_none_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue, mut fg)) = metalfx_gen() else {
+            return;
+        };
+        let mut next = 0;
+        until_made(&mut fg, &device, &queue, &mut next, 256);
+        let skipped = next;
+        drop(frame_encoded(&mut fg, &device, &queue, skipped, 256, SCENE.0));
+        assert_eq!(fg.take_commands(skipped + 1).count(), 0, "the commands of a frame that was dropped");
+        assert!(
+            fg.readbacks
+                .iter()
+                .all(|r| r.name != format!("real_{skipped}") && r.name != format!("live_{skipped}")),
+            "pictures of a frame whose copies never ran"
+        );
+    }
+
+    /// The frame after one the renderer dropped starts again: the dropped
+    /// frame's copy of the scene never ran, and MetalFX would be given that
+    /// texture, an older frame's, as the frame before.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_frame_after_one_never_submitted_starts_again_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue, mut fg)) = metalfx_gen() else {
+            return;
+        };
+        let mut next = 0;
+        until_made(&mut fg, &device, &queue, &mut next, 256);
+        let skipped = next;
+        drop(frame_encoded(&mut fg, &device, &queue, skipped, 256, SCENE.0));
+        still_frame(&mut fg, &device, &queue, skipped + 1, 256);
+        let named = |name: String| fg.readbacks.iter().filter(|r| r.name == name).count();
+        assert_eq!(named(format!("real_{}", skipped + 1)), 1, "the frame's own picture");
+        assert_eq!(
+            named(format!("live_{}", skipped + 1)),
+            0,
+            "no frame made from one that was never drawn"
+        );
+        // and the frames that follow it are interpolated again
+        let mut next = skipped + 2;
+        until_made(&mut fg, &device, &queue, &mut next, 256);
     }
 
     /// Sizes the viewer refused are asked again once frame generation was

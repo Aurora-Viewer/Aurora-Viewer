@@ -21790,7 +21790,7 @@ impl Backend {
                 extra_cmds.extend(fg_cmds);
                 // MetalFX's frame between this one and the last, after
                 // every pass of the frame (metalfx_fg.rs)
-                extra_cmds.extend(self.frame_gen.as_mut().into_iter().flat_map(|fg| fg.take_commands()));
+                extra_cmds.extend(self.frame_gen.as_mut().into_iter().flat_map(|fg| fg.take_commands(index)));
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
                     && span_begin.is_some()
