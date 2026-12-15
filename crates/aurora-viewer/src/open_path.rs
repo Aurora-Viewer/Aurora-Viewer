@@ -121,10 +121,37 @@ fn launch_url(url: &str) -> std::io::Result<()> {
     spawn(Command::new("open").arg(url))
 }
 
-/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser).
+/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser), then GLib's
+/// `gio open` where `xdg-utils` is not installed (docs/LINUX.md does not
+/// require it), as egui-winit's `webbrowser` fell back to it before.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    spawn(Command::new("xdg-open").arg(url))
+    launch_first(UNIX_URL_LAUNCHERS, url, |program, args, url| {
+        spawn(Command::new(program).args(args).arg(url))
+    })
+}
+
+/// The programs that hand a link to the desktop's browser on Linux and the
+/// BSDs, tried in this order while one is not installed.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+const UNIX_URL_LAUNCHERS: &[&[&str]] = &[&["xdg-open"], &["gio", "open"]];
+
+/// Runs the first of `launchers` (a program and its arguments, the link
+/// last) that is installed: only a missing program (`NotFound`) moves on to
+/// the next; any other result, success or failure, is the answer.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn launch_first(launchers: &[&[&str]], url: &str, mut run: impl FnMut(&str, &[&str], &str) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "no program to open links is installed");
+    for launcher in launchers {
+        let Some((program, args)) = launcher.split_first() else {
+            continue;
+        };
+        match run(program, args, url) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => last = e,
+            other => return other,
+        }
+    }
+    Err(last)
 }
 
 /// Takes the links egui asks the system to open out of a frame's commands
@@ -174,6 +201,51 @@ mod url_tests {
             "a link queued after the take"
         );
         assert!(!app[take..handle].contains("ctx.open_url("), "a link queued after the take");
+    }
+
+    /// Linux and the BSDs: `xdg-open` first; `gio open` only when `xdg-open`
+    /// is not installed. A launcher that exists but fails is the answer: the
+    /// link is not handed to a second program.
+    #[test]
+    fn a_missing_xdg_open_falls_back_to_gio_open() {
+        use std::io::{Error, ErrorKind};
+        let url = "https://example.org/";
+        let run = |installed: &'static [&'static str], fails: bool| {
+            let mut tried = Vec::new();
+            let result = super::launch_first(super::UNIX_URL_LAUNCHERS, url, |program, args, link| {
+                tried.push(
+                    std::iter::once(program)
+                        .chain(args.iter().copied())
+                        .chain([link])
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+                if !installed.contains(&program) {
+                    Err(Error::new(ErrorKind::NotFound, "not installed"))
+                } else if fails {
+                    Err(Error::other("launch failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            (result, tried)
+        };
+
+        let (result, tried) = run(&["xdg-open", "gio"], false);
+        assert!(result.is_ok());
+        assert_eq!(tried, ["xdg-open https://example.org/"]);
+
+        let (result, tried) = run(&["gio"], false);
+        assert!(result.is_ok());
+        assert_eq!(tried, ["xdg-open https://example.org/", "gio open https://example.org/"]);
+
+        let (result, tried) = run(&["xdg-open", "gio"], true);
+        assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::Other));
+        assert_eq!(tried, ["xdg-open https://example.org/"]);
+
+        let (result, tried) = run(&[], false);
+        assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+        assert_eq!(tried.len(), 2);
     }
 
     /// Nothing but a web page reaches the system: a file path, a program's
