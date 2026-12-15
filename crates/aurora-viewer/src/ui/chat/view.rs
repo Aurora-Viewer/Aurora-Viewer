@@ -398,6 +398,12 @@ impl<'a> Grouping<'a> {
     }
 }
 
+/// The look that decides a row's height: the "New" line is drawn over the
+/// space already there, so it changes none (#5335).
+fn height_look(look: Look) -> Look {
+    Look { new: false, ..look }
+}
+
 /// Height of a row before it is measured.
 fn estimate(line: &ChatLine, look: Look, width: f32) -> f32 {
     let per_row = (width / 7.0).max(8.0);
@@ -636,7 +642,7 @@ impl View {
             let line = &s.lines[i];
             let seq = first + i as u64;
             let (h, measured) = match self.heights.get(&seq) {
-                Some(&(h, l)) if l == look => (h, true),
+                Some(&(h, l)) if l == height_look(look) => (h, true),
                 _ => (
                     self.estimates.get(&seq).copied().unwrap_or_else(|| estimate(line, look, width)),
                     false,
@@ -683,7 +689,7 @@ impl View {
             self.unmeasured -= 1;
         }
         r.h = h;
-        self.heights.insert(seq, (h, r.look));
+        self.heights.insert(seq, (h, height_look(r.look)));
         delta
     }
 
@@ -1220,6 +1226,36 @@ mod tests {
         assert_eq!(sync(Some(clock.first + 3)), [false, false, false, true, false]);
         assert_eq!(sync(Some(clock.first)), [false; 5]);
         assert_eq!(sync(None), [false; 5]);
+    }
+
+    /// The "New" line is drawn over the space already there: marking a row
+    /// takes no height, so nothing around it moves when it appears or goes
+    /// (#5335).
+    #[test]
+    fn the_new_line_takes_no_height() {
+        let lines: VecDeque<ChatLine> = (0..6).map(|i| line("Jane", &format!("line {i}"), i * 60)).collect();
+        let clock = LineClock::default();
+        let mut view = View::default();
+        let mut sync = |first_unread| {
+            view.sync(
+                &Source {
+                    lines: &lines,
+                    clock,
+                    filter: "",
+                    find: "",
+                    layout: Layout::Aurora,
+                    first_unread,
+                    blocked: Blocked::default(),
+                },
+                300.0,
+            );
+            view.rows.iter().map(|r| (r.look.new, r.h)).collect::<Vec<_>>()
+        };
+        let plain = sync(None);
+        let marked = sync(Some(clock.first + 3));
+        assert!(marked.iter().any(|&(new, _)| new), "a row is marked");
+        let heights = |rows: &[(bool, f32)]| rows.iter().map(|&(_, h)| h).collect::<Vec<_>>();
+        assert_eq!(heights(&plain), heights(&marked));
     }
 
     #[test]

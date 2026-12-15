@@ -16,6 +16,7 @@
 //! (`DebrisLook::stream`). Off (`FrameParams::debris` None), nothing is made
 //! or run.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DebrisKind, DebrisLook};
 use bytemuck::{Pod, Zeroable};
@@ -128,7 +129,7 @@ pub struct Debris {
 
 impl Debris {
     pub fn new(device: &wgpu::Device, quality: u32) -> Debris {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("debris"),
             source: wgpu::ShaderSource::Wgsl(
                 format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/debris_sim.wgsl")).into(),
@@ -472,7 +473,7 @@ mod tests {
     fn the_shaders_hold_the_same_numbers() {
         let sim = include_str!("shaders/debris_sim.wgsl");
         let draw = include_str!("shaders/debris.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(sim.contains(&format!("const REACH: f32 = {REACH:?};")), "REACH");
         assert!(sim.contains(&format!("const FLAG_STREAM: u32 = {FLAG_STREAM}u;")));
         assert!(sim.contains(&format!("const FLAG_CANOPY: u32 = {FLAG_CANOPY}u;")));
@@ -496,15 +497,15 @@ mod tests {
         for (name, src) in [
             (
                 "debris_sim",
-                format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/debris_sim.wgsl")),
+                format!("{}\n{}", crate::common_shader(), include_str!("shaders/debris_sim.wgsl")),
             ),
             (
                 "debris draw",
                 format!(
                     "{}\n{}\n{}\n{}",
-                    crate::COMMON_SHADER,
-                    include_str!("shaders/object.wgsl"),
-                    include_str!("shaders/env.wgsl"),
+                    crate::common_shader(),
+                    crate::object_wgsl(),
+                    crate::env_wgsl(),
                     include_str!("shaders/debris.wgsl")
                 ),
             ),
