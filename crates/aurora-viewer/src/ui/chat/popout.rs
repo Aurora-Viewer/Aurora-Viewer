@@ -1043,7 +1043,11 @@ mod tests {
         st.selected = Some(JANE);
         // the last conversation closes: the nearby chat is what is left
         st.select_after_close(None);
-        assert_eq!(st.selected, None, "the main window falls back to the nearby tab");
+        assert_eq!(
+            st.selected,
+            Some(JANE),
+            "the window does not show the nearby chat, which has its own"
+        );
         assert!(!st.popped.shown(None), "the torn-off nearby chat stays put away");
         assert!(!st.popped.raise_pending(None), "it is not asked to come to the front");
         // a conversation in its own window still comes forward when it is the next one
