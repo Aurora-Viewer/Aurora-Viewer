@@ -148,9 +148,11 @@ pub(super) fn follow(
             // the same way (setSelectedJointsPosition), so the leader takes
             // its place in the same pass, back on the spot it was dragged to
             // after a follower above it carried it along, and before the
-            // followers below it, which it carries in turn.
+            // followers below it, which it carries in turn. A face joint or an
+            // eye always moves so (`kinematics::face`, #3972).
+            let direct = only || super::kinematics::face(rig, lead);
             let mut order = followers.clone();
-            if only {
+            if direct {
                 order.push(lead);
             }
             order.sort_by_key(|b| depth(rig, *b));
@@ -165,7 +167,7 @@ pub(super) fn follow(
             // bending: one chain, and the dragged joint wins. It goes back on
             // its target after a follower above it carried it along; a
             // follower below it may then be carried off its own.
-            if !only && order.iter().any(|f| is_ancestor(rig, *f, lead)) {
+            if !direct && order.iter().any(|f| is_ancestor(rig, *f, lead)) {
                 after.move_joint(rig, lead, now[lead].w_axis.truncate(), only);
             }
         }
@@ -311,6 +313,29 @@ mod tests {
         let moved = now[other].w_axis.truncate() - was[other].w_axis.truncate();
         assert!(led.distance(offset) < 0.002, "leader {led} vs {offset}");
         assert!(moved.distance(led) < 0.002, "follower {moved} vs leader {led}");
+    }
+
+    /// An ear base dragged with the face root and its ear tip selected,
+    /// "Move this joint only" off: face joints move alone (#3972), so all
+    /// three move by the drag's offset and the ear tip is not left behind.
+    #[test]
+    fn face_joints_moved_together_all_move_by_the_drag() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &lib.rig;
+        let (lead, root, tip) = (rig.names["mFaceEar1Left"], rig.names["mFaceRoot"], rig.names["mFaceEar2Left"]);
+        assert!(is_ancestor(rig, root, lead) && is_ancestor(rig, lead, tip));
+        let start = rest(rig);
+        let was = rig.world_with(&start.rotations, Vec3::ZERO, &start.positions, &start.scales);
+        let offset = Vec3::new(0.01, -0.005, 0.008);
+        let mut after = start.clone();
+        assert!(after.move_joint(rig, lead, was[lead].w_axis.truncate() + offset, false));
+        follow(rig, &start, &mut after, lead, &[root, tip], Change::Move, false);
+        assert_eq!(after.rotations, start.rotations, "no joint turns, the head included");
+        let now = rig.world_with(&after.rotations, Vec3::ZERO, &after.positions, &after.scales);
+        for (name, bone) in [("ear base", lead), ("face root", root), ("ear tip", tip)] {
+            let moved = now[bone].w_axis.truncate() - was[bone].w_axis.truncate();
+            assert!(moved.abs_diff_eq(offset, 1e-4), "{name} moved {moved} vs {offset}");
+        }
     }
 
     /// The elbow dragged with its own shoulder selected: the elbow ends where

@@ -760,6 +760,35 @@ fn a_face_position_drag_moves_that_joint_alone_and_never_turns_the_head() {
     assert_ne!(pose.rotations[rig.names["mElbowLeft"]], base.rotations[rig.names["mElbowLeft"]]);
 }
 
+/// A face Position edit is a translation of its own: Save and Load keep
+/// it, and the head does not turn back (#3972).
+#[test]
+fn a_moved_face_joint_stays_where_it_was_put_after_save_and_load() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let mut session = editor.poser.sessions[&world.agent_id].clone();
+    let (ear, head) = (rig.names["mFaceEar1Left"], rig.names["mHead"]);
+    let placed = session.base.matrices(rig, Mat4::IDENTITY);
+    let target = placed[ear].w_axis.truncate() + Vec3::new(0.01, -0.005, 0.008);
+    assert!(Arc::make_mut(&mut session.pose).move_joint(rig, ear, target, false));
+    let document = document::Document::capture(rig, &session, "Ear".into(), 4);
+    let bytes = serde_json::to_vec(&document).unwrap();
+    let decoded: document::Document = serde_json::from_slice(&bytes).unwrap();
+    for mode in [document::LoadMode::All, document::LoadMode::Selective] {
+        let mut destination = data::Session::new((*session.base).clone());
+        assert!(decoded.apply(rig, &mut destination, mode, Mat4::IDENTITY), "{mode:?}");
+        assert!(
+            destination.pose.rotations[head].dot(session.base.rotations[head]).abs() > 0.99999,
+            "{mode:?}: the head does not turn"
+        );
+        let loaded = destination.pose.matrices(rig, Mat4::IDENTITY)[ear].w_axis.truncate();
+        assert!(
+            loaded.abs_diff_eq(target, 1e-4),
+            "{mode:?}: the ear stays put: {loaded} vs {target}"
+        );
+    }
+}
+
 #[test]
 fn poser_joint_only_setting_defaults_off_and_persists() {
     let default = Config::default();
