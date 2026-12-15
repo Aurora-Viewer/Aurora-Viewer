@@ -102,6 +102,7 @@ fn entry(source: PreparedSource, images: Vec<PreparedImage>, prefs: &Preferences
                     pixels: image.pixels,
                     asset: None,
                     name: format!("{} {}", source.name, index + 1),
+                    from_group: false,
                 },
             )
         })

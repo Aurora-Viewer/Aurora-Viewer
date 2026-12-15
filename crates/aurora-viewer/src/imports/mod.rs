@@ -275,6 +275,9 @@ pub struct LocalImage {
     pub pixels: Arc<DecodedImage>,
     pub asset: Option<Uuid>,
     pub empty_alpha: bool,
+    /// One of a loose material's own maps, as its group built it (packed or
+    /// converted): saved as the group's, never as a raw file.
+    pub from_group: bool,
 }
 impl LocalImage {
     fn upload_key(&self, options: import_texture::Options) -> Uuid {
@@ -1858,6 +1861,11 @@ impl Imports {
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                     {
                         match result {
+                            // another collision shape chosen while the file
+                            // loaded (Hull meanwhile): the late file is left
+                            Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
+                                log::info!("import: collision file dropped, another shape is chosen now");
+                            }
                             Ok((scene, images, path)) => {
                                 draft.invalidate();
                                 if level == 3 {
@@ -1928,7 +1936,8 @@ impl Imports {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.player.request = Some(request);
                         entry.player.bound = Some(animation);
-                        entry.player.seek(0.0);
+                        let at = entry.player.resume_at.take().unwrap_or(0.0);
+                        entry.player.seek(at);
                         entry.player.playing = true;
                     }
                 }
@@ -2051,6 +2060,10 @@ impl Imports {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
             entry.player.started = true;
             entry.sound.preparing = matches!(source, Source::Sound(_));
+        }
+        // a row whose rebinding this request replaces starts over next time
+        for entry in self.entries.iter_mut().filter(|entry| entry.id != id) {
+            entry.player.resume_at = None;
         }
         self.play_request = Some(request);
         if let Some(entry) = self.entries.iter().find(|entry| entry.id == id)

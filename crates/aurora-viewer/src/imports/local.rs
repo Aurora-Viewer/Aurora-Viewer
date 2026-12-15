@@ -955,6 +955,7 @@ mod tests {
                 // an inventory texture: nothing to stage, so no pool needed
                 asset: Some(asset),
                 empty_alpha: false,
+                from_group: false,
             },
         );
         let id = Uuid::new_v4();
@@ -1012,6 +1013,7 @@ mod tests {
                     pixels: super::super::tests::image(4, 4),
                     asset: Some(*asset),
                     empty_alpha: false,
+                    from_group: false,
                 },
             );
         }

@@ -331,6 +331,7 @@ fn confirmation_mentions_shared_textures_only_when_a_checked_material_reuses_the
         pixels: crate::imports::tests::image(4, 4),
         asset: None,
         empty_alpha: false,
+        from_group: false,
     };
     let material = Source::Material {
         value: PbrMaterial::default(),
@@ -1601,4 +1602,54 @@ fn an_unknown_fee_is_never_shown_as_zero() {
     assert!(texts.iter().any(|text| text == aurora_i18n::tr!("import-pay-unknown")), "{texts:?}");
     let zero = aurora_i18n::tr!("import-pay-and-upload", cost = 0);
     assert!(!texts.contains(&zero), "no Pay L$ 0");
+}
+
+/// Past five hidden drafts, every name is under the pointer on the note.
+#[test]
+fn every_hidden_draft_is_named_in_the_confirmation() {
+    let mut f = Fixture::new();
+    let texture = f.imports.entries.remove(1);
+    let sounds: Vec<Entry> = (0..7)
+        .map(|i| {
+            Entry::new(
+                format!("track{i}.wav").into(),
+                Ok(Source::Sound(Arc::new(Sound {
+                    source_channels: 1,
+                    source_bits: Some(16),
+                    mono: vec![0.0; 44100],
+                }))),
+                Default::default(),
+            )
+        })
+        .collect();
+    let names: Vec<String> = sounds.iter().map(|entry| entry.name.clone()).collect();
+    f.imports.entries = std::iter::once(texture).chain(sounds).collect();
+    f.imports.demo_started = true;
+    f.imports.confirm = true;
+    let sound_type = Imports::type_index(Imports::type_choice(&f.imports.entries[1])).expect("a type");
+    f.imports.type_filters = [true; 5];
+    f.imports.type_filters[sound_type] = false;
+    f.settle();
+    let note = f.rect("import_confirm_hidden");
+    // (the test's clock does not run: the tip shows at once)
+    f.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        let (output, _) = f.frame(vec![egui::Event::PointerMoved(note.center())]);
+        texts = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+    }
+    let all = texts.join("\n");
+    for name in &names {
+        assert!(all.contains(name.as_str()), "{name} named: {all}");
+    }
 }

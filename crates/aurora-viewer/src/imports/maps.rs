@@ -138,6 +138,7 @@ impl Imports {
                     pixels: pixels.clone(),
                     asset: None,
                     empty_alpha: entry.empty_alpha,
+                    from_group: false,
                 })
             });
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
@@ -213,6 +214,7 @@ impl Imports {
                     data,
                     discard: 0,
                 }),
+                from_group: false,
             };
             let _ = tx.send(Worker::Remote(asset, image));
             wake.request_repaint();
@@ -285,6 +287,7 @@ mod tests {
             pixels: pixels.clone(),
             asset: None,
             empty_alpha: false,
+            from_group: false,
         };
         let mut images = Box::new(std::array::from_fn(|_| None));
         images[1] = Some(image);

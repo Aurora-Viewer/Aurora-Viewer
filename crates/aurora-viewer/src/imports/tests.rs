@@ -2008,6 +2008,7 @@ fn shared_material_maps_are_charged_once_with_equivalent_effective_encoding() {
         pixels,
         asset: None,
         empty_alpha: false,
+        from_group: false,
     };
     let source = Source::Material {
         value: PbrMaterial::default(),
@@ -2345,6 +2346,7 @@ fn a_material_s_maps_are_uploaded_by_what_they_hold() {
         pixels: image(4, 4),
         asset: None,
         empty_alpha: false,
+        from_group: false,
     };
     let key = |slot| map.upload_key(map_options(options, slot));
     assert_eq!(key(0), key(3));
@@ -2535,4 +2537,92 @@ fn closing_the_window_disarms_an_unplaced_preview() {
         imports.window_closed();
         assert_eq!(imports.local_rez.is_some(), kept);
     }
+}
+
+/// A collision file that arrives after another shape was chosen (Hull
+/// meanwhile) is left: the shape chosen stays.
+#[test]
+fn a_late_collision_file_leaves_the_shape_chosen_since() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 4;
+    let scene = draft.scene.clone();
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    for level in [8, 4] {
+        imports
+            .tx
+            .send(Worker::MeshFile(
+                id,
+                level,
+                Ok((scene.clone(), Default::default(), PathBuf::from("preset.dae"))),
+            ))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+            panic!("mesh")
+        };
+        assert_eq!(draft.options.physics_source, 4, "level {level}: the shape chosen stays");
+        assert!(draft.physics_file.is_none());
+    }
+    // still the shape that asked: taken
+    if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+        draft.options.physics_source = 8;
+    }
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            Ok((scene, Default::default(), PathBuf::from("preset.dae"))),
+        ))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.physics_file.is_some() && draft.physics_preset);
+}
+
+/// An animation bound again for a timing edited while paused goes on from
+/// where it stood, not from its start.
+#[test]
+fn a_rebound_animation_goes_on_from_where_it_stood() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let animation = demo::tail_animation();
+    let rig = crate::scene::anim::Rig::new(
+        &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+    );
+    let bound = Arc::new(crate::scene::anim::BoundAnim::bind(animation.clone(), &rig));
+    let mut entry = Entry::new(
+        "tail.anim".into(),
+        Ok(Source::Animation {
+            bytes: Arc::new(Vec::new()),
+            animation: Arc::new(animation),
+            bvh: None,
+        }),
+        Default::default(),
+    );
+    entry.player.resume_at = Some(0.4);
+    let id = entry.id;
+    let request = Uuid::new_v4();
+    let mut imports = Imports {
+        entries: vec![entry],
+        play_request: Some(request),
+        ..Default::default()
+    };
+    imports.tx.send(Worker::Animation(request, id, bound)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let player = &imports.entries[0].player;
+    assert!(player.playing);
+    assert!((player.position - 0.4).abs() < 1e-6, "{}", player.position);
+    assert!(player.resume_at.is_none());
 }

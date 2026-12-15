@@ -204,9 +204,10 @@ fn typed_value(
 ) -> Option<String> {
     let small = ui.visuals().widgets.inactive.corner_radius;
     let key = id.with("typing");
-    let mut typing: Option<(String, bool)> = ui.data(|data| data.get_temp(key));
+    // (the text, the focus still to take, the text it opened with)
+    let mut typing: Option<(String, bool, String)> = ui.data(|data| data.get_temp(key));
     let mut kept = None;
-    if let Some((text, take_focus)) = typing.as_mut() {
+    if let Some((text, take_focus, opened)) = typing.as_mut() {
         let field_id = id.with("field");
         let output = ui
             .scope_builder(
@@ -234,7 +235,8 @@ fn typed_value(
             )));
             state.store(ui.ctx(), field_id);
         } else if output.response.lost_focus() {
-            if !ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            // only an edit is kept: the shown text, rounded, is no value
+            if !ui.input(|input| input.key_pressed(egui::Key::Escape)) && *text != *opened {
                 kept = Some(text.clone());
             }
             typing = None;
@@ -260,14 +262,15 @@ fn typed_value(
             p.ink,
         );
         if response.on_hover_cursor(egui::CursorIcon::Text).on_hover_text(help).clicked() {
-            typing = Some((edit(), true));
+            let text = edit();
+            typing = Some((text.clone(), true, text));
         }
     }
     ui.data_mut(|data| match typing {
         Some(typing) => {
             data.insert_temp(key, typing);
         }
-        None => data.remove::<(String, bool)>(key),
+        None => data.remove::<(String, bool, String)>(key),
     });
     kept
 }

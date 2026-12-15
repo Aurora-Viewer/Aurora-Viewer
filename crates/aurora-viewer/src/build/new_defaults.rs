@@ -80,24 +80,45 @@ impl BuildTool {
     /// rotation it is put at once it arrives (`exact`: the Aurora window's
     /// Center and Rotate).
     pub(super) fn expect_new_defaults(&mut self, exact: Option<(RegionHandle, Vec3, Quat)>) {
-        self.new_defaults_pending = self.new_defaults_pending.saturating_add(1);
-        self.new_poses.push_back(exact);
-        self.new_asked.push_back(std::time::Instant::now());
+        self.new_asked.push_back(Asked {
+            at: std::time::Instant::now(),
+            pose: exact,
+            anchor: false,
+        });
     }
 
-    /// Whether a prim asked of the region in the last 15 s (the build
-    /// tools' wait for a created prim) has not come back yet. The region's
-    /// answer names no request, so the import window's preview anchor waits
-    /// until none is on its way: its prim is then the next one created.
-    pub fn creating(&mut self, now: std::time::Instant) -> bool {
-        while self
-            .new_asked
-            .front()
-            .is_some_and(|at| now.saturating_duration_since(*at).as_secs() >= 15)
-        {
-            self.new_asked.pop_front();
+    /// The prim just asked for is the import window's preview anchor: only
+    /// its own arrival takes it (`apply_anchor_defaults`), and an inventory
+    /// rez does not forget it.
+    pub(super) fn mark_anchor(&mut self) {
+        if let Some(last) = self.new_asked.back_mut() {
+            last.anchor = true;
         }
-        !self.new_asked.is_empty()
+    }
+
+    /// `count` objects that come created-selected without the new objects'
+    /// look (Ctrl+D's copies, an inventory rez): awaited like a prim.
+    pub(super) fn expect_copies(&mut self, count: usize) {
+        let now = std::time::Instant::now();
+        self.copies_asked.extend(std::iter::repeat_n(now, count));
+    }
+
+    /// Forgets what was asked more than 15 s ago (the build tools' wait for
+    /// a created prim: the region refused it), its place and rotation with
+    /// it.
+    fn expire(&mut self, now: std::time::Instant) {
+        let young = |at: &std::time::Instant| now.saturating_duration_since(*at).as_secs() < 15;
+        self.new_asked.retain(|asked| young(&asked.at));
+        self.copies_asked.retain(young);
+    }
+
+    /// Whether something asked of the region that comes created-selected (a
+    /// prim, a copy, a rez) has not come back yet. The region's answer names
+    /// no request, so the import window's preview anchor waits until none
+    /// is on its way: its prim is then the next one created.
+    pub fn creating(&mut self, now: std::time::Instant) -> bool {
+        self.expire(now);
+        !self.new_asked.is_empty() || !self.copies_asked.is_empty()
     }
 
     /// The import window's preview anchor (`place_anchor`) arrived: it takes
@@ -107,45 +128,44 @@ impl BuildTool {
     /// (`place` asked for them already: the build tools are closed, so
     /// `pick_up_created` does not run.)
     pub fn apply_anchor_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings) {
-        self.apply_new_defaults(world, idx, s);
+        self.apply_new_defaults(world, idx, s, true);
     }
 
-    /// A prim asked for came back to something else than the build tools
-    /// (a given-up preview anchor's): it is no longer awaited, and takes no
-    /// look.
+    /// A preview anchor's prim came back to something else than the import
+    /// window's placement (a given-up anchor's): it is no longer awaited,
+    /// and takes no look.
     pub fn created_elsewhere(&mut self) {
-        if self.new_defaults_pending > 0 {
-            self.new_defaults_pending -= 1;
-            self.new_poses.pop_front();
-            self.new_asked.pop_front();
+        if let Some(at) = self.new_asked.iter().position(|asked| asked.anchor) {
+            self.new_asked.remove(at);
         }
     }
 
     /// An object rezzed from inventory: nothing the Create tool asked for is
     /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
-    /// parms from being applied due to lost packet").
+    /// parms from being applied due to lost packet"). The import window's
+    /// anchors are still awaited (their prims must not be taken for another
+    /// placement), and the rezzed object is awaited too.
     pub fn forget_new_defaults(&mut self) {
-        self.new_defaults_pending = 0;
-        self.new_poses.clear();
-        self.new_asked.clear();
+        self.new_asked.retain(|asked| asked.anchor);
+        self.expect_copies(1);
     }
 
     /// Gives a newly arrived object `idx` the new objects' look and flags,
-    /// when the Create tool asked for one and the object is ours with full
-    /// permissions.
-    pub(super) fn apply_new_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings) {
-        if self.new_defaults_pending == 0 {
-            return;
-        }
-        let Some(o) = world.objects.get_mut(idx) else { return };
+    /// when the Create tool (`anchor`: the import window's anchor) asked for
+    /// one and the object is ours with full permissions. Whether it did.
+    pub(super) fn apply_new_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings, anchor: bool) -> bool {
+        self.expire(std::time::Instant::now());
+        let Some(at) = self.new_asked.iter().position(|asked| asked.anchor == anchor) else {
+            return false;
+        };
+        let Some(o) = world.objects.get_mut(idx) else { return false };
         if o.update_flags & FLAGS_CREATE_SELECTED == 0 || o.update_flags & FULL_RIGHTS != FULL_RIGHTS {
-            return;
+            return false;
         }
-        self.new_defaults_pending -= 1;
-        self.new_asked.pop_front();
+        let Some(asked) = self.new_asked.remove(at) else { return false };
         let (handle, local_id) = (o.key.region, o.key.local_id);
         // the place Center or Rotate chose, in the region it was asked of
-        if let Some(Some((region, position, rotation))) = self.new_poses.pop_front()
+        if let Some((region, position, rotation)) = asked.pose
             && region == handle
             && position.is_finite()
             && rotation.is_finite()
@@ -164,7 +184,7 @@ impl BuildTool {
                 }],
             });
         }
-        let Some(o) = world.objects.get_mut(idx) else { return };
+        let Some(o) = world.objects.get_mut(idx) else { return true };
         if let Some(te) = o.te.as_deref() {
             let mut styled = te.clone();
             for face in styled.faces.iter_mut() {
@@ -192,7 +212,15 @@ impl BuildTool {
             temporary: s.new_prim_temporary,
             phantom: s.new_prim_phantom,
         });
+        true
     }
+}
+
+/// A prim asked of the region, awaited (`BuildTool::new_asked`).
+pub(super) struct Asked {
+    pub(super) at: std::time::Instant,
+    pub(super) pose: Option<(RegionHandle, Vec3, Quat)>,
+    pub(super) anchor: bool,
 }
 
 #[cfg(test)]

@@ -2547,9 +2547,7 @@ fn footer_bar(
                     }
                     aurora_i18n::tr!("import-confirm-hidden", count = hidden, names = names)
                 });
-                if let Some(note) = &hidden_note {
-                    notes.push(note.as_str());
-                }
+
                 if imports.folders.active() && !imports.folder_plan_ready(world) {
                     notes.push(aurora_i18n::tr!("import-folders-auto-create"));
                 }
@@ -2564,6 +2562,21 @@ fn footer_bar(
                 }
                 if !notes.is_empty() {
                     ui.label(RichText::new(notes.join(" ")).size(12.0).color(p.muted));
+                }
+                // the hidden drafts on a line of their own; past five, every
+                // name is under the pointer
+                if let Some(note) = &hidden_note {
+                    let line = ui.label(RichText::new(note).size(12.0).color(p.muted));
+                    let line = if hidden > 5 {
+                        line.on_hover_text(hidden_names.join("\n"))
+                    } else {
+                        line
+                    };
+                    #[cfg(test)]
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(egui::Id::unique("import_confirm_hidden"), line.rect));
+                    #[cfg(not(test))]
+                    let _ = line;
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

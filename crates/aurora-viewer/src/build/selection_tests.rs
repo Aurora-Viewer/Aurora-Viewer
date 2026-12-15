@@ -852,13 +852,94 @@ fn a_prim_on_its_way_holds_the_preview_anchor() {
     tool.expect_new_defaults(None);
     let later = std::time::Instant::now() + std::time::Duration::from_secs(16);
     assert!(!tool.creating(later), "refused by the region: given up after 15 s");
+    // an inventory rez: the Create tool's prims forgotten, the rezzed
+    // object awaited
     tool.expect_new_defaults(None);
     tool.forget_new_defaults();
-    assert!(!tool.creating(std::time::Instant::now()));
+    assert!(tool.creating(std::time::Instant::now()), "the rezzed object is on its way");
+    assert!(!tool.creating(std::time::Instant::now() + std::time::Duration::from_secs(16)));
     // a given-up anchor's prim, claimed by the import window
     tool.expect_new_defaults(None);
+    tool.mark_anchor();
     tool.created_elsewhere();
     assert!(!tool.creating(std::time::Instant::now()));
+}
+
+/// An inventory rez forgets the Create tool's prims but not a preview
+/// anchor on its way: the rezzed object takes neither the anchor's look
+/// nor its place in line, and the anchor's own prim still does.
+#[test]
+fn an_inventory_rez_keeps_a_preview_anchor_awaited() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.forget_new_defaults();
+    // the rezzed object arrives first, through the build tools
+    tool.expect_created(&world);
+    arrive_created(&mut world, 99990, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert_eq!(sent_defaults(&tool), (0, 0), "the rez takes no anchor look");
+    assert!(tool.creating(std::time::Instant::now()), "the anchor is still awaited");
+    // then the anchor's prim
+    let anchor = arrive_created(&mut world, 99991, full);
+    tool.apply_anchor_defaults(&mut world, anchor, &settings);
+    assert_eq!(sent_defaults(&tool), (1, 1));
+    assert!(!tool.creating(std::time::Instant::now()));
+}
+
+/// Copies selected as they come (Ctrl+D) hold the anchor until they
+/// arrive: they come created-selected too.
+#[test]
+fn selected_copies_hold_the_preview_anchor_until_they_arrive() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let mut update = crate::demo::action_avatar(false);
+    update.local_id = 99990;
+    update.full_id = Uuid::new_v4();
+    update.parent_id = 0;
+    update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+    update.update_flags = OBJECT_MOVE | full;
+    let original = world.objects.upsert(handle, update);
+    tool.click_select(&mut world, &settings, Some(original), false);
+    tool.duplicate(&mut world, &settings, Vec3::X, true);
+    assert!(tool.creating(std::time::Instant::now()), "the copy is on its way");
+    arrive_created(&mut world, 99992, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(!tool.creating(std::time::Instant::now()), "the copy arrived");
+    assert_eq!(sent_defaults(&tool), (0, 0), "a copy takes no new look");
+}
+
+/// A Create request the region refused takes its place and rotation away
+/// with it: the next prim does not move there.
+#[test]
+fn a_refused_prim_takes_its_place_away_with_it() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let anchor = arrive_created(&mut world, 99994, full);
+    let (handle, before) = {
+        let o = world.objects.get(anchor).unwrap();
+        (o.key.region, o.position)
+    };
+    tool.expect_new_defaults(Some((handle, Vec3::new(9.0, 9.0, 9.0), Quat::IDENTITY)));
+    tool.mark_anchor();
+    assert!(
+        !tool.creating(std::time::Instant::now() + std::time::Duration::from_secs(16)),
+        "refused: given up"
+    );
+    tool.expect_new_defaults(None);
+    tool.mark_anchor();
+    tool.apply_anchor_defaults(&mut world, anchor, &settings);
+    assert_eq!(
+        world.objects.get(anchor).unwrap().position,
+        before,
+        "not moved to the refused prim's place"
+    );
+    assert_eq!(sent_defaults(&tool), (1, 1), "its own look and flags");
 }
 
 #[test]

@@ -148,6 +148,7 @@ fn local_maps(entries: &[Entry]) -> HashMap<Uuid, LocalImage> {
                         pixels: pixels.clone(),
                         asset: None,
                         empty_alpha: entry.empty_alpha,
+                        from_group: false,
                     },
                 );
             }

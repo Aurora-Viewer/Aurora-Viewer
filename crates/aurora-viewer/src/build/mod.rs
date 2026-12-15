@@ -1310,9 +1310,6 @@ pub struct BuildTool {
     /// the shape of the prim under it (`capture_shape`); Escape, the
     /// window closed or the picker's button again put it down.
     pub shape_capture: bool,
-    /// Prims the Create tool asked for whose new objects' look is still to
-    /// be given (new_defaults.rs).
-    new_defaults_pending: u32,
     /// The Objects default permissions a new prim is given itself
     /// (FSCommon::applyDefaultBuildPreferences): while the region was not
     /// told them this session (LLFloaterPermsDefault::getCapSent), and on
@@ -1321,13 +1318,16 @@ pub struct BuildTool {
     /// A post of them succeeded this session (sCapSent): a later failure
     /// is told (the DefaultObjectPermissions alert).
     pub default_object_perms_posted: bool,
-    /// For each of those, the place and rotation it is put at once it
-    /// arrives, when the Aurora window's Center or Rotate chose them (the
-    /// region's own placement is not exact: FSFloaterImport::
-    /// processPrimCreated sends the position again the same way).
-    new_poses: std::collections::VecDeque<Option<(RegionHandle, Vec3, Quat)>>,
-    /// When each prim still awaited was asked for (`creating`).
-    new_asked: std::collections::VecDeque<std::time::Instant>,
+    /// Prims asked of the region still awaited, oldest first: when, the
+    /// place and rotation each is put at once it arrives when the Aurora
+    /// window's Center or Rotate chose them (the region's own placement is
+    /// not exact: FSFloaterImport::processPrimCreated sends the position
+    /// again the same way), and whether it is the import window's preview
+    /// anchor (new_defaults.rs).
+    new_asked: std::collections::VecDeque<new_defaults::Asked>,
+    /// Copies selected as they come (Ctrl+D) and inventory rezzes still
+    /// awaited: they arrive created-selected too (`creating`).
+    copies_asked: std::collections::VecDeque<std::time::Instant>,
     /// What is under the Create tool's click (`place::creation_hit`), given
     /// by the app with the click.
     pub creation_hit: Option<CreationHit>,
@@ -1411,11 +1411,10 @@ impl Default for BuildTool {
             land: land::LandTool::default(),
             pending_create: None,
             shape_capture: false,
-            new_defaults_pending: 0,
             default_object_perms: None,
             default_object_perms_posted: false,
-            new_poses: Default::default(),
             new_asked: Default::default(),
+            copies_asked: Default::default(),
             creation_hit: None,
             rect: None,
             press: None,
@@ -2610,6 +2609,7 @@ impl BuildTool {
         if select_copy {
             self.expect_created(world);
             self.deselect_all(world);
+            self.expect_copies(roots.len());
         }
         let flags = if select_copy { FLAGS_CREATE_SELECTED } else { 0 };
         for (handle, ids) in self.group_by_region(world, &roots) {
@@ -2744,7 +2744,10 @@ impl BuildTool {
         }
         self.selection_linked = s.edit_linked;
         for i in new {
-            self.apply_new_defaults(world, i, s);
+            // a prim the Create tool asked for, else a copy or a rez
+            if !self.apply_new_defaults(world, i, s, false) {
+                self.copies_asked.pop_front();
+            }
             if let Some(unit) = Self::unit_of(world, i, false) {
                 self.add(world, unit);
             }
@@ -3363,7 +3366,11 @@ impl BuildTool {
         }
         let before = self.out.len();
         self.place(world, &Self::anchor_settings(s, size), hit, target, cursor);
-        self.out.len() > before
+        let sent = self.out.len() > before;
+        if sent {
+            self.mark_anchor();
+        }
+        sent
     }
 
     /// Create tool click: ObjectAdd (LLToolPlacer::addObject).

@@ -103,6 +103,7 @@ mod tests {
             pixels: image,
             asset: None,
             empty_alpha: false,
+            from_group: false,
         });
         let entry = Entry::new(
             "material.gltf".into(),

@@ -216,6 +216,7 @@ pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<E
     let named = |pixels: DecodedImage, path: Option<&PathBuf>, slot: usize, label: &str| {
         let mut image = local_image(pixels, texture_names::texture_name(label, texture_names::SLOT_TYPES[slot]));
         image.path = path.cloned();
+        image.from_group = true;
         image
     };
     let mut images: [Option<LocalImage>; 4] = [None, None, None, None];

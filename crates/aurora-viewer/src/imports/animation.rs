@@ -30,6 +30,9 @@ pub(crate) fn stand() -> Uuid {
 pub struct Player {
     pub bound: Option<Arc<BoundAnim>>,
     pub request: Option<Uuid>,
+    /// Where the animation bound again (its timing changed while paused)
+    /// goes on from once it arrives.
+    pub resume_at: Option<f32>,
     pub started: bool,
     pub playing: bool,
     pub position: f32,
@@ -50,6 +53,7 @@ impl Default for Player {
         Self {
             bound: None,
             request: None,
+            resume_at: None,
             started: false,
             playing: false,
             position: 0.0,

@@ -533,3 +533,56 @@ fn a_piece_at_the_very_end_reads_the_last_bucket() {
     assert_eq!(peak_in(&editor, 4.0, 4.0, 4.0), 0.5);
     assert_eq!(peak_in(&editor, 0.0, 4.0, 4.0), 0.5);
 }
+
+/// A typed value opened and left unchanged commits nothing; an edit does.
+#[test]
+fn an_unchanged_typed_value_commits_nothing() {
+    let ctx = egui::Context::default();
+    crate::theme::Theme::default().apply(&ctx, 1.0);
+    let p = crate::theme::Theme::default().palette();
+    let rect = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(80.0, 24.0));
+    let id = egui::Id::unique("typed");
+    let frame = |events: Vec<egui::Event>| {
+        let mut kept = None;
+        crate::ui::login::test_output(ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| kept = typed_value(ui, &p, rect, id, "1.25 s", || "1.25".to_owned(), true, ""),
+        ));
+        kept
+    };
+    let click = |pressed| egui::Event::PointerButton {
+        pos: rect.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let enter = || egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let open = || {
+        frame(Vec::new());
+        frame(vec![egui::Event::PointerMoved(rect.center()), click(true)]);
+        frame(vec![click(false)]);
+        frame(Vec::new());
+    };
+    open();
+    assert_eq!(frame(vec![enter()]), None, "opened and left as it was");
+    frame(Vec::new());
+    open();
+    frame(vec![egui::Event::Key {
+        key: egui::Key::End,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    frame(vec![egui::Event::Text("5".into())]);
+    assert_eq!(frame(vec![enter()]), Some("1.255".to_owned()), "an edit is kept");
+}

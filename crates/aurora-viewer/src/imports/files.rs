@@ -233,6 +233,7 @@ pub(super) fn local_image(pixels: DecodedImage, name: String) -> LocalImage {
         pixels: Arc::new(pixels),
         asset: None,
         name,
+        from_group: false,
     }
 }
 pub(super) fn mesh_scene(
@@ -476,6 +477,7 @@ pub(super) fn load(
                                         name: String::new(),
                                         pixels,
                                         asset: None,
+                                        from_group: false,
                                     };
                                     cache.insert(index, image.clone());
                                     image

@@ -523,6 +523,14 @@ pub(super) fn transport(
     if play.clicked() {
         if player.playing {
             player.playing = false;
+        } else if active
+            && let Some(bound) = &player.bound
+            && super::super::animation::metadata(animation) != super::super::animation::metadata(&bound.anim)
+        {
+            // its timing changed while paused: bound again with it, and on
+            // from where it stood
+            player.resume_at = Some(player.position);
+            actions.push(Action::Play(id, true));
         } else if active && player.bound.is_some() {
             // (at its end, it starts again)
             if !animation.looping && player.position >= duration {
@@ -537,6 +545,7 @@ pub(super) fn transport(
         .on_hover_text(aurora_i18n::tr!("common-stop"));
     if stop.clicked() {
         player.playing = false;
+        player.resume_at = None;
         player.seek(0.0);
         actions.push(Action::Play(id, false));
     }
@@ -845,5 +854,58 @@ mod tests {
             apply_timing(&mut entry, timing, &mut actions);
             assert_eq!(matches!(actions.as_slice(), [Action::Play(_, true)]), plays, "playing: {playing}");
         }
+    }
+
+    /// Play after a timing edit made while paused binds the animation again
+    /// with the new timing, and goes on from where it stood.
+    #[test]
+    fn play_after_a_paused_timing_edit_binds_the_new_timing() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let original = crate::imports::demo::tail_animation();
+        let rig = crate::scene::anim::Rig::new(
+            &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+        );
+        let mut player = crate::imports::animation::Player::default();
+        player.bound = Some(Arc::new(crate::scene::anim::BoundAnim::bind(original.clone(), &rig)));
+        player.seek(0.3);
+        let mut edited = original.clone();
+        edited.loop_out = (edited.loop_out * 0.5).max(edited.loop_in);
+        edited.ease_in += 0.1;
+        let mut prefs = Preferences::default();
+        let id = Uuid::new_v4();
+        let mut actions = Vec::new();
+        let mut frame = |events: Vec<egui::Event>, actions: &mut Vec<Action>, player: &mut crate::imports::animation::Player| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                let _ = transport(ui, &p, id, player, &edited, None, true, &mut prefs, false, p.raised, actions);
+            }));
+        };
+        frame(Vec::new(), &mut actions, &mut player);
+        let play = ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("import_animation_play", id))))
+            .expect("play drawn");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: play.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            vec![egui::Event::PointerMoved(play.center()), button(true)],
+            &mut actions,
+            &mut player,
+        );
+        frame(vec![button(false)], &mut actions, &mut player);
+        assert!(
+            matches!(actions.as_slice(), [Action::Play(target, true)] if *target == id),
+            "bound again"
+        );
+        assert_eq!(player.resume_at, Some(0.3));
+        assert!(!player.playing, "the old binding is not resumed");
     }
 }

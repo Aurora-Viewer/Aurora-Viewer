@@ -46,6 +46,9 @@ enum Parameters {
         options: mesh::Options,
         lods: [Lod; 4],
         physics: Option<PathBuf>,
+        /// The physics file is My preset's (`Draft::physics_preset`).
+        #[serde(default)]
+        physics_preset: bool,
         view: [bool; 6],
         lod: usize,
         explode: f32,
@@ -88,6 +91,8 @@ impl Asset {
                 asset: value.encode_asset().unwrap_or_default(),
                 maps: std::array::from_fn(|slot| match &images[slot] {
                     Some(image) if image.asset.is_some() => Map::Asset(image.asset.expect("existing asset")),
+                    // a loose material's own map: built again from its group
+                    Some(image) if image.from_group => Map::Source,
                     Some(image) => image.path.as_ref().map_or(Map::Source, |path| Map::File(path.clone())),
                     None => maps::ids(value)[slot].map_or(Map::Empty, Map::Asset),
                 }),
@@ -105,6 +110,7 @@ impl Asset {
                     }
                 }),
                 physics: draft.physics_path.clone(),
+                physics_preset: draft.physics_preset,
                 view: [
                     draft.preview_physics,
                     draft.show_textures,
@@ -230,12 +236,11 @@ impl Asset {
                 *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
                 for (slot, map) in maps.iter().enumerate() {
                     match map {
-                        Map::Source => {}
                         // a loose material's own map, built again above with
-                        // its packing and conversion: not read raw
-                        Map::File(path) if images[slot].as_ref().is_some_and(|image| image.path.as_ref() == Some(path)) => {
-                            maps::set(value, slot, None);
-                        }
+                        // its packing and conversion
+                        Map::Source => {}
+                        // a file chosen for the slot, even the group's own
+                        // file: read as chosen
                         Map::File(path) => {
                             let pixels = files::read(path)
                                 .and_then(|bytes| import_texture::decode_map(&bytes))
@@ -261,6 +266,7 @@ impl Asset {
                     options,
                     lods,
                     physics,
+                    physics_preset,
                     view,
                     lod,
                     explode,
@@ -296,7 +302,7 @@ impl Asset {
                         .map_err(|error| error.to_string())?;
                     draft.physics_file = Some(Arc::new(scene));
                     draft.physics_path = Some(path.clone());
-                    draft.physics_preset = draft.options.physics_source == 8;
+                    draft.physics_preset = *physics_preset;
                 }
                 [
                     draft.preview_physics,
@@ -785,6 +791,56 @@ impl Imports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A physics file loaded for File, under My preset whose own file
+    /// failed, is still not My preset's once the queue is restored.
+    #[test]
+    fn the_preset_s_own_file_is_told_apart_after_a_restore() {
+        let files = Files::new();
+        let mut entry = files.entry("mesh-demo.dae");
+        let path = files.0.join("mesh-demo.dae");
+        if let Some(Source::Mesh(draft)) = &mut entry.source {
+            draft.physics_file = Some(draft.scene.clone());
+            draft.physics_path = Some(path.clone());
+            draft.options.physics_source = 8;
+            draft.physics_preset = false;
+        }
+        let saved: Asset = serde_json::from_slice(&serde_json::to_vec(&Asset::capture(&entry)).expect("save")).expect("read");
+        let restored = saved.restore(&Preferences::default()).expect("restored");
+        let Some(Source::Mesh(draft)) = &restored.source else {
+            panic!("mesh")
+        };
+        assert!(draft.physics_file.is_some());
+        assert!(!draft.physics_preset, "File's file, not My preset's");
+    }
+
+    /// A loose material's own map is saved as the group's; a file chosen
+    /// for a slot is saved as that file, even when it is the group's file.
+    #[test]
+    fn a_map_chosen_by_hand_is_saved_as_chosen_even_at_the_group_s_path() {
+        let path = PathBuf::from("crate/Crate_Normal.png");
+        let image = |from_group: bool| {
+            let mut image = files::local_image((*crate::imports::tests::image(1, 1)).clone(), "Crate".into());
+            image.path = Some(path.clone());
+            image.from_group = from_group;
+            image
+        };
+        for (from_group, source) in [(true, true), (false, false)] {
+            let entry = Entry::new(
+                "crate/Crate_BaseColor.png".into(),
+                Ok(Source::Material {
+                    value: Default::default(),
+                    images: Box::new([None, Some(image(from_group)), None, None]),
+                }),
+                Default::default(),
+            );
+            let Some(Parameters::Material { maps, .. }) = Asset::capture(&entry).parameters else {
+                panic!("material")
+            };
+            assert_eq!(matches!(maps[1], Map::Source), source);
+            assert_eq!(matches!(&maps[1], Map::File(p) if *p == path), !source);
+        }
+    }
 
     #[test]
     fn local_registry_keeps_more_than_512_materials() {
