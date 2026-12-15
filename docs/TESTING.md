@@ -16433,6 +16433,11 @@ What the inventory must show with these scenarios:
     on it (`frame gen: presents on a second queue` in the log): the real
     frame then shows on time with the GPU busy too.
     `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare.
+    The second queue is asked only where neither a VR runtime nor DLSS
+    opens the device (`open_device`), and only with frame generation on at
+    the start: a device DLSS opened (a build with the `dlss` feature on a
+    card that has it) presents on wgpu's queue (`frame gen: presents on
+    wgpu's queue`), and what follows does not run there.
     When frame generation goes off, the second queue's objects are
     destroyed once it is idle; with a copy still queued after a second (a
     GPU hung short of a loss) a thread of its own waits for that
