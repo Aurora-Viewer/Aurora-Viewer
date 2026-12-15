@@ -949,6 +949,10 @@ mod tests {
         place(&mut text, "a       b", 8);
         frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);
         assert_eq!(text, "a   b");
+        // an accent typed after an embedded item goes alone: the item stays
+        place(&mut text, "x\u{100000}\u{301}y", 3);
+        frame(&ctx, &mut source, &mut text, true, vec![key(egui::Key::Backspace, false)]);
+        assert_eq!(text, "x\u{100000}y", "Backspace kept the item");
     }
 
     #[test]
