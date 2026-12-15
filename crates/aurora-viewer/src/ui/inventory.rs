@@ -2427,39 +2427,77 @@ fn folder_name_with(inv: &Inventory, id: Uuid, language: &str, translate: impl F
         if category == Some(Category::Received) {
             return translate("received-marketplace-folder").to_owned();
         }
-        // Firestorm's buildDisplayName requires both a protected folder type
-        // and a recognized stored name. Keep that eligibility for inventory
-        // root children, with the official stored names in every English locale.
-        // Japanese Clothing follows Second Life; French and Japanese Settings
-        // follow Firestorm, which supplies translations missing in Second Life.
-        if folder.info.parent == inv.root && !matches!(language, "en" | "en-GB" | "en-AU") {
-            let key = match (category, folder.info.name.as_str()) {
-                (Some(Category::Textures), "Textures") => Some("inventory-system-folder-textures"),
-                (Some(Category::Sounds), "Sounds") => Some("inventory-system-folder-sounds"),
-                (Some(Category::CallingCards), "Calling Cards") => Some("inventory-system-folder-calling-cards"),
-                (Some(Category::Landmarks), "Landmarks") => Some("inventory-system-folder-landmarks"),
-                (Some(Category::Clothing), "Clothing") => Some("inventory-system-folder-clothing"),
-                (Some(Category::Objects), "Objects") => Some("inventory-system-folder-objects"),
-                (Some(Category::Notecards), "Notecards") => Some("inventory-system-folder-notecards"),
-                (Some(Category::Scripts), "Scripts") => Some("inventory-system-folder-scripts"),
-                (Some(Category::BodyParts), "Body Parts") => Some("inventory-system-folder-body-parts"),
-                (Some(Category::PhotoAlbum), "Photo Album") => Some("inventory-system-folder-photo-album"),
-                (Some(Category::LostAndFound), "Lost And Found") => Some("inventory-system-folder-lost-and-found"),
-                (Some(Category::Animations), "Animations") => Some("inventory-system-folder-animations"),
-                (Some(Category::Gestures), "Gestures") => Some("inventory-system-folder-gestures"),
-                (Some(Category::Favorites), "Favorite" | "favorite" | "Favorites" | "favorites") => {
-                    Some("inventory-system-folder-favorites")
+        if !matches!(language, "en" | "en-GB" | "en-AU") {
+            let name = folder.info.name.as_str();
+            let parent = folder.info.parent;
+            // Firestorm's buildDisplayName matches a protected type and a
+            // recognized stored name, with an exception for Library Accessories.
+            // Japanese Clothing follows Second Life; French and Japanese Settings
+            // follow Firestorm, which supplies translations missing in Second Life.
+            let system_key = if parent == inv.root || folder.library {
+                match (category, name) {
+                    (Some(Category::Textures), "Textures") => Some("inventory-system-folder-textures"),
+                    (Some(Category::Sounds), "Sounds") => Some("inventory-system-folder-sounds"),
+                    (Some(Category::CallingCards), "Calling Cards") => Some("inventory-system-folder-calling-cards"),
+                    (Some(Category::Landmarks), "Landmarks") => Some("inventory-system-folder-landmarks"),
+                    (Some(Category::Clothing), "Clothing") => Some("inventory-system-folder-clothing"),
+                    (Some(Category::Objects), "Objects") => Some("inventory-system-folder-objects"),
+                    (Some(Category::Notecards), "Notecards") => Some("inventory-system-folder-notecards"),
+                    (Some(Category::Scripts), "Scripts") => Some("inventory-system-folder-scripts"),
+                    (Some(Category::BodyParts), "Body Parts") => Some("inventory-system-folder-body-parts"),
+                    (Some(Category::PhotoAlbum), "Photo Album") => Some("inventory-system-folder-photo-album"),
+                    (Some(Category::LostAndFound), "Lost And Found") => Some("inventory-system-folder-lost-and-found"),
+                    (Some(Category::Animations), "Animations") => Some("inventory-system-folder-animations"),
+                    (Some(Category::Gestures), "Gestures") => Some("inventory-system-folder-gestures"),
+                    (Some(Category::Favorites), "Favorite" | "favorite" | "Favorites" | "favorites") => {
+                        Some("inventory-system-folder-favorites")
+                    }
+                    (Some(Category::CurrentOutfit), "Current Outfit") => Some("inventory-system-folder-current-outfit"),
+                    (Some(Category::Outfits), "My Outfits") if kind == crate::world::appearance::FT_MY_OUTFITS => {
+                        Some("inventory-system-folder-my-outfits")
+                    }
+                    (Some(Category::Meshes), "Meshes") => Some("inventory-system-folder-meshes"),
+                    (Some(Category::Settings), "Settings") => Some("inventory-system-folder-settings"),
+                    (Some(Category::Materials), "Material" | "Materials") => Some("inventory-system-folder-materials"),
+                    (None, "Trash") if kind == FT_TRASH => Some("inventory-system-folder-trash"),
+                    _ => None,
                 }
-                (Some(Category::CurrentOutfit), "Current Outfit") => Some("inventory-system-folder-current-outfit"),
-                (Some(Category::Outfits), "My Outfits") if kind == crate::world::appearance::FT_MY_OUTFITS => {
-                    Some("inventory-system-folder-my-outfits")
-                }
-                (Some(Category::Meshes), "Meshes") => Some("inventory-system-folder-meshes"),
-                (Some(Category::Settings), "Settings") => Some("inventory-system-folder-settings"),
-                (Some(Category::Materials), "Material" | "Materials") => Some("inventory-system-folder-materials"),
-                (None, "Trash") if kind == FT_TRASH => Some("inventory-system-folder-trash"),
-                _ => None,
+            } else {
+                None
             };
+            let key = system_key.or_else(|| {
+                if folder.library && parent == inv.lib_root {
+                    return match name {
+                        "Accessories" => Some("inventory-system-folder-accessories"),
+                        "Initial Outfits" => Some("inventory-system-folder-initial-outfits"),
+                        "Uncompressed Images" => Some("inventory-system-folder-uncompressed-images"),
+                        "Uncompressed Sounds" => Some("inventory-system-folder-uncompressed-sounds"),
+                        _ => None,
+                    };
+                }
+                // The legacy Friends and All folders may be untyped. Match
+                // their names only at the standard locations under Calling Cards.
+                let is_calling_cards = |id| {
+                    inv.folders.get(&id).is_some_and(|candidate| {
+                        (candidate.info.parent == inv.root || (candidate.library && candidate.info.parent == inv.lib_root))
+                            && Category::of_folder(candidate.info.type_default) == Some(Category::CallingCards)
+                            && candidate.info.name == "Calling Cards"
+                    })
+                };
+                match name {
+                    "Friends" if is_calling_cards(parent) => Some("inventory-system-folder-friends"),
+                    "All"
+                        if is_calling_cards(parent)
+                            || inv
+                                .folders
+                                .get(&parent)
+                                .is_some_and(|candidate| candidate.info.name == "Friends" && is_calling_cards(candidate.info.parent)) =>
+                    {
+                        Some("inventory-system-folder-all")
+                    }
+                    _ => None,
+                }
+            });
             if let Some(key) = key {
                 let label = translate(key);
                 if label != aurora_i18n::text_in("en", key) {
@@ -4318,6 +4356,70 @@ mod tests {
                 );
             }
             assert_eq!(rules::name(&inv, id), stored);
+        }
+    }
+
+    #[test]
+    fn library_and_calling_card_system_folders_have_scoped_labels() {
+        let id = Uuid::from_u128;
+        let mut inv = Inventory {
+            root: id(1),
+            lib_root: id(2),
+            ..Default::default()
+        };
+        let cases = [
+            (3, 2, "Textures", 0, true, "Textures", "テクスチャ"),
+            (4, 2, "Accessories", -1, true, "Accessoires", "アクセサリ"),
+            (5, 2, "Initial Outfits", -1, true, "Tenues initiales", "最初のアウトフィット"),
+            (6, 1, "Calling Cards", 2, false, "Cartes de visite", "コーリングカード"),
+            (7, 6, "Friends", -1, false, "Amis", "フレンド"),
+            (8, 7, "All", -1, false, "Tout", "全員"),
+            (9, 6, "All", -1, false, "Tout", "全員"),
+            (10, 1, "Friends", -1, false, "Friends", "Friends"),
+            (11, 10, "All", -1, false, "All", "All"),
+            (12, 1, "Accessories", -1, false, "Accessories", "Accessories"),
+            (13, 1, "Calling Cards", -1, false, "Calling Cards", "Calling Cards"),
+            (14, 13, "Friends", -1, false, "Friends", "Friends"),
+            (
+                15,
+                2,
+                "Uncompressed Images",
+                -1,
+                true,
+                "Images non compressées",
+                "圧縮されていない画像",
+            ),
+            (
+                16,
+                2,
+                "Uncompressed Sounds",
+                -1,
+                true,
+                "Sons non compressés",
+                "圧縮されていないサウンド",
+            ),
+        ];
+        for (folder, parent, stored, type_default, library, _, _) in cases {
+            inv.add_folders(
+                vec![InvFolder {
+                    id: id(folder),
+                    parent: id(parent),
+                    name: stored.to_owned(),
+                    type_default,
+                    ..Default::default()
+                }],
+                library,
+            );
+        }
+        for (folder, _, stored, _, _, french, japanese) in cases {
+            for (language, expected) in [("en", stored), ("fr", french), ("ja", japanese), ("de", stored)] {
+                assert_eq!(
+                    folder_name_with(&inv, id(folder), language, |key| aurora_i18n::text_in(language, key)),
+                    expected,
+                    "{language}: {stored}"
+                );
+            }
+            assert_eq!(rules::name(&inv, id(folder)), stored);
         }
     }
 

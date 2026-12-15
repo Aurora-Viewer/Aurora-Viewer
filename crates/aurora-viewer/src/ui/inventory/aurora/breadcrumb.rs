@@ -138,7 +138,6 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
 fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
     let text = text.trim();
     let mut rest = text.trim_start_matches(SEPARATOR);
-    let mut at = base;
     // `~` is the root, within a window whose top it is
     if base == inv.root
         && let Some(after) = rest
@@ -158,13 +157,27 @@ fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&
             strip_name(rest, &rules::name(inv, top))
         });
         if let Some(after) = after {
-            rest = after;
-            at = top;
+            // Try the explicit top first. The same name may also belong
+            // to a child of the window's top, so retry the relative path.
+            if let Some(folder) = resolve_from(inv, top, after, &display_name) {
+                return Some(folder);
+            }
             break;
         }
     }
-    let mut pending = vec![(at, rest)];
-    while let Some((at, rest)) = pending.pop() {
+    resolve_from(inv, base, rest, &display_name)
+}
+
+fn resolve_from(inv: &Inventory, at: Uuid, rest: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<Uuid> {
+    // Completion runs every frame while editing. Bound only the alternate
+    // branches so a long unambiguous path can still resolve in full.
+    const MAX_ALTERNATE_BRANCHES: usize = 64;
+    let mut branches_left = MAX_ALTERNATE_BRANCHES;
+    let mut pending = vec![(at, rest, false)];
+    while let Some((at, rest, alternate)) = pending.pop() {
+        if alternate {
+            branches_left = branches_left.checked_sub(1)?;
+        }
         let rest = rest.trim_start_matches(SEPARATOR);
         if rest.is_empty() {
             return Some(at);
@@ -185,7 +198,11 @@ fn resolve_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&
             })
             .collect();
         matches.sort_by_key(|(rank, _, _)| *rank);
-        pending.extend(matches.into_iter().map(|(_, id, rest)| (id, rest)));
+        if let Some((_, id, rest)) = matches.pop() {
+            let start = matches.len().saturating_sub(branches_left);
+            pending.extend(matches.drain(start..).map(|(_, id, rest)| (id, rest, true)));
+            pending.push((id, rest, false));
+        }
     }
     None
 }
@@ -656,6 +673,49 @@ mod tests {
             assert_eq!(resolve_with(&inv, root, text, french_name), Some(folder));
         }
     }
+    #[test]
+    fn a_top_name_can_also_be_the_first_relative_component() {
+        let (mut inv, _) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        let habits = folder(&mut inv, 10, 2, "Habits");
+        let archive = folder(&mut inv, 11, 10, "Archive");
+        let custom_clothing = folder(&mut inv, 12, 2, "Clothing");
+        let reserve = folder(&mut inv, 13, 12, "Reserve");
+        assert_eq!(resolve_with(&inv, clothing, "Habits/Archive", french_name), Some(archive));
+        assert_eq!(resolve_with(&inv, clothing, "Clothing/Reserve", french_name), Some(reserve));
+        assert_eq!(resolve_with(&inv, clothing, "Habits", french_name), Some(clothing));
+        assert_eq!(inv.folders[&archive].info.parent, habits);
+        assert_eq!(inv.folders[&reserve].info.parent, custom_clothing);
+    }
+
+    #[test]
+    fn ambiguous_paths_have_a_search_budget() {
+        let (mut inv, root) = tree();
+        for id in 100..300 {
+            folder(&mut inv, id, 1, "Duplicate");
+            folder(&mut inv, id + 300, id, "Child");
+        }
+        let visits = std::cell::Cell::new(0);
+        assert_eq!(
+            resolve_with(&inv, root, "~/Duplicate/Missing", |inv, id| {
+                let name = rules::name(inv, id);
+                if name == "Child" {
+                    visits.set(visits.get() + 1);
+                }
+                name
+            }),
+            None
+        );
+        assert!((2..200).contains(&visits.get()));
+
+        let mut leaf = root;
+        for id in 700..800 {
+            leaf = folder(&mut inv, id, leaf.as_u128(), "Nested");
+        }
+        assert_eq!(resolve(&inv, root, &format!("~{}", "/Nested".repeat(100))), Some(leaf));
+    }
+
     #[test]
     fn the_library_has_a_path_of_its_own() {
         let (mut inv, root) = tree();
