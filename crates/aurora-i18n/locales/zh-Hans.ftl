@@ -4996,7 +4996,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = 您发消
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = 脚本含有编译错误。请检查代码后重试。
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = 服务器拒绝了新的服装资源。
 outfits-the-server-rejected-the-operation-http = { "服务器拒绝了该操作（HTTP " }{ $value0 }）。
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = 库存服务器无响应。请先刷新再重试。
 session-the-inventory-server-is-not-available-yet = 库存服务器尚不可用。
 session-inventory-change-not-supported-on-this-grid = 此服务器不支持该库存更改。
 local-bakes-the-bake-is-too-large = 烘焙数据过大，无法上传。

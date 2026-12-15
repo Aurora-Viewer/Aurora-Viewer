@@ -5098,7 +5098,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = Rezydent,
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = Skrypt zawiera błędy kompilacji. Sprawdź kod i spróbuj ponownie.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = Serwer odrzucił nowy zasób ubrania.
 outfits-the-server-rejected-the-operation-http = { "Serwer odrzucił operację (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = Serwer szafy nie odpowiada. Odśwież przed ponowną próbą.
 session-the-inventory-server-is-not-available-yet = Serwer szafy nie jest jeszcze dostępny.
 session-inventory-change-not-supported-on-this-grid = Ten świat nie obsługuje tej zmiany w szafie.
 local-bakes-the-bake-is-too-large = Wypalona tekstura jest zbyt duża, aby ją przesłać.

@@ -5140,7 +5140,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = Жите�
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = В скрипте есть ошибки компиляции. Проверьте код и повторите попытку.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = Сервер отклонил загрузку нового ресурса одежды.
 outfits-the-server-rejected-the-operation-http = { "Сервер отклонил операцию (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = Сервер инвентаря не отвечает. Обновите данные перед повторной попыткой.
 session-the-inventory-server-is-not-available-yet = Сервер инвентаря пока недоступен.
 session-inventory-change-not-supported-on-this-grid = Этот грид не поддерживает такое изменение инвентаря.
 local-bakes-the-bake-is-too-large = Собранная текстура слишком велика для загрузки.

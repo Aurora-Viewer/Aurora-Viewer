@@ -5054,7 +5054,6 @@ world-status-the-resident-you-messaged-has-blocked-all-messages-from = Der Einwo
 inventory-operations-the-script-contains-compilation-errors-check-the-code-and = Das Skript enthält Kompilierungsfehler. Überprüfen Sie den Code und versuchen Sie es erneut.
 session-inventory-upload-the-server-rejected-the-new-clothing-asset = Der Server hat das neue Kleidungs-Asset abgelehnt.
 outfits-the-server-rejected-the-operation-http = { "Der Server hat den Vorgang abgelehnt (HTTP " }{ $value0 }).
-outfits-the-inventory-server-is-not-responding-refresh-before-trying = Der Inventarserver antwortet nicht. Aktualisieren Sie, bevor Sie es erneut versuchen.
 session-the-inventory-server-is-not-available-yet = Der Inventarserver ist noch nicht verfügbar.
 session-inventory-change-not-supported-on-this-grid = Dieses Grid unterstützt diese Inventaränderung nicht.
 local-bakes-the-bake-is-too-large = Der Bake ist zu groß zum Hochladen.
