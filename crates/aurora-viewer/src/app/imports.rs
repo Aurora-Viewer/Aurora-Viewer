@@ -478,7 +478,8 @@ impl App {
         if self.imports.open {
             self.imports.try_context = self.try_context();
         }
-        let was_open = self.imports.open;
+        // a close by the window's button or Ctrl+U comes outside this frame
+        let was_open = self.imports.shown_last_frame;
         self.import_own_stage(ctx);
         let mut actions = crate::imports::ui::show(
             ctx,
@@ -506,7 +507,9 @@ impl App {
             self.settings.save();
         }
         let active_after: std::collections::HashSet<_> = self.imports.active_ids().collect();
+        self.imports.shown_last_frame = self.imports.open;
         if was_open && !self.imports.open {
+            self.imports.window_closed();
             if let Some(request) = self.imports.play_request.take() {
                 self.world.preview_animation(request, false);
             }

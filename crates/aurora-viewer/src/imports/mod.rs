@@ -693,7 +693,10 @@ pub struct Imports {
     /// next preview of that entry takes it away, since its settings changed.
     pub message_preview: Option<(Uuid, String)>,
     pub confirm: bool,
-    pub confirm_choice: Option<Choice>,
+    /// Whether the window showed at the end of the last frame: a close by
+    /// its button or Ctrl+U (`toggle_window`) happens outside the window's
+    /// frame, and the app still owes it its closing work.
+    pub shown_last_frame: bool,
     pub pending_files: Option<Uuid>,
     pending_picker: Option<file_picker::Pending>,
     pending_file_choice: Option<Choice>,
@@ -779,7 +782,7 @@ impl Default for Imports {
             message: String::new(),
             message_preview: None,
             confirm: false,
-            confirm_choice: None,
+            shown_last_frame: false,
             pending_files: None,
             pending_picker: None,
             pending_file_choice: None,
@@ -934,6 +937,22 @@ impl Imports {
         self.open_window(ctx);
     }
 
+    /// What closing the window ends, however it closes (title bar, Esc, its
+    /// button, Ctrl+U). The window's own pickers are cancelled: its Add
+    /// files, its typed buttons, a material map's upload. A quick import's
+    /// picker (the toolbar's typed button) does not belong to the window,
+    /// nor does the texture picker's Local tab's (no owner). The paid
+    /// confirmation lives in the footer: closing is Not now, as the old
+    /// dialog could not be left open behind it (a waiting confirmation holds
+    /// Live rows, Add to the upload and folders).
+    pub fn window_closed(&mut self) {
+        let quick = self.quick.as_ref().is_some_and(|quick| self.pending_files == Some(quick.request()));
+        if !quick && let Some(owner) = self.pending_picker.as_ref().and_then(|picker| picker.owner) {
+            self.cancel_file_picker(owner);
+        }
+        self.confirm = false;
+    }
+
     /// Open the queue without requesting a native file picker.
     pub fn toggle_window(&mut self, ctx: &egui::Context) {
         if self.open {
@@ -1014,9 +1033,8 @@ impl Imports {
             .collect()
     }
 
-    /// A row of the queue, whether the category strip shows it or not: what
-    /// Clear queue takes, local previews included (one queue, human design
-    /// of 2026-12-04).
+    /// A row of the queue, whether the category strip shows it or not, local
+    /// previews included (one queue, human design of 2026-12-04).
     pub fn in_queue(&self, entry: &Entry) -> bool {
         Imports::listed(entry)
             && if self.choice == Choice::Local {
@@ -1024,6 +1042,14 @@ impl Imports {
             } else {
                 self.choice.accepts(entry) || (self.choice == Choice::Bulk && entry.local)
             }
+    }
+
+    /// What Clear queue takes: every upload row, unchecked and filtered-out
+    /// ones included, never a local preview. Removing a local preview takes
+    /// it off the objects and the avatar that show it, so it leaves by its
+    /// own row's menu or the texture picker's Local tab, as before.
+    pub fn cleared_by_clear(&self, entry: &Entry) -> bool {
+        self.in_queue(entry) && !entry.local
     }
 
     pub fn reconcile_active(&mut self) {

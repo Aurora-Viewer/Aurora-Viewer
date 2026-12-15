@@ -371,10 +371,6 @@ pub fn show(
             }
         }
     }
-    // the window asks inline, in its footer (studio::footer_bar)
-    if !imports.confirm {
-        imports.confirm_choice = None;
-    }
     quick_question(ctx, p, imports, prefs, world, &prices, &mut actions);
     zoom::show(ctx, p, imports, &mut actions);
     actions

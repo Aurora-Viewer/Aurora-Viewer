@@ -3993,8 +3993,9 @@ row is Add files and Folder, or the category strip (all and the five types,
 with their counts), which only filters the rows. Rows are grouped by where they
 came from: Live from Blender, a source folder's kit, single files, then the
 local previews ("Only in your viewer"). Clear queue asks once ("Clear all 4?")
-and removes every row of the queue through the ordinary removal path, unchecked,
-filtered-out and local-preview rows included (`Imports::in_queue`); it waits for
+and removes every upload row through the ordinary removal path, unchecked and
+filtered-out rows included, never a local preview, which may be on an object or
+the avatar (`Imports::cleared_by_clear`); it waits for
 loading and active uploads. Missing or filtered active entries reconcile to the
 first visible row. The settings column holds the summary, the "Checked for you"
 tips, the type's cards (`imports/ui/type_cards.rs`, `mesh_panel/cards.rs`,

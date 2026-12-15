@@ -277,14 +277,8 @@ pub(super) fn show(
         }
         queue_edge(ui, p, full, left, queue_target, preview_w);
     });
-    // one window for every way in: closing it cancels the picker any of
-    // them opened (a typed button's picker is owned by its type), never the
-    // texture picker's (no owner)
-    if imports.open
-        && !open
-        && let Some(owner) = imports.pending_picker.as_ref().and_then(|picker| picker.owner)
-    {
-        imports.cancel_file_picker(owner);
+    if imports.open && !open {
+        imports.window_closed();
     }
     imports.open = open;
 }
@@ -1968,12 +1962,12 @@ fn queue_heading(ui: &mut egui::Ui, p: &Palette, imports: &Imports, shown: usize
             .rect_filled(count, ui.visuals().widgets.inactive.corner_radius, p.raised);
         ui.painter().galley(count.min + Vec2::new(6.0, 2.0), galley, p.ink);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let any = imports.entries.iter().any(|entry| imports.in_queue(entry));
+            let any = imports.entries.iter().any(|entry| imports.cleared_by_clear(entry));
             if any && can_choose {
                 let label = if ask {
                     aurora_i18n::tr!(
                         "import-queue-clear-ask",
-                        count = imports.entries.iter().filter(|e| imports.in_queue(e)).count()
+                        count = imports.entries.iter().filter(|e| imports.cleared_by_clear(e)).count()
                     )
                 } else {
                     aurora_i18n::tr!("import-queue-clear").to_owned()
@@ -1989,7 +1983,7 @@ fn queue_heading(ui: &mut egui::Ui, p: &Palette, imports: &Imports, shown: usize
                             imports
                                 .entries
                                 .iter()
-                                .filter(|entry| imports.in_queue(entry))
+                                .filter(|entry| imports.cleared_by_clear(entry))
                                 .map(|entry| Action::Remove(entry.id)),
                         );
                     }
@@ -2523,13 +2517,11 @@ fn footer_bar(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = aurora_i18n::tr!("import-pay-and-upload", cost = total.unwrap_or(0));
                 if action_button(ui, p, "file-upload-filled", &label, ActionKind::Primary, size).clicked() {
-                    actions.push(start_action(imports.confirm_choice.unwrap_or(imports.choice)));
+                    actions.push(start_action(imports.choice));
                     imports.confirm = false;
-                    imports.confirm_choice = None;
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("import-not-now")).clicked() {
                     imports.confirm = false;
-                    imports.confirm_choice = None;
                 }
             });
             return;
@@ -2654,7 +2646,6 @@ fn footer_bar(
                 if upload.clicked() {
                     if total != Some(0) || (imports.folders.active() && !imports.folder_plan_ready(world)) {
                         imports.confirm = true;
-                        imports.confirm_choice = Some(imports.choice);
                     } else {
                         actions.push(start_action(imports.choice));
                     }

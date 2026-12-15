@@ -8686,7 +8686,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   your inventory" card shows the row's folder as a path bar (a new folder
   there is only planned, marked NEW), Default folder, the description and the
   next owner's rights. Clear queue asks once ("Clear all 5?") and removes
-  every row, unchecked, filtered-out and local-preview rows included; it is
+  every upload row, unchecked and filtered-out ones included, and keeps the
+  local previews; it is
   unavailable while files load or an upload runs. Calculate price asks the
   mesh prices, then Upload all asks inline in the footer ("Pay L$ … and
   upload") before anything is paid. A local preview row's menu has Add to the
@@ -8914,7 +8915,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   `local-mesh-applied`, with `AURORA_DEMO_ACTIONS=1`, automatically applies
   the static file as a complete assembly fitted uniformly inside its support
   prim. Set `AURORA_DEMO_IMPORT_FILE` to a plain DAE/glTF/GLB file to inspect
-  its pieces through this same path. The gear menu's **All pieces (fit to
+  its pieces through this same path. The preview's settings menu's **All pieces (fit to
   prim)** is the default for new static imports; selecting an individual
   model restores the optional imported dimensions. Check that moving,
   rotating and nonuniformly resizing the anchor preserves the assembly's

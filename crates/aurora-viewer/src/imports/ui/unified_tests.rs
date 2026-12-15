@@ -50,6 +50,19 @@ fn file_picker_closes_with_its_import_floater_and_reopening_keeps_existing_draft
     }
 }
 
+#[test]
+fn closing_the_window_answers_its_paid_confirmation_not_now() {
+    let mut f = Fixture::new();
+    f.settle();
+    f.imports.confirm = true;
+    f.frame(Vec::new());
+    assert!(f.imports.confirm, "the footer asks while the window shows");
+    widgets::close_floater(&f.ctx, WINDOW);
+    f.frame(Vec::new());
+    assert!(!f.imports.open);
+    assert!(!f.imports.confirm, "nothing waits on a question nobody sees");
+}
+
 struct Fixture {
     ctx: egui::Context,
     theme: crate::theme::Theme,
@@ -395,7 +408,7 @@ fn unified_import_keeps_its_size_when_the_queue_empties_and_a_receipt_appears() 
 }
 
 #[test]
-fn clearing_the_queue_asks_then_removes_every_row_and_waits_for_the_file_loader() {
+fn clearing_the_queue_asks_then_removes_hidden_and_unchecked_drafts_without_removing_local_previews() {
     // Clear queue asks first ("Clear 3?"), the second press clears
     fn click_clear(f: &mut Fixture) -> Vec<Uuid> {
         f.ctx
@@ -438,14 +451,13 @@ fn clearing_the_queue_asks_then_removes_every_row_and_waits_for_the_file_loader(
     );
     local.local = true;
     f.imports.entries.push(local);
-    // the local previews are rows of the one queue (human design,
-    // 2026-12-04): Clear queue takes every row, unchecked ones included
-    let mut every: Vec<_> = ids.clone();
-    every.push(f.imports.entries.last().expect("local row").id);
+    // every upload row goes, unchecked and filtered-out ones included; a
+    // local preview stays, it may be on an object or the avatar
+    let mut uploads = ids.clone();
     let mut removed = click_clear(&mut f);
     removed.sort();
-    every.sort();
-    assert_eq!(removed, every);
+    uploads.sort();
+    assert_eq!(removed, uploads);
 
     f.imports.pending_files = Some(Uuid::new_v4());
     assert!(click_clear(&mut f).is_empty(), "wait for the file loader before clearing the queue");

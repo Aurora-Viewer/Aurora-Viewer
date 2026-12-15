@@ -576,3 +576,35 @@ fn the_image_preview_can_be_dragged_around() {
     let back = frame(&mut f, Vec::new());
     assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
 }
+
+/// The toolbar's typed button picks without the window (its picker owned by
+/// its type, as the window's typed buttons): closing the window cancels only
+/// the window's own pickers, and answers its paid confirmation Not now.
+#[test]
+fn closing_the_import_window_leaves_a_quick_import_chooser_open() {
+    for quick in [true, false] {
+        let mut f = fixture(10);
+        let request = Uuid::new_v4();
+        let cancellation = crate::imports::file_picker::Cancellation::default();
+        f.imports.pending_files = Some(request);
+        f.imports.pending_picker = Some(crate::imports::file_picker::Pending {
+            owner: Some(Choice::Texture),
+            cancellation: cancellation.clone(),
+        });
+        if quick {
+            f.imports.quick = Some(Quick {
+                choice: Choice::Texture,
+                request,
+                ids: None,
+                ask: None,
+                sent: false,
+                shown: 0,
+            });
+        }
+        f.imports.confirm = true;
+        f.imports.window_closed();
+        assert_eq!(cancellation.cancelled(), !quick, "quick import: {quick}");
+        assert_eq!(f.imports.pending_files.is_some(), quick);
+        assert!(!f.imports.confirm);
+    }
+}
