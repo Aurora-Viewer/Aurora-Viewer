@@ -558,10 +558,18 @@ impl Notification {
     /// LoadWebPage, ObjectGiveItem). Its permission question fades there
     /// (ScriptQuestion, a notify toast): kept out too here, on the human's
     /// request (2026-10-28), as it is a scripted object's window as well.
+    /// A full region's wait (`teleport_wait.rs`) stays out the same way, its
+    /// question and then its clock (the human's request, 2026-12-15): the
+    /// wait runs only while the resident can see it and cancel it.
     pub fn stays_until_answered(&self) -> bool {
         matches!(
             self.data,
-            Data::Dialog { .. } | Data::TextBox { .. } | Data::Permissions { .. } | Data::Url(_) | Data::Inventory { task: true, .. }
+            Data::Dialog { .. }
+                | Data::TextBox { .. }
+                | Data::Permissions { .. }
+                | Data::Url(_)
+                | Data::Inventory { task: true, .. }
+                | Data::TeleportWait { .. }
         )
     }
 

@@ -844,6 +844,41 @@ mod tests {
         assert!(!w.sent(&to(), Uuid::nil(), Some(GRID), sec(t0, 200)));
     }
 
+    /// The card through the world: offered instead of the failure notice,
+    /// on screen until answered in both phases, gone when another teleport
+    /// takes over.
+    #[test]
+    fn the_card_stays_out_while_it_asks_and_while_it_waits() {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.teleport_wait_sent(&to(), Uuid::nil());
+        w.apply(aurora_net::NetEvent::TeleportFailed {
+            reason: "The region you are attempting to enter is currently full.".into(),
+            code: Some(FULL_CODES[0].into()),
+            region: "Busy".into(),
+        });
+        assert!(w.tp_failure.is_none(), "no failure popup");
+        let card = |w: &World| {
+            w.notifications
+                .list
+                .iter()
+                .find(|n| matches!(n.data, notifications::Data::TeleportWait { .. }))
+                .map(|n| (n.id, n.data.clone(), n.stays_until_answered(), n.body.clone()))
+        };
+        let (id, data, pinned, _) = card(&w).expect("the wait card");
+        assert!(matches!(data, notifications::Data::TeleportWait { waiting: false }));
+        assert!(pinned);
+        w.respond_notification(id, notifications::Response::Accept);
+        let (_, data, pinned, body) = card(&w).expect("the card stays");
+        assert!(matches!(data, notifications::Data::TeleportWait { waiting: true }));
+        assert!(pinned);
+        assert!(body.contains("Busy"), "{body}");
+        assert_eq!(w.teleport_wait.phase(), Phase::Waiting);
+        // a teleport of the resident's own
+        w.teleport_wait_sent(&NetCommand::TeleportHome, Uuid::nil());
+        assert!(card(&w).is_none());
+        assert_eq!(w.teleport_wait.phase(), Phase::Idle);
+    }
+
     #[test]
     fn grid_of_reads_the_handle() {
         assert_eq!(grid_of(((1000u64 * 256) << 32) | (1001 * 256)), GRID);
