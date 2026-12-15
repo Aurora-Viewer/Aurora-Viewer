@@ -29013,6 +29013,20 @@ impl ApplicationHandler for App {
             if !self.in_world() || self.exit_prompt.open {
                 return;
             }
+            // Behind another window, the mouse is not the viewer's: Wayland
+            // keeps sending the relative motion of a pointer over the
+            // viewer's surface after the focus went, and mouselook turned
+            // with it. An engaged headset keeps its mouse turn (the VR
+            // branch of camera_mouse_delta, same test); a VR entry not yet
+            // engaged does not, its motion would turn desktop mouselook.
+            // Like LLViewerWindow::handleFocusLost ->
+            // LLToolMgr::onAppFocusLost, which takes the mouselook tool away
+            // until the focus comes back (Firestorm,
+            // indra/newview/llviewerwindow.cpp).
+            let headset = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
+            if !self.focused && !headset {
+                return;
+            }
             let dy = if self.settings.invert_mouse { -delta.1 } else { delta.1 };
             self.camera_mouse_delta(delta.0 as f32, dy as f32);
         }
