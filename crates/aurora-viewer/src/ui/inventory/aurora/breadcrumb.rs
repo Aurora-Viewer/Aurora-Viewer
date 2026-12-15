@@ -147,7 +147,8 @@ fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 /// The folder a typed path names, read from `base` (its own name may lead
 /// the path or not; a leading `/` is the top). Case does not count. None
 /// when a level is not found.
-pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
+#[cfg(test)]
+fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
     resolve_with(inv, base, text, folder_name)
 }
 
@@ -176,17 +177,13 @@ fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
         let after = strip_name(rest, &display_name(inv, top));
-        // A folder window can start at a system folder with a translated label.
-        let after = after.or_else(|| {
-            if top == inv.root || top == inv.lib_root {
-                return None;
-            }
-            strip_name(rest, &rules::name(inv, top))
-        });
+        // Only newly localized folders need a second spelling at the top.
+        // The inbox keeps its existing display label as its only top prefix.
+        let accepts_stored_top = top != inv.root && !uses_existing_path_label(inv, top);
+        let after = after.or_else(|| accepts_stored_top.then(|| strip_name(rest, &rules::name(inv, top))).flatten());
         if let Some(after) = after {
             // A bare translated alias must not hide a child's stored name.
-            if top != inv.root
-                && top != inv.lib_root
+            if accepts_stored_top
                 && after.trim_start_matches(SEPARATOR).is_empty()
                 && strip_name(rest, &rules::name(inv, top)).is_none()
                 && let Some(child) = subfolders_with(inv, top, |inv, id| rules::name(inv, id))
@@ -287,19 +284,24 @@ fn duplicates(inv: &Inventory, matched: PathMatch) -> Option<(Uuid, String)> {
 /// The folders a typed path could go on with: the subfolders of its
 /// complete part whose names start with its last part, as full paths.
 pub(crate) fn completions(inv: &Inventory, base: Uuid, text: &str) -> Vec<(Uuid, String)> {
+    completions_with(inv, base, text, folder_name)
+}
+
+fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<(Uuid, String)> {
     let (head, tail) = match text.rfind(SEPARATOR) {
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
     };
-    let Some(parent) = resolve(inv, base, head) else {
+    let Some(parent) = resolve_with(inv, base, head, &display_name) else {
         return Vec::new();
     };
-    // a bare name with no separator yet completes the top's subfolders
+    // A suggestion keeps one folder ID and its display label regardless of
+    // which of its two accepted spellings matched the typed prefix.
     let tail = tail.to_lowercase();
     let prefix = path_text(inv, base, parent);
-    subfolders(inv, parent)
+    subfolders_with(inv, parent, &display_name)
         .into_iter()
-        .filter(|(_, name)| name.to_lowercase().starts_with(&tail))
+        .filter(|(id, label)| label.to_lowercase().starts_with(&tail) || rules::name(inv, *id).to_lowercase().starts_with(&tail))
         .take(COMPLETIONS)
         .map(|(id, name)| (id, format!("{prefix}{SEPARATOR}{name}")))
         .collect()
@@ -811,6 +813,28 @@ mod tests {
     }
 
     #[test]
+    fn a_scoped_marketplace_inbox_keeps_its_own_display_label_as_the_top() {
+        let (mut inv, _) = tree();
+        let inbox = folder(&mut inv, 10, 1, "Received Items");
+        inv.folders.get_mut(&inbox).unwrap().info.type_default = 50;
+        let label = folder_name(&inv, inbox);
+        let named_like_display = folder(&mut inv, 11, 10, &label);
+
+        assert_eq!(resolve(&inv, inbox, &path_text(&inv, inbox, inbox)), Some(inbox));
+        let child_path = path_text(&inv, inbox, named_like_display);
+        assert_eq!(resolve(&inv, inbox, &child_path), Some(named_like_display));
+    }
+
+    #[test]
+    fn a_scoped_marketplace_inbox_does_not_consume_a_childs_stored_name() {
+        let (mut inv, _) = tree();
+        let inbox = folder(&mut inv, 10, 1, "Received Items");
+        inv.folders.get_mut(&inbox).unwrap().info.type_default = 50;
+        let child = folder(&mut inv, 11, 10, "Received Items");
+        assert_eq!(resolve(&inv, inbox, "Received Items"), Some(child));
+    }
+
+    #[test]
     fn an_explicit_library_prefix_never_falls_back_to_a_personal_folder() {
         let (mut inv, root) = tree();
         let lib = folder(&mut inv, 50, 0, "Library");
@@ -848,6 +872,24 @@ mod tests {
         assert_eq!(resolve(&inv, root, "AC/DC/Tour"), Some(Uuid::from_u128(6)));
         assert_eq!(resolve(&inv, root, "AC/DC"), Some(Uuid::from_u128(5)));
         assert_eq!(resolve(&inv, root, "AC"), Some(Uuid::from_u128(7)));
+    }
+
+    #[test]
+    fn completions_match_a_localized_folder_by_either_name() {
+        let (mut inv, root) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        let suggestion = vec![(clothing, "~/Habits".into())];
+        assert_eq!(completions_with(&inv, root, "~/clo", french_name), suggestion);
+        assert_eq!(completions_with(&inv, root, "~/HAB", french_name), suggestion);
+        assert_eq!(
+            completions_with(&inv, root, "~/", french_name)
+                .iter()
+                .filter(|(id, _)| *id == clothing)
+                .count(),
+            1
+        );
+        assert_eq!(path_text(&inv, root, clothing), "~/Clothing");
     }
 
     #[test]
