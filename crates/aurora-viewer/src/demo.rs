@@ -3419,20 +3419,23 @@ const MINIMAP_PRIM_IDS: std::ops::Range<u32> = 9800..9840;
 
 /// AURORA_DEMO_MAP=mini,prims,surround: a region surround of old around
 /// `center`, as in #6337: three megaprims of 640 by 340 m, past what a prim
-/// can be built with, overlapping over the estate, a little under its
-/// ground. The maps leave them out as scenery: drawn, their see-through
-/// layers covered the whole map in grey.
+/// can be built with, overlapping over the estate, flat under the land and
+/// the water (`lowest_ground`). The maps leave them out as scenery: drawn,
+/// their see-through layers covered the whole map in grey.
 pub fn minimap_surround_event(center: Vec3) -> NetEvent {
     use crate::ui::context::flags::OBJECT_YOU_OWNER;
     let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let (east_west, north_south) = (Vec3::new(640.0, 340.0, 1.0), Vec3::new(340.0, 640.0, 1.0));
+    // the plaza stands well over the lagoon: under the plaza is not under
+    // the ground
+    let top = lowest_ground() - 3.0;
     // (east, north) of the centre: each centre within the region
     let pieces = [((-100.0, 0.0), north_south), ((100.0, 0.0), north_south), ((0.0, 100.0), east_west)];
     let objects = pieces
         .into_iter()
         .zip(MINIMAP_SURROUND_IDS)
         .map(|((at, size), id)| {
-            let pos = Vec3::new(center.x + at.0, center.y + at.1, center.z - 0.84 - 3.0 - size.z * 0.5);
+            let pos = Vec3::new(center.x + at.0, center.y + at.1, top - size.z * 0.5);
             let mut o = prim(
                 id,
                 pos,
@@ -3453,6 +3456,14 @@ pub fn minimap_surround_event(center: Vec3) -> NetEvent {
 /// The local ids of `minimap_surround_event`'s objects, after those of
 /// `demo_map_meshes`.
 const MINIMAP_SURROUND_IDS: std::ops::Range<u32> = 9860..9863;
+
+/// The lowest ground of the demo region, the lagoon's bottom: the terrain
+/// (`height`) every 4 m, finer than its dunes.
+fn lowest_ground() -> f32 {
+    (0..=64)
+        .flat_map(|i| (0..=64).map(move |j| height(i as f32 * 4.0, j as f32 * 4.0)))
+        .fold(f32::INFINITY, f32::min)
+}
 
 #[cfg(test)]
 mod minimap_prim_tests {
@@ -3520,7 +3531,7 @@ mod minimap_prim_tests {
     }
 
     /// The surround is scenery to the maps, over the estate and under its
-    /// ground, each piece rooted within the region.
+    /// land and water, each piece rooted within the region.
     #[test]
     fn the_surround_scenario_is_scenery_over_the_estate() {
         let center = Vec3::new(132.0, 126.0, 22.0);
@@ -3534,7 +3545,9 @@ mod minimap_prim_tests {
             assert!(o.scale.max_element() > crate::build::MAX_PRIM_SCALE);
             let off = (center.truncate() - o.position.truncate()).abs();
             assert!(off.cmple(o.scale.truncate() * 0.5).all(), "{:?}", o.position);
-            assert!(o.position.z + o.scale.z * 0.5 < center.z - 0.84);
+            // under the lagoon's bottom and its water (at 20 m)
+            let top = o.position.z + o.scale.z * 0.5;
+            assert!(top < lowest_ground() && top < 20.0, "{top}");
             assert!((0.0..256.0).contains(&o.position.x) && (0.0..256.0).contains(&o.position.y));
         }
     }

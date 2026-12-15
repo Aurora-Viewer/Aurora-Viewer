@@ -11764,9 +11764,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   points wide. Fly well above the estate (30 m and more): what is on the
   ground steps back, greyer and fainter as we climb, and loses its shadow.
 - **`AURORA_DEMO_MAP=mini,prims,surround`**: the same estate, with a
-  region surround of old 3 m under its ground: three flat megaprims of
-  640 by 340 m, larger than a prim can be built with, overlapping over us
-  (#6337). Expect the same mini-map as `mini,prims`: the maps leave such
+  region surround of old laid 3 m under the lagoon's bottom: three flat
+  megaprims of 640 by 340 m, larger than a prim can be built with,
+  overlapping over us (#6337). Expect the same mini-map as `mini,prims`: the maps leave such
   scenery out. Before, their see-through layers covered the whole map in
   a grey sheet.
 - **`AURORA_DEMO_MAP=mini,zoom:<px>`** (with the other `mini` words, for
