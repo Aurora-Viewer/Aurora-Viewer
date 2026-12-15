@@ -129,7 +129,33 @@ fn mesh_faces(view: &super::meshes::MeshView) -> Prepared {
 
 enum Geometry {
     Pending(Receiver<Prepared>),
+    /// Made, but the geometry arena had no room: tried again later, a few
+    /// times, as room may be freed (`RETRIES`).
+    Waiting {
+        faces: Prepared,
+        at: Instant,
+        tries: u8,
+    },
     Ready(Vec<MeshAlloc>),
+}
+
+/// How many times a shape the arena had no room for is tried again, and
+/// how long apart.
+const RETRIES: u8 = 5;
+const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// After `tries` failed uploads: when to try again, or None to stop.
+fn next_try(now: Instant, tries: u8) -> Option<Instant> {
+    (tries < RETRIES).then(|| now + RETRY_EVERY)
+}
+
+/// What the placement draws: its mesh once drawable, its shape (the cube)
+/// until then, and when the mesh cannot be drawn at all.
+fn shown(mesh: Option<Key>, mesh_drawable: bool, shape: Key) -> Key {
+    match mesh {
+        Some(mesh) if mesh_drawable => mesh,
+        _ => shape,
+    }
 }
 
 #[derive(Default)]
@@ -151,7 +177,7 @@ impl CreationPreview {
             return;
         };
         let start = *self.start.get_or_insert_with(|| renderer.anim_clock().ms(Instant::now()));
-        let key = match (placement.mesh, mesh) {
+        let mesh_key = match (placement.mesh, mesh) {
             (Some(asset), Some(view)) => {
                 let key = Key::Mesh(asset);
                 if !self.shapes.contains_key(&key) {
@@ -166,40 +192,26 @@ impl CreationPreview {
                     });
                     self.shapes.insert(key, Geometry::Pending(receive));
                 }
-                key
+                Some(key)
             }
-            _ => Key::Shape(shape_key(&placement.shape)),
+            _ => None,
         };
-        let geometry = self.shapes.entry(key).or_insert_with(|| {
-            let params = placement.shape.to_params();
-            let (send, receive) = crossbeam_channel::bounded(1);
-            rayon::spawn(move || {
-                let mesh = aurora_prim::generate_volume(&params, aurora_prim::volume::DETAIL_SCALES[2]);
-                let (faces, _, _) = super::jobs::volume_to_faces(&mesh);
-                let _ = send.send(faces.into_iter().flatten().collect());
+        let mesh_drawable = mesh_key.is_some_and(|key| self.poll(renderer, key));
+        let shape = Key::Shape(shape_key(&placement.shape));
+        let key = shown(mesh_key, mesh_drawable, shape);
+        if key == shape {
+            self.shapes.entry(shape).or_insert_with(|| {
+                let params = placement.shape.to_params();
+                let (send, receive) = crossbeam_channel::bounded(1);
+                rayon::spawn(move || {
+                    let mesh = aurora_prim::generate_volume(&params, aurora_prim::volume::DETAIL_SCALES[2]);
+                    let (faces, _, _) = super::jobs::volume_to_faces(&mesh);
+                    let _ = send.send(faces.into_iter().flatten().collect());
+                });
+                Geometry::Pending(receive)
             });
-            Geometry::Pending(receive)
-        });
-        if let Geometry::Pending(receive) = geometry {
-            match receive.try_recv() {
-                Ok(faces) => {
-                    let meshes: Vec<_> = faces.iter().filter_map(|f| renderer.upload_mesh(&f.vertices, &f.indices)).collect();
-                    if meshes.len() != faces.len() {
-                        for mesh in meshes {
-                            renderer.free_mesh(mesh);
-                        }
-                        log::warn!("creation preview: geometry arena full");
-                        *geometry = Geometry::Ready(Vec::new());
-                        return;
-                    }
-                    *geometry = Geometry::Ready(meshes);
-                }
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    log::warn!("creation preview: geometry preparation failed");
-                    *geometry = Geometry::Ready(Vec::new());
-                    return;
-                }
+            if !self.poll(renderer, shape) {
+                return;
             }
         }
         let record = placement.record(start);
@@ -209,6 +221,49 @@ impl CreationPreview {
             self.record = Some(renderer.records.alloc(record));
         }
         self.active = Some(key);
+    }
+
+    /// Brings `key`'s geometry on (its preparation done, its upload tried
+    /// again when the arena had no room); whether it has something to draw.
+    fn poll(&mut self, renderer: &mut Renderer, key: Key) -> bool {
+        let Some(geometry) = self.shapes.get_mut(&key) else { return false };
+        let now = Instant::now();
+        let (faces, tries) = match geometry {
+            Geometry::Ready(meshes) => return !meshes.is_empty(),
+            Geometry::Waiting { at, .. } if *at > now => return false,
+            Geometry::Waiting { faces, tries, .. } => (std::mem::take(faces), *tries),
+            Geometry::Pending(receive) => match receive.try_recv() {
+                Ok(faces) => (faces, 0),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => {
+                    log::warn!("creation preview: geometry preparation failed");
+                    *geometry = Geometry::Ready(Vec::new());
+                    return false;
+                }
+            },
+        };
+        // an unreadable mesh has no faces: nothing to upload, never retried
+        let meshes: Vec<_> = faces.iter().filter_map(|f| renderer.upload_mesh(&f.vertices, &f.indices)).collect();
+        if meshes.len() == faces.len() {
+            let drawable = !meshes.is_empty();
+            *geometry = Geometry::Ready(meshes);
+            return drawable;
+        }
+        for mesh in meshes {
+            renderer.free_mesh(mesh);
+        }
+        let tries = tries + 1;
+        *geometry = match next_try(now, tries) {
+            Some(at) => {
+                log::warn!("creation preview: geometry arena full, trying again ({tries}/{RETRIES})");
+                Geometry::Waiting { faces, at, tries }
+            }
+            None => {
+                log::warn!("creation preview: geometry arena full, giving up");
+                Geometry::Ready(Vec::new())
+            }
+        };
+        false
     }
 
     pub fn append(&self, lists: &mut DrawLists) {
@@ -262,6 +317,20 @@ mod tests {
     use super::*;
     use crate::build::shapes;
     use std::sync::Arc;
+
+    /// The cube stands in for a local mesh until the mesh can be drawn,
+    /// and a shape the arena had no room for is tried again a few times.
+    #[test]
+    fn the_cube_stands_in_until_the_mesh_draws_and_a_full_arena_is_tried_again() {
+        let shape = Key::Shape(Default::default());
+        let mesh = Key::Mesh(uuid::Uuid::new_v4());
+        assert_eq!(shown(Some(mesh), false, shape), shape, "decoding: the cube");
+        assert_eq!(shown(Some(mesh), true, shape), mesh);
+        assert_eq!(shown(None, false, shape), shape);
+        let now = Instant::now();
+        assert_eq!(next_try(now, 1), Some(now + RETRY_EVERY));
+        assert_eq!(next_try(now, RETRIES), None, "bounded");
+    }
 
     fn flat(point: Vec3) -> crate::build::CreationHit {
         crate::build::CreationHit {

@@ -2502,12 +2502,14 @@ fn footer_bar(
     // checked drafts the category strip hides: Upload all takes them too,
     // so it always asks first and says how many
     let shown_rows = imports.visible_indices();
-    let hidden = imports
+    let hidden_names: Vec<String> = imports
         .entries
         .iter()
         .enumerate()
         .filter(|(i, e)| imports.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready) && !shown_rows.contains(i))
-        .count();
+        .map(|(_, e)| e.name.clone())
+        .collect();
+    let hidden = hidden_names.len();
     let total = imports.total(prices);
     let unquoted: Vec<Uuid> = meshes.iter().filter(|(_, quoted, _)| !quoted).map(|(id, ..)| *id).collect();
     ui.horizontal_centered(|ui| {
@@ -2530,7 +2532,18 @@ fn footer_bar(
                 if imports.has_shared_textures() {
                     notes.push(aurora_i18n::tr!("import-confirm-shared-textures"));
                 }
-                let hidden_note = (hidden > 0).then(|| aurora_i18n::tr!("import-confirm-hidden", count = hidden));
+                // each one named, so nothing hidden is paid for unseen
+                let hidden_note = (hidden > 0).then(|| {
+                    const NAMED: usize = 5;
+                    let mut names = hidden_names[..hidden.min(NAMED)].join(", ");
+                    if hidden > NAMED {
+                        names = format!(
+                            "{names}, {}",
+                            aurora_i18n::tr!("import-confirm-hidden-more", count = hidden - NAMED)
+                        );
+                    }
+                    aurora_i18n::tr!("import-confirm-hidden", count = hidden, names = names)
+                });
                 if let Some(note) = &hidden_note {
                     notes.push(note.as_str());
                 }

@@ -337,6 +337,32 @@ pub(super) fn transport(
     {
         player.seek(t_of(at.x));
     }
+    // a slider for the keyboard and screen readers too: Left and Right a
+    // frame (or a fiftieth) at a time, within the same bounds
+    if duration > 0.0 {
+        let label = aurora_i18n::tr!("import-animation-seek");
+        response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(position), label));
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            use egui::accesskit::Action;
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(f64::from(duration));
+            node.set_numeric_value_step(f64::from(frame.unwrap_or(duration / 50.0)));
+            node.add_action(Action::SetValue);
+            node.add_action(Action::Decrement);
+            node.add_action(Action::Increment);
+        });
+        if let Some(target) = super::sound_panel::seek_step(ui, &response, position, frame.unwrap_or(duration / 50.0)) {
+            player.seek(target.clamp(0.0, duration));
+        }
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                track_zone,
+                ui.visuals().widgets.inactive.corner_radius,
+                egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.6)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
     // the handles, over the track: dragged, they change the header
     let mut timing = Timing {
         loop_in: animation.loop_in,
@@ -689,5 +715,52 @@ pub(super) fn preview_card(
     );
     if let Some(timing) = timed {
         apply_timing(entry, timing, actions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The playhead moves from the keyboard too: the scrubber takes the
+    /// focus, and Right and Left step it within the animation.
+    #[test]
+    fn the_playhead_moves_with_the_arrow_keys() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let animation = crate::imports::demo::tail_animation();
+        let mut player = crate::imports::animation::Player::default();
+        let mut prefs = Preferences::default();
+        let id = Uuid::new_v4();
+        let scrub = std::cell::Cell::new(None);
+        let frame = |events: Vec<egui::Event>, player: &mut crate::imports::animation::Player, prefs: &mut Preferences| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                scrub.set(Some(ui.scope_id().with(("import_animation_scrub", id))));
+                let mut actions = Vec::new();
+                let _ = transport(ui, &p, id, player, &animation, None, true, prefs, false, p.raised, &mut actions);
+            }));
+        };
+        frame(Vec::new(), &mut player, &mut prefs);
+        ctx.memory_mut(|memory| memory.request_focus(scrub.get().expect("scrubber")));
+        frame(Vec::new(), &mut player, &mut prefs);
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(key(egui::Key::ArrowRight), &mut player, &mut prefs);
+        let step = animation.duration / 50.0;
+        assert!((player.position - step).abs() < 1e-3, "{} vs {step}", player.position);
+        frame(key(egui::Key::ArrowLeft), &mut player, &mut prefs);
+        frame(key(egui::Key::ArrowLeft), &mut player, &mut prefs);
+        assert!(player.position.abs() < 1e-3, "never before the start: {}", player.position);
     }
 }

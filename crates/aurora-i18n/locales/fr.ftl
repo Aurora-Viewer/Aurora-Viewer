@@ -1213,6 +1213,7 @@ import-menu-meshes = Meshes
 import-menu-options = Options d'import
 import-texture = Texture
 import-sound = Son
+import-animation-seek = Déplacer la tête de lecture de l’animation
 import-sound-seek = Déplacer la tête de lecture de l’aperçu
 import-sound-too-long = Limite : { $limit } s par import. Réduisez ou découpez la sélection.
 import-wav-file-size-limit = Le fichier WAV est trop volumineux. La taille maximale est de { $limit } Mio par fichier.
@@ -1255,9 +1256,10 @@ import-confirm-sound-pieces = { $count ->
 }
 import-confirm-shared-textures = Les textures partagées ne seront chargées qu’une fois.
 import-confirm-hidden = { $count ->
-    [one] 1 élément coché masqué par le filtre de catégorie est aussi importé.
-   *[other] { $count } éléments cochés masqués par le filtre de catégorie sont aussi importés.
+    [one] Masqué par le filtre de catégorie, importé aussi : { $names }
+   *[other] Masqués par le filtre de catégorie, importés aussi ({ $count }) : { $names }
 }
+import-confirm-hidden-more = { $count } de plus
 import-price-unavailable = Tarif indisponible ; connectez-vous avant l’import.
 import-insufficient-balance = Le solde ne permet pas cet import.
 import-upload-payment-title = Import
@@ -18049,6 +18051,7 @@ import-shape-more = Autre
 import-shape-file = Son fichier physique
 import-shape-preset = Mon préréglage
 import-shape-choose = Choisir un fichier
+import-physics-file-needed = Choisissez d’abord le fichier de physique, ou une autre forme de collision.
 import-preset-none = Rien n’est encore enregistré comme Mon préréglage : choisissez un fichier physique, puis Enregistrer comme préréglage.
 import-retain-short = Triangles gardés
 import-retain-help = moins, c’est plus léger ; plus, ça suit la forme

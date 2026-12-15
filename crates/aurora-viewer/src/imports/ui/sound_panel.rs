@@ -1380,7 +1380,7 @@ pub(super) fn clock(seconds: f32) -> String {
     format!("{}:{tenths}", minutes as u32)
 }
 
-fn seek_step(ui: &egui::Ui, response: &egui::Response, position: f32, step: f32) -> Option<f32> {
+pub(super) fn seek_step(ui: &egui::Ui, response: &egui::Response, position: f32, step: f32) -> Option<f32> {
     use egui::accesskit::{Action, ActionData};
     let focused = response.has_focus();
     if focused {

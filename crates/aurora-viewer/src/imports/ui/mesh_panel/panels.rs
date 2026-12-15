@@ -183,4 +183,29 @@ mod tests {
         }));
         assert!(draft.options.skin && draft.options.joints && draft.options.lock_scale);
     }
+
+    /// Joints Second Life does not know: the Rigging card says so, and the
+    /// weights are off and cannot be turned on (the upload would refuse
+    /// them).
+    #[test]
+    fn unknown_joints_show_the_rigging_card_with_the_weights_off() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.inspector.avatar = std::sync::Arc::new(mesh::inspector::Avatar {
+            has_skin: true,
+            unknown: true,
+            ..Default::default()
+        });
+        draft.options.skin = true;
+        draft.options.joints = true;
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            super::super::cards::rigging(ui, &p, Uuid::nil(), &mut draft);
+        }));
+        assert!(!draft.options.skin && !draft.options.joints);
+        let warned = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(aurora_i18n::tr!("import-avatar-unknown")))
+        });
+        assert!(warned, "the card says why");
+    }
 }

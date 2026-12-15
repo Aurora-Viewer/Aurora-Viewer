@@ -768,6 +768,10 @@ pub struct Imports {
     pub local_appearance_targets: HashMap<(Uuid, Option<u8>), crate::world::objects::LocalAppearance>,
     pub retired_local_slots: Vec<(Uuid, u32)>,
     pub local_rez: Option<local::Rez>,
+    /// Preview anchors sent and then dropped, and the prims that answered
+    /// them: never taken by a later placement.
+    pub anchors_dropped: Vec<local::Unclaimed>,
+    pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
     /// What the build selection offers Try it on, set by the app each frame.
@@ -841,6 +845,8 @@ impl Default for Imports {
             local_appearance_targets: HashMap::new(),
             retired_local_slots: Vec::new(),
             local_rez: None,
+            anchors_dropped: Vec::new(),
+            anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
             try_context: Default::default(),

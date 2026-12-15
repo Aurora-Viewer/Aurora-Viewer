@@ -123,6 +123,7 @@ impl App {
         stage.picking = false;
         stage.bar_face = false;
         stage.player = false;
+        stage.follow_player = true;
         stage.upright = true;
         let joints = stage.wants_joints().then(|| {
             let model = stage.stage.model().ok();

@@ -707,7 +707,7 @@ impl App {
                 Action::TakeOff(row) => {
                     if let Some(id) = self.imports.shown_by(row) {
                         if self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id) {
-                            self.imports.local_rez = None;
+                            self.drop_local_rez();
                         }
                         self.take_local_off(id);
                     }
@@ -716,7 +716,7 @@ impl App {
                     if let Some(id) = self.imports.shown_by(row)
                         && self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id)
                     {
-                        self.imports.local_rez = None;
+                        self.drop_local_rez();
                     }
                 }
                 Action::StageLocal(id) => {
@@ -988,10 +988,44 @@ impl App {
         }
     }
 
+    /// The placement given up; an anchor already sent is remembered until
+    /// its prim answers, so that prim never completes a later placement.
+    fn drop_local_rez(&mut self) {
+        if let Some(rez) = self.imports.local_rez.take()
+            && let (Some(crate::imports::local::Anchor::Sent(at)), Some(scale)) = (rez.anchor, rez.scale)
+        {
+            self.imports.anchors_dropped.push(crate::imports::local::Unclaimed {
+                at,
+                scale,
+                known: rez.known,
+            });
+        }
+    }
+
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
+        if !self.imports.anchors_dropped.is_empty() {
+            let created: Vec<(uuid::Uuid, glam::Vec3)> = self
+                .world
+                .objects
+                .iter()
+                .map(|(_, object)| object)
+                .filter(|object| {
+                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                        && object.parent_id == 0
+                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+                })
+                .map(|object| (object.full_id, object.scale))
+                .collect();
+            crate::imports::local::claim(
+                &mut self.imports.anchors_dropped,
+                &mut self.imports.anchors_claimed,
+                &created,
+                std::time::Instant::now(),
+            );
+        }
         let Some(pending) = self.imports.local_rez.as_ref() else { return };
         if self.imports.entries.iter().all(|e| e.id != pending.entry) {
-            self.imports.local_rez = None;
+            self.drop_local_rez();
             return;
         }
         if pending.anchor == Some(crate::imports::local::Anchor::Armed) {
@@ -1016,6 +1050,7 @@ impl App {
                         && object.parent_id == 0
                         && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
                         && !pending.known.contains(&object.full_id)
+                        && !self.imports.anchors_claimed.contains(&object.full_id)
                         && pending.anchor_scale(object.scale)
                 })
                 .map(|object| object.full_id)
@@ -1257,6 +1292,7 @@ impl App {
         {
             self.publish_local_import(id, ctx);
         }
+        self.drop_local_rez();
         self.imports.local_rez = Some(crate::imports::local::Rez {
             entry: id,
             known: self.created_known(),

@@ -1213,6 +1213,7 @@ import-menu-meshes = Meshes
 import-menu-options = Import options
 import-texture = Texture
 import-sound = Sound
+import-animation-seek = Move the animation playhead
 import-sound-seek = Move the preview playhead
 import-sound-too-long = Limit: { $limit } s per import. Trim or split the selection.
 import-wav-file-size-limit = WAV file is too large. Maximum size is { $limit } MiB per file.
@@ -1255,9 +1256,10 @@ import-confirm-sound-pieces = { $count ->
 }
 import-confirm-shared-textures = Shared textures will only be uploaded once.
 import-confirm-hidden = { $count ->
-    [one] 1 checked item the category filter hides goes up too.
-   *[other] { $count } checked items the category filter hides go up too.
+    [one] Hidden by the category filter, also uploaded: { $names }
+   *[other] Hidden by the category filter, also uploaded ({ $count }): { $names }
 }
+import-confirm-hidden-more = { $count } more
 import-price-unavailable = The upload fee is unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.
 import-upload-payment-title = Upload
@@ -18043,6 +18045,7 @@ import-shape-more = Other
 import-shape-file = Its physics file
 import-shape-preset = My preset
 import-shape-choose = Choose a file
+import-physics-file-needed = Choose the physics file first, or another collision shape.
 import-preset-none = Nothing saved as My preset yet: choose a physics file, then Save as preset.
 import-retain-short = Triangles kept
 import-retain-help = fewer is lighter, more follows the shape

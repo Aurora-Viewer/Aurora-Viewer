@@ -169,6 +169,35 @@ impl Target {
         }
     }
 }
+/// A preview anchor sent whose placement was dropped (cancelled, its row
+/// gone, another placement armed): its prim still comes back, and must not
+/// complete a later placement.
+pub struct Unclaimed {
+    pub at: std::time::Instant,
+    pub scale: glam::Vec3,
+    pub known: HashSet<Uuid>,
+}
+
+/// The prims that answer dropped anchors, the oldest anchor first (the
+/// region answers in the order asked): each takes the first created prim of
+/// its size it did not know, into `claimed`; an anchor unanswered for 15 s
+/// (the build tools' wait) is forgotten.
+pub fn claim(unclaimed: &mut Vec<Unclaimed>, claimed: &mut HashSet<Uuid>, created: &[(Uuid, glam::Vec3)], now: std::time::Instant) {
+    unclaimed.retain(|anchor| now.saturating_duration_since(anchor.at).as_secs() < 15);
+    unclaimed.retain(|anchor| {
+        let found = created
+            .iter()
+            .find(|(id, scale)| !anchor.known.contains(id) && !claimed.contains(id) && (*scale - anchor.scale).abs().max_element() < 0.001);
+        match found {
+            Some((id, _)) => {
+                claimed.insert(*id);
+                false
+            }
+            None => true,
+        }
+    });
+}
+
 impl Rez {
     /// Whether a prim of `scale` can be the anchor cube sent.
     pub fn anchor_scale(&self, scale: glam::Vec3) -> bool {

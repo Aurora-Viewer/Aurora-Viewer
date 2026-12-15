@@ -2425,3 +2425,61 @@ fn the_preview_anchor_is_told_apart_by_its_size() {
     rez.scale = None;
     assert!(rez.anchor_scale(glam::Vec3::splat(0.5)));
 }
+
+/// File (or My preset) chosen for the collision with no file loaded: no
+/// price is asked for the hull shown meanwhile.
+#[test]
+fn no_price_is_asked_while_the_chosen_physics_file_is_missing() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    for source in [5, 8] {
+        let mut draft = mesh_fixture();
+        draft.options.physics_source = source;
+        draft.physics_file = None;
+        let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+        let id = entry.id;
+        let mut imports = Imports {
+            choice: Choice::Mesh,
+            active: Some(id),
+            entries: vec![entry],
+            ..Default::default()
+        };
+        imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+        let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+            panic!("mesh")
+        };
+        assert!(draft.pending.is_none(), "source {source}: nothing asked");
+        assert_eq!(imports.message, aurora_i18n::tr!("import-physics-file-needed"));
+    }
+}
+
+/// A dropped anchor's prim, answering after a new placement is armed, is
+/// claimed by that anchor, the oldest first, and never by the new one.
+#[test]
+fn a_dropped_anchor_claims_its_own_prim() {
+    let now = std::time::Instant::now();
+    let size = glam::Vec3::splat(0.5);
+    let (old_prim, new_prim, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut dropped = vec![local::Unclaimed {
+        at: now,
+        scale: size,
+        known: [other].into_iter().collect(),
+    }];
+    let mut claimed = HashSet::new();
+    // nothing of its size yet
+    local::claim(&mut dropped, &mut claimed, &[(other, size), (Uuid::new_v4(), glam::Vec3::ONE)], now);
+    assert_eq!(dropped.len(), 1);
+    // its prim comes first: claimed; the next one of that size is free
+    local::claim(&mut dropped, &mut claimed, &[(old_prim, size), (new_prim, size)], now);
+    assert!(dropped.is_empty());
+    assert!(claimed.contains(&old_prim) && !claimed.contains(&new_prim));
+    // unanswered for 15 s: forgotten
+    let mut late = vec![local::Unclaimed {
+        at: now,
+        scale: size,
+        known: HashSet::new(),
+    }];
+    local::claim(&mut late, &mut claimed, &[], now + std::time::Duration::from_secs(16));
+    assert!(late.is_empty());
+}

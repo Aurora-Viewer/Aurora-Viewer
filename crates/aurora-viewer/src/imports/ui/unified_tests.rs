@@ -1481,7 +1481,8 @@ fn the_confirmation_counts_the_checked_drafts_the_filter_hides() {
     f.imports.entries = vec![texture, sound];
     f.imports.demo_started = true;
     f.imports.confirm = true;
-    let note = aurora_i18n::tr!("import-confirm-hidden", count = 1);
+    // named, not only counted
+    let note = aurora_i18n::tr!("import-confirm-hidden", count = 1, names = f.imports.entries[1].name.clone());
     let shown = |f: &mut Fixture| {
         f.settle()
             .shapes

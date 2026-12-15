@@ -162,7 +162,9 @@ pub(in crate::imports::ui) fn show(
         },
     );
     model(ui, p, id, draft);
-    if draft.inspector.avatar.valid() {
+    // shown for any skinned mesh: one with joints Second Life does not
+    // know says so there, and its weights cannot go up
+    if draft.inspector.avatar.has_skin {
         rigging(ui, p, id, draft);
     }
     // Collision folds to its tiles alone, above Advanced (human request,
@@ -1421,7 +1423,7 @@ fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
 /// pelvis offset. The Second Life viewer's Upload options tab holds the same
 /// four (floater_model_preview.xml), with its rules: joints need weights,
 /// lock scale needs joints.
-fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
+pub(super) fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
     let avatar = draft.inspector.avatar.clone();
     let rigged = avatar.valid() && draft.options.skin;
     let moved = avatar.moved();
@@ -1461,6 +1463,15 @@ fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
             );
             ui.add_space(6.0);
             ui.spacing_mut().item_spacing.y = 4.0;
+            // unknown joints: the weights cannot go up, as the Second Life
+            // viewer turns its Include skin weights off and greys it out
+            // (LLFloaterModelPreview, mRigValidJointUpload)
+            if avatar.unknown {
+                ui.label(RichText::new(aurora_i18n::tr!("import-avatar-unknown")).color(p.warn));
+                draft.options.skin = false;
+                draft.options.joints = false;
+                draft.options.lock_scale = false;
+            }
             let state = if draft.options.skin {
                 aurora_i18n::tr!("import-rig-weights-on")
             } else {
@@ -1473,7 +1484,7 @@ fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
                 aurora_i18n::tr!("import-rig-weights"),
                 state,
                 &mut draft.options.skin,
-                true,
+                !avatar.unknown,
             ) {
                 draft.preview_weights = draft.options.skin;
                 if !draft.options.skin {
@@ -1818,7 +1829,7 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
             );
         },
     );
-    let avatar = draft.inspector.avatar.valid();
+    let avatar = draft.inspector.avatar.has_skin;
     setting_card(
         ui,
         p,

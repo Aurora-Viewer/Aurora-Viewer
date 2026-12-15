@@ -772,7 +772,8 @@ pub fn request(
                 prepared.physics[i].as_ref(),
                 &prepared.hulls[i],
                 encode::Options {
-                    skin: draft.options.skin,
+                    // never weights with joints Second Life does not know
+                    skin: draft.options.skin && draft.inspector.avatar.valid(),
                     joints: draft.options.joints,
                     lock_scale: draft.options.lock_scale,
                     pelvis_offset: draft.options.pelvis,
@@ -918,6 +919,13 @@ impl Imports {
         if self.mesh_permission_account != world.agent_id {
             self.mesh_permission_account = world.agent_id;
             self.mesh_permission_denied = false;
+        }
+        // File or My preset chosen with no file loaded: the preview shows the
+        // hull Second Life would make, but no price is asked for it (a file
+        // is what was chosen)
+        if matches!(draft.options.physics_source, 5 | 8) && draft.physics_file.is_none() {
+            self.message = aurora_i18n::tr!("import-physics-file-needed").into();
+            return;
         }
         draft.invalidate_quote();
         draft.inspector.clear();
