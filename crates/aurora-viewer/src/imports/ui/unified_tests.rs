@@ -1569,3 +1569,36 @@ fn the_floating_import_bar_setting_takes_the_add_buttons_out_of_the_window() {
     );
     assert!(!f.imports.launcher_open, "the bar is left to its shortcut");
 }
+
+/// An unknown fee is said so, and Pay waits: never "Pay L$ 0".
+#[test]
+fn an_unknown_fee_is_never_shown_as_zero() {
+    let mut f = Fixture::new();
+    let mut sound = Entry::new(
+        "track.wav".into(),
+        Ok(Source::Sound(Arc::new(Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.0; 44100],
+        }))),
+        Default::default(),
+    );
+    // a range that cannot go up: no fee can be counted
+    sound.sound.options.end = Some(0.0);
+    f.imports.entries.push(sound);
+    f.imports.demo_started = true;
+    f.imports.confirm = true;
+    f.imports.type_filters = [true; 5];
+    let texts: Vec<String> = f
+        .settle()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|text| text == aurora_i18n::tr!("import-pay-unknown")), "{texts:?}");
+    let zero = aurora_i18n::tr!("import-pay-and-upload", cost = 0);
+    assert!(!texts.contains(&zero), "no Pay L$ 0");
+}

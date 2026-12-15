@@ -240,6 +240,23 @@ impl Object {
         face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
     }
 
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
         if self.is_blinn_phong_preview(face) {
             return None;
@@ -248,15 +265,7 @@ impl Object {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
-            None if self.render.local_volume.is_some()
-                && let Some(id) = self
-                    .render
-                    .local_mesh_materials
-                    .as_ref()
-                    .and_then(|m| m.get(face).copied().flatten()) =>
-            {
-                Some(id)
-            }
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -2433,6 +2442,20 @@ mod tests {
                 })
             },
         );
+    }
+
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
     }
 
     #[test]

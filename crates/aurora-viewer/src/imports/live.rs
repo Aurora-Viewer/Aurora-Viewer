@@ -153,9 +153,17 @@ pub(super) fn follow(row: &mut Entry, mut updated: Entry, digest: u64, discarded
     new.upload_timeout = old.upload_timeout;
     new.physics_file = old.physics_file.clone();
     new.physics_path.clone_from(&old.physics_path);
+    new.physics_preset = old.physics_preset;
     for level in 0..3 {
         if !blender_level(&old.lods[level]) {
-            new.lods[level] = old.lods[level].clone();
+            let mut kept = old.lods[level].clone();
+            // a level generated over Blender's (a Land impact fix keeps the
+            // file under it for its Undo): that file is Blender's, and
+            // follows it; a file the person loaded stays
+            if kept.path.is_none() && kept.file.is_some() && blender_level(&new.lods[level]) {
+                kept.file = new.lods[level].file.clone();
+            }
+            new.lods[level] = kept;
         }
     }
     new.previous_quote = old.previous_quote.take();
@@ -244,8 +252,10 @@ impl Imports {
             return None;
         }
         let digest = |source| self.live.streamed.iter().find(|s| s.id == source).map(|s| s.digest);
-        if !self.live.wanted.is_empty() {
-            let source = self.live.wanted.remove(0);
+        // one still being built into its row waits: an older answer must
+        // not land after a newer one
+        if let Some(at) = self.live.wanted.iter().position(|source| !self.live.applying.contains(source)) {
+            let source = self.live.wanted.remove(at);
             self.live.asking = Some(Ask {
                 source,
                 digest: digest(source).unwrap_or_default(),
@@ -650,6 +660,57 @@ mod tests {
         imports.entries.clear();
         assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
         assert!(imports.pending_files.is_some());
+    }
+    /// A level a fix generated over Blender's keeps Blender's newest file
+    /// under it, for its Undo; a file the person loaded stays.
+    #[test]
+    fn a_fixed_level_keeps_blender_s_newest_file_under_it() {
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let (_, bundle) = static_bundle();
+        let mut row = row_from(&bundle);
+        let theirs = std::path::PathBuf::from("mine_lod2.dae");
+        if let Some(Source::Mesh(draft)) = &mut row.source {
+            // a Land impact fix: Legacy over Blender's file
+            draft.lods[1].source = mesh::LodSource::Legacy;
+            // a file the person loaded, then generated over
+            draft.lods[2].source = mesh::LodSource::Legacy;
+            draft.lods[2].path = Some(theirs.clone());
+        }
+        let old_file = match &row.source {
+            Some(Source::Mesh(draft)) => draft.lods[2].file.clone().expect("a file"),
+            _ => panic!("mesh"),
+        };
+        let mut updated = row_from(&bundle);
+        let newest = std::sync::Arc::new((*bundle.lods[1]).clone());
+        if let Some(Source::Mesh(draft)) = &mut updated.source {
+            draft.lods[1].file = Some(newest.clone());
+            draft.lods[2].file = Some(std::sync::Arc::new((*bundle.lods[2]).clone()));
+        }
+        follow(&mut row, updated, 5, &mut Vec::new(), &jobs);
+        let Some(Source::Mesh(draft)) = &row.source else { panic!("mesh") };
+        assert_eq!(draft.lods[1].source, mesh::LodSource::Legacy, "the fix kept");
+        assert!(
+            std::sync::Arc::ptr_eq(draft.lods[1].file.as_ref().expect("file"), &newest),
+            "Blender's newest under it"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(draft.lods[2].file.as_ref().expect("file"), &old_file),
+            "the person's file stays"
+        );
+        assert_eq!(draft.lods[2].path.as_ref(), Some(&theirs));
+    }
+
+    /// An object asked for again while its last answer is still being built
+    /// into its row waits for it: an older answer never lands after a newer.
+    #[test]
+    fn an_explicit_ask_waits_for_its_row_to_be_built() {
+        let mut imports = Imports::default();
+        let source = Uuid::new_v4();
+        imports.live.applying.insert(source);
+        imports.want_live(source);
+        assert_eq!(imports.next_live_ask(Instant::now()), None);
+        imports.live.applying.remove(&source);
+        assert_eq!(imports.next_live_ask(Instant::now()), Some(source));
     }
     use base64::{Engine, engine::general_purpose::STANDARD};
     use glam::Mat4;

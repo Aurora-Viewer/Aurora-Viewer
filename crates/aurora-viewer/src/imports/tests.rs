@@ -2452,6 +2452,25 @@ fn no_price_is_asked_while_the_chosen_physics_file_is_missing() {
         assert!(draft.pending.is_none(), "source {source}: nothing asked");
         assert_eq!(imports.message, aurora_i18n::tr!("import-physics-file-needed"));
     }
+    // My preset whose file did not load, over a file chosen for File: not
+    // priced with that other file
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_file = Some(draft.scene.clone());
+    draft.physics_preset = false;
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none(), "My preset waits for its own file");
 }
 
 /// A dropped anchor's prim, answering after a new placement is armed, is
@@ -2468,10 +2487,22 @@ fn a_dropped_anchor_claims_its_own_prim() {
     }];
     let mut claimed = HashSet::new();
     // nothing of its size yet
-    local::claim(&mut dropped, &mut claimed, &[(other, size), (Uuid::new_v4(), glam::Vec3::ONE)], now);
+    assert_eq!(
+        local::claim(
+            &mut dropped,
+            &mut claimed,
+            &[(other, 3, size), (Uuid::new_v4(), 4, glam::Vec3::ONE)],
+            now
+        ),
+        0
+    );
     assert_eq!(dropped.len(), 1);
     // its prim comes first: claimed; the next one of that size is free
-    local::claim(&mut dropped, &mut claimed, &[(old_prim, size), (new_prim, size)], now);
+    assert_eq!(
+        // listed in reused slots' order: the region's order still decides
+        local::claim(&mut dropped, &mut claimed, &[(new_prim, 21, size), (old_prim, 20, size)], now),
+        1
+    );
     assert!(dropped.is_empty());
     assert!(claimed.contains(&old_prim) && !claimed.contains(&new_prim));
     // unanswered for 15 s: forgotten
@@ -2482,4 +2513,26 @@ fn a_dropped_anchor_claims_its_own_prim() {
     }];
     local::claim(&mut late, &mut claimed, &[], now + std::time::Duration::from_secs(16));
     assert!(late.is_empty());
+}
+
+/// Closing the window disarms a preview ready to be placed; one already
+/// sent is still awaited.
+#[test]
+fn closing_the_window_disarms_an_unplaced_preview() {
+    for (anchor, kept) in [
+        (local::Anchor::Armed, false),
+        (local::Anchor::Sent(std::time::Instant::now()), true),
+    ] {
+        let mut imports = Imports {
+            local_rez: Some(local::Rez {
+                entry: Uuid::new_v4(),
+                known: Default::default(),
+                anchor: Some(anchor),
+                scale: None,
+            }),
+            ..Default::default()
+        };
+        imports.window_closed();
+        assert_eq!(imports.local_rez.is_some(), kept);
+    }
 }

@@ -184,9 +184,15 @@ fn caption_top(rect: egui::Rect, height: f32) -> f32 {
 }
 
 /// The lowest point of a model, for the studio's floor; kept per model.
+/// The entry holds the model weakly, so its address is never another
+/// model's while the entry lives.
 fn floor(ui: &egui::Ui, model: &Arc<aurora_render::preview::Model>) -> f32 {
+    type Kept = (std::sync::Weak<aurora_render::preview::Model>, f32);
     let key = egui::Id::unique(("import_stage_floor", Arc::as_ptr(model) as usize));
-    if let Some(floor) = ui.data(|data| data.get_temp::<f32>(key)) {
+    if let Some((kept, floor)) = ui.data(|data| data.get_temp::<Kept>(key))
+        && std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model))
+        && kept.strong_count() > 0
+    {
         return floor;
     }
     let lowest = model
@@ -200,7 +206,7 @@ fn floor(ui: &egui::Ui, model: &Arc<aurora_render::preview::Model>) -> f32 {
     } else {
         model.center.z - model.radius
     };
-    ui.data_mut(|data| data.insert_temp(key, floor));
+    ui.data_mut(|data| data.insert_temp::<Kept>(key, (Arc::downgrade(model), floor)));
     floor
 }
 
@@ -938,5 +944,38 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     let changed_view = after != before || draft.preview_lod != after.3;
     if changed_view && (after.1 != before.1 || after.2 != before.2 || draft.preview_lod != before.3) {
         entry.invalidate_preview();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model freed and another made after it never reads the first one's
+    /// floor, even at the same address.
+    #[test]
+    fn a_new_model_never_takes_a_freed_one_s_floor() {
+        let ctx = egui::Context::default();
+        let model = |z: f32| {
+            Arc::new(aurora_render::preview::Model {
+                parts: Vec::new(),
+                center: glam::Vec3::new(0.0, 0.0, z),
+                radius: 1.0,
+            })
+        };
+        let first = model(5.0);
+        let at = Arc::as_ptr(&first) as usize;
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| assert_eq!(floor(ui, &first), 4.0)));
+        drop(first);
+        // the allocator hands the freed place on when it can: look for it
+        let mut made = Vec::new();
+        let next = loop {
+            let next = model(9.0);
+            if Arc::as_ptr(&next) as usize == at || made.len() == 64 {
+                break next;
+            }
+            made.push(next);
+        };
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| assert_eq!(floor(ui, &next), 8.0)));
     }
 }

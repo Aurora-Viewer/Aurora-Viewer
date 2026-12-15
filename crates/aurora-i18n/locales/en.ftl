@@ -17779,6 +17779,8 @@ import-try-shown-count = { $count ->
     }
 import-try-worn-needed = Wear a box (or any prim) and select it to try this on.
 import-try-object-needed = Place a cube to show it on, or select an object to put it on.
+import-pay-unknown = The fee cannot be counted: a checked item is not ready to go up.
+import-try-anchor-wait = A prim you created is still on its way: place the preview again in a moment.
 import-try-anchor-failed = The in-world preview could not be created here: building may not be allowed on this land.
 import-try-faces-needed = Select an object or some faces to put this on them.
 import-try-ready = Only you see it, and nothing is paid.

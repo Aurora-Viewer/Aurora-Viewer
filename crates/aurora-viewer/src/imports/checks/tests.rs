@@ -280,3 +280,13 @@ fn bad_collision_takes_exact_fit_and_undo_puts_it_back() {
     let Some(Source::Mesh(draft)) = &entry.source else { panic!("mesh") };
     assert!(!draft.options.decompose);
 }
+
+/// The start is not offered past the end chosen: the range would be empty.
+#[test]
+fn a_silent_start_is_not_offered_past_the_end_chosen() {
+    let mut entry = sound(late_tone(0.5));
+    entry.sound.options.end = Some(0.5);
+    assert!(!kinds(&entry).contains(&Kind::SilenceStart));
+    entry.sound.options.end = Some(1.5);
+    assert!(kinds(&entry).contains(&Kind::SilenceStart), "the end keeps the tone: offered");
+}

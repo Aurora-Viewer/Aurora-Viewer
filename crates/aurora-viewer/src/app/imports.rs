@@ -622,8 +622,13 @@ impl App {
                     }
                 }
                 Action::AnimationModel(id) => {
-                    self.imports
-                        .animation_model_file(id, &self.scene.jobs, ctx, self.scene.avatar_lib.clone());
+                    let own = self.settings.imports.animation_own_avatar;
+                    if self
+                        .imports
+                        .animation_model_file(id, own, &self.scene.jobs, ctx, self.scene.avatar_lib.clone())
+                    {
+                        self.settings.imports.animation_own_avatar = false;
+                    }
                 }
                 Action::DefaultAnimationModel(id) => {
                     self.imports.reset_animation_models(id);
@@ -978,6 +983,9 @@ impl App {
     }
 
     fn save_import_animation_models(&mut self) {
+        if self.imports.take_own_model_back() {
+            self.settings.imports.animation_own_avatar = true;
+        }
         if std::mem::take(&mut self.imports.animation_models_dirty) {
             self.settings
                 .imports
@@ -1004,7 +1012,7 @@ impl App {
 
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
         if !self.imports.anchors_dropped.is_empty() {
-            let created: Vec<(uuid::Uuid, glam::Vec3)> = self
+            let created: Vec<(uuid::Uuid, u32, glam::Vec3)> = self
                 .world
                 .objects
                 .iter()
@@ -1014,14 +1022,18 @@ impl App {
                         && object.parent_id == 0
                         && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
                 })
-                .map(|object| (object.full_id, object.scale))
+                .map(|object| (object.full_id, object.key.local_id, object.scale))
                 .collect();
-            crate::imports::local::claim(
+            let answered = crate::imports::local::claim(
                 &mut self.imports.anchors_dropped,
                 &mut self.imports.anchors_claimed,
                 &created,
                 std::time::Instant::now(),
             );
+            // their requests are answered: no longer on their way
+            for _ in 0..answered {
+                self.build.created_elsewhere();
+            }
         }
         let Some(pending) = self.imports.local_rez.as_ref() else { return };
         if self.imports.entries.iter().all(|e| e.id != pending.entry) {
@@ -1066,6 +1078,7 @@ impl App {
                         && object.parent_id == 0
                         && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
                         && !pending.known.contains(&object.full_id)
+                        && !self.imports.anchors_claimed.contains(&object.full_id)
                 })
                 .map(|object| object.full_id)
         };
@@ -1367,6 +1380,16 @@ impl App {
         self.build.creation_hit =
             surface.map(|(point, target)| crate::build::place::creation_hit(&self.world, &self.scene, &settings, ray, point, target));
         let Some((point, target)) = surface else { return };
+        // a prim created just before, not back yet, could be taken for the
+        // anchor (the region names no request): the click waits for it
+        let waiting = aurora_i18n::tr!("import-try-anchor-wait");
+        if self.build.creating(std::time::Instant::now()) {
+            self.imports.message = waiting.into();
+            return;
+        }
+        if self.imports.message == waiting {
+            self.imports.message.clear();
+        }
         log::info!("import: preview anchor placed at {point:?}");
         if self
             .build

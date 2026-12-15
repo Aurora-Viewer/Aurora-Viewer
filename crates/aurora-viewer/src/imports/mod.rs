@@ -971,6 +971,15 @@ impl Imports {
             self.cancel_file_picker(owner);
         }
         self.confirm = false;
+        // a preview ready to be placed is not placed by a click once the
+        // window is gone; one already sent is still awaited
+        if self
+            .local_rez
+            .as_ref()
+            .is_some_and(|rez| matches!(rez.anchor, Some(local::Anchor::Armed)))
+        {
+            self.local_rez = None;
+        }
     }
 
     /// Open the queue without requesting a native file picker.
@@ -1888,6 +1897,7 @@ impl Imports {
                                 } else {
                                     draft.physics_file = Some(scene);
                                     draft.physics_path = Some(path);
+                                    draft.physics_preset = level == 8;
                                     draft.options.physics_source = if level == 8 { 8 } else { 5 };
                                 }
                                 if let Some(error) = entry.invalidate_preview()

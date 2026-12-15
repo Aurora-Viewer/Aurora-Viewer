@@ -1326,6 +1326,8 @@ pub struct BuildTool {
     /// region's own placement is not exact: FSFloaterImport::
     /// processPrimCreated sends the position again the same way).
     new_poses: std::collections::VecDeque<Option<(RegionHandle, Vec3, Quat)>>,
+    /// When each prim still awaited was asked for (`creating`).
+    new_asked: std::collections::VecDeque<std::time::Instant>,
     /// What is under the Create tool's click (`place::creation_hit`), given
     /// by the app with the click.
     pub creation_hit: Option<CreationHit>,
@@ -1413,6 +1415,7 @@ impl Default for BuildTool {
             default_object_perms: None,
             default_object_perms_posted: false,
             new_poses: Default::default(),
+            new_asked: Default::default(),
             creation_hit: None,
             rect: None,
             press: None,

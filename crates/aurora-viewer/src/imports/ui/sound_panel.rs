@@ -84,7 +84,7 @@ fn peak_in(editor: &sound::Editor, from: f32, to: f32, duration: f32) -> f32 {
     if count == 0 || duration <= 0.0 {
         return 0.0;
     }
-    let first = ((from / duration) * count as f32).floor().max(0.0) as usize;
+    let first = (((from / duration) * count as f32).floor().max(0.0) as usize).min(count - 1);
     let last = (((to / duration) * count as f32).ceil() as usize).clamp(first + 1, count);
     editor.peaks.get(first..last).unwrap_or(&[]).iter().copied().fold(0.0_f32, f32::max)
 }
@@ -120,13 +120,14 @@ fn samples(duration: f32) -> usize {
 /// The pieces' bounds, in seconds of the source: the whole part kept when
 /// it is not cut. The upload's own sample ranges (`Options::piece_ranges`),
 /// so the rows, the strip and the preview list the pieces that go up.
-pub(super) fn piece_bounds(options: sound::Options, duration: f32) -> Vec<(f32, f32)> {
+pub(super) fn piece_bounds(options: sound::Options, len: usize) -> Vec<(f32, f32)> {
+    let duration = len as f32 / sound::RATE as f32;
     let start = options.start.clamp(0.0, duration);
     let end = options.end.unwrap_or(duration).clamp(start, duration);
     let Some(seconds) = options.segment.filter(|seconds| *seconds >= SHORTEST_PIECE) else {
         return vec![(start, end)];
     };
-    if let Ok(ranges) = options.piece_ranges(samples(duration)) {
+    if let Ok(ranges) = options.piece_ranges(len) {
         let at = |sample: usize| sample as f32 / sound::RATE as f32;
         return ranges.iter().map(|range| (at(range.start), at(range.end))).collect();
     }
@@ -337,11 +338,13 @@ enum PieceMode {
 /// The length that cuts the part kept into `count` pieces as the upload
 /// cuts it, in whole samples (the last one shorter): the count holds, so
 /// the plus and minus buttons always change it by one, within the
-/// backend's range. Only the number shown is rounded.
-pub(super) fn equal_length(options: sound::Options, duration: f32, count: usize, limit: f32) -> f32 {
+/// backend's range. Only the number shown is rounded. `len`: the
+/// source's samples, never a length in seconds counted back.
+pub(super) fn equal_length(options: sound::Options, len: usize, count: usize, limit: f32) -> f32 {
     let limit = limit.max(SHORTEST_PIECE);
     let count = count.max(1);
-    let Some(kept) = options.kept_samples(samples(duration)) else {
+    let duration = len as f32 / sound::RATE as f32;
+    let Some(kept) = options.kept_samples(len) else {
         let kept = options.end.unwrap_or(duration) - options.start;
         return ((kept / count as f32 * 100.0).ceil() / 100.0).clamp(SHORTEST_PIECE, limit);
     };
@@ -350,12 +353,19 @@ pub(super) fn equal_length(options: sound::Options, duration: f32, count: usize,
     (((chunk as f64 + 0.5) / f64::from(sound::RATE)) as f32).clamp(SHORTEST_PIECE, limit)
 }
 
-/// The fewest pieces the grid takes for `kept` seconds, and the most the
-/// shortest piece allows.
-pub(super) fn count_range(kept: f32, limit: f32) -> (usize, usize) {
-    let least = (kept / limit.max(SHORTEST_PIECE) - 1e-4).ceil().max(1.0) as usize;
-    let most = ((kept / SHORTEST_PIECE).floor() as usize).clamp(least, 200);
+/// The fewest pieces the grid takes for `kept` samples, and the most the
+/// shortest piece allows, counted in samples as the upload counts them.
+pub(super) fn count_range(kept: usize, limit: f32) -> (usize, usize) {
+    let longest = ((f64::from(limit.max(SHORTEST_PIECE)) * f64::from(sound::RATE)).floor() as usize).max(1);
+    let least = kept.div_ceil(longest).max(1);
+    let most = (kept / samples(SHORTEST_PIECE).max(1)).clamp(least, 200);
     (least, most)
+}
+
+/// Whether the part kept is longer than the grid plays, counted in samples
+/// as the upload counts them (`Options::importable`), not in seconds.
+fn must_split(options: sound::Options, len: usize, limit: u32) -> bool {
+    options.kept_samples(len).unwrap_or(len) > limit as usize * sound::RATE as usize
 }
 
 /// Cut into pieces, as a track list (human design, round 13, B,
@@ -377,15 +387,16 @@ fn pieces_card(
     actions: &mut Vec<Action>,
 ) {
     let duration = source.duration();
+    let len = source.mono.len();
     let limit_seconds = limit as f32;
-    let kept = editor.options.end.unwrap_or(duration) - editor.options.start;
+    let kept = editor.options.kept_samples(len).unwrap_or(len);
     // longer than the grid plays: it goes up in pieces, whatever the switch
-    let must = kept > limit_seconds + 1e-4;
+    let must = must_split(editor.options, source.mono.len(), limit);
     if must && editor.options.segment.is_none() {
         let (least, _) = count_range(kept, limit_seconds);
-        editor.options.segment = Some(equal_length(editor.options, duration, least, limit_seconds));
+        editor.options.segment = Some(equal_length(editor.options, len, least, limit_seconds));
     }
-    let bounds = piece_bounds(editor.options, duration);
+    let bounds = piece_bounds(editor.options, len);
     let count = bounds.len();
     let note = if editor.options.segment.is_some() {
         aurora_i18n::tr!(
@@ -421,7 +432,7 @@ fn pieces_card(
                         .data_mut(|data| data.insert_temp(egui::Id::unique(("sound_split", id)), switch.rect));
                     if switch.changed() {
                         // on: two equal pieces, the smallest cut there is
-                        editor.options.segment = split.then(|| equal_length(editor.options, duration, 2, limit_seconds));
+                        editor.options.segment = split.then(|| equal_length(editor.options, len, 2, limit_seconds));
                         editor.preview_piece = None;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -438,9 +449,9 @@ fn pieces_card(
             let mode_key = egui::Id::unique(("sound_piece_mode", id));
             // first shown: the mode that matches how the sound is cut (the
             // switch may have just turned it on: count it again)
-            let count = piece_bounds(editor.options, duration).len();
+            let count = piece_bounds(editor.options, len).len();
             let mut mode = ui.data(|data| data.get_temp::<PieceMode>(mode_key)).unwrap_or(
-                if (equal_length(editor.options, duration, count, limit_seconds) - seconds).abs() < 0.005 {
+                if (equal_length(editor.options, len, count, limit_seconds) - seconds).abs() < 0.005 {
                     PieceMode::Equal
                 } else {
                     PieceMode::Length
@@ -497,7 +508,7 @@ fn pieces_card(
                                 typed.as_deref().and_then(typed_number).map(|value| value.round() as usize)
                             };
                             if let Some(target) = target {
-                                length = equal_length(editor.options, duration, target.clamp(least, most), limit_seconds);
+                                length = equal_length(editor.options, len, target.clamp(least, most), limit_seconds);
                             }
                         }
                         PieceMode::Length => {
@@ -520,7 +531,7 @@ fn pieces_card(
                 editor.options.segment = Some(length);
                 editor.preview_piece = None;
             }
-            let bounds = piece_bounds(editor.options, duration);
+            let bounds = piece_bounds(editor.options, len);
             let count = bounds.len();
             let last = bounds.last().map_or(0.0, |(a, b)| b - a);
             let each = if count == 1 {
@@ -797,7 +808,7 @@ fn preview_body(
     tabs: bool,
     actions: &mut Vec<Action>,
 ) {
-    let duration = source.duration();
+    let len = source.mono.len();
     let mut y = inner.top();
     let mut take = |height: f32| {
         let rect = egui::Rect::from_min_size(egui::pos2(inner.left(), y), Vec2::new(inner.width(), height));
@@ -834,7 +845,7 @@ fn preview_body(
     }
 
     let before = editor.options;
-    let bounds = piece_bounds(editor.options, duration);
+    let bounds = piece_bounds(editor.options, len);
     let cut = editor.options.segment.is_some();
     if editor.preview_piece.is_some_and(|piece| !cut || piece >= bounds.len()) {
         editor.preview_piece = None;

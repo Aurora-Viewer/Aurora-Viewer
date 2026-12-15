@@ -190,6 +190,9 @@ pub struct Draft {
     pub lods: [Lod; 4],
     pub physics_file: Option<Arc<Scene>>,
     pub physics_path: Option<PathBuf>,
+    /// The physics file is the one My preset loaded (not one chosen for
+    /// File): My preset prices only with it.
+    pub physics_preset: bool,
     pub options: Options,
     pub lod_suffixes: [String; 5],
     pub upload_timeout: u32,
@@ -298,6 +301,7 @@ impl Draft {
             }),
             physics_file: None,
             physics_path: None,
+            physics_preset: false,
             options: Options {
                 skin,
                 ..Default::default()
@@ -923,7 +927,12 @@ impl Imports {
         // File or My preset chosen with no file loaded: the preview shows the
         // hull Second Life would make, but no price is asked for it (a file
         // is what was chosen)
-        if matches!(draft.options.physics_source, 5 | 8) && draft.physics_file.is_none() {
+        let file_missing = match draft.options.physics_source {
+            5 => draft.physics_file.is_none(),
+            8 => draft.physics_file.is_none() || !draft.physics_preset,
+            _ => false,
+        };
+        if file_missing {
             self.message = aurora_i18n::tr!("import-physics-file-needed").into();
             return;
         }

@@ -680,7 +680,10 @@ fn the_preview_model_menu_offers_our_avatar_first_then_standard_and_add_model() 
     assert!(own.is_empty() && prefs.animation_own_avatar, "our avatar needs no file");
     let add = open_and_pick(aurora_i18n::tr!("import-animation-model-choose"), &mut prefs);
     assert!(matches!(add.as_slice(), [Action::AnimationModel(target)] if *target == id));
-    assert!(!prefs.animation_own_avatar, "the added model is shown once it loads");
+    assert!(
+        prefs.animation_own_avatar,
+        "our avatar stays until the window opens the dialog, and comes back if it is cancelled"
+    );
 }
 
 #[test]

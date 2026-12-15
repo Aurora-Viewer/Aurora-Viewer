@@ -1,6 +1,7 @@
 //! Non-destructive sound edits. PCM preparation remains on import workers;
 //! the frame thread draws only the cached amplitude envelope.
 use super::*;
+use rayon::prelude::*;
 use std::{ops::Range, time::Instant};
 
 pub const RATE: u32 = 44100;
@@ -217,7 +218,14 @@ impl Editor {
     }
     /// Starts a one-shot voice at a selection-relative time using shared PCM.
     pub fn seek(&mut self, position: f32) -> Option<aurora_audio::SoundClip> {
+        let looping = self.looping;
         let audition = self.audition.as_mut()?;
+        // repeating, the end is the start again; a one-shot stops there
+        let position = if looping && position.is_finite() && audition.duration > 0.0 {
+            position.rem_euclid(audition.duration)
+        } else {
+            position
+        };
         if !position.is_finite() || position >= audition.duration {
             self.stop();
             return None;
@@ -268,22 +276,48 @@ pub fn spectrum(mono: &[f32]) -> Vec<f32> {
             (low.min(high - 1), high)
         })
         .collect();
-    let mut re = vec![0.0_f32; N];
-    let mut im = vec![0.0_f32; N];
+    // a full-scale sine's peak bin: levels in dB under full scale
+    let gain = window.iter().sum::<f32>() * 0.5;
     let span = mono.len().saturating_sub(N);
-    for frame in 0..SPECTRUM_FRAMES {
-        // the first window at the start, the last one ending at the end
-        let at = frame * span / (SPECTRUM_FRAMES - 1).max(1);
-        for i in 0..N {
-            re[i] = mono.get(at + i).copied().unwrap_or(0.0) * window[i];
-            im[i] = 0.0;
-        }
-        fft(&mut re, &mut im);
-        for &(low, high) in &bins {
-            let power = (low..high).map(|bin| re[bin] * re[bin] + im[bin] * im[bin]).fold(0.0_f32, f32::max);
-            out.push(((10.0 * (power + 1e-14).log10() + 50.0) / 70.0).clamp(0.0, 1.0));
-        }
-    }
+    let start_of = |frame: usize| frame * span / (SPECTRUM_FRAMES - 1).max(1);
+    // each column the loudest of the windows over its stretch (the first
+    // window at the start, the last one ending at the end), up to
+    // `PER_FRAME` of them spread over a long stretch; columns in parallel
+    const PER_FRAME: usize = 8;
+    let columns: Vec<Vec<f32>> = (0..SPECTRUM_FRAMES)
+        .into_par_iter()
+        .map(|frame| {
+            let at = start_of(frame);
+            let stretch = if frame + 1 < SPECTRUM_FRAMES { start_of(frame + 1) - at } else { 0 };
+            let step = N.max(stretch.div_ceil(PER_FRAME));
+            let mut power = vec![0.0_f32; bins.len()];
+            let (mut re, mut im) = (vec![0.0_f32; N], vec![0.0_f32; N]);
+            let mut from = at;
+            loop {
+                for i in 0..N {
+                    re[i] = mono.get(from + i).copied().unwrap_or(0.0) * window[i];
+                    im[i] = 0.0;
+                }
+                fft(&mut re, &mut im);
+                for (band, &(low, high)) in bins.iter().enumerate() {
+                    let peak = (low..high).map(|bin| re[bin] * re[bin] + im[bin] * im[bin]).fold(0.0_f32, f32::max);
+                    power[band] = power[band].max(peak);
+                }
+                from += step;
+                if from >= at + stretch.max(1) {
+                    break;
+                }
+            }
+            power
+                .iter()
+                .map(|power| {
+                    let db = 20.0 * (power.sqrt() / gain + 1e-7).log10();
+                    ((db + 70.0) / 70.0).clamp(0.0, 1.0)
+                })
+                .collect()
+        })
+        .collect();
+    out.extend(columns.into_iter().flatten());
     out
 }
 
@@ -354,6 +388,50 @@ mod tests {
         let first = &levels[..SPECTRUM_BANDS];
         let loudest = |frame: &[f32]| frame.iter().copied().fold(0.0_f32, f32::max);
         assert!(loudest(last) > loudest(first) + 0.3, "{} vs {}", loudest(last), loudest(first));
+    }
+
+    /// Repeating, a seek to the very end (Right at the end, the slider's
+    /// maximum) goes on from the start; a one-shot stops there.
+    #[test]
+    fn a_repeating_preview_seeked_to_its_end_plays_on_from_the_start() {
+        let clip = aurora_audio::SoundClip::from_pcm(&vec![0.25; 48_000 * 2], 1, 48_000);
+        let mut editor = Editor {
+            looping: true,
+            ..Default::default()
+        };
+        let _ = editor.start(clip.clone(), 2.0);
+        let again = editor.seek(2.0).expect("still playing");
+        assert_eq!(again.played_duration().as_secs_f32(), 2.0, "from the start");
+        assert!(editor.position().is_some());
+        editor.looping = false;
+        let _ = editor.start(clip, 2.0);
+        assert!(editor.seek(2.0).is_none());
+    }
+
+    /// Levels follow loudness: a quiet tone is darker than a loud one, and a
+    /// burst between two columns' first windows still lights its column.
+    #[test]
+    fn the_spectrum_tells_loud_from_quiet_and_misses_nothing_between_windows() {
+        let tone = |amplitude: f32, len: usize| -> Vec<f32> {
+            (0..len)
+                .map(|i| (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin() * amplitude)
+                .collect()
+        };
+        let loudest = |levels: &[f32]| levels[..SPECTRUM_BANDS].iter().copied().fold(0.0_f32, f32::max);
+        let (quiet, loud) = (
+            loudest(&spectrum(&tone(0.05, RATE as usize))),
+            loudest(&spectrum(&tone(0.5, RATE as usize))),
+        );
+        assert!(loud > quiet + 0.2, "{loud} vs {quiet}");
+        assert!(loud > 0.85, "a half-scale tone is near the top: {loud}");
+        let mut mono = vec![0.0_f32; 200 * 1024 * 3];
+        let span = mono.len() - 1024;
+        let at = 50 * span / (SPECTRUM_FRAMES - 1);
+        let burst = tone(0.5, 1024);
+        mono[at + 1500..at + 1500 + 1024].copy_from_slice(&burst);
+        let levels = spectrum(&mono);
+        let column = &levels[50 * SPECTRUM_BANDS..51 * SPECTRUM_BANDS];
+        assert!(column.iter().copied().fold(0.0_f32, f32::max) > 0.5, "the burst is shown");
     }
 
     #[test]

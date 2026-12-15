@@ -5250,11 +5250,7 @@ impl Scene {
                     .get(&o.key)
                     .and_then(|s| s.iter().rev().find(|(f, _)| *f as usize == fi))
                     .map(|(_, ov)| ov)
-                    .filter(|_| {
-                        o.local_appearance(fi)
-                            .and_then(crate::world::objects::LocalAppearance::surface)
-                            .is_none()
-                    });
+                    .filter(|_| o.takes_simulator_override(fi));
                 // (`rlva_pbr_snapshot`: the shared material, no override)
                 rlva_pbr_covered = ov.is_none() && self.rlva_pbr_covered.contains(&mid);
                 let mut m = meshes::render_material(&self.materials.resolve(&mid), ov);
@@ -5750,7 +5746,7 @@ impl Scene {
                         .get(&o.key)
                         .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
                         .map(|(_, ov)| ov)
-                        .filter(|_| appearance.and_then(crate::world::objects::LocalAppearance::surface).is_none());
+                        .filter(|_| o.takes_simulator_override(fi));
                     let status = self
                         .materials
                         .peek(&mid)

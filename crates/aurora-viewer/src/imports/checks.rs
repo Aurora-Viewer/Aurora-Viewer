@@ -159,7 +159,8 @@ pub fn detect(entry: &Entry, sound_limit: u32, prices: &Prices) -> Vec<Check> {
             let peaks = &entry.sound.peaks;
             if options.start == 0.0 {
                 let silence = leading_silence(peaks, duration);
-                if silence >= SILENCE_WORTH_TRIMMING {
+                // only while the end chosen keeps something after it
+                if silence >= SILENCE_WORTH_TRIMMING && starts_within(options, sound, silence) {
                     add(Kind::SilenceStart, silence);
                 }
             }
@@ -248,9 +249,11 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
             entry.preview_generation += 1;
             undo
         }
-        (Some(Source::Sound(_)), Kind::SilenceStart) => {
+        (Some(Source::Sound(sound)), Kind::SilenceStart) => {
             let undo = Undo::Start(entry.sound.options.start);
-            entry.sound.options.start = check.value;
+            if starts_within(&entry.sound.options, sound, check.value) {
+                entry.sound.options.start = check.value;
+            }
             actions.push(ui::Action::Play(id, false));
             undo
         }
@@ -438,6 +441,11 @@ fn material_has_alpha(material: &PbrMaterial, base: Option<&LocalImage>) -> bool
 
 /// Seconds of silence at the start, from the sound's peaks (one per equal
 /// slice of its length).
+/// Whether the part kept still holds samples once it starts at `start`.
+fn starts_within(options: &crate::imports::sound::Options, sound: &Sound, start: f32) -> bool {
+    crate::imports::sound::Options { start, ..*options }.duration(sound) > 0.0
+}
+
 pub fn leading_silence(peaks: &[f32], duration: f32) -> f32 {
     if peaks.is_empty() {
         return 0.0;

@@ -296,6 +296,7 @@ impl Asset {
                         .map_err(|error| error.to_string())?;
                     draft.physics_file = Some(Arc::new(scene));
                     draft.physics_path = Some(path.clone());
+                    draft.physics_preset = draft.options.physics_source == 8;
                 }
                 [
                     draft.preview_physics,

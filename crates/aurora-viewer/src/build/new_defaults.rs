@@ -82,6 +82,22 @@ impl BuildTool {
     pub(super) fn expect_new_defaults(&mut self, exact: Option<(RegionHandle, Vec3, Quat)>) {
         self.new_defaults_pending = self.new_defaults_pending.saturating_add(1);
         self.new_poses.push_back(exact);
+        self.new_asked.push_back(std::time::Instant::now());
+    }
+
+    /// Whether a prim asked of the region in the last 15 s (the build
+    /// tools' wait for a created prim) has not come back yet. The region's
+    /// answer names no request, so the import window's preview anchor waits
+    /// until none is on its way: its prim is then the next one created.
+    pub fn creating(&mut self, now: std::time::Instant) -> bool {
+        while self
+            .new_asked
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at).as_secs() >= 15)
+        {
+            self.new_asked.pop_front();
+        }
+        !self.new_asked.is_empty()
     }
 
     /// The import window's preview anchor (`place_anchor`) arrived: it takes
@@ -94,12 +110,24 @@ impl BuildTool {
         self.apply_new_defaults(world, idx, s);
     }
 
+    /// A prim asked for came back to something else than the build tools
+    /// (a given-up preview anchor's): it is no longer awaited, and takes no
+    /// look.
+    pub fn created_elsewhere(&mut self) {
+        if self.new_defaults_pending > 0 {
+            self.new_defaults_pending -= 1;
+            self.new_poses.pop_front();
+            self.new_asked.pop_front();
+        }
+    }
+
     /// An object rezzed from inventory: nothing the Create tool asked for is
     /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
     /// parms from being applied due to lost packet").
     pub fn forget_new_defaults(&mut self) {
         self.new_defaults_pending = 0;
         self.new_poses.clear();
+        self.new_asked.clear();
     }
 
     /// Gives a newly arrived object `idx` the new objects' look and flags,
@@ -114,6 +142,7 @@ impl BuildTool {
             return;
         }
         self.new_defaults_pending -= 1;
+        self.new_asked.pop_front();
         let (handle, local_id) = (o.key.region, o.key.local_id);
         // the place Center or Rotate chose, in the region it was asked of
         if let Some(Some((region, position, rotation))) = self.new_poses.pop_front()

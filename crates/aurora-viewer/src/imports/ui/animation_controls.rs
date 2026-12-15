@@ -142,8 +142,9 @@ pub(super) fn model_menu(
             });
         }
         menu::separator(ui, p);
+        // our avatar gives way once the dialog opens, and comes back if
+        // it is cancelled (`Imports::animation_model_file`)
         if !model.pending && menu::item(ui, p, "plus", aurora_i18n::tr!("import-animation-model-choose")) {
-            prefs.animation_own_avatar = false;
             actions.push(Action::AnimationModel(id));
         }
     });
@@ -286,7 +287,8 @@ pub(super) fn apply_timing(entry: &mut Entry, timing: Timing, actions: &mut Vec<
     current.loop_out = timing.loop_out;
     current.ease_in = timing.ease_in;
     current.ease_out = timing.ease_out;
-    if timing.settled && entry.player.bound.is_some() {
+    // a paused player keeps its moment: the new timing plays at the next Play
+    if timing.settled && entry.player.bound.is_some() && entry.player.playing {
         actions.push(Action::Play(entry.id, true));
     }
 }
@@ -378,10 +380,21 @@ pub(super) fn transport(
     if animation.looping {
         handles.extend([Handle::LoopIn, Handle::LoopOut]);
     }
+    // the diamonds where they are drawn (ramps that cross meet halfway),
+    // each still reachable on its own side of the meeting point
+    let (ease_a, ease_b) = {
+        let (a, b) = (x_of(timing.ease_in), x_of(duration - timing.ease_out));
+        if a > b {
+            let middle = (a + b) * 0.5;
+            (middle - 5.0, middle + 5.0)
+        } else {
+            (a, b)
+        }
+    };
     for handle in handles {
         let (x, center, height) = match handle {
-            Handle::EaseIn => (x_of(timing.ease_in), lane.center().y, EASE_LANE),
-            Handle::EaseOut => (x_of(duration - timing.ease_out), lane.center().y, EASE_LANE),
+            Handle::EaseIn => (ease_a, lane.center().y, EASE_LANE),
+            Handle::EaseOut => (ease_b, lane.center().y, EASE_LANE),
             Handle::LoopIn => (x_of(timing.loop_in), track_y, track_zone.height()),
             Handle::LoopOut => (x_of(timing.loop_out), track_y, track_zone.height()),
         };
@@ -762,5 +775,75 @@ mod tests {
         frame(key(egui::Key::ArrowLeft), &mut player, &mut prefs);
         frame(key(egui::Key::ArrowLeft), &mut player, &mut prefs);
         assert!(player.position.abs() < 1e-3, "never before the start: {}", player.position);
+    }
+
+    /// Ramps that cross meet halfway, and both diamonds are grabbed there,
+    /// each on its own side.
+    #[test]
+    fn crossed_ease_handles_are_grabbed_where_they_are_drawn() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut animation = crate::imports::demo::tail_animation();
+        animation.duration = 2.0;
+        animation.ease_in = 1.5;
+        animation.ease_out = 1.5;
+        let mut player = crate::imports::animation::Player::default();
+        let mut prefs = Preferences::default();
+        let id = Uuid::new_v4();
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            let mut actions = Vec::new();
+            let _ = transport(
+                ui,
+                &p,
+                id,
+                &mut player,
+                &animation,
+                None,
+                true,
+                &mut prefs,
+                false,
+                p.raised,
+                &mut actions,
+            );
+        }));
+        let rect = |handle: Handle| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("import_animation_handle", id, handle))))
+                .expect("handle")
+        };
+        let (ease_in, ease_out) = (rect(Handle::EaseIn).center().x, rect(Handle::EaseOut).center().x);
+        assert!(ease_in < ease_out, "each on its side: {ease_in} {ease_out}");
+        assert!(ease_out - ease_in < 14.0, "both at the meeting point: {ease_in} {ease_out}");
+    }
+
+    /// A paused animation stays paused when its timing is dragged.
+    #[test]
+    fn a_timing_edit_keeps_a_paused_animation_paused() {
+        let animation = crate::imports::demo::tail_animation();
+        let mut entry = Entry::new(
+            "tail.anim".into(),
+            Ok(Source::Animation {
+                bytes: Arc::new(Vec::new()),
+                animation: Arc::new(animation.clone()),
+                bvh: None,
+            }),
+            Default::default(),
+        );
+        let rig = crate::scene::anim::Rig::new(
+            &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+        );
+        entry.player.bound = Some(Arc::new(crate::scene::anim::BoundAnim::bind(animation.clone(), &rig)));
+        let timing = Timing {
+            loop_in: animation.loop_in,
+            loop_out: animation.loop_out,
+            ease_in: 0.2,
+            ease_out: 0.2,
+            settled: true,
+        };
+        for (playing, plays) in [(false, false), (true, true)] {
+            entry.player.playing = playing;
+            let mut actions = Vec::new();
+            apply_timing(&mut entry, timing, &mut actions);
+            assert_eq!(matches!(actions.as_slice(), [Action::Play(_, true)]), plays, "playing: {playing}");
+        }
     }
 }

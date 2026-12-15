@@ -180,22 +180,34 @@ pub struct Unclaimed {
 
 /// The prims that answer dropped anchors, the oldest anchor first (the
 /// region answers in the order asked): each takes the first created prim of
-/// its size it did not know, into `claimed`; an anchor unanswered for 15 s
-/// (the build tools' wait) is forgotten.
-pub fn claim(unclaimed: &mut Vec<Unclaimed>, claimed: &mut HashSet<Uuid>, created: &[(Uuid, glam::Vec3)], now: std::time::Instant) {
+/// its size it did not know, in the order the region made them (its local
+/// ids count up; the object list's slots are reused in any order), into
+/// `claimed`; an anchor unanswered for 15 s (the build tools' wait) is
+/// forgotten. Returns how many prims were claimed. (No anchor is sent
+/// while an earlier prim is on its way, `BuildTool::creating`.)
+pub fn claim(
+    unclaimed: &mut Vec<Unclaimed>,
+    claimed: &mut HashSet<Uuid>,
+    created: &[(Uuid, u32, glam::Vec3)],
+    now: std::time::Instant,
+) -> usize {
     unclaimed.retain(|anchor| now.saturating_duration_since(anchor.at).as_secs() < 15);
+    let mut created = created.to_vec();
+    created.sort_by_key(|(_, local_id, _)| *local_id);
+    let before = unclaimed.len();
     unclaimed.retain(|anchor| {
-        let found = created
-            .iter()
-            .find(|(id, scale)| !anchor.known.contains(id) && !claimed.contains(id) && (*scale - anchor.scale).abs().max_element() < 0.001);
+        let found = created.iter().find(|(id, _, scale)| {
+            !anchor.known.contains(id) && !claimed.contains(id) && (*scale - anchor.scale).abs().max_element() < 0.001
+        });
         match found {
-            Some((id, _)) => {
+            Some((id, ..)) => {
                 claimed.insert(*id);
                 false
             }
             None => true,
         }
     });
+    before - unclaimed.len()
 }
 
 impl Rez {

@@ -833,6 +833,34 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     assert_eq!(sent_defaults(&tool), (0, 0));
 }
 
+/// A prim asked for and not back yet holds the import preview's anchor
+/// (any size: the region's answer names no request) until it arrives, or
+/// for the build tools' 15 s at most.
+#[test]
+fn a_prim_on_its_way_holds_the_preview_anchor() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let now = std::time::Instant::now();
+    assert!(!tool.creating(now));
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    assert!(tool.creating(std::time::Instant::now()), "on its way");
+    arrive_created(&mut world, 99970, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(!tool.creating(std::time::Instant::now()), "arrived");
+    tool.expect_new_defaults(None);
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(16);
+    assert!(!tool.creating(later), "refused by the region: given up after 15 s");
+    tool.expect_new_defaults(None);
+    tool.forget_new_defaults();
+    assert!(!tool.creating(std::time::Instant::now()));
+    // a given-up anchor's prim, claimed by the import window
+    tool.expect_new_defaults(None);
+    tool.created_elsewhere();
+    assert!(!tool.creating(std::time::Instant::now()));
+}
+
 #[test]
 fn a_created_prim_takes_the_object_next_owner_rights_only_while_the_region_lacks_them() {
     use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};

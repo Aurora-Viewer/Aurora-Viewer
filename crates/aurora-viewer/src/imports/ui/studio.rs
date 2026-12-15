@@ -2517,8 +2517,11 @@ fn footer_bar(
             // The Second Life viewer asks before each paid upload; the question
             // is inline here instead of a dialog.
             ui.vertical(|ui| {
-                let cost = total.unwrap_or(0);
-                ui.label(RichText::new(aurora_i18n::tr!("import-pay-question", cost = cost, count = count)).strong());
+                // an unknown fee is said so, never shown as L$0
+                match total {
+                    Some(cost) => ui.label(RichText::new(aurora_i18n::tr!("import-pay-question", cost = cost, count = count)).strong()),
+                    None => ui.label(RichText::new(aurora_i18n::tr!("import-pay-unknown")).strong().color(p.warn)),
+                };
                 // the sounds cut in pieces, each paid (the quick question
                 // says it too)
                 let pieces = imports
@@ -2564,8 +2567,17 @@ fn footer_bar(
                 }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = aurora_i18n::tr!("import-pay-and-upload", cost = total.unwrap_or(0));
-                if action_button(ui, p, "file-upload-filled", &label, ActionKind::Primary, size).clicked() {
+                let label = match total {
+                    Some(cost) => aurora_i18n::tr!("import-pay-and-upload", cost = cost),
+                    None => aurora_i18n::tr!("import-upload").to_owned(),
+                };
+                if ui
+                    .add_enabled_ui(total.is_some(), |ui| {
+                        action_button(ui, p, "file-upload-filled", &label, ActionKind::Primary, size)
+                    })
+                    .inner
+                    .clicked()
+                {
                     actions.push(start_action(imports.choice));
                     imports.confirm = false;
                 }

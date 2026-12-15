@@ -26,14 +26,14 @@ fn typed_numbers_and_clock() {
 #[test]
 fn pieces_cover_the_part_kept_without_gaps() {
     let whole = sound::Options::default();
-    assert_eq!(piece_bounds(whole, 3.2), vec![(0.0, 3.2)]);
+    assert_eq!(piece_bounds(whole, samples(3.2)), vec![(0.0, 3.2)]);
     let cut = sound::Options {
         start: 0.2,
         end: Some(3.0),
         segment: Some(1.0),
         ..Default::default()
     };
-    let bounds = piece_bounds(cut, 3.2);
+    let bounds = piece_bounds(cut, samples(3.2));
     assert_eq!(bounds.len(), 3);
     assert_eq!(bounds[0].0, 0.2);
     assert!((bounds[2].1 - 3.0).abs() < 1e-6);
@@ -51,7 +51,7 @@ fn pieces_cover_the_part_kept_without_gaps() {
         end: Some(3.0),
         ..Default::default()
     };
-    assert_eq!(piece_bounds(exact, 3.2).len(), 3, "an exact multiple makes no empty piece");
+    assert_eq!(piece_bounds(exact, samples(3.2)).len(), 3, "an exact multiple makes no empty piece");
 }
 
 struct Harness {
@@ -279,21 +279,21 @@ fn equal_pieces_hold_their_count_within_the_grid_limit() {
         ..Default::default()
     };
     // 10 s in 3: a third each, in whole samples, so the count holds
-    assert!((equal_length(kept(10.0), 10.0, 3, 30.0) - 10.0 / 3.0).abs() < 1e-4);
-    assert_eq!(piece_bounds_of(10.0, equal_length(kept(10.0), 10.0, 3, 30.0)), 3);
+    assert!((equal_length(kept(10.0), samples(10.0), 3, 30.0) - 10.0 / 3.0).abs() < 1e-4);
+    assert_eq!(piece_bounds_of(10.0, equal_length(kept(10.0), samples(10.0), 3, 30.0)), 3);
     // never longer than the grid plays, never shorter than the backend takes
-    assert_eq!(equal_length(kept(100.0), 100.0, 1, 30.0), 30.0);
-    assert_eq!(equal_length(kept(0.3), 0.3, 50, 30.0), SHORTEST_PIECE);
+    assert_eq!(equal_length(kept(100.0), samples(100.0), 1, 30.0), 30.0);
+    assert_eq!(equal_length(kept(0.3), samples(0.3), 50, 30.0), SHORTEST_PIECE);
     // + always gives one more, where a length rounded to the hundredth
     // came back to the same count (20 s at 0.11 s: 182 pieces)
-    let at = |count| piece_bounds_of(20.0, equal_length(kept(20.0), 20.0, count, 30.0));
+    let at = |count| piece_bounds_of(20.0, equal_length(kept(20.0), samples(20.0), count, 30.0));
     for count in [181, 182, 183, 184, 199, 200] {
         assert_eq!(at(count), count);
     }
     // 74 s needs 3 pieces at least; 30 s exactly fits in one
-    assert_eq!(count_range(74.0, 30.0).0, 3);
-    assert_eq!(count_range(30.0, 30.0).0, 1);
-    assert_eq!(count_range(1.0, 30.0), (1, 10));
+    assert_eq!(count_range(samples(74.0), 30.0).0, 3);
+    assert_eq!(count_range(samples(30.0), 30.0).0, 1);
+    assert_eq!(count_range(samples(1.0), 30.0), (1, 10));
 }
 
 fn piece_bounds_of(kept: f32, length: f32) -> usize {
@@ -302,7 +302,7 @@ fn piece_bounds_of(kept: f32, length: f32) -> usize {
         segment: Some(length),
         ..Default::default()
     };
-    piece_bounds(options, kept).len()
+    piece_bounds(options, samples(kept)).len()
 }
 
 /// The rows and the strip list the pieces the upload makes: the same
@@ -319,7 +319,7 @@ fn the_pieces_shown_are_the_pieces_uploaded() {
             segment: Some(length),
             ..Default::default()
         };
-        let bounds = piece_bounds(options, source.duration());
+        let bounds = piece_bounds(options, source.mono.len());
         assert_eq!(bounds.len(), options.pieces(&source).expect("pieces"), "{seconds} s at {length} s");
         let last = sound::Options {
             piece: Some(bounds.len() - 1),
@@ -481,4 +481,55 @@ fn a_one_sample_sound_keeps_its_sample() {
     drop(h.frame(&mut editor, press(target, false)));
     let rendered = editor.preview_options(&h.source).render(&h.source).expect("still playable");
     assert_eq!(rendered.mono.len(), 1);
+}
+
+/// Split is held on by the upload's own count of samples: two samples
+/// over a 30 s grid already need pieces; exactly 30 s does not.
+#[test]
+fn split_is_needed_by_the_samples_the_upload_counts() {
+    let limit = 30;
+    let at_limit = limit as usize * sound::RATE as usize;
+    assert!(!must_split(sound::Options::default(), at_limit, limit));
+    assert!(must_split(sound::Options::default(), at_limit + 2, limit));
+    let trimmed = sound::Options {
+        end: Some(30.0),
+        ..Default::default()
+    };
+    assert!(!must_split(trimmed, at_limit + 2, limit), "the part kept is what counts");
+}
+
+/// A long file's pieces are counted from its samples, never from a length
+/// in seconds counted back: 17,199,002 samples at 30 s make 14 pieces, as
+/// the upload makes, and the last one can be previewed.
+#[test]
+fn a_long_file_lists_every_piece_the_upload_makes() {
+    let source = Sound {
+        source_channels: 1,
+        source_bits: Some(16),
+        mono: vec![0.0; 17_199_002],
+    };
+    let options = sound::Options {
+        segment: Some(30.0),
+        ..Default::default()
+    };
+    let uploaded = options.pieces(&source).expect("pieces");
+    assert_eq!(uploaded, 14);
+    assert_eq!(piece_bounds(options, source.mono.len()).len(), uploaded);
+    let (least, _) = count_range(options.kept_samples(source.mono.len()).expect("kept"), 30.0);
+    let equal = sound::Options {
+        segment: Some(equal_length(options, source.mono.len(), least, 30.0)),
+        ..options
+    };
+    assert_eq!(equal.pieces(&source).expect("pieces"), least);
+    assert!(equal.importable(&source, 30));
+}
+
+/// A piece that starts at the very end (a one-sample last piece) reads the
+/// last bucket of the envelope, never past it.
+#[test]
+fn a_piece_at_the_very_end_reads_the_last_bucket() {
+    let mut editor = sound::Editor::new(None);
+    editor.peaks = vec![0.1, 0.2, 0.3, 0.5].into();
+    assert_eq!(peak_in(&editor, 4.0, 4.0, 4.0), 0.5);
+    assert_eq!(peak_in(&editor, 0.0, 4.0, 4.0), 0.5);
 }
