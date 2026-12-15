@@ -862,6 +862,66 @@ fn the_search_finds_settings_on_their_pages() {
     assert!(counts(&mut s, "zzzzzz").hits.is_empty());
 }
 
+/// The rows a search for `query` draws on the Graphics page, by their
+/// labels.
+fn searched_on_graphics(query: &str) -> Vec<String> {
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let texts = frames.run(Vec::new(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+        run_page(&mut cx, Page::Graphics, None);
+    });
+    texts.into_iter().map(|t| t.source).collect()
+}
+
+/// Power saving where no power state is reported (Windows and Linux without
+/// a launch variable): its rows are not on their page, so a search does not
+/// find them either, nor count them.
+#[test]
+fn power_saving_is_out_of_the_search_where_no_power_state_is_reported() {
+    let label = aurora_i18n::tr!("ui-options-low-power-limit");
+    let query = cx::fold(label);
+    let search = |reported: bool| {
+        crate::power_state::REPORTED.set(Some(reported));
+        let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
+        let shown = searched_on_graphics(&query).iter().any(|t| t == label);
+        crate::power_state::REPORTED.set(None);
+        (hits, shown)
+    };
+    // (the switch and its rate)
+    assert_eq!(search(true), (2, true), "where the system reports a power state");
+    assert_eq!(search(false), (0, false), "where it reports none");
+}
+
+/// ... while a reset still puts them back and they stay declared: the
+/// settings exist there all the same.
+#[test]
+fn power_saving_is_still_reset_and_declared_where_no_power_state_is_reported() {
+    crate::power_state::REPORTED.set(Some(false));
+    let mut s = Settings {
+        low_power_fps_cap: false,
+        low_power_fps_limit: 45,
+        heat_fps_cap: true,
+        heat_fps_limit: 20,
+        ..Settings::default()
+    };
+    let modified = counts(&mut s, "").modified(Page::Graphics);
+    reset_page_settings(Page::Graphics, &mut s);
+    let declared = collected();
+    crate::power_state::REPORTED.set(None);
+    assert_eq!(modified, 4, "the modified view counts them");
+    let d = Settings::default();
+    assert_eq!(
+        (s.low_power_fps_cap, s.low_power_fps_limit, s.heat_fps_cap, s.heat_fps_limit),
+        (d.low_power_fps_cap, d.low_power_fps_limit, d.heat_fps_cap, d.heat_fps_limit)
+    );
+    for path in ["low_power_fps_cap", "low_power_fps_limit", "heat_fps_cap", "heat_fps_limit"] {
+        assert!(declared.contains(&(Page::Graphics, path.to_owned())), "{path} is declared");
+    }
+}
+
 #[test]
 fn the_modified_settings_are_counted_on_their_pages() {
     let mut s = Settings::default();

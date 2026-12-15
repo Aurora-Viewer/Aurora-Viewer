@@ -80,6 +80,17 @@ pub struct NotifUi {
     pub center: super::notification_center::CenterUi,
 }
 
+impl NotifUi {
+    /// The session ended. The next one's notifications are numbered from
+    /// the start again (`World::reset`), so nothing kept by number may
+    /// stay: a cursor left where it was hides the first toasts and cards of
+    /// the next session, and a toast or a hidden window would name another
+    /// notification. The rest is given again at each frame.
+    pub fn session_ended(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// What the cards of friends and messages draw with, and when toasts stay
 /// away (mouselook, the photo's full frame: nothing over the view).
 pub struct ToastEnv<'a> {
@@ -2524,6 +2535,37 @@ mod tests {
 
     /// The friend's toast lasts NotificationTipToastLifeTime, whatever the
     /// message toasts' time.
+    #[test]
+    fn the_first_notifications_of_a_new_session_are_shown_like_any_other() {
+        use crate::ui::notification_center::{Moment, update};
+        let moment = |now| Moment {
+            now,
+            hovered: false,
+            dnd: false,
+            hidden: false,
+            scripts_in_view: false,
+            open: false,
+            under_bell: false,
+        };
+        let mut list = Notifications::default();
+        let mut nui = NotifUi::default();
+        const JOHN: Uuid = Uuid::from_u128(3);
+        list.push_message(JANE, JANE, "Jane Doe", "one", true);
+        list.push_message(JOHN, JOHN, "John Doe", "two", true);
+        update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
+        update(&list, &mut nui.center, moment(0.0), 30.0);
+        assert_eq!(nui.toasts.len(), 2);
+        assert_eq!(nui.center.peek.len(), 2);
+        // logout, then login: a new list, numbered from the start again
+        let mut list = Notifications::default();
+        nui.session_ended();
+        let first = list.push_message(JANE, JANE, "Jane Doe", "again", true);
+        update_toasts(&mut list, &mut nui, 1.0, 30.0, TOAST_TIP, false, false);
+        update(&list, &mut nui.center, moment(1.0), 30.0);
+        assert_eq!(nui.toasts.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![first]);
+        assert_eq!(nui.center.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![first]);
+    }
+
     #[test]
     fn a_friend_toast_lasts_the_tip_lifetime() {
         let mut list = Notifications::default();

@@ -829,6 +829,24 @@ mod tests {
             "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
         ),
         (
+            "shaders/object.wgsl",
+            "for (; at > 0u && sorted[at - 1u] < word; at--)",
+            1,
+            "blend_short inserts one of at most six slots, decreasing at until the right place or zero",
+        ),
+        (
+            "shaders/object.wgsl",
+            "while (at < n)",
+            1,
+            "each group in blend_short consumes at least one of n slots, and n is at most six",
+        ),
+        (
+            "shaders/object.wgsl",
+            "loop",
+            1,
+            "each tied slot in blend_short increments at and the loop breaks at n, at most six",
+        ),
+        (
             "shaders/fog.wgsl",
             "loop",
             2,
