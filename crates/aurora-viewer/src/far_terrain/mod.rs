@@ -164,6 +164,21 @@ pub fn grid_sure(said: Option<GridSaid>) -> bool {
     said.is_none_or(|s| s.features && (s.named || !s.named_before))
 }
 
+/// The grid's name the maps show their pictures under (`MapSurveys::
+/// set_grid`), None to leave them as they are for now. Its name once that is
+/// sure (`grid_sure`). On OpenSim, before the region's features come, the
+/// name is still the login grid's: the pictures shown stay a moment and
+/// none is read under it. A region that has spoken and names no grid after
+/// one that did (a Hypergrid visit) gets no name, so no picture: neither
+/// the last grid's nor the login grid's.
+pub fn maps_grid(said: Option<GridSaid>, grid: Option<&str>) -> Option<&str> {
+    match said {
+        s if grid_sure(s) => Some(grid.unwrap_or_default()),
+        Some(s) if s.features => Some(""),
+        _ => None,
+    }
+}
+
 /// How far the far terrain goes (m): the setting, and on a curved planet no
 /// farther than what stands over the horizon.
 fn reach(distance: f32, eye: f32, water: f32, radius: Option<f32>) -> f32 {
@@ -1549,6 +1564,14 @@ mod tests {
         assert!(grid_sure(said(true, false, false)));
         // a Hypergrid visit to a grid that names none, after one that did
         assert!(!grid_sure(said(true, false, true)));
+        // the maps' pictures: under the grid's name once sure, left as they
+        // are before the region has spoken, none for a grid that names none
+        // after one that did
+        assert_eq!(maps_grid(None, Some("agni")), Some("agni"));
+        assert_eq!(maps_grid(None, None), Some(""));
+        assert_eq!(maps_grid(said(true, true, true), Some("there:8002")), Some("there:8002"));
+        assert_eq!(maps_grid(said(false, false, true), Some("home:8002")), None);
+        assert_eq!(maps_grid(said(true, false, true), Some("home:8002")), Some(""));
     }
 
     #[test]

@@ -85,8 +85,19 @@ impl App {
         }
         // (as the map's own tiles: `map_tiles.configure`; before the return
         // below: the maps draw their pictures with the terrain hidden too)
+        // (on OpenSim, once the region has said which grid it is on: until
+        // then the name is the login grid's, and no picture is shown under
+        // it, `far_terrain::maps_grid`)
         let grid = self.far_grid();
-        self.map_tiles.surveys.set_grid(grid.as_deref().unwrap_or_default());
+        let said = (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
+            features: self.world.main().is_some_and(|r| r.features_known),
+            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
+            named_before: self.world.grid_named,
+        });
+        let keep = far_terrain::grid_sure(said);
+        if let Some(name) = far_terrain::maps_grid(said, grid.as_deref()) {
+            self.map_tiles.surveys.set_grid(name);
+        }
         let hidden = studio || self.settings.debug.hidden_types.terrain || !shown;
         if hidden {
             self.scene.set_void_water(None);
@@ -145,13 +156,6 @@ impl App {
         let stats = &self.scene.stats;
         let quiet = stats.geom_pending == 0 && stats.sync_backlog == 0 && stats.jobs < 8;
         let whole = self.settings.debug.hidden_types == Default::default() && !self.world.photo_isolation.applied();
-        // (on OpenSim, once the region has said which grid it is on)
-        let said = (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
-            features: self.world.main().is_some_and(|r| r.features_known),
-            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
-            named_before: self.world.grid_named,
-        });
-        let keep = far_terrain::grid_sure(said);
         let ground = self.world.ground_height(self.camera.position);
         let frame = far.update(
             &mut self.world,
@@ -234,7 +238,10 @@ impl App {
             }
             survey.map(|(survey, _)| std::sync::Arc::new(survey))
         });
-        feed_map_surveys(far, &mut self.map_tiles.surveys);
+        // (nothing read for the maps under a name that is not sure)
+        if keep {
+            feed_map_surveys(far, &mut self.map_tiles.surveys);
+        }
         FarOut {
             frame,
             survey,

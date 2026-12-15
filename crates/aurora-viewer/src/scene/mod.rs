@@ -6004,8 +6004,13 @@ impl Scene {
         // whose full sync is put off may still show what it was: where the
         // world puts them decides (the maps survey before the backlog is
         // empty)
-        if wait && self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
-            return None;
+        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            if wait {
+                return None;
+            }
+            // (taken without waiting any longer: the picture is not what
+            // the objects' print tells, and is taken again)
+            old_shape = true;
         }
         for g in &self.gpu {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
