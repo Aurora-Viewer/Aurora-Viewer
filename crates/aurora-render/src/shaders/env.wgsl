@@ -4936,7 +4936,9 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (speed < 1.0 || n.z < 0.7) { return vec4<f32>(0.0); }
     let dist = distance(world, frame.camera_pos.xyz);
     if (dist > 40.0 || rain_sheltered(world + n * 0.05) > 0.5) { return vec4<f32>(0.0); }
-    let dir = w / speed;
+    // (along the wind's steady way: the swing of its gusts turned them
+    // about the region's corner, sweeping them from side to side)
+    let dir = vec2<f32>(cos(frame.weather_tint[3].w), sin(frame.weather_tint[3].w));
     let along = dot(world.xy, dir);
     let across = dot(world.xy, vec2<f32>(-dir.y, dir.x));
     // broad soft ribbons (half a metre across, a few metres long) drifting

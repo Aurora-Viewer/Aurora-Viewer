@@ -605,6 +605,7 @@ impl WeatherSettings {
             wind: wind.now.to_array(),
             drift: wind.drift.to_array(),
             run: wind.run as f32,
+            heading: wind.heading.to_array(),
             snow: if self.snowing() { self.flake_scale() } else { 0.0 },
             // the app gives the detail texture's slot (scene/snow_detail.rs)
             snow_detail: 0,

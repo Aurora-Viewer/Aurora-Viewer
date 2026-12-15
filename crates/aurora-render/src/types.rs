@@ -2229,6 +2229,10 @@ pub struct RainLook {
     /// How far the wind has blown along its own way so far (m: its speed
     /// summed over time; the sand snakes drift by it).
     pub run: f32,
+    /// The way the wind blows, steady (unit; zero: `wind`'s): without the
+    /// swing of its gusts, which turned the sand snakes about the region's
+    /// corner and swept them from side to side.
+    pub heading: [f32; 2],
     /// How much of the weather is drawn: 0 low, 1 medium, 2 high (the
     /// drops and splashes, the distant rain's layers, the puddles' ring
     /// layers and their reflections).
@@ -2363,6 +2367,18 @@ impl Default for WeatherTint {
 /// The most feet set down in the snow in one frame.
 pub const SNOW_STAMPS: usize = 16;
 
+impl RainLook {
+    /// The angle of the wind's steady way (rad, from +x; `heading`, else
+    /// `wind`'s, else 0), as the frame's `weather_tint[3].w` gives it.
+    pub fn heading_angle(&self) -> f32 {
+        let pick = |v: [f32; 2]| {
+            let v = glam::Vec2::from(v);
+            (v.is_finite() && v.length_squared() > 1e-6).then(|| v.to_angle())
+        };
+        pick(self.heading).or_else(|| pick(self.wind)).unwrap_or(0.0)
+    }
+}
+
 impl Default for RainLook {
     fn default() -> Self {
         Self {
@@ -2371,6 +2387,7 @@ impl Default for RainLook {
             wind: [0.0; 2],
             drift: [0.0; 2],
             run: 0.0,
+            heading: [0.0; 2],
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
@@ -3203,6 +3220,26 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_sand_snakes_follow_the_steady_wind_not_its_swing() {
+        use super::RainLook;
+        let look = |heading: [f32; 2], wind: [f32; 2]| {
+            RainLook {
+                heading,
+                wind,
+                ..RainLook::default()
+            }
+            .heading_angle()
+        };
+        let swung = glam::Vec2::from_angle(0.18).rotate(glam::Vec2::Y) * 12.0;
+        // the steady way, whatever the gust's swing
+        assert!((look([0.0, 1.0], swung.into()) - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // none known: the wind's own; nothing at all: along +x
+        assert!((look([0.0; 2], [-3.0, 0.0]) - std::f32::consts::PI).abs() < 1e-6);
+        assert_eq!(look([0.0; 2], [0.0; 2]), 0.0);
+        assert_eq!(look([f32::NAN, 1.0], [0.0; 2]), 0.0);
+    }
+
     /// The interface says "loading" only when every set being made is in
     /// the cache: one the driver compiles is what takes the time.
     #[test]

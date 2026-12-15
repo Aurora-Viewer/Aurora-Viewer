@@ -234,8 +234,9 @@ struct Frame {
     // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
     // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
     // [3] x how fast what falls falls, y how far flakes swing (scales), z
-    // how far the wind has blown along its way (m, RainLook::run: the sand
-    // snakes)
+    // how far the wind has blown along its way (m, RainLook::run), w the
+    // angle of its steady way (rad, RainLook::heading_angle; both for the
+    // sand snakes)
     weather_tint: array<vec4<f32>, 4>,
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
