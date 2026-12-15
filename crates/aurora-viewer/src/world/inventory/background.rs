@@ -117,6 +117,7 @@ struct Retry {
 #[derive(Default)]
 pub struct BackgroundFetch {
     queue: VecDeque<(Uuid, Kind)>,
+    manual: VecDeque<Uuid>,
     in_flight: HashMap<u64, Request>,
     /// The folders those reads are fetching: their replies walk them.
     pending: HashSet<Uuid>,
@@ -204,15 +205,7 @@ impl BackgroundFetch {
             {
                 continue;
             }
-            // Leave any current server cooldowns ahead of the manual work.
-            self.retries.push(Retry {
-                due: now,
-                kind: Kind::FolderAndContent,
-                folder: id,
-                children: Vec::new(),
-                depth: 0,
-                attempt: 0,
-            });
+            self.manual.push_back(id);
         }
     }
 
@@ -249,7 +242,11 @@ impl BackgroundFetch {
     }
 
     pub fn is_idle(&self) -> bool {
-        self.queue.is_empty() && self.in_flight.is_empty() && self.orphans_pending.is_none() && self.retries.is_empty()
+        self.queue.is_empty()
+            && self.manual.is_empty()
+            && self.in_flight.is_empty()
+            && self.orphans_pending.is_none()
+            && self.retries.is_empty()
     }
 
     /// The folders the server refuses even at depth 0, not announced yet,
@@ -393,6 +390,16 @@ impl BackgroundFetch {
         }
         self.watch(inv, now);
         let mut steps = 0;
+        // Keep the same request and frame budgets as the ordinary walk. An
+        // interactive read may have taken over while a manual read waited.
+        let manual_steps = self.manual.len().min(STEPS_PER_FRAME);
+        while self.in_flight.len() + usize::from(self.orphans_pending.is_some()) < max && steps < manual_steps {
+            let Some(id) = self.manual.pop_front() else { break };
+            steps += 1;
+            if inv.retrying_folders.remove(&id) && inv.can_retry_loading(id) && inv.folders[&id].state != FetchState::Fetched {
+                self.step(inv, agent, id, Kind::FolderAndContent, &mut out);
+            }
+        }
         while self.in_flight.len() + usize::from(self.orphans_pending.is_some()) < max && steps < STEPS_PER_FRAME {
             let Some((id, kind)) = self.queue.pop_front() else {
                 break;

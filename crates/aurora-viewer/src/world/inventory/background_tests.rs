@@ -2,6 +2,24 @@ use super::*;
 use aurora_net::inventory::{FolderContents, InvFolder, InvItem};
 
 #[test]
+fn retry_loading_keeps_a_large_backlog_in_the_normal_read_budget() {
+    let count = MAX_IN_FLIGHT * 4;
+    let tree: Vec<_> = (10..10 + count as u128).map(|n| (n, 1, -1)).collect();
+    let mut inv = skeleton(&tree);
+    let folders: Vec<_> = tree.iter().map(|&(n, _, _)| id(n)).collect();
+    let now = Instant::now();
+    inv.failed_at_time(&folders, now);
+    let mut fetch = BackgroundFetch::default();
+    fetch.retry_loading(&mut inv, folders[0], now);
+
+    let reads = fetch.pump_at(&mut inv, AGENT, now);
+    assert_eq!(reads.len(), MAX_IN_FLIGHT);
+    assert_eq!(fetch.manual.len(), count - reads.len());
+    assert!(fetch.pump_at(&mut inv, AGENT, now).is_empty());
+    assert_eq!(fetch.manual.len(), count - reads.len());
+}
+
+#[test]
 fn retry_loading_recovers_an_unread_child_after_the_watchdog_budget_runs_out() {
     let child = id(10);
     let mut inv = skeleton(&[(10, 1, -1)]);
