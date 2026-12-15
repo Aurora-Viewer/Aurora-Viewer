@@ -479,10 +479,11 @@ values are brought back into 10–500 fps, an invalid value is ignored). Outside
 timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) the lower cap in the background
 still applies, and so does power saving's on a Mac in Low Power Mode
 (`AURORA_LOW_POWER_MODE=0` leaves it out, "Forced settings and diagnostics").
-A timed run has neither: in the world it keeps the user cap alone, and power
-saving's only when `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for
-it. On the login screen every run, timed or not, also stays at or below the
-screen's refresh rate, even with the user cap off (`frame_cap`).
+A timed run has neither of those two, and power saving's only when
+`AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for it. Its other caps
+stay, and the lowest wins: the user cap, the `--fps-limit` argument's, and on
+the login screen, as in every run, the screen's refresh rate, even with the
+user cap off (`frame_cap`).
 
 ## Screenshots
 
@@ -15742,8 +15743,8 @@ What the inventory must show with these scenarios:
   captures the notification (5 s in at 30 fps; later it is in the bell's
   list), and
   `AURORA_LOW_POWER_MODE=0` gives a test on a laptop in Low Power Mode its
-  full rate. A lower user limit still applies, in a timed run too: the
-  lowest wins. So do the unfocused limit and gaming mode outside a timed
+  full rate. A lower user limit or `--fps-limit` still applies, in a timed
+  run too: the lowest wins. So do the unfocused limit and gaming mode outside a timed
   run; a timed run has neither (it counts or measures frames, often in a
   window that never had the focus: `frame_cap`, `gaming_mode::cap`). A
   headset that presents is left alone.
