@@ -332,14 +332,15 @@ presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
 
 **Turned off after failures in a row.** Ten frames in a row that frame
-generation fails on turn it off, as if its setting were: the presenter
-stops (or keeps running for Reflex alone, when Reflex is chosen), the vsync
-setting's mode comes back, and its images and NGX's feature are let go.
-It is tried once more 5 seconds later. Failing again, it stays off until
-the window takes another size, or its setting is turned off and on; 600
-generations in a row without a failure give it that try again. Preferences
-says so under the switch, and the log says why. A frame held for want of
-video memory is not a failure.
+generation fails on turn it off, as if its setting were: NGX's feature is
+let go, the presenter stops, its images are let go and the vsync setting's
+mode comes back. When Reflex is chosen, the presenter keeps running for
+Reflex alone, with its images and under Fifo. It is tried once more 5
+seconds later, or when the window is next in front. Failing again, it stays
+off until the window takes another size, or its setting is turned off and
+on; 600 generations in a row without a failure give it that try again.
+Preferences says so under the switch, and the log says why. A frame held
+for want of video memory is not a failure.
 
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is

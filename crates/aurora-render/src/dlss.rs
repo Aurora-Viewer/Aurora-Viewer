@@ -7726,10 +7726,6 @@ mod imp {
             if !self.on() || self.lost.get() {
                 return Err("DLSS is off".into());
             }
-            // (before NGX, whose feature stays as it was)
-            if fg_fails() {
-                return Err("AURORA_DLSS_FG_FAIL".into());
-            }
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
             let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
@@ -7859,6 +7855,11 @@ mod imp {
                 // `fg_made_after` reads it; `None` for a failure before it)
                 let ran = own.as_hal_mut::<Vulkan, _, _>(|e| -> Result<(), (Option<i32>, String)> {
                     let cmd = e.ok_or((None, String::from("not a Vulkan encoder")))?.raw_handle();
+                    // (past the gate: a frame held for video memory is no
+                    // generation; before NGX, whose feature stays as it was)
+                    if fg_fails() {
+                        return Err((None, String::from("AURORA_DLSS_FG_FAIL")));
+                    }
                     let token = token as sl::FrameToken;
                     sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| (None, format!("slSetConstants: {e}")))?;
                     let tags = [

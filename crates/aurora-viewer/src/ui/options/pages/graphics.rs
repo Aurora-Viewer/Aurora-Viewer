@@ -1741,11 +1741,10 @@ fn image(cx: &mut Cx) {
         // On (`reflex_pick`)
         cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
             let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
-            // (turned off after failures in a row, Linux: Reflex runs
-            // without it, as with its setting off)
-            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg)
-                && aurora_render::dlss_fg_ready()
-                && aurora_render::dlss_fg_status().shown != aurora_render::DlssFgShown::GaveUp;
+            let fg = fg_with_reflex(
+                aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready(),
+                &aurora_render::dlss_fg_status(),
+            );
             let choices = [
                 (0u8, tr!("ui-options-dlss-reflex-off")),
                 (1, tr!("ui-options-dlss-reflex-on")),
@@ -2247,6 +2246,13 @@ fn fg_runs_reflex(status: &aurora_render::DlssFgStatus, windows: bool) -> bool {
     windows || status.reflex
 }
 
+/// Whether the Reflex list counts frame generation on: its setting on and
+/// able to run (`on`), and not turned off after failures in a row (Linux),
+/// where Reflex runs without it, as with its setting off.
+fn fg_with_reflex(on: bool, status: &aurora_render::DlssFgStatus) -> bool {
+    on && status.shown != aurora_render::DlssFgShown::GaveUp
+}
+
 /// The setting a click in the Reflex list saves: the choice clicked
 /// (`picked`), even the one shown, when it is not the setting `saved`
 /// already. Frame generation shows On for a saved Off: a click on that On
@@ -2653,7 +2659,7 @@ mod fg_status_tests {
 
 #[cfg(test)]
 mod reflex_note_tests {
-    use super::{ReflexNote, fg_runs_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
+    use super::{ReflexNote, fg_runs_reflex, fg_with_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
     use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
 
     #[test]
@@ -2683,6 +2689,23 @@ mod reflex_note_tests {
             // list keeps the choice and the note says Reflex is not here
             assert_eq!(reflex_shown(mode, true, false), (mode, false));
         }
+    }
+
+    /// Turned off after failures in a row, frame generation keeps Reflex on
+    /// no longer: Off can be had again, even with Reflex still running.
+    #[test]
+    fn frame_generation_turned_off_after_failures_leaves_off_free() {
+        use aurora_render::{DlssFgShown, DlssFgStatus};
+        let status = |shown| DlssFgStatus {
+            shown,
+            ..DlssFgStatus::default()
+        };
+        let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp));
+        assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
+        // paused only (the window behind): Off stays greyed
+        let paused = fg_with_reflex(true, &status(DlssFgShown::Off));
+        assert_eq!(reflex_shown(R::Off, paused, true), (R::On, true));
+        assert!(!fg_with_reflex(false, &status(DlssFgShown::Off)));
     }
 
     #[test]

@@ -957,7 +957,9 @@ const FAILURES_LOGGED_EVERY: u64 = 600;
 ///
 /// [`GIVE_UP_AFTER`] failures in a row turn it off: the window presents as
 /// with the setting off. As Windows' (dlss.rs `FG_RETRY`) and a stalled
-/// presenter, it is tried again once, [`GIVE_UP_RETRY`] later, so that a
+/// presenter, it is tried again once, [`GIVE_UP_RETRY`] later (counted from
+/// the first frame with it off, which lets go of the presenter and of the
+/// feature that failed, and not before the window can run it), so that a
 /// short trouble does not keep it off; failing again, it stays off until
 /// the setting is off or the window takes another size.
 /// [`GIVE_UP_OK_RUN`] generations without a failure give it that try anew.
@@ -966,8 +968,10 @@ pub(crate) struct GaveUp {
     /// failures in a row, and generations since the last one
     failures: u32,
     ran: u32,
-    /// turned off, since when
-    off: Option<Instant>,
+    /// turned off
+    off: bool,
+    /// the first frame that started with it off
+    since: Option<Instant>,
     /// its one try again is used
     retried: bool,
     /// the window's size all this is for
@@ -985,22 +989,29 @@ const GIVE_UP_OK_RUN: u32 = 600;
 impl GaveUp {
     /// A window frame starts, `size` the window's and `wanted` the setting:
     /// forgotten when it is off or the window took another size. True when
-    /// frame generation is tried again from this frame.
-    pub fn frame(&mut self, wanted: bool, size: (u32, u32), now: Instant) -> bool {
+    /// frame generation is tried again from this frame, one that `can_run`
+    /// it (the window in front, not minimised).
+    pub fn frame(&mut self, wanted: bool, size: (u32, u32), can_run: bool, now: Instant) -> bool {
         if !wanted || size != self.size {
             *self = Self { size, ..Self::default() };
             return false;
         }
-        let due = !self.retried && self.off.is_some_and(|off| now.saturating_duration_since(off) >= GIVE_UP_RETRY);
+        if !self.off {
+            return false;
+        }
+        // (never due on the first one: a stall of 5 seconds after the
+        // failures would try again with the feature that failed)
+        let since = *self.since.get_or_insert(now);
+        let due = !self.retried && can_run && now.saturating_duration_since(since) >= GIVE_UP_RETRY;
         if due {
-            (self.off, self.failures, self.retried) = (None, 0, true);
+            (self.off, self.since, self.failures, self.retried) = (false, None, 0, true);
         }
         due
     }
 
     /// Turned off: the window's frames are presented as drawn.
     pub fn is_off(&self) -> bool {
-        self.off.is_some()
+        self.off
     }
 
     /// A generation ran.
@@ -1013,19 +1024,17 @@ impl GaveUp {
     }
 
     /// A generation failed: true when this one turns frame generation off.
-    pub fn failed(&mut self, now: Instant) -> bool {
+    pub fn failed(&mut self) -> bool {
         self.ran = 0;
         self.failures = self.failures.saturating_add(1);
-        let gives_up = self.off.is_none() && self.failures >= GIVE_UP_AFTER;
-        if gives_up {
-            self.off = Some(now);
-        }
+        let gives_up = !self.off && self.failures >= GIVE_UP_AFTER;
+        self.off |= gives_up;
         gives_up
     }
 
     /// It will be tried again by itself (the log's line as it turns off).
     pub fn will_retry(&self) -> bool {
-        self.off.is_some() && !self.retried
+        self.off && !self.retried
     }
 }
 
@@ -1036,21 +1045,23 @@ mod tests {
 
     const SIZE: (u32, u32) = (1920, 1080);
 
-    /// At [`SIZE`] with the setting on, failed until it turned off.
+    /// At [`SIZE`] with the setting on, failed until it turned off, and a
+    /// first frame with it off at `now`.
     fn gave_up(now: Instant) -> GaveUp {
         let mut state = GaveUp::default();
-        state.frame(true, SIZE, now);
-        fail_until_off(&mut state, now);
+        state.frame(true, SIZE, true, now);
+        fail_until_off(&mut state);
+        assert!(!state.frame(true, SIZE, true, now));
         state
     }
 
     /// Only the last of [`GIVE_UP_AFTER`] failures in a row turns it off.
-    fn fail_until_off(state: &mut GaveUp, now: Instant) {
+    fn fail_until_off(state: &mut GaveUp) {
         for _ in 1..GIVE_UP_AFTER {
-            assert!(!state.failed(now));
+            assert!(!state.failed());
             assert!(!state.is_off());
         }
-        assert!(state.failed(now));
+        assert!(state.failed());
         assert!(state.is_off());
     }
 
@@ -1058,17 +1069,16 @@ mod tests {
     /// many there are.
     #[test]
     fn gives_up_only_on_failures_in_a_row() {
-        let now = Instant::now();
         let mut state = GaveUp::default();
-        state.frame(true, SIZE, now);
+        state.frame(true, SIZE, true, Instant::now());
         for _ in 0..100 {
             for _ in 1..GIVE_UP_AFTER {
-                assert!(!state.failed(now));
+                assert!(!state.failed());
             }
             state.ran();
         }
         assert!(!state.is_off());
-        fail_until_off(&mut state, now);
+        fail_until_off(&mut state);
     }
 
     /// Off, it is tried again once, 5 seconds later; failing again, it
@@ -1078,16 +1088,48 @@ mod tests {
         let now = Instant::now();
         let mut state = gave_up(now);
         assert!(state.will_retry());
-        assert!(!state.frame(true, SIZE, now + GIVE_UP_RETRY - Duration::from_millis(1)));
+        assert!(!state.frame(true, SIZE, true, now + GIVE_UP_RETRY - Duration::from_millis(1)));
         assert!(state.is_off());
         let again = now + GIVE_UP_RETRY;
-        assert!(state.frame(true, SIZE, again));
+        assert!(state.frame(true, SIZE, true, again));
         assert!(!state.is_off());
         // (the whole run of failures again, not the first)
-        fail_until_off(&mut state, again);
+        fail_until_off(&mut state);
         assert!(!state.will_retry());
-        assert!(!state.frame(true, SIZE, again + GIVE_UP_RETRY * 100));
+        for later in [1, 100] {
+            assert!(!state.frame(true, SIZE, true, again + GIVE_UP_RETRY * later));
+            assert!(state.is_off());
+        }
+    }
+
+    /// However late the first frame after the failures comes, it runs with
+    /// it off (the presenter and the feature go there); the 5 seconds count
+    /// from it.
+    #[test]
+    fn gave_up_is_off_for_a_frame_before_its_try_again() {
+        let now = Instant::now();
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, true, now);
+        fail_until_off(&mut state);
+        let late = now + GIVE_UP_RETRY * 10;
+        assert!(!state.frame(true, SIZE, true, late));
         assert!(state.is_off());
+        assert!(state.frame(true, SIZE, true, late + GIVE_UP_RETRY));
+    }
+
+    /// The window behind or minimised when the 5 seconds end, it stays
+    /// off, its try again kept for the first frame that can run it.
+    #[test]
+    fn gave_up_waits_for_the_window_to_try_again() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        for later in [1, 2, 100] {
+            assert!(!state.frame(true, SIZE, false, now + GIVE_UP_RETRY * later));
+            assert!(state.is_off());
+            assert!(state.will_retry());
+        }
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY * 100));
+        assert!(!state.is_off());
     }
 
     /// The setting off, or another window size, forgets it all: on again,
@@ -1097,13 +1139,13 @@ mod tests {
         let now = Instant::now();
         for (wanted, size) in [(false, SIZE), (true, (1920, 1081))] {
             let mut state = gave_up(now);
-            assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
-            fail_until_off(&mut state, now);
+            assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
+            fail_until_off(&mut state);
             // (nothing is "tried again": it starts afresh)
-            assert!(!state.frame(wanted, size, now));
+            assert!(!state.frame(wanted, size, true, now));
             assert!(!state.is_off());
-            state.frame(true, size, now);
-            fail_until_off(&mut state, now);
+            state.frame(true, size, true, now);
+            fail_until_off(&mut state);
             assert!(state.will_retry());
         }
     }
@@ -1114,21 +1156,21 @@ mod tests {
     fn gave_up_try_given_anew_by_a_run_without_failure() {
         let now = Instant::now();
         let mut state = gave_up(now);
-        assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
         for _ in 1..GIVE_UP_OK_RUN {
             state.ran();
         }
-        state.failed(now);
+        state.failed();
         state.ran();
-        fail_until_off(&mut state, now);
+        fail_until_off(&mut state);
         assert!(!state.will_retry());
 
         let mut state = gave_up(now);
-        assert!(state.frame(true, SIZE, now + GIVE_UP_RETRY));
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
         for _ in 0..GIVE_UP_OK_RUN {
             state.ran();
         }
-        fail_until_off(&mut state, now);
+        fail_until_off(&mut state);
         assert!(state.will_retry());
     }
 

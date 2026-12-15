@@ -3346,7 +3346,9 @@ impl Drop for Backend {
         // (Preferences' line under the switch is the window renderer's:
         // never left showing frame generation's rates after it, through a
         // remake or a device loss; the next renderer measures its own)
-        if self.fg_meter.take().is_some() {
+        // (nor saying it was turned off after failures: the next one's has
+        // not failed)
+        if self.fg_meter.take().is_some() || self.fg_gave_up_shown == Some(true) {
             crate::dlss_fg::set_status(None);
         }
         // (and the line under Reflex, Linux's Reflex alone, the same way)
@@ -14326,9 +14328,14 @@ impl Backend {
             // camera's or an outside frame's renderer)
             if !self.external {
                 // (before it: failures in a row forgotten, or its one try
-                // again, so that the presenter and Reflex follow)
+                // again, so that the presenter and Reflex follow; that try
+                // waits for a frame that can run it)
                 let size = (self.config.width, self.config.height);
-                if self.fg_gave_up.frame(self.settings.frame_generation(), size, Instant::now()) {
+                let can_run = self.fg_allowed && !surface.minimised;
+                if self
+                    .fg_gave_up
+                    .frame(self.settings.frame_generation(), size, can_run, Instant::now())
+                {
                     log::info!("DLSS frame generation: tried once more after its failures");
                 }
                 crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
@@ -21491,7 +21498,7 @@ impl Backend {
                         );
                     }
                     // (off from the next frame: `fg_on`)
-                    if self.fg_gave_up.failed(Instant::now()) {
+                    if self.fg_gave_up.failed() {
                         log::error!(
                             "DLSS frame generation: turned off after failures in a row ({}): {}",
                             failed.error,
