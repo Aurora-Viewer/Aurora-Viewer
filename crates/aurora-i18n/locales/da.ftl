@@ -17223,3 +17223,12 @@ ui-weather-fall-opacity = Opacitet
 ui-weather-thickness = Tågetæthed
 vehicle-drift = Bevægelse med vinden
 world-ban-wall-group = Kun gruppemedlemmer
+
+ui-options-far-terrain = Fjernt terræn
+ui-options-far-terrain-distance = Visningsafstand for fjernt terræn
+ui-options-far-objects = Objekter på fjernt terræn
+ui-options-far-regions = Gemte regioner
+ui-options-chat-usernames = Vis brugernavne i chatten
+ui-options-bar-scale = Skalering af bjælker
+ui-options-aurora-ground-sit = Tilpas siddestilling til terrænet
+ui-options-aurora-ground-sit-height = Største højdejustering

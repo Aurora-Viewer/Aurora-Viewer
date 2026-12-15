@@ -17216,3 +17216,12 @@ ui-weather-fall-opacity = অস্বচ্ছতা
 ui-weather-thickness = কুয়াশা
 vehicle-drift = বাতাসের সাথে চলাচল
 world-ban-wall-group = শুধুমাত্র গ্রুপের সদস্য
+
+ui-options-far-terrain = দূরের ভূভাগ
+ui-options-far-terrain-distance = দূরের ভূভাগ দেখানোর দূরত্ব
+ui-options-far-objects = দূরের ভূভাগে থাকা বস্তু
+ui-options-far-regions = সংরক্ষিত অঞ্চল
+ui-options-chat-usernames = চ্যাটে ব্যবহারকারীর নাম দেখান
+ui-options-bar-scale = বারের আকার
+ui-options-aurora-ground-sit = ভূমির সঙ্গে বসার ভঙ্গি মানিয়ে নিন
+ui-options-aurora-ground-sit-height = উচ্চতা সমন্বয়ের সর্বোচ্চ সীমা

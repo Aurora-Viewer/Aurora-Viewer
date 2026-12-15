@@ -17221,3 +17221,12 @@ ui-weather-fall-opacity = Dekking
 ui-weather-thickness = De dichtheid van de mist
 vehicle-drift = Beweging met wind
 world-ban-wall-group = Alleen groepsleden
+
+ui-options-far-terrain = Ver terrein
+ui-options-far-terrain-distance = Weergaveafstand voor ver terrein
+ui-options-far-objects = Objecten op ver terrein
+ui-options-far-regions = Opgeslagen regio’s
+ui-options-chat-usernames = Gebruikersnamen tonen in de chat
+ui-options-bar-scale = Schaal van de balken
+ui-options-aurora-ground-sit = Zithouding aanpassen aan de grond
+ui-options-aurora-ground-sit-height = Maximale hoogtecorrectie

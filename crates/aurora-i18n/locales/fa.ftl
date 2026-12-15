@@ -17217,3 +17217,12 @@ ui-weather-fall-opacity = شفافیت
 ui-weather-thickness = چگالی مه
 vehicle-drift = حرکت با باد
 world-ban-wall-group = فقط اعضای گروه
+
+ui-options-far-terrain = زمین دوردست
+ui-options-far-terrain-distance = فاصلهٔ نمایش زمین دوردست
+ui-options-far-objects = اشیای روی زمین دوردست
+ui-options-far-regions = ناحیه‌های ذخیره‌شده
+ui-options-chat-usernames = نمایش نام کاربری در گفت‌وگو
+ui-options-bar-scale = مقیاس نوارها
+ui-options-aurora-ground-sit = هماهنگ‌کردن نشستن با سطح زمین
+ui-options-aurora-ground-sit-height = حداکثر تنظیم ارتفاع

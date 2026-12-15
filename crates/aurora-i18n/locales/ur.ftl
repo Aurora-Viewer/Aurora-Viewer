@@ -17223,3 +17223,12 @@ ui-weather-fall-opacity = شفافيت
 ui-weather-thickness = غلظت
 vehicle-drift = ہوا کے ساتھ حرکت
 world-ban-wall-group = صرف گروپ کے رکن
+
+ui-options-far-terrain = دور کا زمینی منظر
+ui-options-far-terrain-distance = دور کا زمینی منظر دکھانے کی حد
+ui-options-far-objects = دور کے زمینی منظر میں موجود اشیا
+ui-options-far-regions = محفوظ کردہ علاقے
+ui-options-chat-usernames = چیٹ میں صارف نام دکھائیں
+ui-options-bar-scale = بارز کا سائز
+ui-options-aurora-ground-sit = زمین کے مطابق بیٹھنے کی وضع
+ui-options-aurora-ground-sit-height = اونچائی میں زیادہ سے زیادہ ردوبدل

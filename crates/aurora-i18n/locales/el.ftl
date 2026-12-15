@@ -17218,3 +17218,12 @@ ui-weather-fall-opacity = Αδιαφάνεια
 ui-weather-thickness = Πυκνότητα της ομίχλης
 vehicle-drift = Κίνηση με τον άνεμο
 world-ban-wall-group = Μόνο μέλη ομάδας
+
+ui-options-far-terrain = Μακρινό έδαφος
+ui-options-far-terrain-distance = Απόσταση εμφάνισης μακρινού εδάφους
+ui-options-far-objects = Αντικείμενα στο μακρινό έδαφος
+ui-options-far-regions = Αποθηκευμένες περιοχές
+ui-options-chat-usernames = Εμφάνιση ονομάτων χρήστη στη συνομιλία
+ui-options-bar-scale = Κλίμακα γραμμών εργαλείων
+ui-options-aurora-ground-sit = Προσαρμογή καθίσματος στο έδαφος
+ui-options-aurora-ground-sit-height = Μέγιστη διόρθωση ύψους

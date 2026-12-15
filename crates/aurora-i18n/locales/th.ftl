@@ -17210,3 +17210,12 @@ ui-weather-fall-opacity = ความคมชัด
 ui-weather-thickness = หมอก
 vehicle-drift = การเคลื่อนไหวด้วยลม
 world-ban-wall-group = เฉพาะสมาชิกกลุ่มเท่านั้น
+
+ui-options-far-terrain = ภูมิประเทศระยะไกล
+ui-options-far-terrain-distance = ระยะการแสดงภูมิประเทศระยะไกล
+ui-options-far-objects = วัตถุบนภูมิประเทศระยะไกล
+ui-options-far-regions = ภูมิภาคที่บันทึกไว้
+ui-options-chat-usernames = แสดงชื่อผู้ใช้ในแชท
+ui-options-bar-scale = ขนาดแถบ
+ui-options-aurora-ground-sit = ปรับท่านั่งให้เข้ากับพื้น
+ui-options-aurora-ground-sit-height = การปรับความสูงสูงสุด
