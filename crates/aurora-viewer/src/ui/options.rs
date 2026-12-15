@@ -348,6 +348,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
+        // power saving's two limits and the rate held (power_saving.rs)
+        "power-saving" => row(Page::Graphics, 5, tr!("ui-options-heat-limit")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -603,6 +605,9 @@ pub struct OptionsUi {
     pub dlss_folder: Option<String>,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
+    /// The frame rate power saving holds now (Low Power Mode, a hot
+    /// computer), while it lowers it; set by the app each frame.
+    pub power_limit: Option<crate::power_saving::Limit>,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
