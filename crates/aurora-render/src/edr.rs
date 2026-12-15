@@ -317,6 +317,56 @@ struct Targets {
     group: wgpu::BindGroup,
 }
 
+/// The pass being made away from the frame. Its two pipelines are compiled
+/// by the driver: 110 to 145 ms the first time on an Apple M5 Pro, 1.6 ms
+/// once Metal has them in its cache, and a frame must not wait for the
+/// first. The window stays standard until the pass is there, as the
+/// MetalFX scaler is made (metalfx.rs).
+pub(crate) struct Maker<T> {
+    working: Option<std::sync::mpsc::Receiver<Result<T, String>>>,
+}
+
+impl<T> Default for Maker<T> {
+    fn default() -> Self {
+        Maker { working: None }
+    }
+}
+
+impl<T: Send + 'static> Maker<T> {
+    /// What `make` gave, once; `None` while it works. `make` is started on
+    /// a worker when none works. A worker that could not be started, or
+    /// that ended without an answer, is a refusal.
+    pub(crate) fn poll(&mut self, make: impl FnOnce() -> Result<T, String> + Send + 'static) -> Option<Result<T, String>> {
+        let Some(made) = &self.working else {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("aurora-hdr-output".into()).spawn(move || {
+                // (no longer wanted, or the renderer gone meanwhile: nobody
+                // to receive it)
+                let _ = tx.send(make());
+            });
+            return match spawned {
+                Ok(_) => {
+                    self.working = Some(rx);
+                    None
+                }
+                Err(e) => Some(Err(format!("its worker thread did not start ({e})"))),
+            };
+        };
+        let made = match made.try_recv() {
+            Ok(made) => made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("its worker ended without making it".into()),
+        };
+        self.working = None;
+        Some(made)
+    }
+
+    /// No longer wanted: what the worker makes is dropped.
+    pub(crate) fn cancel(&mut self) {
+        self.working = None;
+    }
+}
+
 pub(crate) struct Edr {
     layout: wgpu::BindGroupLayout,
     buffer: wgpu::Buffer,
@@ -904,6 +954,101 @@ mod tests {
 
     fn srgb_to_linear(c: f32) -> f32 {
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }
+
+    /// `poll` until the maker answers, a second at most.
+    fn awaited<T: Send + 'static>(
+        maker: &mut Maker<T>,
+        make: impl Fn() -> Result<T, String> + Send + Clone + 'static,
+    ) -> Option<Result<T, String>> {
+        let until = Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            if let Some(made) = maker.poll(make.clone()) {
+                return Some(made);
+            }
+            if Instant::now() > until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The frame that asks for the pass does not wait for it: it is made
+    /// on a worker, once, and handed over when it is there.
+    #[test]
+    fn the_pass_is_made_without_holding_the_frame() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+        let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make = {
+            let started = started.clone();
+            move || {
+                started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = wait.lock().map(|wait| wait.recv());
+                Ok(7)
+            }
+        };
+        let mut maker = Maker::<u32>::default();
+        // the driver still compiles: the frames go on without it
+        assert_eq!(maker.poll(make.clone()), None);
+        assert_eq!(maker.poll(make.clone()), None);
+        go.send(()).expect("the worker waits");
+        assert_eq!(awaited(&mut maker, make), Some(Ok(7)));
+        assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1, "made once");
+    }
+
+    /// Switched off while it is made: that pass is dropped, and the next
+    /// time it is wanted it is made anew.
+    #[test]
+    fn a_pass_no_longer_wanted_is_dropped() {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let mut maker = Maker::<&str>::default();
+        let slow = move || {
+            let _ = wait.lock().map(|wait| wait.recv());
+            Ok("stale")
+        };
+        assert_eq!(maker.poll(slow), None);
+        maker.cancel();
+        go.send(()).expect("the worker waits");
+        assert_eq!(awaited(&mut maker, || Ok("fresh")), Some(Ok("fresh")));
+    }
+
+    /// A refusal comes back as it is, and a worker that ended without an
+    /// answer is one: the window stays standard either way.
+    #[test]
+    fn a_refused_pass_or_a_worker_that_ended_is_said_so() {
+        let mut maker = Maker::<u32>::default();
+        assert_eq!(awaited(&mut maker, || Err("refused".into())), Some(Err("refused".into())));
+        // (ended without the panic hook's lines in the test's output)
+        let ended = awaited(&mut maker, || std::panic::resume_unwind(Box::new(())));
+        assert!(matches!(ended, Some(Err(_))), "{ended:?}");
+    }
+
+    /// The real pass through the maker, on a device.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_the_pass_is_made_on_a_worker() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let post_layout = crate::renderer::post_layout(&device);
+        let bloom = crate::bloom::Bloom::new(&device, &post_layout);
+        let mut maker = Maker::<Edr>::default();
+        let make = {
+            let (device, layouts) = (device.clone(), [post_layout.clone(), bloom.post_layout.clone()]);
+            move || Edr::checked(&device, [&layouts[0], &layouts[1]])
+        };
+        let until = Instant::now() + std::time::Duration::from_secs(30);
+        let made = loop {
+            if let Some(made) = maker.poll(make.clone()) {
+                break made;
+            }
+            assert!(Instant::now() < until, "the pass never came");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert!(made.is_ok(), "{:?}", made.err());
     }
 
     /// A pass the device refuses (here a shader it cannot read, as a

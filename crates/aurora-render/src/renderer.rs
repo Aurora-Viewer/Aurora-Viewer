@@ -2850,6 +2850,8 @@ pub(crate) struct Backend {
     /// HDR screen output, while it shows: its pass, the frame's own image
     /// and the world's (edr.rs).
     edr: Option<crate::edr::Edr>,
+    /// Its pass while a worker makes it (`edr::Maker`).
+    edr_maker: crate::edr::Maker<crate::edr::Edr>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
     oom: crate::gpu_alloc::Refusals,
@@ -7441,6 +7443,7 @@ impl Backend {
             ui_blur: None,
             edr_capable,
             edr: None,
+            edr_maker: Default::default(),
             oom,
             seed: None,
             remake: false,
@@ -11237,10 +11240,19 @@ impl Backend {
             && crate::edr::screen_capable(screen)
             && !self.vr.state().engaged()
             && !crate::frame_gen::presents();
-        if on && self.edr.is_none() {
-            match crate::edr::Edr::checked(&self.device, [&self.post_layout, &self.bloom.post_layout]) {
-                Ok(edr) => self.edr = Some(edr),
-                Err(error) => {
+        if !on {
+            self.edr_maker.cancel();
+        } else if self.edr.is_none() {
+            // (made on a worker: the driver compiles its pipelines, and
+            // the window stays standard for the frames that takes)
+            let (device, layouts) = (self.device.clone(), [self.post_layout.clone(), self.bloom.post_layout.clone()]);
+            match self
+                .edr_maker
+                .poll(move || crate::edr::Edr::checked(&device, [&layouts[0], &layouts[1]]))
+            {
+                None => on = false,
+                Some(Ok(edr)) => self.edr = Some(edr),
+                Some(Err(error)) => {
                     log::warn!("HDR screen output: the GPU refused its pass, the window stays standard: {error}");
                     self.edr_capable = false;
                     on = false;
