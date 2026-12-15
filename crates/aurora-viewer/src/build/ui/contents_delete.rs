@@ -1,13 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm sources (indra/):
-//   [Firestorm] newview/llinventoryfunctions.cpp,
-//     newview/llpanelobjectinventory.cpp, llui/llfolderview.cpp
-//     Copyright (C) 2010-2026, Linden Research, Inc.
+//   [Firestorm] newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llpanelobjectinventory.cpp, llui/llfolderview.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/skins/default/xui/en/notifications.xml,
-//   newview/skins/default/xui/en/strings.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     originally the sources' LICENSE (LGPL 2.1)
+//     newview/skins/default/xui/en/strings.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
