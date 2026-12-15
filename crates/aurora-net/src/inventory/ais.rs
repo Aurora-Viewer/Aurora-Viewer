@@ -293,7 +293,7 @@ fn embedded_categories(doc: &Llsd) -> impl Iterator<Item = (Uuid, &Llsd)> {
 /// (`children` of `parent`, a batch of its folders): whole subtrees in one
 /// read. A requested child missing from a subset reply is left unfetched;
 /// the caller sees it still is.
-pub(crate) async fn fetch_tree(
+pub async fn fetch_tree(
     http: &reqwest::Client,
     cap: &str,
     owner: Uuid,
