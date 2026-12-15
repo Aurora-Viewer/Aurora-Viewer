@@ -993,15 +993,22 @@ pub fn seed_long_names(inv: &mut Inventory) {
     inv.sort_all();
 }
 
-/// `AURORA_DEMO_INVENTORY=big[:<items>][,recent][,search=<text>][,toggle=<s>][,churn=<ms>][,replace][,fetch]`:
-/// a big inventory (`seed_big`) to measure what the Inventory window costs.
+/// `AURORA_DEMO_INVENTORY=[aurora-]big[:<items>][,recent][,search=<text>][,toggle=<s>][,churn=<ms>][,wear=<ms>][,replace][,menu][,fetch][,appearance]`:
+/// a big inventory (`seed_big`) to measure what the Inventory window costs,
+/// in Aurora's window with `aurora-big`, in the Legacy one otherwise.
 /// `recent` opens the Recent tab, `search` filters the list, `toggle` opens
 /// and closes the window every `s` seconds (closed and open alternate in one
 /// run), `churn` changes one item every `ms` milliseconds, as the server's
-/// inventory updates do, `replace` opens Replace links on the first object
-/// (`BIG_LINKED`), which a link of every fifty items points to. `fetch` loads
+/// inventory updates do, `wear` links an object into the Current Outfit
+/// and unlinks it again, each every `ms` milliseconds, as wearing and
+/// taking off an attachment do (the time each takes is logged), `replace`
+/// opens Replace links on the first object (`BIG_LINKED`), which a link of
+/// every fifty items points to, `menu` holds the item menu open on nine
+/// selected objects. `fetch` loads
 /// the inventory through a simulated AIS server instead of seeding it ready:
-/// `AURORA_DEMO_INVENTORY_FAULT` then injects its failures.
+/// `AURORA_DEMO_INVENTORY_FAULT` then injects its failures. `appearance`
+/// opens the Appearance window instead of the Inventory window, to measure
+/// what it costs on such an inventory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Big {
     pub items: usize,
@@ -1009,7 +1016,12 @@ pub struct Big {
     pub search: String,
     pub toggle: f32,
     pub churn_ms: u64,
+    pub wear_ms: u64,
+    pub appearance: bool,
     pub replace: bool,
+    /// Opens the item menu on nine selected objects, as a right click on
+    /// a selection does.
+    pub menu: bool,
     pub fetch: bool,
 }
 
@@ -1020,6 +1032,8 @@ pub const BIG_LINKED: Uuid = Uuid::from_u128(21_000_000);
 pub fn parse_big(mode: &str) -> Option<Big> {
     let mut parts = mode.split(',');
     let head = parts.next()?;
+    // `aurora-big…`: the same in Aurora's window
+    let head = head.strip_prefix("aurora-").unwrap_or(head);
     let items = match head.strip_prefix("big") {
         Some("") => 30_000,
         Some(count) => count.strip_prefix(':')?.parse().ok()?,
@@ -1031,17 +1045,23 @@ pub fn parse_big(mode: &str) -> Option<Big> {
         search: String::new(),
         toggle: 0.0,
         churn_ms: 0,
+        wear_ms: 0,
+        appearance: false,
         replace: false,
+        menu: false,
         fetch: false,
     };
     for part in parts {
         match part.split_once('=') {
             None if part == "recent" => big.recent = true,
             None if part == "replace" => big.replace = true,
+            None if part == "menu" => big.menu = true,
             None if part == "fetch" => big.fetch = true,
+            None if part == "appearance" => big.appearance = true,
             Some(("search", text)) => big.search = text.into(),
             Some(("toggle", s)) => big.toggle = s.parse().unwrap_or(0.0),
             Some(("churn", ms)) => big.churn_ms = ms.parse().unwrap_or(0),
+            Some(("wear", ms)) => big.wear_ms = ms.parse().unwrap_or(0),
             _ => log::warn!("AURORA_DEMO_INVENTORY: unknown option {part}"),
         }
     }
@@ -1608,8 +1628,9 @@ mod tests {
         assert_eq!(parse_big("big:5000").map(|b| b.items), Some(5_000));
         assert_eq!(parse_big("bigger"), None);
         assert!(parse_big("big:800,fetch").is_some_and(|big| big.fetch));
+        assert!(parse_big("big,appearance").is_some_and(|big| big.appearance));
         assert_eq!(parse_big("big").map(|b| b.fetch), Some(false));
-        let big = parse_big("big:800,recent,search=jacket,toggle=4,churn=250,replace").expect("big mode");
+        let big = parse_big("big:800,recent,search=jacket,toggle=4,churn=250,wear=1500,replace,menu").expect("big mode");
         assert_eq!(
             big,
             Big {
@@ -1618,10 +1639,14 @@ mod tests {
                 search: "jacket".into(),
                 toggle: 4.0,
                 churn_ms: 250,
+                wear_ms: 1500,
+                appearance: false,
                 replace: true,
+                menu: true,
                 fetch: false,
             }
         );
+        assert_eq!(parse_big("aurora-big:800").map(|b| b.items), Some(800), "Aurora's window");
     }
 
     #[test]

@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Continue'
 
 # Main repository (also when called from a worktree) and its parent folder,
-# which holds work\ and phoenix-firestorm\. Found from the scripts' own
+# which holds work\ and the reference viewers' sources. Found from the scripts' own
 # folder, so a script works whatever the current folder (double-click…).
 function Get-AuroraPaths {
     $common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()

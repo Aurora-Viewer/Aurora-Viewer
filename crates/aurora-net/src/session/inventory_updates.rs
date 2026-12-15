@@ -384,10 +384,12 @@ mod tests {
         let sim = Sim::new(address, 10);
         let mut session = Session {
             default_perms: Default::default(),
+            language_posted: Default::default(),
             asset_imports: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
             login,
+            second_life: false,
             sims: [(address, sim)].into(),
             main: Some(address),
             last_run_sent: None,
@@ -428,6 +430,8 @@ mod tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             inventory_previews: Default::default(),

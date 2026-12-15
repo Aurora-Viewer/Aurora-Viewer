@@ -807,7 +807,7 @@ fn restore_uses_the_root_for_a_folder_and_the_original_type_for_a_link() {
 fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     let mut inv = fixture();
     let old = inv.items[&id(8100)].asset_id;
-    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new(), &HashSet::new()).expect("group");
+    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("group");
     let reply = demo_mutate(&mut inv, id(2), group).expect("group reply");
     let grouped = *reply.created.values().next().expect("folder");
     let ungroup = ungroup(&inv, grouped, &HashSet::new(), &HashSet::new()).expect("ungroup");
@@ -815,6 +815,32 @@ fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     assert_eq!(inv.items[&id(8100)].parent, id(8000));
     assert_eq!(inv.items[&id(8100)].asset_id, old);
     assert_eq!(inv.folders[&grouped].info.parent, system(&inv, 14).expect("trash"));
+}
+
+/// #5001: folder from selection takes worn items like any other, as the
+/// Legacy Viewer's `new_folder_from_selected` has no worn check: `group`
+/// no longer reads what is worn, and the items move (same ids, so they
+/// stay worn); a protected item is still refused.
+#[test]
+fn a_worn_item_can_be_grouped_into_a_new_folder() {
+    let mut inv = fixture();
+    // worn is kept by item id (the attachment / wearable records name the item)
+    let worn: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let before = inv.items[&id(8100)].parent;
+    assert!(worn_ancestors(&inv, &worn).contains(&before), "worn in its first folder");
+    let change = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("grouped");
+    let reply = demo_mutate(&mut inv, id(2), change).expect("group reply");
+    let folder = *reply.created.values().next().expect("folder");
+    assert_eq!((inv.items[&id(8100)].parent, inv.items[&id(8103)].parent), (folder, folder));
+    // the same item moved, so it is still the worn one, now in the new folder
+    assert!(worn_ancestors(&inv, &worn).contains(&folder), "still worn, in the new folder");
+    let protected: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let (moved, other) = (id(8100), id(8103));
+    assert_eq!(
+        group(&inv, &[moved, other], &protected).err().as_deref(),
+        Some(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item")),
+        "a protected item is still refused, and the message says so"
+    );
 }
 
 #[test]
@@ -1579,7 +1605,7 @@ fn contents_previews_open_textures_copyable_sounds_and_animations_of_modifiable_
 }
 
 #[test]
-fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_distinct() {
+fn task_script_and_notecard_group_rules_both_ask_object_manipulation() {
     let (agent, other) = (id(9961), id(9962));
     let mut script = aurora_net::build::TaskItem {
         owner_id: other,
@@ -1595,19 +1621,107 @@ fn task_asset_group_rules_keep_script_membership_and_notecard_manipulation_disti
         group_mask: COPY,
         ..Default::default()
     };
-    assert_eq!(task_script_mask(&script, agent, false), TRANSFER);
-    assert_eq!(task_script_mask(&script, agent, true), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, false, false), TRANSFER);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER);
+    script.group_id = id(9963);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, false, false), TRANSFER);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     script.group_owned = true;
     note.group_owned = true;
-    assert_eq!(task_script_mask(&script, agent, true), FULL);
+    assert_eq!(task_script_mask(&script, agent, true, false), TRANSFER | COPY);
+    assert_eq!(task_script_mask(&script, agent, true, true), FULL);
     assert_eq!(task_notecard_mask(&note, agent, true, false), TRANSFER | COPY);
     assert_eq!(task_notecard_mask(&note, agent, true, true), FULL);
+    script.group_owned = false;
+    note.group_owned = false;
     script.owner_id = agent;
     note.owner = agent;
-    assert_eq!(task_script_mask(&script, agent, false), FULL);
+    assert_eq!(task_script_mask(&script, agent, false, false), FULL);
     assert_eq!(task_notecard_mask(&note, agent, false, false), FULL);
+}
+
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE), the rule of
+/// LLLiveLSLEditor::loadAsset and LLTaskInvFVBridge::isItemRenameable, for
+/// every kind of owner and mask.
+#[test]
+fn task_script_rights_follow_allow_operation() {
+    let (agent, other, group, library) = (id(9971), id(9972), id(9973), id(9974));
+    let item = |owner_id: Uuid, group_owned: bool, owner_mask: u32, group_mask: u32, everyone_mask: u32| aurora_net::build::TaskItem {
+        owner_id: if group_owned { group } else { owner_id },
+        group_id: group,
+        group_owned,
+        owner_mask,
+        group_mask,
+        everyone_mask,
+        ..Default::default()
+    };
+    // (case, item, member, manipulate, rights)
+    let cases = [
+        ("own, full", item(agent, false, FULL, 0, 0), false, false, FULL),
+        (
+            "own, no copy",
+            item(agent, false, MODIFY | TRANSFER, 0, 0),
+            false,
+            false,
+            MODIFY | TRANSFER,
+        ),
+        (
+            "own, no modify",
+            item(agent, false, COPY | TRANSFER, 0, 0),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "own, no transfer",
+            item(agent, false, COPY | MODIFY, 0, 0),
+            false,
+            false,
+            COPY | MODIFY,
+        ),
+        ("group owned, power", item(other, true, FULL, COPY, 0), true, true, FULL),
+        (
+            "group owned, member without power",
+            item(other, true, FULL, COPY, TRANSFER),
+            true,
+            false,
+            COPY | TRANSFER,
+        ),
+        (
+            "group owned, not member",
+            item(other, true, FULL, COPY, TRANSFER),
+            false,
+            false,
+            TRANSFER,
+        ),
+        ("someone else's", item(other, false, FULL, COPY, TRANSFER), false, false, TRANSFER),
+        (
+            "someone else's, group member",
+            item(other, false, FULL, MODIFY, 0),
+            true,
+            false,
+            MODIFY,
+        ),
+        (
+            "someone else's, power is not ownership",
+            item(other, false, FULL, 0, COPY),
+            true,
+            true,
+            COPY,
+        ),
+        (
+            "Library",
+            item(library, false, FULL, 0, COPY | TRANSFER),
+            false,
+            false,
+            COPY | TRANSFER,
+        ),
+        ("nobody's", item(Uuid::nil(), false, FULL, FULL, FULL), true, true, 0),
+    ];
+    for (case, item, member, manipulate, rights) in cases {
+        assert_eq!(task_script_mask(&item, agent, member, manipulate), rights, "{case}");
+    }
 }
 
 #[test]

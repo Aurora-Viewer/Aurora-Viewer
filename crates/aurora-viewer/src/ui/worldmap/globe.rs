@@ -11,9 +11,14 @@
 //! whole, the middle is [`GRID_CENTER`], where the mainland keeps its shapes
 //! and the far side is ocean. Another grid's land can lie anywhere (an
 //! OpenSim grid's often near 10000, 10000): there the middle seen whole is
-//! where the map was when the globe opened ([`middle_for`]). The middle
-//! follows the point looked at once it would pass the tiles' reach, so no
-//! region is ever out of reach. Zooming in, the middle slides to the point
+//! where the map was when the globe opened ([`middle_for`]). A flight to a
+//! place past the tiles' reach brings the middle along, and so does a pan
+//! fully zoomed in, where the middle is out of sight, so no region is ever
+//! out of reach. Turned by hand on the globe (a drag, the wheel), it turns
+//! about its middle, as far as most of the far side: a ball, whose land
+//! comes back round, not a window sliding over an endless plane, where the
+//! land would be left behind and, a whole turn on, wrapped back to the
+//! front as a line. Zooming in, the middle slides to the point
 //! looked at (`close`, from the zoom), so that up close any region, a far
 //! estate too, is drawn true: there the globe is the flat map, north up. At
 //! the middle a region is [`RAD_PER_REGION`] of arc, which ties the globe's
@@ -46,6 +51,10 @@ const MAX_THETA: f64 = 0.9 * PI;
 /// before the middle follows it: the whole side facing us around it then
 /// stays within the tiles' reach (`MAX_THETA`), drawn and unstretched.
 const REACH: f64 = (MAX_THETA - FRAC_PI_2) / RAD_PER_REGION;
+/// How far (regions) a turn by hand takes the point looked at from the
+/// middle: most of the far side, short of the point opposite the middle,
+/// where every direction of the grid meets.
+const TURN_REACH: f64 = MAX_THETA / RAD_PER_REGION * 0.95;
 /// The zooms (log2 of pixels per region / 256, the flat map's) between which
 /// the cap's middle slides from the globe's middle seen whole to the point looked at, and
 /// the sun's shading fades out: the globe seen whole at the first, a view a
@@ -162,25 +171,38 @@ pub struct Globe {
 }
 
 impl Globe {
-    pub fn new(focus: DVec2, middle: DVec2, pinned: bool) -> Globe {
+    /// A globe looking at `focus`, around the middle of its grid
+    /// ([`middle_for`]).
+    pub fn new(focus: DVec2, second_life: bool, pinned: bool) -> Globe {
         let mut g = Globe {
-            middle,
+            middle: middle_for(second_life, focus),
             focus,
             pending: None,
             flight: None,
             pinned,
         };
-        g.look_at(focus);
+        g.look_at(focus, true);
         g
     }
 
-    /// Looks at a grid position. Past the tiles' reach from the middle seen
-    /// whole, the middle comes along, as far behind as that reach.
-    fn look_at(&mut self, g: DVec2) {
-        self.focus = g;
+    /// Looks at a grid position. With `follow` (a place flown to, the globe
+    /// opening, a pan fully zoomed in): past the tiles' reach from the
+    /// middle seen whole, the middle comes along, as far behind as that
+    /// reach. Else (turned by hand on the globe) the globe turns about its
+    /// middle, as far as `TURN_REACH`.
+    fn look_at(&mut self, g: DVec2, follow: bool) {
         let d = g - self.middle;
-        if d.length() > REACH {
-            self.middle = g - d.normalize() * REACH;
+        if follow {
+            self.focus = g;
+            if d.length() > REACH {
+                self.middle = g - d.normalize() * REACH;
+            }
+        } else {
+            self.focus = if d.length() > TURN_REACH {
+                self.middle + d.normalize() * TURN_REACH
+            } else {
+                g
+            };
         }
     }
 
@@ -199,15 +221,15 @@ impl Globe {
     pub fn drag(&mut self, view: &GlobeView, delta: Vec2) {
         let middle = view.center_px - delta;
         if let Some(g) = view.to_grid(middle) {
-            self.look_at(g);
+            self.look_at(g, view.is_flat());
             self.cancel_flight();
         }
     }
 
-    /// A zoom around a point: the grid position `under` keeps its place on
-    /// screen as the scale grows `k` times.
-    pub fn zoom_about(&mut self, under: DVec2, k: f64) {
-        self.look_at(under + (self.focus - under) / k.max(1e-9));
+    /// A zoom around a point of `view`: the grid position `under` keeps its
+    /// place on screen as the scale grows `k` times.
+    pub fn zoom_about(&mut self, view: &GlobeView, under: DVec2, k: f64) {
+        self.look_at(under + (self.focus - under) / k.max(1e-9), view.is_flat());
     }
 
     /// Fly to a grid position, landing at `zoom`.
@@ -238,7 +260,7 @@ impl Globe {
         if let Some((to, to_zoom)) = self.pending.take() {
             self.flight = Flight::new(self.focus, zoom, to, to_zoom, view_px as f64);
             if self.flight.is_none() {
-                self.look_at(to);
+                self.look_at(to, true);
             }
         }
         let f = self.flight.as_mut()?;
@@ -248,7 +270,7 @@ impl Globe {
         if f.elapsed >= f.duration {
             self.flight = None;
         }
-        self.look_at(at);
+        self.look_at(at, true);
         Some(zoom)
     }
 }
@@ -373,6 +395,20 @@ impl GlobeView {
         self.cap
     }
 
+    /// Fully zoomed in, where the cap's middle is the point looked at: the
+    /// flat map's view, panned over the grid like it, the middle seen whole
+    /// out of sight.
+    fn is_flat(&self) -> bool {
+        self.close >= 1.0
+    }
+
+    /// Whether a grid position is within the tiles' reach of the cap's
+    /// middle. Further, `to_local` is no place: past the antipode it wraps
+    /// the plane round again, a whole turn on back to the front.
+    fn on_cap(&self, g: DVec2) -> bool {
+        g.distance(self.cap) * RAD_PER_REGION <= MAX_THETA
+    }
+
     #[cfg(test)]
     pub fn radius(&self) -> f64 {
         self.radius
@@ -408,10 +444,18 @@ impl GlobeView {
         (self.screen_of(v), v.z as f32)
     }
 
-    /// Screen point of a grid position on the near side.
+    /// Screen point of a grid position on the near side, within the tiles'
+    /// reach.
     pub fn to_screen(&self, g: DVec2) -> Option<Pos2> {
         let (p, z) = self.project(g);
-        (z > 0.0).then_some(p)
+        (z > 0.0 && self.on_cap(g)).then_some(p)
+    }
+
+    /// Grid position under a screen point drawn as a place: on the globe and
+    /// within the tiles' reach. Around the point opposite the cap's middle
+    /// the globe is plain ocean, and nothing there is hovered or clicked.
+    pub fn to_place(&self, at: Pos2) -> Option<DVec2> {
+        self.to_grid(at).filter(|&g| self.on_cap(g))
     }
 
     /// Grid position under a screen point, if it is on the globe.
@@ -495,7 +539,7 @@ impl GlobeView {
     /// before the tile is loaded, so the far side is never downloaded.
     pub fn tile_shows(&self, x0: f64, y0: f64, t: f64) -> bool {
         let mid = DVec2::new(x0 + t * 0.5, y0 + t * 0.5);
-        mid.distance(self.cap) * RAD_PER_REGION <= MAX_THETA && self.view_point(mid).z >= -0.3
+        self.on_cap(mid) && self.view_point(mid).z >= -0.3
     }
 
     /// One map tile (grid regions `x0`, `y0`, `t` a side), as a patch of the
@@ -805,7 +849,7 @@ mod tests {
     #[test]
     fn a_drag_keeps_the_point_under_the_pointer() {
         for ppr in [0.5, 16.0, 1024.0] {
-            let mut g = Globe::new(DVec2::new(1050.0, 1000.0), GRID_CENTER, true);
+            let mut g = Globe::new(DVec2::new(1050.0, 1000.0), true, true);
             let zoom = zoom_for(ppr);
             let v = g.view(rect(), zoom);
             let at = rect().center() + vec2(60.0, -40.0);
@@ -901,7 +945,7 @@ mod tests {
 
     #[test]
     fn a_flight_lands_on_the_place_at_the_zoom_it_left_from() {
-        let mut g = Globe::new(GRID_CENTER, GRID_CENTER, true);
+        let mut g = Globe::new(GRID_CENTER, true, true);
         let to = DVec2::new(1400.0, 800.0);
         let zoom = zoom_for(64.0);
         g.turn_to(to, zoom);
@@ -963,7 +1007,7 @@ mod tests {
     fn a_grid_far_from_the_mainland_square_is_seen_whole_and_reached() {
         // an OpenSim grid's land near 10000, 10000: the globe opens around it
         let here = DVec2::new(10000.5, 10000.5);
-        let mut g = Globe::new(here, middle_for(false, here), true);
+        let mut g = Globe::new(here, false, true);
         let whole = min_zoom(rect());
         let v = g.view(rect(), whole);
         assert_eq!(v.cap(), here);
@@ -1003,11 +1047,91 @@ mod tests {
 
     #[test]
     fn a_drag_ends_a_flight() {
-        let mut g = Globe::new(GRID_CENTER, GRID_CENTER, true);
+        let mut g = Globe::new(GRID_CENTER, true, true);
         g.turn_to(DVec2::new(1400.0, 800.0), zoom_for(64.0));
         assert!(g.fly(0.1, zoom_for(64.0), 1000.0).is_some());
         let v = g.view(rect(), zoom_for(64.0));
         g.drag(&v, vec2(10.0, 0.0));
         assert!(g.fly(0.1, zoom_for(64.0), 1000.0).is_none());
+    }
+
+    #[test]
+    fn spinning_the_globe_by_hand_keeps_the_land_on_it() {
+        // dragged on and on across the far side, the globe turns about its
+        // middle and stops short of the point opposite it; dragged back,
+        // the mainland faces us again, tiles and all
+        let whole = min_zoom(rect());
+        for second_life in [true, false] {
+            let mut g = Globe::new(GRID_CENTER, second_life, true);
+            for _ in 0..400 {
+                let v = g.view(rect(), whole);
+                g.drag(&v, vec2(-40.0, 0.0));
+            }
+            assert_eq!(g.middle, GRID_CENTER, "{second_life}");
+            let far = g.focus().distance(GRID_CENTER);
+            assert!(far > 0.9 * TURN_REACH && far <= TURN_REACH + 1e-6, "{second_life}: {far}");
+            // a few dozen drags back, the mainland faces us, tiles and all
+            let mut back = false;
+            for _ in 0..60 {
+                let v = g.view(rect(), whole);
+                if v.to_screen(GRID_CENTER).is_some() && v.tile_shows(GRID_CENTER.x - 64.0, GRID_CENTER.y - 64.0, 128.0) {
+                    back = true;
+                    break;
+                }
+                g.drag(&v, vec2(40.0, 0.0));
+            }
+            assert!(back, "{second_life}: {:?}", g.focus());
+            // around the point opposite the middle, plain ocean: nothing
+            // there is hovered or clicked
+            let v = GlobeView::new(rect(), GRID_CENTER, g.middle + DVec2::new(TURN_REACH, 0.0), whole);
+            let opposite = v.project(GRID_CENTER + DVec2::new(2048.0, 0.0)).0;
+            assert!(v.to_grid(opposite).is_some());
+            assert!(v.to_place(opposite).is_none());
+        }
+    }
+
+    #[test]
+    fn land_a_whole_turn_away_is_not_drawn_as_a_line() {
+        // the cap's sphere wraps the plane: 4096 regions on, the mainland
+        // comes back to the front, squeezed to a line; it is no place, so
+        // nothing of it is drawn
+        let here = GRID_CENTER + DVec2::new(4096.0, 0.0);
+        assert!(to_local(here, GRID_CENTER).z > 0.99);
+        for zoom in [min_zoom(rect()), zoom_for(64.0)] {
+            let v = GlobeView::new(rect(), here, here, zoom);
+            assert!(v.to_screen(GRID_CENTER).is_none());
+            assert!(v.to_screen(GRID_CENTER + DVec2::new(3.0, 5.0)).is_none());
+            assert!(!v.tile_shows(GRID_CENTER.x, GRID_CENTER.y, 1.0));
+        }
+    }
+
+    #[test]
+    fn fully_zoomed_in_the_globe_pans_like_the_flat_map() {
+        // the middle, out of sight, follows a long pan, so nothing is out
+        // of reach on any grid
+        let close = zoom_for(1024.0);
+        for (here, second_life) in [(DVec2::new(10000.5, 10000.5), false), (GRID_CENTER, true)] {
+            let mut g = Globe::new(here, second_life, true);
+            for _ in 0..6 {
+                let v = g.view(rect(), close);
+                g.drag(&v, vec2(-5.0e5, 0.0));
+            }
+            assert!(g.focus().x - here.x > TURN_REACH, "{second_life}: {:?}", g.focus());
+            assert!(g.middle.distance(g.focus()) <= REACH + 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_flight_on_second_life_reaches_a_place_past_the_turn_s_reach() {
+        let mut g = Globe::new(GRID_CENTER, true, true);
+        let far = GRID_CENTER + DVec2::new(2000.0, 300.0);
+        let zoom = zoom_for(64.0);
+        g.turn_to(far, zoom);
+        let mut z = zoom;
+        while let Some(next) = g.fly(1.0 / 60.0, z, 1000.0) {
+            z = next;
+        }
+        assert!(g.focus().distance(far) < 1e-6);
+        assert!(g.view(rect(), zoom).to_screen(far).is_some());
     }
 }

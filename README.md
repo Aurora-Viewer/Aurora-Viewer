@@ -341,7 +341,7 @@ are planned or in progress: they are not in the viewer yet.
 - **Camera presets**: save a whole shot by name and bring it back in one
   click: where the camera stands (held by your avatar, at a place, or
   following an object), the lens, the filters and the light.
-- **Quiet snapshots**: like the Legacy Viewer, the shutter is heard around you
+- **Quiet photos**: like the Second Life viewer, the shutter is heard around you
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
@@ -475,7 +475,7 @@ are planned or in progress: they are not in the viewer yet.
   favourites in a menu, row or dock, and windows that move over the whole
   screen. The Legacy Viewer's toolbar buttons are all there: Quick
   preferences, a built-in web browser on a home page you choose, the voice
-  controls, Statistics, Picks, Beacons, Snapshot to disk and Show Friends
+  controls, Statistics, Picks, Beacons, Save photo to disk and Show Friends
   Only, each one lit while its window is open.
 - **Right-click menus that do it all**: Inspect an avatar, Derender and the
   asset blacklist, invite to a group, add to a contact set, block particles,
@@ -1005,8 +1005,8 @@ a trash badge before release; dropping outside the viewer cancels. Empty bars sh
 throughout interface editing. Drag inside the Aurora menu to reorder entries or move them into
 another submenu; a group cannot be moved inside itself.
 
-Choose **Customize interface** from the Aurora menu, add its toolbar button, or open
-**Buttons and menus** to enter the visual editing mode. The four bars remain
+Choose **Customize interface** from the Aurora menu, or add its toolbar button,
+to enter the visual editing mode. The four bars remain
 translucent and outlined, including empty destinations. Glass groups are called
 blocks; drag their compact dotted handle to move every control together. The
 adjacent settings gear changes only that block. Both controls face inward and
@@ -1073,14 +1073,14 @@ The catalogue groups commands by category, with a category filter and a search
 across labels. Known menu/toolbar aliases appear once. Drag the window's edges to
 resize it; the grid reflows. Block settings are available from each block's gear.
 
-Restore defaults keeps the integrated navigation/address field, groups the right-hand
+Reset to defaults keeps the integrated navigation/address field, groups the right-hand
 information together, places media, music and volume in their own block, and
 keeps notifications alone in the rightmost block.
 The nearby-chat input is a movable entry: edit the interface to drag its field
 or whole block to any edge or into a drawer. It participates in the bottom toolbar's
 ordinary layout even when it is the first block;
 input, drafts, keyboard focus and the width handle follow it.
-Restore defaults places its block at the left; explicit saved alignments stay in effect.
+Reset to defaults places its block at the left; explicit saved alignments stay in effect.
 
 The **Presets** section above the catalogue offers four complete arrangements, saved layouts bundled with the viewer (`crates/aurora-viewer/assets/toolbar/`):
 
@@ -1089,7 +1089,7 @@ The **Presets** section above the catalogue offers four complete arrangements, s
 - **Aurora Photographer**: Aurora's bars with the capture tools on the left (snapshot, photo roll, 360° capture, immersive mode, Director, second camera) and Phototools, quick preferences, environments and personal lighting at the top.
 - **Legacy**: the traditional arrangement and the existing global Legacy look, with the Interfaces block right of Bug report.
 
-**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Saved interfaces list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
+**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Interface layouts list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
 
 Choosing a preset replaces the current toolbar arrangement, even locked: the new
 one stays locked. Selecting a button no longer inserts actions into this window;
@@ -1125,11 +1125,11 @@ Right-click a
 button or menu entry and choose **Button appearance** to override just that
 command: icon, label, both, or the containing block/drawer/menu default. Individual
 button overrides retain priority. The menu entry and its toolbar copy have independent overrides. The searchable
-icon grid picks another bundled or skin icon; **Restore default icon** clears that override.
+icon grid picks another bundled or skin icon; **Reset icon to default** clears that override.
 The **Report a bug** button offers version copying from its context menu;
 customize its appearance from the catalogue.
 
-The **SLURL address bar** button opens its own field beside the button, towards
+The **SLurl address bar** button opens its own field beside the button, towards
 the inside of the viewport. Reclicking closes it. Opening refreshes and selects
 the current SLURL for copying or entering a destination, independently of the
 integrated navigation field. **Ctrl+L** opens integrated navigation; this shortcut is configurable. Location
@@ -1246,7 +1246,8 @@ git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 
 The tools check the environment and offer to **repair** it: they install
 whatever is missing (GitHub CLI, the Visual Studio C++ tools, Rust), clone
-the Legacy Viewer sources next to the repository, and download the Rust
+the reference viewers' sources (the Second Life viewer, Firestorm and
+Alchemy) next to the repository, and download the Rust
 toolchain and the crates. On Linux, `aurora-tools.sh` is the same tool (see
 [Installing on Linux](docs/LINUX.md#development-environment)). Then, driven by
 the keyboard: release /
@@ -1422,17 +1423,23 @@ its own task in its own git worktree:
   captures, diagnostics) and profiling
 - [docs/IK_EDIT.md](docs/IK_EDIT.md) — frozen-pose skeleton editor
 
-Pull requests follow the [pull request template](.github/pull_request_template.md):
-a check lists what a description is missing, and maintainers review a PR
+Pull requests follow the [pull request template](.github/pull_request_template.md),
+whose How to test section gives the testers their steps. A check lists what
+a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
 complete. Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 
-Behaviour follows the Legacy Viewer: its sources are expected next to the repository
-(`../phoenix-firestorm`, cloned from
-[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm)).
+Aurora follows three reference viewers, whose sources are expected next to the
+repository (AGENTS.md, section 2): the network protocol and the rendering follow
+the Default release of the Second Life viewer (`../secondlife-viewer`, from
+[secondlife/viewer](https://github.com/secondlife/viewer)); the features follow
+the better of Firestorm (`../phoenix-firestorm`, from
+[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm))
+and the newest release of Alchemy (`../alchemy-viewer`, from
+[AlchemyViewer/Alchemy](https://github.com/AlchemyViewer/Alchemy)).
 
 Questions and ideas are welcome on [Discord](https://discord.gg/TK4nbMGmKt).
 

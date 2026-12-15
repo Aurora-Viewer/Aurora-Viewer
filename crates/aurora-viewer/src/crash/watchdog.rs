@@ -133,6 +133,11 @@ pub struct State {
     /// (gpu_load.rs, Windows only).
     pub card_used_mb: Option<u64>,
     pub card_others_mb: Option<u64>,
+    /// The web page plugins running (aurora-media's `WebPages`): how many,
+    /// and the seconds since the newest and the oldest started. Each runs a
+    /// Chromium of its own, whose GPU work a loss can follow; written as 0
+    /// with none, which an older viewer's report cannot say.
+    pub web_pages: (usize, u64, u64),
 }
 
 /// The words of [`State::effects`], before an optional level number.
@@ -156,6 +161,7 @@ pub const EFFECT_WORDS: &[&str] = &[
     "aa-dlss",
     "aa-dlaa",
     "aa-dlss-rr",
+    "aa-metalfx",
     "dlss-fg",
     "blend-exact",
     "bloom",
@@ -200,6 +206,8 @@ pub const OPTION_WORDS: &[&str] = &[
     // Anti-aliasing, graphics card, frames per second, parcels
     "aa",
     "dlss",
+    "metalfx",
+    "metalfx-reactive",
     "overlays",
     "scale-auto",
     "scale",
@@ -222,6 +230,8 @@ pub const OPTION_WORDS: &[&str] = &[
     "particles",
     "attached-particles",
     "occlusion",
+    "smooth-lod",
+    "object-fade",
     "tex-auto",
     "tex-mb",
     "aniso",
@@ -277,6 +287,11 @@ pub const OPTION_WORDS: &[&str] = &[
     "water-caustics",
     "water-splashes",
     "water-bubbles",
+    "wet-avatars",
+    "wet-beads",
+    "wet-line",
+    "wet-drips",
+    "wet-others",
     // Image
     "specular-aa",
     "blend",
@@ -316,7 +331,7 @@ pub const OPTION_WORDS: &[&str] = &[
 pub const WINDOW_STATES: &[&str] = &["focused", "background", "minimized", "occluded"];
 
 impl State {
-    fn lines(&self, out: &mut String) {
+    pub(super) fn lines(&self, out: &mut String) {
         use std::fmt::Write;
         let _ = writeln!(out, "screen={}", self.screen);
         let _ = writeln!(out, "fps={:.1}", self.fps);
@@ -389,6 +404,14 @@ impl State {
         }
         if let Some(mb) = self.card_others_mb {
             let _ = writeln!(out, "card_others_mb={mb}");
+        }
+        match self.web_pages {
+            (0, _, _) => {
+                let _ = writeln!(out, "web_pages=0");
+            }
+            (n, newest, oldest) => {
+                let _ = writeln!(out, "web_pages={n}/{newest}/{oldest}");
+            }
         }
     }
 }
@@ -684,7 +707,16 @@ fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) {
 
 /// The values of `alive.txt`, by key.
 pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
-    super::read_limited(&dir.join("alive.txt"), 4096)
+    read_values(&dir.join("alive.txt"))
+}
+
+/// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
+pub fn read_state_at_loss(dir: &Path) -> Vec<(String, String)> {
+    read_values(&dir.join(super::STATE_AT_LOSS))
+}
+
+fn read_values(path: &Path) -> Vec<(String, String)> {
+    super::read_limited(path, 4096)
         .map(|text| {
             text.lines()
                 .filter_map(|line| line.split_once('='))
@@ -743,5 +775,25 @@ mod tests {
         assert_eq!(value("answered_after_s").as_deref(), Some("12"));
         assert!(!dir.join("freeze.txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_web_pages_are_noted_even_when_none_runs() {
+        let line = |web_pages| {
+            let mut out = String::new();
+            State {
+                web_pages,
+                ..Default::default()
+            }
+            .lines(&mut out);
+            out.lines().find_map(|l| l.strip_prefix("web_pages=")).map(str::to_owned)
+        };
+        // "0" tells a viewer with no web page from one that never noted them
+        assert_eq!(line((0, 0, 0)).as_deref(), Some("0"));
+        assert_eq!(line((2, 12, 185)).as_deref(), Some("2/12/185"));
+        // both pass the report's filter of published values
+        for value in ["0", "2/12/185"] {
+            assert_eq!(super::super::summary::state_value(value).as_deref(), Some(value));
+        }
     }
 }

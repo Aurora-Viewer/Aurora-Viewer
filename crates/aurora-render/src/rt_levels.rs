@@ -135,18 +135,23 @@ impl Making {
     }
 
     /// A bottom level, unless the memory refuses it or a refusal is being
-    /// waited out.
+    /// waited out. An `updated` one is made to be built again in place:
+    /// wgpu then updates it where it stands whenever it is built from the
+    /// geometry of its last build, the vertices alone having moved, at a
+    /// fraction of what a build costs ([`blas_update`]).
     pub(crate) fn blas(
         &mut self,
         device: &wgpu::Device,
         label: &'static str,
         flags: wgpu::AccelerationStructureFlags,
+        updated: bool,
         sizes: wgpu::BlasGeometrySizeDescriptors,
     ) -> Option<wgpu::Blas> {
+        let (flags, update_mode) = blas_update(flags, updated);
         let desc = wgpu::CreateBlasDescriptor {
             label: Some(label),
             flags,
-            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            update_mode,
         };
         self.make(label, Instant::now(), || crate::gpu_alloc::try_blas(device, &desc, sizes))
     }
@@ -197,9 +202,45 @@ impl Making {
     }
 }
 
+/// The flags and the update mode of a bottom level made with `flags`,
+/// `updated` in place or built from scratch each time. wgpu updates a level
+/// only when it has both `ALLOW_UPDATE` and `PreferUpdate` and is built
+/// from the geometry of its last build (the same counts, formats and flags
+/// of its geometries): its first build, and one from other geometry, are
+/// full builds. An update keeps the tree of the last full build and moves
+/// its boxes, which is why it costs a fraction of a build.
+pub(crate) fn blas_update(
+    flags: wgpu::AccelerationStructureFlags,
+    updated: bool,
+) -> (wgpu::AccelerationStructureFlags, wgpu::AccelerationStructureUpdateMode) {
+    if updated {
+        (
+            flags | wgpu::AccelerationStructureFlags::ALLOW_UPDATE,
+            wgpu::AccelerationStructureUpdateMode::PreferUpdate,
+        )
+    } else {
+        (flags, wgpu::AccelerationStructureUpdateMode::Build)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A level is updated in place only with both the flag and the mode
+    /// (wgpu-core `can_update`), and one that is not keeps its flags as
+    /// they were given.
+    #[test]
+    fn an_updated_level_has_the_flag_and_the_mode() {
+        use wgpu::AccelerationStructureFlags as F;
+        use wgpu::AccelerationStructureUpdateMode as M;
+        let (flags, mode) = blas_update(F::PREFER_FAST_BUILD, true);
+        assert_eq!(flags, F::PREFER_FAST_BUILD | F::ALLOW_UPDATE);
+        assert_eq!(mode, M::PreferUpdate);
+        let (flags, mode) = blas_update(F::PREFER_FAST_TRACE, false);
+        assert_eq!(flags, F::PREFER_FAST_TRACE);
+        assert_eq!(mode, M::Build);
+    }
 
     #[test]
     fn a_refusal_is_waited_out_before_the_next_try() {
