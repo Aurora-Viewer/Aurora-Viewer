@@ -26022,6 +26022,11 @@ impl ApplicationHandler for App {
                     for event in crate::demo::map_meshes::events(&mut self.scene, start) {
                         self.world.apply(event);
                     }
+                    // mini,prims,surround: and a region surround of old,
+                    // which the maps leave out
+                    if scenario.split(',').any(|word| word.trim() == "surround") {
+                        self.world.apply(crate::demo::minimap_surround_event(start));
+                    }
                 }
                 // mini,zoom:<px>: both mini-maps at that many pixels per
                 // region for this launch, the saved zoom left alone
