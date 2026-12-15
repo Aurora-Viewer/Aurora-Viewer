@@ -17212,3 +17212,12 @@ ui-weather-fall-opacity = Peittävyys
 ui-weather-thickness = Sumun tiheys
 vehicle-drift = Liikettä tuulen kanssa
 world-ban-wall-group = Vain ryhmän jäsenet
+
+ui-options-far-terrain = Kaukainen maasto
+ui-options-far-terrain-distance = Kaukaisen maaston piirtoetäisyys
+ui-options-far-objects = Kaukaisen maaston kohteet
+ui-options-far-regions = Tallennetut alueet
+ui-options-chat-usernames = Näytä käyttäjätunnukset keskustelussa
+ui-options-bar-scale = Palkkien mittakaava
+ui-options-aurora-ground-sit = Mukauta istuma-asento maastoon
+ui-options-aurora-ground-sit-height = Suurin korkeuden säätö
