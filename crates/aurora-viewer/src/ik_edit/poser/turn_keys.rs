@@ -1,7 +1,9 @@
 //! Q / E, A / D and W / S turn the selected joint while the pointer is over
 //! the Poser's window: 1° a press, 10° with Shift, 0.1° with Ctrl, held
-//! keys repeating; Quit keeps its chord (Ctrl+Q), and so do Undo and Redo
-//! (Ctrl+Z, Ctrl+Y: `history_key` reads them first). The six keys are the
+//! keys repeating. The slow step goes before the app's own chords on these
+//! keys (Close Window on Ctrl+W, a lens shortcut on a rebound key); Quit
+//! keeps its chord (Ctrl+Q), and so do Undo and Redo (Ctrl+Z, Ctrl+Y:
+//! `history_key` reads them first). The six keys are the
 //! user's (Preferences › Shortcuts › Photo, `keybinds::is_poser`). Aurora's
 //! own, after Anamnesis's QuaternionEditor hotkeys
 //! (Anamnesis/Services/Settings.cs, `QuaternionEditor_Rotate*`).
@@ -12,6 +14,13 @@
 //!
 //! Elsewhere the keys walk the avatar and fly the camera as before: the
 //! app asks `poser_takes_key` before it moves anything.
+//!
+//! One answer owns a press, the hold of the last frame drawn:
+//!
+//!   key event ─► app: `poser_takes_key`    no walk, no Close Window, no lens
+//!   next frame ─► `take_turn_presses`      out of the events, first of all
+//!                 `turn_keys`              the hold for the next press, then
+//!                                          the presses taken turn the joint
 use super::*;
 use crate::keybinds::{Action, Binding, Input, KeyBindings, Mods};
 use winit::keyboard::KeyCode;
@@ -131,6 +140,15 @@ pub(super) fn get(ctx: &egui::Context) -> TurnKeys {
         .unwrap_or_else(|| TurnKeys::of(&KeyBindings::default()))
 }
 
+/// A turn key press the Poser took from the frame's events.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Press {
+    key: egui::Key,
+    repeat: bool,
+    axis: usize,
+    degrees: f32,
+}
+
 /// The side after the Mirror shortcut and the side to come back to: Mirror
 /// takes the place of Left or Right, and gives it back.
 fn mirror_switched(side: Side, kept: Side) -> (Side, Side) {
@@ -154,6 +172,54 @@ impl Editor {
     /// interface hidden, they walk.
     pub fn release_turn_keys(&mut self) {
         self.poser.turn_keys = false;
+    }
+
+    /// A frame begins, before anything reads its keys: the presses the app
+    /// left to the Poser (`poser_takes_key`, the same hold) come out of the
+    /// events, so that Close Window does not take Ctrl+W first, and wait
+    /// for `turn_keys`.
+    pub fn take_turn_presses(&mut self, ctx: &egui::Context, kb: &KeyBindings) {
+        self.poser.presses.clear();
+        if !self.poser.active || !self.poser.turn_keys {
+            return;
+        }
+
+        let keys = TurnKeys::of(kb);
+        let mut presses = Vec::new();
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    repeat,
+                    modifiers: m,
+                    ..
+                } = *e
+                else {
+                    return true;
+                };
+                let Some((axis, sign)) = keys.turn_of(key, physical_key) else {
+                    return true;
+                };
+                // Quit keeps its chord, wherever the pointer is
+                if keys.quit.iter().any(|b| b.matches_egui(key, physical_key, m)) {
+                    return true;
+                }
+                let Some(step) = step_of(m.command || m.ctrl, m.shift, m.alt) else {
+                    return true;
+                };
+
+                presses.push(Press {
+                    key,
+                    repeat,
+                    axis,
+                    degrees: sign * step,
+                });
+                false
+            });
+        });
+        self.poser.presses = presses;
     }
 
     /// The Mirror shortcut (`Action::PoserMirror`), while the Poser is open:
@@ -194,6 +260,8 @@ impl Editor {
 
     /// This frame's turn keys: held while the pointer is over the window,
     /// a joint selected and posing on, no text field nor menu in the way.
+    /// The presses taken at the frame's start turn the joint: the hold they
+    /// came under was the last frame's, whatever this one's is.
     pub(super) fn turn_keys(&mut self, ctx: &egui::Context, rig: &Rig, frame: &Frame) {
         let window = egui::Id::unique(window_id(self.compact_mode()));
         let over = ctx
@@ -208,59 +276,32 @@ impl Editor {
             && !ctx.egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer()).is_none();
-        if !self.poser.turn_keys {
-            self.poser.turned = None;
-            return;
-        }
-
         // a key let go ends its undo step
         if self.poser.turned.is_some_and(|key| !ctx.input(|i| i.key_down(key))) {
             self.poser.turned = None;
         }
 
-        let keys = get(ctx);
-        let presses: Vec<_> = ctx.input(|i| {
-            i.events
-                .iter()
-                .filter_map(|e| match *e {
-                    egui::Event::Key {
-                        key,
-                        physical_key,
-                        pressed: true,
-                        repeat,
-                        modifiers: m,
-                        ..
-                    } => {
-                        let (axis, sign) = keys.turn_of(key, physical_key)?;
-                        // Quit keeps its chord, wherever the pointer is
-                        if keys.quit.iter().any(|b| b.matches_egui(key, physical_key, m)) {
-                            return None;
-                        }
-                        let step = step_of(m.command || m.ctrl, m.shift, m.alt)?;
-                        Some((key, m, repeat, axis, sign * step))
-                    }
-                    _ => None,
-                })
-                .collect()
-        });
-        for (key, modifiers, repeat, axis, degrees) in presses {
-            ctx.input_mut(|i| i.consume_key(modifiers, key));
-            let joined = joins(self.poser.turned, key, repeat);
-            self.poser.turned = Some(key);
-            self.turn_joint(rig, frame, axis, degrees, joined);
+        for press in std::mem::take(&mut self.poser.presses) {
+            let joined = joins(self.poser.turned, press.key, press.repeat);
+            self.poser.turned = Some(press.key);
+            self.turn_joint(rig, frame, press.axis, press.degrees, joined);
+        }
+
+        // the pointer gone: the next turn is a step of its own
+        if !self.poser.turn_keys {
+            self.poser.turned = None;
         }
     }
 
     /// Turns the selected joint `degrees` about `axis`, as its X / Y / Z
     /// sliders do (the joints selected with it and Mirror follow). A held
-    /// key's repeats make one undo step with its press.
+    /// key's repeats make one undo step with its press; a new press is a
+    /// step of its own, even the second of a frame.
     pub(super) fn turn_joint(&mut self, rig: &Rig, frame: &Frame, axis: usize, degrees: f32, repeat: bool) {
         let Some(bone) = self.selected else {
             return;
         };
-        if repeat {
-            self.poser.drag_checkpoint = true;
-        }
+        self.poser.drag_checkpoint = repeat;
 
         // the sliders' rotation, whichever transform the window shows
         let transform = std::mem::replace(&mut self.poser.transform, 0);
@@ -438,6 +479,130 @@ mod tests {
         // the interface reads both as "1": the app leaves both to the Poser
         assert!(editor.poser_takes_key(&kb, KeyCode::Digit1, Mods::default()));
         assert!(editor.poser_takes_key(&kb, KeyCode::Numpad1, Mods::default()));
+    }
+
+    /// The head's X, Y and Z angles, as its sliders read them.
+    fn head_angles(editor: &mut Editor, rig: &Rig, frame: &Frame) -> Vec3 {
+        let head = rig.names["mHead"];
+        let transform = std::mem::replace(&mut editor.poser.transform, 0);
+        let angles = editor.joint_value(rig, frame, head).expect("a posed joint");
+        editor.poser.transform = transform;
+        angles
+    }
+
+    /// A key press as the interface receives it.
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    /// One frame's start with `events`: what the Poser took, and how many
+    /// events it left to the rest of the interface.
+    fn taken(editor: &mut Editor, kb: &KeyBindings, events: Vec<egui::Event>) -> (Vec<Press>, usize) {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut left = 0;
+        crate::ui::login::test_output(ctx.run_ui(raw, |ui| {
+            editor.take_turn_presses(ui.ctx(), kb);
+            left = ui.ctx().input(|i| i.events.len());
+        }));
+
+        (editor.poser.presses.clone(), left)
+    }
+
+    #[test]
+    fn two_taps_in_a_frame_are_two_undo_steps() {
+        let (world, mut editor) = super::super::tests::selected_fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = editor.editor_frame(&world).unwrap();
+        let steps = |editor: &Editor| editor.poser.sessions[&world.agent_id].undo.len();
+        let before = steps(&editor);
+
+        editor.turn_joint(&rig, &frame, 0, 1.0, false);
+        editor.turn_joint(&rig, &frame, 0, 1.0, false);
+        assert_eq!(steps(&editor), before + 2);
+
+        editor.turn_joint(&rig, &frame, 0, 1.0, true);
+        assert_eq!(steps(&editor), before + 2, "a repeat joins its hold's step");
+    }
+
+    #[test]
+    fn undo_ends_the_holds_step_and_the_next_turn_starts_from_the_pose() {
+        let (world, mut editor) = super::super::tests::selected_fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = editor.editor_frame(&world).unwrap();
+        let start = head_angles(&mut editor, &rig, &frame).x;
+
+        editor.poser.turned = Some(egui::Key::A);
+        editor.turn_joint(&rig, &frame, 0, STEP_SLOW, false);
+        editor.step_history(&rig, false);
+        assert_eq!(editor.poser.turned, None, "the held key's next repeat is a step of its own");
+
+        // the slow step again: from the pose Undo gave back, not from the
+        // angles the undone turn left
+        editor.turn_joint(&rig, &frame, 0, STEP_SLOW, false);
+        let turned = head_angles(&mut editor, &rig, &frame).x - start;
+        assert!((turned - STEP_SLOW).abs() < 0.01, "{turned}");
+    }
+
+    #[test]
+    fn the_shortcut_gives_back_the_side_the_selector_left_for_mirror() {
+        let (world, mut editor) = super::super::tests::selected_fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = editor.editor_frame(&world).unwrap();
+
+        // Mirror chosen in the selector, from Right
+        editor.set_pose_side(Side::Right, &rig, &frame);
+        editor.set_pose_side(Side::Mirror, &rig, &frame);
+        editor.poser.mirror_asked = true;
+        editor.mirror_shortcut(&rig, &frame);
+        assert_eq!(editor.poser.side, Side::Right);
+    }
+
+    #[test]
+    fn the_poser_takes_its_presses_before_the_shortcuts_read_them() {
+        use egui::Modifiers as M;
+
+        let kb = us_keys();
+        let mut editor = Editor {
+            poser: State {
+                active: true,
+                turn_keys: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Ctrl+W is the slow step, not Close Window; Ctrl+Q stays Quit
+        let events = vec![
+            press(egui::Key::W, M::CTRL),
+            press(egui::Key::Q, M::CTRL),
+            press(egui::Key::F, M::NONE),
+        ];
+        let (presses, left) = taken(&mut editor, &kb, events.clone());
+        assert_eq!(
+            presses,
+            vec![Press {
+                key: egui::Key::W,
+                repeat: false,
+                axis: 2,
+                degrees: -STEP_SLOW,
+            }]
+        );
+        assert_eq!(left, 2);
+
+        // the pointer elsewhere: every key is the interface's
+        editor.poser.turn_keys = false;
+        let (presses, left) = taken(&mut editor, &kb, events);
+        assert!(presses.is_empty());
+        assert_eq!(left, 3);
     }
 
     #[test]
