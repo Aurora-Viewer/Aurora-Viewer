@@ -32,8 +32,9 @@
 //! root object's properties are read the way Area Search reads them
 //! (ObjectSelect / ObjectDeselect in packets, app/owner_derender.rs), and the
 //! object leaves the world once its owner matches. Until that reply (a
-//! round trip) it shows. An object already known to be the owner's (seen
-//! before a teleport or a relog of the session) is hidden on arrival.
+//! round trip) it shows. An object already known to be the owner's (read
+//! earlier, in this session or a past one: world/owner_memory.rs) is hidden
+//! on arrival, and not read again.
 //!
 //! The rules are kept in a file of their own, not in `asset_blacklist.xml`:
 //! that file holds one entry per UUID in Firestorm's format, and the owner's
@@ -72,10 +73,6 @@ pub fn owner_of_hider(by: Uuid) -> Uuid {
     hider(by)
 }
 
-/// Objects whose owner is remembered: past this many, the memory starts
-/// again (a busy region over a long session, temporary spam).
-const KNOWN_MAX: usize = 100_000;
-
 /// The lists whose write was refused: tried again, once more at exit
 /// (`derender::save_before_exit`), and read from here by a login meanwhile.
 pub(super) static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-owner-derender", "owner derender list");
@@ -84,9 +81,10 @@ pub(super) static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFi
 pub struct OwnerRules {
     rules: HashMap<Uuid, Entry>,
     /// The owner of every object read (its properties, or an update that
-    /// named it): a new rule finds its objects here without reading the
-    /// world again, and they are hidden on arrival when they come again.
-    known: HashMap<Uuid, Uuid>,
+    /// named it), kept across sessions: a new rule finds its objects here
+    /// without reading the world again, and they are hidden on arrival when
+    /// they come again.
+    known: super::owner_memory::OwnerMemory,
     /// Objects whose owner was asked for and not answered yet.
     asking: HashSet<Uuid>,
     /// Seats RLVa's `@unsit` held when a rule found them: kept in the world
@@ -113,6 +111,7 @@ impl OwnerRules {
     pub fn load(path: PathBuf) -> Self {
         let mut list = OwnerRules {
             path: Some(path.clone()),
+            known: super::owner_memory::OwnerMemory::load(path.with_file_name(super::owner_memory::FILE)),
             ..OwnerRules::default()
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
@@ -294,7 +293,7 @@ impl OwnerRules {
     /// (sound or particles), or what its properties said before.
     pub(super) fn known_owner(&self, object: &Uuid, update_owner: Uuid) -> Option<Uuid> {
         if update_owner.is_nil() {
-            self.known.get(object).copied()
+            self.known.get(object)
         } else {
             Some(update_owner)
         }
@@ -312,7 +311,7 @@ impl OwnerRules {
     /// A root object whose owner is not known yet: asked once, until
     /// answered or given up (`gave_up`).
     pub(super) fn want_owner(&mut self, key: ObjKey, object: Uuid) {
-        if self.rules.is_empty() || self.known.contains_key(&object) || !self.asking.insert(object) {
+        if self.rules.is_empty() || self.known.contains(&object) || !self.asking.insert(object) {
             return;
         }
         self.lookups.push((key, object));
@@ -333,9 +332,6 @@ impl OwnerRules {
         if owner.is_nil() {
             return false;
         }
-        if self.known.len() >= KNOWN_MAX && !self.known.contains_key(&object) {
-            self.known.clear();
-        }
         self.known.insert(object, owner);
         self.rules.contains_key(&owner)
     }
@@ -343,6 +339,17 @@ impl OwnerRules {
     /// A seat kept in the world whatever its owner's rule (`spared`).
     pub(super) fn spare(&mut self, object: Uuid) {
         self.spared.insert(object);
+    }
+
+    /// The owners read since the last write, written in the background
+    /// now and then (each frame while a rule exists).
+    pub fn save_memory_if_due(&mut self, now: std::time::Instant) {
+        self.known.save_if_due(now);
+    }
+
+    /// The owners read, written before another login and at exit.
+    pub fn save_memory(&mut self) {
+        self.known.save();
     }
 
     /// The objects to read the owner of, taken by the app.

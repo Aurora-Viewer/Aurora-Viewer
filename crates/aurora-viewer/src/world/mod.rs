@@ -225,6 +225,7 @@ pub mod outfit_backup;
 pub mod outfit_folders;
 pub mod outfit_paste;
 pub mod owner_derender;
+pub mod owner_memory;
 pub mod parcel_env;
 pub mod parcel_visibility;
 pub mod parked;
@@ -3807,6 +3808,8 @@ impl World {
                 self.tp_storage = tphistory::HistoryStorage::load(account.join(tphistory::TELEPORT_HISTORY_FILE));
                 self.hud_scales = hud_scale::HudScales::load(account.join(hud_scale::FILE));
                 self.hud_locks = hud_lock::HudLocks::load(account.join(hud_lock::FILE));
+                // the owners read by the last account's rules, before its lists go
+                self.derender.owners.save_memory();
                 self.derender = derender::Derender::load(account.join(derender::FILE));
                 self.friends_only.reload = true;
                 self.media_filter = crate::media::filter::MediaFilter::load(account.join(crate::media::filter::FILE));

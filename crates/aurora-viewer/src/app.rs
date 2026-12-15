@@ -8764,6 +8764,8 @@ impl App {
         self.world.flush_social_history();
         // the recent emojis of a message sent just before
         self.chat_ui.recent_emojis.finish(Duration::from_secs(1));
+        // the owners read for "Derender everything they own" (a cache)
+        self.world.derender.owners.save_memory();
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
