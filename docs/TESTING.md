@@ -7060,6 +7060,15 @@ both open states and the selection count. Capture at frame 620.
   Legacy `min(N.L, shadow)`): the faint ones are then in the shadows' view
   only. With `AURORA_PROFILE=1` and `AURORA_FPS_LIMIT=0`, the `rt lights:`
   line's `reuse` is the pass that sends the further rays.
+- **`AURORA_DEMO_CLOTH=short`**, **`long`** or **`split`** with
+  `AURORA_DEMO_PHYSICS=enhanced` puts a rigged, pleated skirt on the
+  local avatar. Capture after frame 240 to include the hop animation.
+  With `aurora_render::cloth_solve=debug` the log should show a clothing
+  solve with 544 or 800 nodes. Compare with `AURORA_CLOTH_NEDO=0` and
+  the same camera and graphics. Check that the waist stays attached,
+  open panels remain separate and the hem settles after a movement.
+  The solver approximates self-contact using nearby triangles on a
+  proxy mesh. Check actual outfits separately for layering and clipping.
 - **`AURORA_DEMO_SKIRT=1`** (`demo_skirt.rs`): two long skirts on a pale
   floor either side of our avatar, for the traced indirect light on the
   ground under a hem (`AURORA_RT_GI=1`). Each is a black tube that stops

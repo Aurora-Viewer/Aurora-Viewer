@@ -963,6 +963,19 @@ DEALINGS IN THE SOFTWARE.
 
 ## Apache License 2.0 code
 
+Aurora's experimental garment solver uses the [Neural Deformable Optimizer
+(NeDO)](https://zhoujingyu.com/nedo/) by Jingyu Zhou, Chenyang Zhou, Junjie
+Cao, Miles Macklin and Anka He Chen. The [upstream
+revision](https://github.com/zhojyu/nedo/tree/7fdfb8c074c44d8257089f992e37cb431ed58933)
+is provided under the Apache License, Version 2.0, reproduced in
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md). In December 2026 the
+Aurora contributors ported the forward pass in `nedo/nn/network.py` to
+`crates/aurora-render/src/shaders/cloth_nedo.wgsl`, adapted the activation
+and update steps and added Aurora's own garment forces and contact rules.
+`crates/aurora-render/assets/cloth-nedo.f32` contains the network tensors
+from `checkpoints/2026-12-05.pt`, reordered and zero-padded for GPU use.
+The parameters were not retrained.
+
 The parts below are under the Apache License, Version 2.0
 (<http://www.apache.org/licenses/LICENSE-2.0>; its text is also in
 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)). All of them are

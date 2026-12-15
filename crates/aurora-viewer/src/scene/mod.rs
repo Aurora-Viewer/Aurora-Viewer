@@ -4237,6 +4237,7 @@ impl Scene {
         step(&mut slow, "check");
         let t_part = self.parts.lap(Part::SyncApply, t_part);
         self.update_anchors(renderer, world, now, self.sync_check.is_some());
+        renderer.set_cloth_step(self.skin_binds.cloth_step.clone());
         for dirty in self.skin_binds.take_dirty() {
             renderer.set_skin_binds(self.skin_binds.list(), dirty);
         }
@@ -10901,14 +10902,22 @@ mod tests {
         assert_eq!(first[3][3], aurora_render::AVATAR_CLOTH_MARK);
         assert!(first[0][3] > 0.0 && first[2][3] > 0.0);
         assert!(first[1][3] as usize + cloth::FRAME <= scene.skin_binds.list().len());
+        assert!(scene.skin_binds.cloth_step.is_none());
+        world.agent_id = owner;
         scene.pose_cloth(&world, owner, 0, Vec3::ZERO, now + std::time::Duration::from_millis(16));
         assert_eq!(scene.palettes[frame][0][3], first[0][3]);
         assert_ne!(scene.palettes[frame][1][3], first[1][3]);
         assert_eq!(scene.palettes[..frame], old[..frame]);
+        if std::env::var("AURORA_CLOTH_NEDO").as_deref() != Ok("0") {
+            let step = scene.skin_binds.cloth_step.as_ref().expect("local garment step");
+            assert_eq!(step.grid[0], scene.palettes[frame][1][3] as u32);
+            assert!((step.grid[3] + 2 * aurora_render::ClothStep::BLOCKS) as usize <= scene.skin_binds.list().len());
+        }
         scene.body_physics.skirts = 0.0;
         scene.pose_cloth(&world, owner, 0, Vec3::ZERO, now);
         assert_eq!(scene.palettes[frame][3][3], 0.0);
         assert!(!scene.cloth_motion.contains_key(&owner));
+        assert!(scene.skin_binds.cloth_step.is_none());
         for name in ["headdress", "dresser", "dress HUD", "Alpha - Skirt", "skirt belt", "Ballgown boots"] {
             scene.on_hair_object_properties(&mut world, &[props(name)]);
             assert!(!Scene::attachment_root(&world, child).unwrap().skirt, "{name}");

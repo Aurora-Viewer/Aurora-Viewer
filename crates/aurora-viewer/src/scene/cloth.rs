@@ -929,6 +929,9 @@ impl Scene {
     pub(super) fn pose_cloth(&mut self, world: &World, owner: Uuid, slot: usize, eye: Vec3, now: Instant) {
         let first = slot * anim::PALETTE_JOINTS;
         let frame = first + anim::AVATAR_CLOTH;
+        if owner == world.agent_id {
+            self.skin_binds.cloth_step = None;
+        }
         self.palettes[frame][3][3] = 0.0;
         let cfg = self.body_physics;
         let local = owner == world.agent_id || self.watched.contains(&owner);
@@ -1022,12 +1025,30 @@ impl Scene {
         if !ready {
             motion.surface = None;
         }
+        let dt = motion.at.map_or(0.0, |last| now.saturating_duration_since(last).as_secs_f32());
+        let reset = motion.reset_needed(dt, origin, rotation) || motion.resting_body.is_some();
         motion.step(pattern, rotation, origin, body, now, local);
         motion.flip = !motion.flip;
         let data = motion.base + (REST + usize::from(motion.flip) * FRAME) as u32;
         let mut blocks = motion.pack(pattern, body);
         if let Some(surface) = &motion.surface {
             blocks[0].inverse_bind[0][2] = self.skin_binds.cloth_depths(motion.flip, &surface.blocks) as f32;
+        }
+        // A watched avatar may get the local coarse quality, but never
+        // owns our fine solve. The pre-existing clothing controls gate both.
+        if owner == world.agent_id && detail_enabled() {
+            let strength = motion.detail_strength(dt, reset);
+            if strength > 0.0 {
+                let base = self.skin_binds.cloth_detail();
+                let job = motion.detail_step(pattern, dt, reset, data, base);
+                blocks[0].inverse_bind[3] = [
+                    (base + u32::from(motion.flip) * aurora_render::ClothStep::BLOCKS) as f32,
+                    job.grid[1] as f32,
+                    strength,
+                    0.0,
+                ];
+                self.skin_binds.cloth_step = Some(std::sync::Arc::new(job));
+            }
         }
         self.skin_binds.cloth_frame(data, &blocks);
         self.palettes[frame] = [
@@ -1037,6 +1058,11 @@ impl Scene {
             origin.extend(aurora_render::AVATAR_CLOTH_MARK).to_array(),
         ];
     }
+}
+
+fn detail_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_CLOTH_NEDO").as_deref() != Ok("0"))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1070,12 +1096,54 @@ pub(super) struct Motion {
     reference: Option<(Vec3, Quat, Body)>,
     activity: f32,
     flow: f32,
+    detail: f32,
     resting_body: Option<Body>,
     quiet_for: f32,
     quiet_pose: Option<(Vec3, Quat, Body)>,
 }
 
 impl Motion {
+    fn reset_needed(&self, dt: f32, origin: Vec3, rotation: Quat) -> bool {
+        !(0.0001..=0.16).contains(&dt)
+            || self.origin.distance_squared(origin) > 0.9
+            || self.rotation.dot(rotation).abs() < 0.70
+            || self.nodes.len() != N
+    }
+
+    fn detail_strength(&mut self, dt: f32, reset: bool) -> f32 {
+        // Ease back to the settled coarse pose before sleeping. A slight
+        // change of velocity mid-fade must not jump to full strength.
+        if reset {
+            self.detail = 0.0;
+        }
+        let target = 1.0 - ramp(0.22, 0.74, self.quiet_for);
+        self.detail = target.min(self.detail + dt.clamp(0.0, 0.025) * 7.0);
+        ramp(0.0, 1.0, self.detail) * 0.85
+    }
+
+    fn detail_step(&self, pattern: &Pattern, dt: f32, reset: bool, data: u32, base: u32) -> aurora_render::ClothStep {
+        let rows = if pattern.length > 0.48 { 25 } else { 17 };
+        let mask = pattern
+            .columns
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (i, &source)| bits | (u32::from(i == source) << i));
+        let grid =
+            |point: &dyn Fn(usize) -> Vec3| std::array::from_fn(|r| std::array::from_fn(|c| point(r * COLS + c).extend(0.0).to_array()));
+        aurora_render::ClothStep {
+            timing: [
+                dt.clamp(1.0 / 240.0, 1.0 / 45.0),
+                pattern.length,
+                self.flow.clamp(0.0, 1.0),
+                f32::from(reset),
+            ],
+            grid: [data, rows, mask, base],
+            down: (self.rotation.conjugate() * Vec3::NEG_Z).extend(f32::from(self.flip)).to_array(),
+            rest: grid(&|i| pattern.grid[i]),
+            guide: grid(&|i| self.nodes[i].draped),
+        }
+    }
+
     fn activity(&mut self, origin: Vec3, rotation: Quat, body: Body, dt: f32) -> f32 {
         let Some((pivot, q, legs)) = &mut self.reference else {
             self.reference = Some((origin, rotation, body));
@@ -1133,10 +1201,7 @@ impl Motion {
             return;
         }
         self.at = Some(now);
-        let reset = !(0.0001..=0.16).contains(&dt)
-            || self.origin.distance_squared(origin) > 0.9
-            || self.rotation.dot(rotation).abs() < 0.70
-            || self.nodes.len() != N;
+        let reset = self.reset_needed(dt, origin, rotation);
         if reset {
             self.reference = None;
             self.flow = 0.0;
@@ -1513,6 +1578,70 @@ impl Motion {
     }
 }
 
+impl Scene {
+    /// Rigged skirt with a pinned waist and fine pleats. An open cut
+    /// really omits the side panels, including their vertices.
+    pub fn install_demo_cloth(&mut self, renderer: &mut aurora_render::Renderer, length: f32, split: bool) {
+        use super::jobs::{FaceGeom, PreparedGeom};
+        let id = crate::demo::skirt::CLOTH_MESH;
+        let rig = &self.avatar_lib.rig;
+        let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        let pelvis = rest[rig.pelvis];
+        self.meshes.insert_demo_skin(
+            id,
+            aurora_assets::SkinInfo {
+                joint_names: vec!["mPelvis".into()],
+                inverse_bind: vec![pelvis.inverse()],
+                ..Default::default()
+            },
+        );
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let panels: &[(f32, f32)] = if split { &[(-0.105, 0.21), (0.395, 0.21)] } else { &[(0.0, 1.0)] };
+        for &(start, width) in panels {
+            let first = vertices.len() as u16;
+            for y in 0..=40u16 {
+                let t = f32::from(y) / 40.0;
+                for x in 0..=64u16 {
+                    let u = start + width * f32::from(x) / 64.0;
+                    let a = u * std::f32::consts::TAU;
+                    let normal = Vec3::new(a.cos(), a.sin(), 0.0);
+                    let r = 0.02 * t + 0.012 * t * (a * 12.0).sin();
+                    let p = Vec3::new((0.175 + r) * normal.x, (0.235 + r) * normal.y, 0.04 - (length + 0.04) * t);
+                    vertices.push(aurora_render::Vertex::new(
+                        pelvis.transform_point3(p).to_array(),
+                        normal.to_array(),
+                        [u, t],
+                    ));
+                    if x < 64 && y < 40 {
+                        let k = first + 65 * y + x;
+                        indices.extend([k, k + 65, k + 66, k, k + 66, k + 1]);
+                    }
+                }
+            }
+        }
+        let skin = vec![
+            aurora_render::SkinVertex {
+                joints: [0; 4],
+                weights: [u16::MAX, 0, 0, 0]
+            };
+            vertices.len()
+        ];
+        for lod in 0..4 {
+            let face = FaceGeom {
+                vertices: vertices.clone(),
+                indices: indices.clone(),
+                skin: Some(skin.clone()),
+            };
+            self.upload_geom(
+                renderer,
+                GeomKey::Mesh { id, lod, alt: 0 },
+                PreparedGeom::new(vec![Some(face)], Vec3::splat(-1.5), Vec3::splat(1.5), true, None),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1589,6 +1718,34 @@ mod tests {
         let mut points = skirt_points(0.88);
         points.retain(|p| p.y.abs() < 0.091);
         Pattern::fit(points, vec![], body(0.0, 0.0, 0.0), sizes()).unwrap()
+    }
+
+    #[test]
+    fn detail_follows_the_cut_clamps_stalls_and_sleeps_before_the_guides() {
+        let mut motion = Motion::default();
+        let mut now = Instant::now();
+        for pat in [pattern(0.29), pattern(0.88), panels()] {
+            let legs = body(0.0, 0.0, 0.0);
+            motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, now, true);
+            let job = motion.detail_step(&pat, 0.5, true, 257, 340);
+            assert_eq!(job.grid[1], if pat.length > 0.48 { 25 } else { 17 });
+            assert_eq!(job.grid[2] != 0xffff, pat.split());
+            assert!(job.timing[0] < 0.023);
+            assert_eq!(job.timing[3], 1.0);
+            assert_eq!(job.rest[8][15], pat.grid[N - 1].extend(0.0).to_array());
+            assert_eq!(job.guide[4][8], motion.nodes[72].draped.extend(0.0).to_array());
+            motion.detail_strength(0.0, true);
+            let mut peak = 0.0_f32;
+            for _ in 0..65 {
+                now += std::time::Duration::from_millis(16);
+                motion.step(&pat, Quat::IDENTITY, Vec3::ZERO, legs, now, true);
+                peak = peak.max(motion.detail_strength(0.016, false));
+            }
+            assert!(peak > 0.8);
+            assert_eq!(motion.detail, 0.0);
+            assert!(motion.resting_body.is_some());
+            now += std::time::Duration::from_millis(200);
+        }
     }
 
     #[test]

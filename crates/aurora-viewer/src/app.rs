@@ -27386,6 +27386,17 @@ impl ApplicationHandler for App {
                     self.world.apply(ev);
                 }
             }
+            if let Some((length, split)) = crate::demo::skirt::cloth() {
+                if let Some(g) = &mut self.gfx {
+                    self.scene.install_demo_cloth(&mut g.renderer, length, split);
+                }
+                for ev in crate::demo::skirt::cloth_events() {
+                    if let NetEvent::ObjectProperties(properties) = &ev {
+                        self.scene.on_hair_object_properties(&mut self.world, properties);
+                    }
+                    self.world.apply(ev);
+                }
+            }
             // AURORA_DEMO_PHYSICS_EDIT: after the layer above, which a new
             // layer replaces
             self.demo_physics_editor();

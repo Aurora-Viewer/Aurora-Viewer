@@ -47,6 +47,8 @@ pub(super) struct SkinBinds {
     cloth: HashMap<Uuid, u32>,
     // One ping-pong buffer for the local wearer's live lower-body depths.
     cloth_depths: Option<u32>,
+    cloth_detail: Option<u32>,
+    pub(super) cloth_step: Option<std::sync::Arc<aurora_render::ClothStep>>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
@@ -369,6 +371,24 @@ impl SkinBinds {
         start as u32
     }
 
+    /// Reserved only for the local garment. Never recycle this range
+    /// into another attachment while a previous palette may reference it.
+    pub(super) fn cloth_detail(&mut self) -> u32 {
+        if let Some(first) = self.cloth_detail {
+            return first;
+        }
+        let count = aurora_render::ClothStep::BLOCKS * 2;
+        let first = self.alloc(count);
+        let range = first as usize..(first + count) as usize;
+        self.list[range.clone()].fill(SkinBind {
+            inverse_bind: [[0.0; 4]; 4],
+            joint: [0; 4],
+        });
+        self.mark(range);
+        self.cloth_detail = Some(first);
+        first
+    }
+
     pub(super) fn retain_cloth(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {
         self.cloth.retain(|owner, base| {
             if keep(owner) {
@@ -379,6 +399,14 @@ impl SkinBinds {
             }
             false
         });
+        if self.cloth_step.as_ref().is_some_and(|step| {
+            !self.cloth.values().any(|&first| {
+                step.grid[0] == first + super::cloth::REST as u32
+                    || step.grid[0] == first + (super::cloth::REST + super::cloth::FRAME) as u32
+            })
+        }) {
+            self.cloth_step = None;
+        }
     }
 
     pub(super) fn list(&self) -> &[SkinBind] {

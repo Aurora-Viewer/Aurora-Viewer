@@ -213,6 +213,7 @@ fn scene_gpu(
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
+        cloth_step: None,
         prev_models: records.prev_models.clone(),
         prev_palettes: prev_palettes.clone(),
         records_key: (records.generation, bind_generation),
@@ -246,6 +247,7 @@ pub struct Renderer {
     /// submitted first in the frame's submit.
     pub uploads: UploadQueue,
     pub records: RecordStore,
+    cloth_step: Option<std::sync::Arc<crate::ClothStep>>,
     hair: crate::hair_pose::Pool,
     pub textures: TextureTable,
     /// Video memory budget and use of the moment, as the driver reports
@@ -913,6 +915,7 @@ impl Renderer {
             geometry,
             uploads,
             records,
+            cloth_step: None,
             hair,
             textures,
             video_memory,
@@ -1010,7 +1013,7 @@ impl Renderer {
 
     /// The scene's buffers as they are now, for a frame packet.
     fn scene_gpu(&self) -> SceneGpu {
-        scene_gpu(
+        let mut scene = scene_gpu(
             &self.records,
             &self.cull,
             &self.textures,
@@ -1021,7 +1024,14 @@ impl Renderer {
             &self.avatar_wet_buffer,
             &self.hair,
             self.bind_generation,
-        )
+        );
+        scene.cloth_step.clone_from(&self.cloth_step);
+        scene
+    }
+
+    /// The local garment shares one immutable step across all views.
+    pub fn set_cloth_step(&mut self, step: Option<std::sync::Arc<crate::ClothStep>>) {
+        self.cloth_step = step;
     }
 
     fn make_skin_bind_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {

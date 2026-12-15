@@ -104,6 +104,7 @@ pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
+mod cloth_solve;
 mod fog;
 mod frame_gen;
 mod frame_gen_present;
@@ -113,6 +114,7 @@ pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 mod gtao;
+pub use cloth_solve::ClothStep;
 mod hair_pose;
 mod helpers;
 mod histogram;
@@ -542,6 +544,11 @@ mod shader_tests {
         let src = crate::hair_pose::source(features);
         assert!(src.contains("let row = hair_row(in.instance, in.vertex);"));
         validate(&src);
+    }
+
+    #[test]
+    fn clothing_optimizer_shader_is_valid() {
+        validate(&crate::cloth_solve::source());
     }
 
     #[test]

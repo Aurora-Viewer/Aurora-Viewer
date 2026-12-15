@@ -2823,6 +2823,7 @@ pub(crate) struct Backend {
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
+    cloth_solver: crate::cloth_solve::Solver,
     hair_pose: Option<crate::hair_pose::Pass>,
     /// The scene moved as a whole (`FramePacket::motion_cut`) and no frame
     /// was submitted since: the next one takes its matrices as the previous.
@@ -6969,6 +6970,7 @@ impl Backend {
             label_depth,
             impostors,
             motion_history,
+            cloth_solver: Default::default(),
             hair_pose,
             motion_cut: true,
             motion_kept: false,
@@ -15841,6 +15843,7 @@ impl Backend {
             );
         }
 
+        self.cloth_solver.encode(&self.device, &self.queue, &mut encoder, &scene);
         if let Some(hair) = &self.hair_pose {
             hair.encode(&self.device, &mut encoder, &scene);
         }

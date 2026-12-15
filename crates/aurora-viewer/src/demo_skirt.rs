@@ -32,6 +32,55 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub const FIRST_ID: u32 = 87_900;
+pub const CLOTH_MESH: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0003_0000_0580);
+
+/// A separate physics fixture so the original shadow scene is unchanged.
+pub fn cloth() -> Option<(f32, bool)> {
+    match std::env::var("AURORA_DEMO_CLOTH").as_deref() {
+        Ok("short") => Some((0.30, false)),
+        Ok("long") => Some((0.85, false)),
+        Ok("split") => Some((0.85, true)),
+        _ => None,
+    }
+}
+
+pub fn cloth_events() -> [NetEvent; 2] {
+    let mesh = aurora_prim::SculptParams {
+        texture: CLOTH_MESH,
+        sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+    };
+    let mut skirt = prim(
+        FIRST_ID + 90,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::ONE,
+        aurora_prim::VolumeParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        te([0.13, 0.37, 0.65, 1.0], 0, false, 0.0),
+        ExtraParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        "",
+    );
+    skirt.parent_id = WEARER;
+    skirt.state = PELVIS_POINT.rotate_right(4);
+    let props = aurora_net::build::ObjectProps {
+        object_id: skirt.full_id,
+        name: "Demo Skirt".into(),
+        full: true,
+        ..Default::default()
+    };
+    [
+        NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![skirt],
+        },
+        NetEvent::ObjectProperties(vec![props]),
+    ]
+}
 
 /// The floor (m), and how far over the land's highest point under it its
 /// top stands.
@@ -138,6 +187,11 @@ fn look() -> Vec3 {
 /// with the sun ahead (`AURORA_DEMO_SUN=27,30`), down at the hem and the
 /// floor before it, as a third-person view close behind an avatar.
 pub fn view() -> Option<(Vec3, Vec3)> {
+    if cloth().is_some() {
+        let p = place();
+        let at = p + Vec3::Z * (height(p.x, p.y) + 0.73);
+        return Some((at + Vec3::new(-1.75, -0.66, 0.22), at));
+    }
     let asked = std::env::var("AURORA_DEMO_SKIRT").ok().as_deref().and_then(asked)?;
     if !asked.worn {
         return None;

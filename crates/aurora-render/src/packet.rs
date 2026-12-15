@@ -81,6 +81,7 @@ pub(crate) struct SceneGpu {
     pub records: wgpu::Buffer,
     pub palettes: wgpu::Buffer,
     pub skin_binds: wgpu::Buffer,
+    pub cloth_step: Option<std::sync::Arc<crate::ClothStep>>,
     pub hair: crate::hair_pose::Frame,
     /// What the records' model matrices and the palettes were when the last
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).

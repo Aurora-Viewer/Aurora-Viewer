@@ -184,14 +184,6 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
             fall += delta * (wu[x] * dv[y]);
         }
     }
-    let across = cloth_unit(side + around * (2.54647909 / radius), side);
-    let out_dir = cloth_unit(cross(across, vec3<f32>(0.0, 0.0, 1.0) - fall * (8.0 / info.x)), radial);
-    if (lighting) {
-        let moved = mat3x3<f32>(out_dir, across, cross(out_dir, across));
-        let old = mat3x3<f32>(radial, side, vec3<f32>(0.0, 0.0, 1.0));
-        result.linear = basis * moved * transpose(old) * mat3x3<f32>(bind[0].xyz, bind[1].xyz, bind[2].xyz);
-        result.weight = release * gain;
-    }
     // Short pleats retain their fitted position plus the moving part
     // of the simulation. Free panels use the full neutral-space offset.
     var free = mix(fitted, neutral, release) + shift * motion;
@@ -209,6 +201,57 @@ fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x
         let p = neutral.xz - bridge.zw;
         let difference = vec2<f32>(bridge.y * p.x - bridge.x * p.y, dot(bridge.xy, p));
         free += vec3<f32>(difference.x, 0.0, difference.y) * blend;
+    }
+    // Only the local garment has a fine grid. Use the same continuous
+    // basis for its displacement and both derivatives. A slit carries
+    // zero offset outside its panels. Leave fitted pleats close to the rig.
+    let detail = skin_binds[grid].inverse_bind[3];
+    let base = u32(detail.x);
+    let rows = u32(detail.y);
+    if (base > 0u && (rows == 17u || rows == 25u) && base + 200u <= arrayLength(&skin_binds)) {
+        let scale = vec2f(2.0, f32(rows - 1u) * 0.125);
+        let uv = vec2f(u,v) * scale;
+        let center = floor(uv + 0.5);
+        let f = uv - center;
+        let wx = cloth_weights(f.x);
+        let wy = cloth_weights(f.y);
+        let dx = cloth_slopes(f.x) * scale.x;
+        let dy = cloth_slopes(f.y) * scale.y;
+        // A small change near a limb axis can flip the exit side of the
+        // projection. Let the stable guide choose that side and ease the
+        // detail in as the fabric clears the contact patch.
+        var gap = 1.0;
+        for (var k = 0u; k < 4u; k++) {
+            let pair = skin_binds[grid + 37u + k].inverse_bind;
+            for (var j = 0u; j < 4u; j += 2u) {
+                let cap = pair[j];
+                let axis = pair[j+1u] - cap;
+                let t = clamp(dot(free - cap.xyz, axis.xyz) / max(dot(axis.xyz, axis.xyz), 1e-8), 0.0, 1.0);
+                let nearest = cap + t * axis;
+                gap = min(gap, distance(free, nearest.xyz) - nearest.w);
+            }
+        }
+        let strength = detail.z * mix(1.0, 0.48, fitted_part) * smoothstep(-0.026, 0.050, gap);
+        var extra = vec3f(0.0);
+        for (var y = 0u; y < 3u; y++) {
+            let start = 32u * u32(clamp(i32(center.y) + i32(y) - 1, 0, i32(rows)-1));
+            for (var x = 0u; x < 3u; x++) {
+                let i = start + ((u32(center.x) + x + 31u) & 31u);
+                let d = skin_binds[base + i / 4u].inverse_bind[i % 4u].xyz * strength;
+                extra += d * (wx[x] * wy[y]);
+                around += d * (dx[x] * wy[y]);
+                fall += d * (wx[x] * dy[y]);
+            }
+        }
+        free += extra * motion;
+    }
+    let across = cloth_unit(side + around * (2.54647909 / radius), side);
+    let out_dir = cloth_unit(cross(across, vec3<f32>(0.0, 0.0, 1.0) - fall * (8.0 / info.x)), radial);
+    if (lighting) {
+        let moved = mat3x3<f32>(out_dir, across, cross(out_dir, across));
+        let old = mat3x3<f32>(radial, side, vec3<f32>(0.0, 0.0, 1.0));
+        result.linear = basis * moved * transpose(old) * mat3x3<f32>(bind[0].xyz, bind[1].xyz, bind[2].xyz);
+        result.weight = release * gain;
     }
     // Preserve clearance on the fitted thigh even where the front/back
     // rays miss a side seam. Let the pleat slide along the silhouette.
