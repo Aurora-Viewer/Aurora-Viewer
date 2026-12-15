@@ -7709,10 +7709,10 @@ mod imp {
             hudless: &wgpu::TextureView,
             out: &wgpu::TextureView,
             reset: bool,
-        ) -> Result<Option<(wgpu::CommandBuffer, bool)>, String> {
+        ) -> Result<Option<(wgpu::CommandBuffer, bool)>, super::FgFailed> {
             let (token, mut constants) = self.fg_frame.take().ok_or("no DLSS evaluate this frame")?;
             if !self.on() || self.lost.get() {
-                return Err(String::from("DLSS is off"));
+                return Err("DLSS is off".into());
             }
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
@@ -7839,10 +7839,12 @@ mod imp {
                 // counted from inside the lock (a wait on it is no setup
                 // of this thread's)
                 let _setup = making.then(|| crate::setup_work::begin("DLSS frame generation's first frame"));
-                let ran = own.as_hal_mut::<Vulkan, _, _>(|e| {
-                    let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
+                // (the evaluate's `sl::Result` kept beside the message:
+                // `fg_made_after` reads it; `None` for a failure before it)
+                let ran = own.as_hal_mut::<Vulkan, _, _>(|e| -> Result<(), (Option<i32>, String)> {
+                    let cmd = e.ok_or((None, String::from("not a Vulkan encoder")))?.raw_handle();
                     let token = token as sl::FrameToken;
-                    sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| format!("slSetConstants: {e}"))?;
+                    sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| (None, format!("slSetConstants: {e}")))?;
                     let tags = [
                         sl::ResourceTag::new(&mut hudless_r, sl::buffer::HUDLESS_COLOR, extent),
                         sl::ResourceTag::new(&mut out_r, sl::buffer::SCALING_OUTPUT_COLOR, extent),
@@ -7851,16 +7853,21 @@ mod imp {
                     ];
                     let mut inputs = vec![(&raw const handle).cast::<sl::Base>()];
                     inputs.extend(tags.iter().map(|tag| (&raw const *tag).cast::<sl::Base>()));
-                    sl::check((lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd))
-                        .map_err(|e| format!("slEvaluateFeature (frame generation): {e}"))
+                    let code = (lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd);
+                    sl::check(code).map_err(|e| (Some(code), format!("slEvaluateFeature (frame generation): {e}")))
                 });
-                // (made only on success: a failed creation leaves sl-ngx
-                // with no feature, which the next evaluate makes, through
-                // the gate, whatever its shape; a failed evaluate of the
-                // feature made leaves it as it was)
+                // (what sl-ngx holds after it, from its code: a feature
+                // NGX made and refused the frame of is kept, and the next
+                // evaluate takes it with a reset; one NGX did not make is
+                // made at the next evaluate, through the gate, whatever its
+                // shape: a failed creation, or a new device's first)
+                let code = match &ran {
+                    Ok(()) => Some(sl::OK),
+                    Err((code, _)) => *code,
+                };
+                fg.made = super::fg_made_after(code, shape, fg.made);
                 if making {
-                    fg.made = ran.is_ok().then_some(shape);
-                    if ran.is_ok() {
+                    if fg.made == Some(shape) {
                         fg_made_again(room);
                     } else {
                         // (the room was there: no longer held for it,
@@ -7868,17 +7875,25 @@ mod imp {
                         FG_HELD.store(false, Ordering::Relaxed);
                     }
                 }
-                Some(ran.map(|()| Fg::Ran { made: making }))
+                Some(ran.map(|()| Fg::Ran { made: making }).map_err(|(_, e)| e))
             })
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
-            let made = match r? {
-                Fg::Ran { made } => made,
-                Fg::Held(old, why) => {
+            let made = match r {
+                Ok(Fg::Ran { made }) => made,
+                Ok(Fg::Held(old, why)) => {
                     if let Some(old) = old {
                         fg_free_after(&self.queue, lib, self.start, self.lost.clone(), old, why);
                     }
                     return Ok(None);
+                }
+                // (submitted all the same: making the feature records into
+                // them, sl-ngx's README)
+                Err(error) => {
+                    return Err(super::FgFailed {
+                        error,
+                        commands: Some(own.finish()),
+                    });
                 }
             };
             // (its own inputs are drawn for the next frame, `fg_inputs`)
@@ -8252,7 +8267,7 @@ mod imp {
             _: &wgpu::TextureView,
             _: &wgpu::TextureView,
             _: bool,
-        ) -> Result<Option<(wgpu::CommandBuffer, bool)>, String> {
+        ) -> Result<Option<(wgpu::CommandBuffer, bool)>, super::FgFailed> {
             match self.0 {}
         }
 
@@ -8415,6 +8430,49 @@ pub(crate) const FG_RESIZED: &str = "the window resized";
 )]
 fn fg_hold_kept(why: &str) -> bool {
     why == FG_RESIZED
+}
+
+/// A frame generation evaluate that failed (`Dlss::generate`): why, for
+/// the log, and the commands recorded before it failed, to submit all the
+/// same: making the feature records into them (sl-ngx's README).
+pub(crate) struct FgFailed {
+    pub error: String,
+    pub commands: Option<wgpu::CommandBuffer>,
+}
+
+impl From<String> for FgFailed {
+    fn from(error: String) -> Self {
+        Self { error, commands: None }
+    }
+}
+
+impl From<&str> for FgFailed {
+    fn from(error: &str) -> Self {
+        Self::from(String::from(error))
+    }
+}
+
+/// Frame generation's feature as sl-ngx holds it after an evaluate of
+/// `shape`, from the evaluate's `sl::Result` (`code`; `None` where it
+/// failed before the evaluate) and the feature `before` it (sl-ngx's
+/// README): `eOk`, and `eErrorComputeFailed` (NGX made or had it and
+/// refused the frame), keep this shape's; `eErrorNGXFailed` says NGX did
+/// not make it, none is kept and the next evaluate makes it; any other
+/// error comes before NGX is called and leaves it as it was.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn fg_made_after<S: Copy>(code: Option<i32>, shape: S, before: Option<S>) -> Option<S> {
+    // (`sl::Result`'s values: `eOk`, `eErrorNGXFailed`, `eErrorComputeFailed`)
+    const OK: i32 = 0;
+    const NGX_FAILED: i32 = 15;
+    const COMPUTE_FAILED: i32 = 22;
+    match code {
+        Some(OK | COMPUTE_FAILED) => Some(shape),
+        Some(NGX_FAILED) => None,
+        _ => before,
+    }
 }
 
 /// The room for frame generation's feature, as its gate reads it.
@@ -8699,7 +8757,7 @@ impl SimMarks {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "15093dbcb0309a375a64f448748caad1f84e743c";
+pub(crate) const SL_NGX_COMMIT: &str = "37f716e302589feaab54e0d8e1524e3454daf8f1";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
@@ -8770,9 +8828,25 @@ impl DlssExposure {
 mod tests {
     use super::{
         Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits,
-        fg_hold_kept, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
+        fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
+
+    /// After frame generation's evaluate, sl-ngx holds this shape's
+    /// feature on `eOk` and `eErrorComputeFailed` (22, the frame refused),
+    /// none on `eErrorNGXFailed` (15, not made), and the one before on any
+    /// other error, or one before the evaluate.
+    #[test]
+    fn fg_made_follows_sl_ngx_codes() {
+        let (before, shape) = (Some(1), 2);
+        assert_eq!(fg_made_after(Some(0), shape, before), Some(2));
+        assert_eq!(fg_made_after(Some(22), shape, before), Some(2));
+        assert_eq!(fg_made_after(Some(22), shape, None), Some(2));
+        assert_eq!(fg_made_after(Some(15), shape, before), None);
+        assert_eq!(fg_made_after(Some(20), shape, before), Some(1));
+        assert_eq!(fg_made_after(Some(25), shape, None), None);
+        assert_eq!(fg_made_after(None, shape, before), Some(1));
+    }
 
     /// Super resolution works with the viewer's exposure unless
     /// `AURORA_DLSS_EXPOSURE=dlss` asks for DLSS's own; Ray Reconstruction
