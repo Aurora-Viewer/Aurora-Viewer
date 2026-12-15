@@ -16718,11 +16718,13 @@ What the inventory must show with these scenarios:
   underside; `below` and `map-below` put it under the deck's edge, where
   it shows both. `map`: the deck has a PBR material whose emissive colour
   is white and whose emissive map is black, as many materials that do not
-  glow are exported: the view draws no glow on it. With `AURORA_RT_GI=1`,
-  `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40` and a capture at frame
-  2400 (the ray tracer starts after some seconds: the log's `ray tracer
-  made in … ms on a worker` line must come before the capture, so capture
-  later or set `AURORA_FPS_LIMIT=60` where the frames come faster), the
+  glow are exported: the view draws no glow on it. With
+  `AURORA_RT_SHADOWS=1` (the indirect light traces nothing without the
+  sun's traced shadows), `AURORA_RT_GI=1`, `AURORA_DEMO_TOD=5`,
+  `AURORA_DEMO_SUN=200,40` and a capture at frame 2400 (the ray tracer
+  starts after some seconds: the log's `ray tracer made in … ms on a
+  worker` line must come before the capture, so capture later or set
+  `AURORA_FPS_LIMIT=60` where the frames come faster), the
   floor in the deck's shade is as dark as under the plain deck of `1`; with
   `AURORA_RT_AB=glowmap,off` it is white from beside, the deck's
   underside taken for a lamp by the rays, and not from `map-below`, where
