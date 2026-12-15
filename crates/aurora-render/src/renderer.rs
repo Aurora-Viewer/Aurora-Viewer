@@ -15664,10 +15664,14 @@ impl Backend {
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
         let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
         let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
-        let folded = self
-            .pipelines
-            .fold
-            .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+        let folded = self.pipelines.fold.frame(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            pipelines_settled,
+            self.settings.shader_fold,
+        );
         let folded = folded.as_deref();
         // the water's own set (the pass that draws it reads this buffer too)
         let water_words = pipeline_fold::WaterWords {
@@ -15683,6 +15687,7 @@ impl Backend {
             &fold_words,
             (!lists.water.is_empty()).then_some(&water_words),
             pipelines_settled,
+            self.settings.shader_fold,
         );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance

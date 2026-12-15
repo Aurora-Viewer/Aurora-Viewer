@@ -39,8 +39,11 @@
 //! `AURORA_PIPELINE_FOLD_WATER=off` or `alt` is `AURORA_PIPELINE_FOLD`'s, for
 //! the water alone.
 //!
-//! `AURORA_PIPELINE_FOLD=off` turns it off, `alt` five seconds in ten, to
-//! measure it in one session ([`Mode`]).
+//! The Preferences turn it off, the water's sets with the scene's ("Shader
+//! optimization", on by default: `RenderSettings::shader_fold`).
+//! `AURORA_PIPELINE_FOLD=off` turns it off too, `alt` five seconds in ten, to
+//! measure it in one session ([`Mode`]); neither turns it on against the
+//! Preferences.
 //!
 //! The frame's other switches are folded too, in groups ([`more`]): the
 //! other mode words, the shadows on or off, the fog's mode, a mirror or
@@ -935,7 +938,10 @@ impl Folder {
     /// pipelines). A worker it starts joins `workers`, which the renderer
     /// waits for before it closes; none is started unless `settled`
     /// ([`settled`]), nor for a set refused ([`Session`]). None once the
-    /// folding is off for the session ([`SCENE_REFUSED`]).
+    /// folding is off for the session ([`SCENE_REFUSED`]), and while `on` is
+    /// false: the Preferences' "Shader optimization" is off
+    /// (`RenderSettings::shader_fold`), the sets made are kept and nothing
+    /// more is compiled.
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
@@ -943,12 +949,13 @@ impl Folder {
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<Set>> {
         if SCENE_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, lost, workers, words, settled);
+        let drawn = self.frame_folding(device, lost, workers, words, settled, on);
         if self.fold.refused {
             refuse_scene_for_session("a set's worker failed");
             return None;
@@ -963,9 +970,10 @@ impl Folder {
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
-        let now = self.switches(words, SystemTime::now());
+        let now = self.switches(words, SystemTime::now(), on);
         if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
             return self.fold.frame_idle(now);
         }
@@ -993,12 +1001,13 @@ impl Folder {
         words: &Words,
         water: Option<&WaterWords>,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<WaterSet>> {
         if WATER_REFUSED.load(Ordering::Relaxed) {
             self.water.refuse();
             return None;
         }
-        let drawn = self.frame_water_folding(device, lost, workers, words, water, settled);
+        let drawn = self.frame_water_folding(device, lost, workers, words, water, settled, on);
         if self.water.refused {
             refuse_water_for_session("a set's worker failed");
             return None;
@@ -1014,13 +1023,14 @@ impl Folder {
         words: &Words,
         water: Option<&WaterWords>,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<WaterSet>> {
         let clock = SystemTime::now();
         let water = water.map(|water| WaterSwitches::of(water, self.above));
         self.above = water.is_some_and(|water| water.above);
         let now = water
             .filter(|_| self.water_mode.folds(clock))
-            .and_then(|water| Some(self.switches(words, clock)?.with_water(water)));
+            .and_then(|water| Some(self.switches(words, clock, on)?.with_water(water)));
         let sources = self.water_sources.as_ref()?;
         if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
             return self.water.frame_idle(now);
@@ -1040,10 +1050,10 @@ impl Folder {
     }
 
     /// The switches of the frame of `words`, drawn at `clock`; none: it is
-    /// not folded.
-    fn switches(&self, words: &Words, clock: SystemTime) -> Option<Switches> {
+    /// not folded (`on` false: the Preferences turned it off).
+    fn switches(&self, words: &Words, clock: SystemTime, on: bool) -> Option<Switches> {
         let even = even_five(clock);
-        let folds = self.mode.folds(clock) && self.prune.folds(even);
+        let folds = on && self.mode.folds(clock) && self.prune.folds(even);
         let pruned = self.read.is_some() && self.prune.sets(even);
         Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
