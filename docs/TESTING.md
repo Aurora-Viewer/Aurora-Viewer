@@ -16009,9 +16009,10 @@ What the inventory must show with these scenarios:
   `<to>`, counted from the first; `<from>` alone, every one from it on. Ten
   failures in a row turn frame generation off: Preferences says so under its
   switch, the log says whether it will be tried again, and it is tried once
-  more, at least 5 seconds later and with the window in front
-  (`900-909` fails before that try, `900-919` through it, after which it
-  stays off). Nine in a row change nothing.
+  more, at least 5 seconds later and with the window in front, or behind
+  too in a capture or with `AURORA_PROFILE` (`900-909` fails before that
+  try, `900-919` through it, after which it stays off). Nine in a row
+  change nothing.
 
 - **Shader reload: `AURORA_SHADER_RELOAD=1|watch`, Dev Toolbox T2,
   `AURORA_DEMO_SHADER_RELOAD=<frame>`** (`aurora-render/src/shader_reload.rs`;

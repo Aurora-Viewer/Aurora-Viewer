@@ -3262,9 +3262,10 @@ pub(crate) struct Backend {
     /// Linux: a presenter that could not be stopped (Streamline's lock not
     /// had, `Presenter::end`): its swapchain may still hold the window, so
     /// the window is not configured and no frame is drawn to it until a
-    /// later frame stops it (`fg_presenter_left_ended`)
+    /// later frame stops it (`fg_presenter_left_ended`). With it the ring
+    /// it may still read, let go once it stops
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fg_presenter_left: Option<crate::dlss::Presenter>,
+    fg_presenter_left: Option<(crate::dlss::Presenter, Option<crate::dlss_fg::FrameGen>)>,
     /// Linux: the presenter's stalls (`FgRefusal::Stalled`) since the
     /// setting was last off, and when the last one stopped it: the first
     /// is tried again once, `FG_STALL_RETRY` later
@@ -3364,15 +3365,13 @@ impl Drop for Backend {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         let window_held = {
             let mut held = false;
-            for mut presenter in [self.fg_presenter.take(), self.fg_presenter_left.take()].into_iter().flatten() {
+            let running = self.fg_presenter.take().map(|presenter| (presenter, self.fg.take()));
+            for (mut presenter, ring) in [running, self.fg_presenter_left.take()].into_iter().flatten() {
                 if !presenter.end() {
                     held = true;
                     // (its drop would only wait for the lock once more)
-                    std::mem::forget(presenter);
+                    std::mem::forget((presenter, ring));
                 }
-            }
-            if held {
-                std::mem::forget(self.fg.take());
             }
             held
         };
@@ -12599,21 +12598,20 @@ impl Backend {
                 crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
-                // the ring, which is left to it (`Presenter::end`), and its
-                // swapchain may still hold the window: configured once a
-                // later frame stops it
-                std::mem::forget(self.fg.take());
-                self.fg_presenter_left = Some(presenter);
+                // the ring, which is kept with it (`Presenter::end`), and
+                // its swapchain may still hold the window: the ring let go
+                // and the window configured once a later frame stops it
+                self.fg_presenter_left = Some((presenter, self.fg.take()));
             }
         }
     }
 
     /// Linux: true once no presenter that could not be stopped is left
-    /// (`fg_presenter_left`): tried again here, and the window configured
-    /// when it stops.
+    /// (`fg_presenter_left`): tried again here, its ring let go and the
+    /// window configured when it stops.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn fg_presenter_left_ended(&mut self) -> bool {
-        let Some(presenter) = self.fg_presenter_left.as_mut() else {
+        let Some((presenter, _)) = self.fg_presenter_left.as_mut() else {
             return true;
         };
         if !presenter.end() {
@@ -12736,12 +12734,12 @@ impl Backend {
         }
     }
 
-    /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
-    /// published once a second while it runs on the window (`on`), and
-    /// taken back once it stops; turned off after failures in a row, said
-    /// as it turns off.
-    fn publish_fg_status(&mut self, on: bool) {
-        use crate::dlss_fg::{FgShown, FgStatus, Meter};
+    /// Frame generation turned off after failures in a row, or no longer,
+    /// said in Preferences: as it turns off (`publish_fg_status`), and at
+    /// the start of the frame that forgets it or tries again, which may
+    /// end early (the render targets short of video memory).
+    fn publish_fg_gave_up(&mut self) {
+        use crate::dlss_fg::{FgShown, FgStatus};
         let gave_up = self.fg_gave_up.is_off();
         if !self.external && self.fg_gave_up_shown != Some(gave_up) {
             self.fg_gave_up_shown = Some(gave_up);
@@ -12751,6 +12749,16 @@ impl Backend {
                 ..FgStatus::default()
             }));
         }
+    }
+
+    /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
+    /// published once a second while it runs on the window (`on`), and
+    /// taken back once it stops; turned off after failures in a row, said
+    /// as it turns off (`publish_fg_gave_up`).
+    fn publish_fg_status(&mut self, on: bool) {
+        use crate::dlss_fg::{FgShown, FgStatus, Meter};
+        self.publish_fg_gave_up();
+        let gave_up = self.fg_gave_up.is_off();
         // (the frame it turned off on still counts as `on`: a meter made
         // there would take the status back at the next one)
         if !on || self.external || gave_up {
@@ -14340,6 +14348,7 @@ impl Backend {
                 {
                     log::info!("DLSS frame generation: tried once more after its failures");
                 }
+                self.publish_fg_gave_up();
                 crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
             }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
@@ -21509,7 +21518,7 @@ impl Backend {
                             if self.fg_gave_up.will_retry() {
                                 "tried once more in a few seconds"
                             } else {
-                                "back at another window size, or once its setting is turned off and on"
+                                "tried again at another window size, or once its setting is turned off and on"
                             }
                         );
                     }
