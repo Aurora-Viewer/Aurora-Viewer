@@ -273,6 +273,10 @@ pub struct FarTerrain {
     marks: HashMap<Cell, u64>,
     pace: f32,
     looking: bool,
+    /// The region whose objects are being made into what is kept (`looked`),
+    /// and whether it was forgotten meanwhile: what comes was made with
+    /// what was kept before, and is let go.
+    making: Option<(Cell, bool)>,
     worker: Worker,
     shown: HashMap<Cell, Shown>,
     models: Arc<Vec<FarModelDraw>>,
@@ -362,6 +366,7 @@ impl FarTerrain {
             marks: HashMap::new(),
             pace: 0.0,
             looking: false,
+            making: None,
             worker: Worker::default(),
             shown: HashMap::new(),
             models: Arc::default(),
@@ -498,6 +503,7 @@ impl FarTerrain {
             let kept = found.keep(old.as_deref(), seen);
             let _ = tx.send((epoch, Objects::Kept(cell, mark, kept)));
         });
+        self.making = self.looking.then_some((cell, false));
     }
 
     /// The look under way, to go on with it; none of a region that left.
@@ -530,10 +536,18 @@ impl FarTerrain {
     /// at again now and then.
     fn follow_objects(&mut self, input: &Input, origin: (u32, u32), global: (f64, f64), now: Instant) {
         while let Ok((epoch, made)) = self.objects_made.1.try_recv() {
-            if let Objects::Kept(..) = made {
+            let mut forgotten = false;
+            if let Objects::Kept(cell, ..) = &made {
                 self.looking = false;
+                forgotten = self.making.take().is_some_and(|(c, gone)| gone && c == *cell);
             }
             if epoch != self.epoch {
+                continue;
+            }
+            if let (true, Objects::Kept(cell, ..)) = (forgotten, &made) {
+                // (forgotten while it was made, with what was kept of it
+                // before: not kept, the next look starts from nothing)
+                self.looks.later(*cell);
                 continue;
             }
             match made {
@@ -909,6 +923,11 @@ impl FarTerrain {
         self.store.forget(cell);
         self.surveys.forget(cell);
         self.objects.forget(cell);
+        if let Some((c, gone)) = self.making.as_mut()
+            && *c == cell
+        {
+            *gone = true;
+        }
         // (kept again at the next look and the next land, even unchanged)
         self.marks.remove(&cell);
         self.seen.remove(&cell);
