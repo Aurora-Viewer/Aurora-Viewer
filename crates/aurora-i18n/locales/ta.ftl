@@ -17219,3 +17219,12 @@ ui-weather-fall-opacity = & ஒளிபுகாமை
 ui-weather-thickness = புகை அடர்த்தி
 vehicle-drift = காற்றுடன் நகர்தல்
 world-ban-wall-group = குழு உறுப்பினர்கள் மட்டும்
+
+ui-options-far-terrain = தொலைவிலுள்ள நிலப்பரப்பு
+ui-options-far-terrain-distance = தொலைவிலுள்ள நிலப்பரப்பைக் காட்டும் தொலைவு
+ui-options-far-objects = தொலைவிலுள்ள நிலப்பரப்பின் பொருட்கள்
+ui-options-far-regions = சேமிக்கப்பட்ட பகுதிகள்
+ui-options-chat-usernames = அரட்டையில் பயனர்பெயர்களைக் காட்டு
+ui-options-bar-scale = பட்டைகளின் அளவு
+ui-options-aurora-ground-sit = தரைக்கு ஏற்ப அமரும் நிலையை மாற்று
+ui-options-aurora-ground-sit-height = அதிகபட்ச உயரச் சரிசெய்தல்
