@@ -220,16 +220,19 @@ impl App {
             match survey {
                 // (the print of its objects as they are drawn now, kept with
                 // the picture: walked now, not the last comparison's)
-                Some(_) => {
+                // (taken with a shape being replaced, its patience over:
+                // not under the new shape's print, so that the next
+                // comparison pictures it again)
+                Some((_, old_shape)) => {
                     let print = square_prints(&self.world, &HashSet::from([place]))
                         .get(&place)
                         .copied()
                         .unwrap_or(0);
-                    far.survey_taken(tag, print);
+                    far.survey_taken(tag, far_terrain::survey::print_taken(print, old_shape));
                 }
                 None => far.survey_not_ready(tag, std::time::Instant::now()),
             }
-            survey.map(std::sync::Arc::new)
+            survey.map(|(survey, _)| std::sync::Arc::new(survey))
         });
         feed_map_surveys(far, &mut self.map_tiles.surveys);
         FarOut {

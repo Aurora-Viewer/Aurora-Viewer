@@ -142,6 +142,17 @@ pub const CHANGED_STILL: Duration = Duration::from_secs(60);
 /// print (`RegionSurvey::prints`), and this catches what a print cannot see
 /// (a texture or a colour changed, the land terraformed).
 pub const MAPS_AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// The print to keep with a square's picture: that of its objects as they
+/// are (`print`), unless one was drawn with the shape it had before
+/// (`old_shape`: the one that replaces it still loading, not waited for any
+/// longer, `Scene::survey`). The picture then shows what the print does
+/// not: it is kept under a print that matches nothing (never 0, which is
+/// "no print" and takes the next one), so that the square's next comparison
+/// pictures it again.
+pub fn print_taken(print: u64, old_shape: bool) -> u64 {
+    if old_shape { (!print).max(1) } else { print }
+}
 /// For the maps alone: the fewest new parts worth surveying a square again
 /// for, unless they are all it misses (its first survey takes any).
 const FEW: u32 = 4;
@@ -1484,6 +1495,15 @@ mod tests {
         assert!(asked(&mut rounds, 62).is_none(), "done this session");
         rounds.forget((1000, 1000));
         assert!(asked(&mut rounds, 130).is_some(), "forgotten: again");
+    }
+
+    #[test]
+    fn a_picture_with_a_shape_being_replaced_is_not_kept_under_the_new_print() {
+        assert_eq!(print_taken(77, false), 77);
+        for print in [0, 1, 77, u64::MAX] {
+            let kept = print_taken(print, true);
+            assert!(kept != print && kept != 0, "{print}: compared as changed, and not as no print");
+        }
     }
 
     #[test]

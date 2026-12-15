@@ -5930,7 +5930,10 @@ impl Scene {
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
     /// nor what they wear. None while the shape of one of its objects is
-    /// still to come, if it `wait`s for them.
+    /// still to come, if it `wait`s for them. With it, whether an object is
+    /// drawn with the shape it had before, the one that replaces it still
+    /// to come (not waited for any longer): the picture is not kept under
+    /// the new shape's print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
@@ -5938,8 +5941,9 @@ impl Scene {
         wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
-    ) -> Option<aurora_render::far_survey::Survey> {
+    ) -> Option<(aurora_render::far_survey::Survey, bool)> {
         use crate::far_terrain::survey::SQUARE;
+        let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
             (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
@@ -6021,7 +6025,7 @@ impl Scene {
             // print, and not taken again; another level of the same shape
             // is the shape)
             let replaced = g.geom.zip(g.wanted_geom).is_some_and(|(shown, wanted)| !shown.same_shape(wanted));
-            if wait && (g.geom.is_none() || replaced) {
+            if g.geom.is_none() || replaced {
                 let held = g
                     .stand_in
                     .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
@@ -6033,9 +6037,10 @@ impl Scene {
                         Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
                         Some(_) => true,
                     };
-                if coming {
+                if coming && wait {
                     return None;
                 }
+                old_shape |= coming && replaced;
             }
             // (blended faces too, their see-through parts left out by the
             // survey's shader: roads and decals are often blended; those
@@ -6048,7 +6053,7 @@ impl Scene {
                 .see_through
                 .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
-        Some(survey)
+        Some((survey, old_shape))
     }
 
     /// Whether an object waiting for its first sync stands `over` a place

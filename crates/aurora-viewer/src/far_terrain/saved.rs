@@ -75,11 +75,24 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
     out
 }
 
+/// What is kept of a region is forgotten from now on: the numbers of this
+/// Forget for its files, to delete them with (`delete`).
+fn forgotten(dir: &Path, grid: &str, cell: Cell) -> [u64; 3] {
+    EXTENSIONS.map(|ext| heights::forget_file(&heights::path(dir, grid, cell, ext)))
+}
+
 /// Deletes what is kept of a region. Whether all of it went.
-pub fn forget(dir: &Path, grid: &str, cell: Cell) -> bool {
-    EXTENSIONS.iter().fold(true, |all, ext| {
+#[cfg(test)]
+fn forget(dir: &Path, grid: &str, cell: Cell) -> bool {
+    delete(dir, grid, cell, forgotten(dir, grid, cell))
+}
+
+/// Deletes the files of a region for the Forget numbered `at`
+/// (`forgotten`): not one written again since. Whether nothing failed.
+fn delete(dir: &Path, grid: &str, cell: Cell, at: [u64; 3]) -> bool {
+    EXTENSIONS.iter().zip(at).fold(true, |all, (ext, at)| {
         let file = heights::path(dir, grid, cell, ext);
-        match heights::remove_kept(&file) {
+        match heights::remove_kept(&file, at) {
             Ok(()) => all,
             Err(e) => {
                 log::warn!("far terrain: a saved region's {ext} file not deleted: {e}");
@@ -135,12 +148,11 @@ impl Listing {
         self.regions.retain(|r| r.cell != cell);
         if let Some((grid, dir)) = self.place.clone() {
             // (now, not in the background: a picture queued for writing
-            // before this is not written after the deletion)
-            for ext in EXTENSIONS {
-                heights::forget_file(&heights::path(&dir, &grid, cell, ext));
-            }
+            // before this is not written after the deletion; one queued
+            // after it is left by the deletion, if it comes first)
+            let at = forgotten(&dir, &grid, cell);
             rayon::spawn(move || {
-                forget(&dir, &grid, cell);
+                delete(&dir, &grid, cell, at);
             });
         }
     }
@@ -209,6 +221,14 @@ mod tests {
         assert!(crate::cache::size(&file).is_none(), "not brought back");
         assert!(heights::write_kept(&file, heights::forgotten(&file), &survey).expect("written"));
         assert!(crate::cache::size(&file).is_some());
+        // a Forget whose deletion runs late leaves the picture taken since
+        let at = forgotten(&dir, "agni", (1006, 1001));
+        assert!(heights::write_kept(&file, heights::forgotten(&file), &survey).expect("written"));
+        assert!(delete(&dir, "agni", (1006, 1001), at));
+        assert!(crate::cache::size(&file).is_some(), "the new picture stays");
+        // (and the next Forget takes it)
+        assert!(forget(&dir, "agni", (1006, 1001)));
+        assert!(crate::cache::size(&file).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

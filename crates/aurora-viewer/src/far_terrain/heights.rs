@@ -226,8 +226,9 @@ fn hash(data: &[u8], seed: u64) -> u64 {
 /// How many times each kept file was forgotten (Saved regions › Forget).
 /// A write queued before a Forget and run after it would bring the file
 /// back: `Store::put` reads the count, `write_kept` writes only if it has
-/// not moved.
-static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+/// not moved. With it, whether the file was written since its last Forget:
+/// that Forget's deletion, run late, leaves such a file (`remove_kept`).
+static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, bool)>>> = std::sync::LazyLock::new(Default::default);
 /// Held while a kept file is written or deleted, so that the two never
 /// cross (background threads only: the frame never waits for it).
 static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -235,14 +236,17 @@ static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// How many times a kept file was forgotten so far.
 pub(super) fn forgotten(file: &Path) -> u64 {
     let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
-    counts.get(file).copied().unwrap_or(0)
+    counts.get(file).map_or(0, |c| c.0)
 }
 
 /// A kept file is forgotten from now on: what was queued for it before is
-/// not written. Its deletion follows, in the background (`remove_kept`).
-pub(super) fn forget_file(file: &Path) {
+/// not written. Its deletion follows, in the background (`remove_kept`,
+/// with the count returned here).
+pub(super) fn forget_file(file: &Path) -> u64 {
     let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
-    *counts.entry(file.to_owned()).or_default() += 1;
+    let count = counts.entry(file.to_owned()).or_default();
+    *count = (count.0 + 1, false);
+    count.0
 }
 
 /// Writes a kept file, unless it was forgotten since `was` was read
@@ -252,12 +256,24 @@ pub(super) fn write_kept(file: &Path, was: u64, data: &[u8]) -> std::io::Result<
     if forgotten(file) != was {
         return Ok(false);
     }
-    crate::cache::write(file, data).map(|()| true)
+    crate::cache::write(file, data)?;
+    let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(count) = counts.get_mut(file).filter(|c| c.0 == was) {
+        count.1 = true;
+    }
+    Ok(true)
 }
 
-/// Deletes a kept file, after any write of it under way.
-pub(super) fn remove_kept(file: &Path) -> std::io::Result<()> {
+/// Deletes a kept file for the Forget numbered `at` (`forget_file`), after
+/// any write of it under way. Not if it was written since that Forget (the
+/// region pictured again before this ran: that file is the new one), nor
+/// if it was forgotten again since (that Forget's own deletion follows).
+pub(super) fn remove_kept(file: &Path, at: u64) -> std::io::Result<()> {
     let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).get(file).copied();
+    if now != Some((at, false)) {
+        return Ok(());
+    }
     crate::cache::remove(file)
 }
 
