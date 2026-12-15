@@ -87,10 +87,10 @@ pub const CANDIDATES: &[Candidate] = &[
     // a Linux that has it, also draws Arabic, Hebrew, mathematical letters
     // and arrows for the lines below, so moving it would change their face.
     // The Noto file serves a Linux without DejaVu, which had squares.
-    candidate("Georgian, Armenian", 'ღ', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|DejaVuSans.ttf|NotoSansGeorgian-Regular.ttf|FreeSans.ttf"),
-    candidate("Armenian", 'Ա', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|NotoSansArmenian-Regular.ttf|DejaVuSans.ttf|FreeSans.ttf"),
-    candidate("Arabic", 'ب', "segoeui.ttf|tahoma.ttf|micross.ttf|arial.ttf|GeezaPro.ttc|NotoSansArabic-Regular.ttf|DejaVuSans.ttf"),
-    candidate("Hebrew", 'א', "segoeui.ttf|tahoma.ttf|arial.ttf|ArialHB.ttc|NotoSansHebrew-Regular.ttf|DejaVuSans.ttf"),
+    candidate("Georgian, Armenian", 'ღ', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|DejaVuSans.ttf|NotoSansGeorgian-Regular.ttf|NotoSansGeorgian[wght].ttf|FreeSans.ttf"),
+    candidate("Armenian", 'Ա', "segoeui.ttf|sylfaen.ttf|ARIALUNI.TTF|Arial Unicode.ttf|NotoSansArmenian-Regular.ttf|NotoSansArmenian[wght].ttf|DejaVuSans.ttf|FreeSans.ttf"),
+    candidate("Arabic", 'ب', "segoeui.ttf|tahoma.ttf|micross.ttf|arial.ttf|GeezaPro.ttc|NotoSansArabic-Regular.ttf|NotoSansArabic[wght].ttf|DejaVuSans.ttf"),
+    candidate("Hebrew", 'א', "segoeui.ttf|tahoma.ttf|arial.ttf|ArialHB.ttc|NotoSansHebrew-Regular.ttf|NotoSansHebrew[wght].ttf|DejaVuSans.ttf"),
     candidate("symbols, mathematical letters", '𝓐', "seguisym.ttf|cambria.ttc|STIXGeneral.otf|STIXTwoMath.otf|NotoSansMath-Regular.ttf|DejaVuSans.ttf"),
     // `░` is absent from Noto Sans Symbols, so that file was never opened
     // and `♱ ♰ ✞` stayed squares. Symbols 2 also lacks `░`, and Fedora
@@ -117,31 +117,34 @@ pub const CANDIDATES: &[Candidate] = &[
     candidate("Korean", '한', "malgun.ttf|gulim.ttc|AppleSDGothicNeo.ttc|NotoSansCJK-Regular.ttc#1|NotoSansCJK-VF.ttc#1|NotoSansCJKkr-Regular.otf"),
     candidate("Chinese (simplified)", '们', "msyh.ttc|simsun.ttc|simhei.ttf|PingFang.ttc|NotoSansCJK-Regular.ttc#2|NotoSansCJK-VF.ttc#2|NotoSansCJKsc-Regular.otf"),
     candidate("Chinese (traditional)", '們', "msjh.ttc|mingliub.ttc|PingFang.ttc|NotoSansCJK-Regular.ttc#3|NotoSansCJK-VF.ttc#3|NotoSansCJKtc-Regular.otf"),
-    candidate("Devanagari and other Indic scripts", 'ॐ', "Nirmala.ttc|Nirmala.ttf|mangal.ttf|Kohinoor.ttc|NotoSansDevanagari-Regular.ttf"),
+    candidate("Devanagari and other Indic scripts", 'ॐ', "Nirmala.ttc|Nirmala.ttf|mangal.ttf|Kohinoor.ttc|NotoSansDevanagari-Regular.ttf|NotoSansDevanagari[wght].ttf"),
     // One file per script. Nirmala is a collection: the face that draws the
     // probe is the one kept, and a face already taken (Devanagari) is not
-    // loaded twice. The Noto names are the Linux packages.
-    candidate("Kannada", 'ಠ', "Nirmala.ttc|Nirmala.ttf|NotoSansKannada-Regular.ttf"),
-    candidate("Oriya", '୨', "Nirmala.ttc|Nirmala.ttf|NotoSansOriya-Regular.ttf"),
-    candidate("Bengali", 'অ', "Nirmala.ttc|Nirmala.ttf|NotoSansBengali-Regular.ttf"),
-    candidate("Gujarati", 'અ', "Nirmala.ttc|Nirmala.ttf|NotoSansGujarati-Regular.ttf"),
-    candidate("Gurmukhi", 'ਅ', "Nirmala.ttc|Nirmala.ttf|NotoSansGurmukhi-Regular.ttf"),
-    candidate("Malayalam", 'അ', "Nirmala.ttc|Nirmala.ttf|NotoSansMalayalam-Regular.ttf"),
-    candidate("Telugu", 'అ', "Nirmala.ttc|Nirmala.ttf|NotoSansTelugu-Regular.ttf"),
-    candidate("Sinhala", 'අ', "Nirmala.ttc|Nirmala.ttf|NotoSansSinhala-Regular.ttf"),
-    candidate("Tamil", 'ஐ', "Nirmala.ttc|Nirmala.ttf|latha.ttf|NotoSansTamil-Regular.ttf"),
-    candidate("Thai, Lao, Khmer", 'ก', "LeelawUI.ttf|leelawad.ttf|tahoma.ttf|Thonburi.ttc|NotoSansThai-Regular.ttf"),
-    candidate("Ethiopic, N'Ko, Tifinagh, Vai", 'ጀ', "ebrima.ttf|nyala.ttf|NotoSansEthiopic-Regular.ttf"),
+    // loaded twice. The Noto names are the Linux packages: the static
+    // `…-Regular.ttf`, then the variable `…[wght].ttf`, the only one a default
+    // Fedora installs (names from Fedora 45's package index; a script
+    // without a `[wght]` name has no variable file there).
+    candidate("Kannada", 'ಠ', "Nirmala.ttc|Nirmala.ttf|NotoSansKannada-Regular.ttf|NotoSansKannada[wght].ttf"),
+    candidate("Oriya", '୨', "Nirmala.ttc|Nirmala.ttf|NotoSansOriya-Regular.ttf|NotoSansOriya[wght].ttf"),
+    candidate("Bengali", 'অ', "Nirmala.ttc|Nirmala.ttf|NotoSansBengali-Regular.ttf|NotoSansBengali[wght].ttf"),
+    candidate("Gujarati", 'અ', "Nirmala.ttc|Nirmala.ttf|NotoSansGujarati-Regular.ttf|NotoSansGujarati[wght].ttf"),
+    candidate("Gurmukhi", 'ਅ', "Nirmala.ttc|Nirmala.ttf|NotoSansGurmukhi-Regular.ttf|NotoSansGurmukhi[wght].ttf"),
+    candidate("Malayalam", 'അ', "Nirmala.ttc|Nirmala.ttf|NotoSansMalayalam-Regular.ttf|NotoSansMalayalam[wght].ttf"),
+    candidate("Telugu", 'అ', "Nirmala.ttc|Nirmala.ttf|NotoSansTelugu-Regular.ttf|NotoSansTelugu[wght].ttf"),
+    candidate("Sinhala", 'අ', "Nirmala.ttc|Nirmala.ttf|NotoSansSinhala-Regular.ttf|NotoSansSinhala[wght].ttf"),
+    candidate("Tamil", 'ஐ', "Nirmala.ttc|Nirmala.ttf|latha.ttf|NotoSansTamil-Regular.ttf|NotoSansTamil[wght].ttf"),
+    candidate("Thai, Lao, Khmer", 'ก', "LeelawUI.ttf|leelawad.ttf|tahoma.ttf|Thonburi.ttc|NotoSansThai-Regular.ttf|NotoSansThai[wght].ttf"),
+    candidate("Ethiopic, N'Ko, Tifinagh, Vai", 'ጀ', "ebrima.ttf|nyala.ttf|NotoSansEthiopic-Regular.ttf|NotoSansEthiopic[wght].ttf"),
     // Ebrima draws Vai on Windows. The Ethiopic file above does not, so the
     // Linux Noto face is a separate candidate.
     candidate("Vai", 'ꕤ', "ebrima.ttf|NotoSansVai-Regular.ttf"),
-    candidate("Cherokee, Canadian syllabics", 'ᗩ', "gadugi.ttf|euphemia.ttf|NotoSansCanadianAboriginal-Regular.ttf|DejaVuSans.ttf"),
-    candidate("Tibetan", '༺', "himalaya.ttf|NotoSerifTibetan-Regular.ttf"),
-    candidate("Javanese", '꧁', "javatext.ttf|NotoSansJavanese-Regular.ttf"),
+    candidate("Cherokee, Canadian syllabics", 'ᗩ', "gadugi.ttf|euphemia.ttf|NotoSansCanadianAboriginal-Regular.ttf|NotoSansCanadianAboriginal[wght].ttf|DejaVuSans.ttf"),
+    candidate("Tibetan", '༺', "himalaya.ttf|NotoSerifTibetan-Regular.ttf|NotoSerifTibetan[wght].ttf"),
+    candidate("Javanese", '꧁', "javatext.ttf|NotoSansJavanese-Regular.ttf|NotoSansJavanese[wght].ttf"),
     candidate("Yi", 'ꋬ', "msyi.ttf|NotoSansYi-Regular.ttf"),
     candidate("Mongolian", 'ᠠ', "monbaiti.ttf|NotoSansMongolian-Regular.ttf"),
-    candidate("Myanmar", 'က', "mmrtext.ttf|NotoSansMyanmar-Regular.ttf"),
-    candidate("Thaana", 'ހ', "mvboli.ttf|NotoSansThaana-Regular.ttf"),
+    candidate("Myanmar", 'က', "mmrtext.ttf|NotoSansMyanmar-Regular.ttf|NotoSansMyanmar[wght].ttf"),
+    candidate("Thaana", 'ހ', "mvboli.ttf|NotoSansThaana-Regular.ttf|NotoSansThaana[wght].ttf"),
     candidate("runes, ogham, old scripts", 'ᚱ', "seguihis.ttf|NotoSansRunic-Regular.ttf|DejaVuSans.ttf"),
     candidate("rare Han characters", '𠀀', "simsunb.ttf|mingliub.ttc"),
     // Balinese, Batak, Lepcha, Tai Tham… (Windows 11 Sans Serif Collection).
@@ -153,7 +156,7 @@ pub const CANDIDATES: &[Candidate] = &[
     // are fixed when installed, so there is no lookup at draw time here: the
     // faces are chosen once, off the UI thread, one file per script, and the
     // squares were files never named.
-    candidate("other scripts", 'ᬅ', "SansSerifCollection.ttf|NotoSansBalinese-Regular.ttf"),
+    candidate("other scripts", 'ᬅ', "SansSerifCollection.ttf|NotoSansBalinese-Regular.ttf|NotoSansBalinese[wght].ttf"),
     // Segoe UI Historic has the Egyptian hieroglyphs (Microsoft's list of
     // its scripts; not checked on a Windows file here).
     candidate("Egyptian hieroglyphs", '𓆩', "seguihis.ttf|NotoSansEgyptianHieroglyphs-Regular.ttf"),
@@ -162,10 +165,10 @@ pub const CANDIDATES: &[Candidate] = &[
     // Cham may be in Windows 11's Sans Serif Collection; unverified, so not
     // named.
     candidate("Linear A", '𐙚', "NotoSansLinearA-Regular.ttf"),
-    candidate("Bamum", '𖤐', "NotoSansBamum-Regular.ttf"),
-    candidate("Cham", 'ꨄ', "NotoSansCham-Regular.ttf"),
+    candidate("Bamum", '𖤐', "NotoSansBamum-Regular.ttf|NotoSansBamum[wght].ttf"),
+    candidate("Cham", 'ꨄ', "NotoSansCham-Regular.ttf|NotoSansCham[wght].ttf"),
     // recent emoji missing from egui's Noto Emoji, as monochrome outlines
-    candidate("recent emoji", '🫠', "seguiemj.ttf|NotoEmoji-Regular.ttf|NotoEmoji[wght].ttf"),
+    candidate("recent emoji", '🫠', "seguiemj.ttf|NotoEmoji-Regular.ttf|NotoEmoji[wght].ttf|NotoEmoji-VariableFont_wght.ttf"),
 ];
 
 /// Probes of the candidates that name no Windows file: a complete Windows
@@ -554,6 +557,53 @@ mod tests {
         assert!(has("Cham", "NotoSansCham-Regular.ttf"));
         // ttf-dejavu ships this file name; it was already the Latin fallback.
         assert!(has("Georgian, Armenian", "DejaVuSans.ttf"));
+    }
+
+    /// Fedora installs these Noto faces as variable files by default
+    /// (`google-noto-sans-…-vf-fonts`; names from its package index, Fedora
+    /// 45). Each follows its static file, which stays first where both are
+    /// installed.
+    #[test]
+    fn fedora_variable_noto_files_follow_their_static_ones() {
+        const FACES: &[&str] = &[
+            "NotoSansGeorgian",
+            "NotoSansArmenian",
+            "NotoSansArabic",
+            "NotoSansHebrew",
+            "NotoSansDevanagari",
+            "NotoSansKannada",
+            "NotoSansOriya",
+            "NotoSansBengali",
+            "NotoSansGujarati",
+            "NotoSansGurmukhi",
+            "NotoSansMalayalam",
+            "NotoSansTelugu",
+            "NotoSansSinhala",
+            "NotoSansTamil",
+            "NotoSansThai",
+            "NotoSansEthiopic",
+            "NotoSansCanadianAboriginal",
+            "NotoSerifTibetan",
+            "NotoSansJavanese",
+            "NotoSansMyanmar",
+            "NotoSansThaana",
+            "NotoSansBalinese",
+            "NotoSansBamum",
+            "NotoSansCham",
+        ];
+        for face in FACES {
+            let (fixed, variable) = (format!("{face}-Regular.ttf"), format!("{face}[wght].ttf"));
+            let mut lines = CANDIDATES.iter().filter(|c| c.files().any(|f| f == fixed)).peekable();
+            assert!(lines.peek().is_some(), "{fixed} is in no line");
+            for line in lines {
+                let files: Vec<_> = line.files().collect();
+                let at = files.iter().position(|f| *f == fixed).expect("static file");
+                assert_eq!(files.get(at + 1), Some(&variable.as_str()), "{}: {}", line.script, line.files);
+            }
+        }
+        // Fedora's name for the variable Noto Emoji
+        let emoji = CANDIDATES.iter().find(|c| c.script == "recent emoji").expect("emoji line");
+        assert!(emoji.files().any(|f| f == "NotoEmoji-VariableFont_wght.ttf"), "{}", emoji.files);
     }
 
     /// DejaVu keeps its place before Noto Sans Georgian (it draws other
