@@ -127,9 +127,8 @@ struct State {
     tile: u32,
     /// Picture taken: when, from which direction, of which center.
     taken: Option<(Instant, Vec3, Vec3)>,
-    /// Card axes of the picture (half extents).
-    right: Vec3,
-    up: Vec3,
+    /// The world axis the picture's up was built from (`up_axis`).
+    up_axis: Vec3,
     /// The picture shows the silhouette (`Far::silhouette` when taken).
     silhouette: bool,
     seen: Instant,
@@ -234,8 +233,7 @@ impl Impostors {
                     State {
                         tile,
                         taken: None,
-                        right: Vec3::X,
-                        up: Vec3::Z,
+                        up_axis: Vec3::Z,
                         silhouette: a.silhouette,
                         seen: now,
                     },
@@ -280,13 +278,10 @@ impl Impostors {
             };
             let center = a.center;
             let dir = (center - eye).normalize_or(Vec3::X);
-            let world_up = if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z };
-            let right = dir.cross(world_up).normalize_or(Vec3::X);
-            let up = right.cross(dir);
+            s.up_axis = up_axis(dir);
+            let (_, up) = axes(dir, s.up_axis);
             let eye_c = center - dir * (HALF + 1.0);
             s.taken = Some((now, dir, center));
-            s.right = right * HALF;
-            s.up = up * HALF;
             s.silhouette = a.silhouette;
             plan.capture.insert(idx, plan.captures.len());
             plan.captures.push(ImpostorCapture {
@@ -301,23 +296,43 @@ impl Impostors {
         }
         // A card for every visible impostor, even before its first capture
         // or beyond the memory budget. Existing pictures survive refreshes.
+        // The card faces the camera at every frame, as the impostor of
+        // LLVOAvatar::renderImpostor (Second Life viewer,
+        // indra/newview/llvoavatar.cpp; Firestorm and Alchemy the same)
+        // takes its axes from the camera when it is drawn. Aurora kept the
+        // axes of the picture until the next one: in a crowd the pictures
+        // are taken two a frame, a camera that turns around it leaves them
+        // tens of degrees behind, and each card then stood slanted and
+        // jumped by that much at its next picture.
         for a in in_view {
             let s = self.states.get(&a.idx).filter(|s| s.taken.is_some());
             let dir = (a.center - eye).normalize_or(Vec3::X);
-            let world_up = if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z };
-            let right = dir.cross(world_up).normalize_or(Vec3::X);
-            let up = right.cross(dir);
+            let (right, up) = axes(dir, s.map_or(up_axis(dir), |s| s.up_axis));
             plan.sprites.push(ImpostorSprite {
                 center: a.center.to_array(),
                 tile: s.map_or(IMPOSTOR_PENDING | IMPOSTOR_FULLBRIGHT, |s| {
                     s.tile | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
                 }),
-                right: s.map_or(right * HALF, |s| s.right).to_array(),
-                up: s.map_or(up * HALF, |s| s.up).to_array(),
+                right: (right * HALF).to_array(),
+                up: (up * HALF).to_array(),
             });
         }
         plan
     }
+}
+
+/// The world axis a view along `dir` builds its up from: Z, or Y where the
+/// view is too steep for it.
+fn up_axis(dir: Vec3) -> Vec3 {
+    if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z }
+}
+
+/// The right and up axes of a picture or a card seen along `dir`. A card
+/// keeps the `up_axis` of its picture, so that the picture is not turned on
+/// it where a view from above passes from one axis to the other.
+fn axes(dir: Vec3, up_axis: Vec3) -> (Vec3, Vec3) {
+    let right = dir.cross(up_axis).normalize_or(Vec3::X);
+    (right, right.cross(dir))
 }
 
 /// The direction a picture is taken along, from its view.
@@ -578,6 +593,50 @@ mod tests {
                 face_detail: false,
             }),
         }
+    }
+
+    #[test]
+    fn a_card_faces_the_camera_at_every_frame_between_two_pictures() {
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        let a = far(0, false);
+        assert_eq!(imp.plan(&[a], Vec3::ZERO, t0).captures.len(), 1);
+        // a frame later the camera has stepped aside, by less than a new
+        // picture asks for (2.9°)
+        let eye = Vec3::new(0.0, 1.0, 0.0);
+        let plan = imp.plan(&[a], eye, t0 + Duration::from_millis(8));
+        assert!(plan.captures.is_empty(), "the picture is still good");
+        let dir = (a.center - eye).normalize();
+        let (right, up) = (Vec3::from_array(plan.sprites[0].right), Vec3::from_array(plan.sprites[0].up));
+        assert!(right.dot(dir).abs() < 1e-4 && up.dot(dir).abs() < 1e-4, "{right:?} {up:?} {dir:?}");
+        assert!((right.length() - HALF).abs() < 1e-4 && (up.length() - HALF).abs() < 1e-4);
+        assert!(up.z > 0.0, "upright: {up:?}");
+    }
+
+    #[test]
+    fn a_card_seen_from_above_turns_without_a_jump_where_the_up_axis_changes() {
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        let a = far(0, false);
+        // pictured from steeply above, just under the slope where a picture
+        // takes its other up axis, then seen from just over it (2.7° apart)
+        let from = |d: Vec3| a.center - d.normalize() * a.distance;
+        let first = imp.plan(&[a], from(Vec3::new(0.3412, 0.0, 0.94)), t0);
+        assert_eq!(first.captures.len(), 1);
+        let eye = from(Vec3::new(0.2966, 0.0, 0.955));
+        let plan = imp.plan(&[a], eye, t0 + Duration::from_millis(8));
+        assert!(plan.captures.is_empty(), "the picture is still good");
+        let dir = (a.center - eye).normalize();
+        let (was, right) = (Vec3::from_array(first.sprites[0].right), Vec3::from_array(plan.sprites[0].right));
+        let up = Vec3::from_array(plan.sprites[0].up);
+        assert!(
+            right.dot(dir).abs() < 1e-4 && up.dot(dir).abs() < 1e-4,
+            "faces the camera: {right:?} {up:?} {dir:?}"
+        );
+        assert!(
+            right.dot(was) > 0.99 * HALF * HALF,
+            "the picture is not turned on its card: {was:?} {right:?}"
+        );
     }
 
     #[test]
