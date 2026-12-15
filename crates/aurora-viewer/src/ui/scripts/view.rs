@@ -1137,6 +1137,7 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    run_intent_revision: e.run_intent_revision,
                 });
             }
             assert!(e.running.is_none());
