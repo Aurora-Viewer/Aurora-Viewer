@@ -238,12 +238,16 @@ impl World {
         // Track arrivals, not every unlinked worn item: an intentional COF
         // removal can precede the simulator's detach confirmation.
         self.attachment_inventory.registered.extend(worn.intersection(&linked).copied());
+        // An arrival takes the worn outfit's link, not the item's, or `dirty`
+        // reads the outfit as changed (#5047); without one, the item's metadata.
+        let registered = &self.attachment_inventory.registered;
+        let inv = &self.inventory;
         let links: Vec<_> = worn
             .iter()
-            .filter(|id| !self.attachment_inventory.registered.contains(id))
-            .filter_map(|id| self.inventory.items.get(id))
+            .filter(|id| !registered.contains(id))
+            .filter_map(|id| inv.items.get(id))
             .filter(|item| item.asset_type == 6 && item.owner == self.agent_id)
-            .map(appearance::item_link)
+            .map(|item| appearance::saved_link_for(inv, item.id).unwrap_or_else(|| appearance::item_link(item)))
             .collect();
         if !links.is_empty() {
             let request = Uuid::new_v4();
@@ -474,6 +478,56 @@ mod tests {
             if *parent == cof && links.len() == 1 && links[0].target == item.id));
         world.attachment_inventory_result(*request, Ok(linked_reply(&world, &item)));
         assert!(super::super::outfit::cof_objects(&world.inventory, cof).contains(&item.id));
+    }
+
+    /// #5047: the outfit's link has an empty description, the item creator
+    /// text; the arrival must follow the outfit.
+    #[test]
+    fn an_arrival_takes_its_link_from_the_worn_outfit() {
+        let (mut world, _object, item) = fixture();
+        world.inventory.add_items(vec![item.clone()]);
+        world.inventory.items.get_mut(&item.id).expect("item").desc = "The creator's text".to_owned();
+        let base = appearance::base(&world.inventory).expect("worn outfit");
+        let link = InvItem {
+            id: Uuid::from_u128(90_060),
+            parent: base,
+            name: "Renamed boots".to_owned(),
+            desc: String::new(),
+            asset_type: 24,
+            asset_id: item.id,
+            inv_type: 6,
+            ..Default::default()
+        };
+        world.inventory.items.insert(link.id, link.clone());
+        world.inventory.folders.get_mut(&base).expect("outfit").items.push(link.id);
+        let commands = world.update_attachment_inventory(Instant::now(), true);
+        let [NetCommand::EditInventory { change, .. }] = &commands[..] else {
+            panic!("register the arrival: {commands:?}")
+        };
+        let [Operation::Links { links, .. }] = &change.operations[..] else {
+            panic!("link the arrival: {change:?}")
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, item.id);
+        assert_eq!(links[0].name, "Renamed boots", "the outfit's link, not the item's name");
+        assert_eq!(links[0].desc, "", "the outfit's link, not the item's description");
+    }
+
+    /// No outfit link (worn outside the outfit, an Add): the item's metadata.
+    #[test]
+    fn an_arrival_without_an_outfit_link_keeps_the_item_metadata() {
+        let (mut world, _object, item) = fixture();
+        world.inventory.add_items(vec![item.clone()]);
+        world.inventory.items.get_mut(&item.id).expect("item").desc = "The creator's text".to_owned();
+        let commands = world.update_attachment_inventory(Instant::now(), true);
+        let [NetCommand::EditInventory { change, .. }] = &commands[..] else {
+            panic!("register the arrival: {commands:?}")
+        };
+        let [Operation::Links { links, .. }] = &change.operations[..] else {
+            panic!("link the arrival: {change:?}")
+        };
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].desc, "The creator's text");
     }
 
     #[test]

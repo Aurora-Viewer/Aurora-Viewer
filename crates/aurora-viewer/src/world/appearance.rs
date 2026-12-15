@@ -309,6 +309,14 @@ pub(super) fn item_link(it: &InvItem) -> OutfitLink {
     }
 }
 
+/// The worn outfit's own link for `item`, if loaded: an arriving attachment
+/// takes its name and description from here, not the item's, so `dirty` stays
+/// clean (#5047). The Second Life viewer and Firestorm use an empty description.
+pub(super) fn saved_link_for(inv: &Inventory, item: Uuid) -> Option<OutfitLink> {
+    let base = base(inv)?;
+    folder_links(inv, base).into_iter().find(|link| !link.folder && link.target == item)
+}
+
 /// Keep the selected outfit link for clothing. The original still supplies
 /// the wearable type, permissions and the target of the new COF link.
 pub fn wear_entry(inv: &Inventory, entry: Uuid, original: Uuid) -> Uuid {
