@@ -154,8 +154,8 @@ pub struct PluginProcess {
     pub cpu_usage: f64,
     /// Counts the process in [`WEB_PAGES`] while it runs (web pages only).
     web_page: Option<WebPageRunning>,
-    /// The browser profile the process leaves in the shared cache (web pages
-    /// only), removed once the process has ended (`cef_profile.rs`).
+    /// The folder of the process's browser profile (web pages only),
+    /// removed once the process has ended (`cef_profile.rs`).
     profile: Option<Profile>,
 }
 
@@ -191,17 +191,8 @@ impl PluginProcess {
                 cmd.env("LD_LIBRARY_PATH", joined);
             }
         }
-        // a web page plugin is registered under its pid as it starts, so
-        // that no ended plugin's profile is removed under it
-        // (`cef_profile.rs`)
-        let web = is_web_page_plugin(plugin_file);
-        let (child, profile) = if web {
-            let (child, profile) = crate::cef_profile::spawn(&mut cmd)?;
-            (child, Some(profile))
-        } else {
-            (cmd.spawn()?, None)
-        };
-        let web_page = web.then(|| WebPageRunning::start(Instant::now()));
+        let child = cmd.spawn()?;
+        let web_page = is_web_page_plugin(plugin_file).then(|| WebPageRunning::start(Instant::now()));
         log::info!(
             "media: launched {} (port {port}) for {}",
             launcher.display(),
@@ -228,16 +219,14 @@ impl PluginProcess {
             plugin_version: String::new(),
             cpu_usage: 0.0,
             web_page,
-            profile,
+            profile: None,
         })
     }
 
-    /// Remove the browser profile MediaPluginCEF makes for this process
-    /// under `cache_path` once the process has ended (`cef_profile.rs`).
-    pub(crate) fn remove_profile_after_exit(&mut self, cache_path: &str) {
-        if let Some(profile) = self.profile.as_mut() {
-            profile.set_cache_path(cache_path);
-        }
+    /// Remove `profile`, the folder of this process's browser profile, once
+    /// the process has ended (`cef_profile.rs`).
+    pub(crate) fn remove_profile_after_exit(&mut self, profile: Profile) {
+        self.profile = Some(profile);
     }
 
     pub fn state(&self) -> &ProcState {
@@ -862,13 +851,14 @@ mod tests {
         // a web page plugin launched as `launch` does, with its profile
         let launched = |state: ProcState| {
             let (mut process, plugin) = running(Instant::now() + Duration::from_secs(60));
-            let (child, profile) = crate::cef_profile::spawn(&mut quick()).expect("spawn");
-            let dir = root.join("cef_cache").join(child.id().to_string());
-            std::fs::create_dir_all(dir.join("Default")).expect("profile");
-            std::fs::write(dir.join("Default").join("Cookies"), b"db").expect("file");
+            let child = quick().spawn().expect("spawn");
+            let profile = Profile::create(&cache_path).expect("profile");
+            let dir = profile.dir().to_path_buf();
+            let made = dir.join("cef_cache").join(child.id().to_string()).join("Default");
+            std::fs::create_dir_all(&made).expect("profile");
+            std::fs::write(made.join("Cookies"), b"db").expect("file");
             process.child = Some(child);
-            process.profile = Some(profile);
-            process.remove_profile_after_exit(&cache_path);
+            process.remove_profile_after_exit(profile);
             process.state = state;
             (process, plugin, dir)
         };

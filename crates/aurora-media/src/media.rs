@@ -404,10 +404,16 @@ impl MediaPlugin {
         #[cfg(not(target_os = "linux"))]
         let env: Vec<(String, String)> = Vec::new();
         let mut process = PluginProcess::launch(&paths.launcher, &paths.plugin_dir, &file, &env)?;
-        if plugin == "media_plugin_cef" {
-            // no later process reads it: gone with this one, not at the next
-            // start as in the Second Life viewer (cef_profile.rs)
-            process.remove_profile_after_exit(&browser.cache_path);
+        // a profile folder of its own, gone with this process, not at the
+        // next start as in the Second Life viewer (cef_profile.rs)
+        let profile = (plugin == "media_plugin_cef")
+            .then(|| crate::cef_profile::Profile::create(&browser.cache_path))
+            .flatten();
+        let cache_path = profile
+            .as_ref()
+            .map_or_else(|| browser.cache_path.clone(), crate::cef_profile::Profile::cache_path);
+        if let Some(profile) = profile {
+            process.remove_profile_after_exit(profile);
         }
         let mut m = MediaPlugin {
             process,
@@ -465,7 +471,7 @@ impl MediaPlugin {
         // newSourceFromMediaType: settings first, the media init last
         m.send(
             PluginMessage::new(CLASS_MEDIA, "set_user_data_path")
-                .with("cache_path", browser.cache_path.as_str())
+                .with("cache_path", cache_path.as_str())
                 .with("username", browser.username.as_str())
                 .with("cef_log_file", browser.cef_log_file.as_str())
                 .with("cef_verbose_log", false),

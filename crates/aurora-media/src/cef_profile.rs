@@ -11,98 +11,147 @@
 // here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The browser profile of a web page plugin, removed as soon as its process
-//! has ended.
+//! A folder of its own for each web page plugin's browser profile, removed
+//! as soon as its process has ended.
 //!
-//! MediaPluginCEF gives each of its processes a Chromium profile of its own,
+//! MediaPluginCEF gives each of its processes a Chromium profile,
 //! `<cache_path>cef_cache/<plugin pid>` ("set_user_data_path" in
 //! indra/media_plugins/cef/media_plugin_cef.cpp), and no later process reads
-//! it again. The Second Life viewer and Firestorm remove these profiles only
-//! at the next start (LLAppViewer::purgeCefStaleCaches,
-//! indra/newview/llappviewer.cpp; the viewer's `media/cef_cache.rs`), so a
-//! long session fills the disk: every prim media loaded again as the camera
-//! moves, every web window or profile page opened, leaves a profile of up to
-//! hundreds of MB (more than 32 GB reported after one session). Aurora
-//! removes each profile once its plugin process has ended, off the UI
-//! thread; the start-up purge stays for what the exit or a crash leaves.
+//! it again. The Second Life viewer and Firestorm give every plugin the same
+//! cache path and remove the profiles only at the next start
+//! (LLAppViewer::purgeCefStaleCaches, indra/newview/llappviewer.cpp; the
+//! viewer's `media/cef_cache.rs`), so a long session fills the disk: every
+//! prim media loaded again as the camera moves, every web window or profile
+//! page opened, leaves a profile of up to hundreds of MB (more than 32 GB
+//! reported after one session).
 //!
-//! The profile is named after a pid, and a later plugin can get the same
-//! pid, so its profile would have the same name:
-//! - the end of the process must be confirmed (it was reaped) before its
-//!   profile is touched; a process let go without that keeps its profile for
-//!   the start-up purge;
-//! - every web page plugin this viewer launches is registered under its pid
-//!   in the same lock as its launch, and a profile is set aside only under
-//!   that lock and only while no plugin of ours runs with its pid: a new
-//!   plugin either gets its pid after the rename and makes a fresh profile,
-//!   or is seen and keeps it;
-//! - like the start-up purge, the profile is renamed `<pid>_old` first, then
-//!   deleted outside the lock: Windows refuses the rename while a process
-//!   holds files in it (Chromium's helper processes for a moment after the
-//!   plugin, another viewer's plugin that got the same pid), and the start-up
-//!   purge deletes what a removal cut short leaves under that name. Linux
-//!   and macOS rename a folder whatever is open in it: there a profile whose
-//!   pid runs again, in another viewer too, is left alone.
+//! Aurora gives each plugin a cache path of its own instead,
+//! `<cache_path><viewer pid>-<n>/`, as the private profile of the Search
+//! window does (the viewer's `media/private_profile.rs`). A profile named
+//! after a plugin pid could belong to a later plugin, of this viewer or of
+//! another one sharing the cache, that got the same pid; this folder belongs
+//! to one launch, and only its owner or a sweep that holds its lock removes
+//! it:
+//! - its lock file, `<viewer pid>-<n>.lock` beside it, is made and locked
+//!   before the folder is: a folder whose lock is held is in use, whatever
+//!   viewer holds it. A name already taken is never reused: an earlier
+//!   viewer of the same pid may have left it, the sweep removes it;
+//! - once the end of the process is seen (the process reaped), the folder is
+//!   deleted off the UI thread, tried again while Chromium's helper
+//!   processes still hold files in it, then its lock let go for the next
+//!   start;
+//! - a process let go without its end seen (its exit thread could not start,
+//!   the wait failed) may still run: its folder stays locked until the
+//!   viewer exits;
+//! - at start, [`sweep`] takes the lock of each folder and removes those no
+//!   running viewer holds: what an exit, a crash or a removal cut short
+//!   left.
+//!
+//! The cache path must be absolute: the plugin runs in its own folder, and
+//! a relative path would not name the same folder for both.
 
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long Chromium's helper processes may keep files of the profile once
 /// the plugin process has ended.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_millis(500);
+/// Names tried before giving up (taken by leftovers, or by a sweep).
+const NAME_TRIES: usize = 8;
 
-/// The pids of the web page plugins this viewer launched whose end has not
-/// been handled yet, one entry per launch. Held around each launch and each
-/// rename of a profile.
-static LAUNCHED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static NEXT: AtomicU32 = AtomicU32::new(0);
 
-fn registry() -> std::sync::MutexGuard<'static, Vec<u32>> {
-    LAUNCHED.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Launch a web page plugin, registered under its pid in the same lock.
-pub(crate) fn spawn(cmd: &mut Command) -> std::io::Result<(Child, Profile)> {
-    let mut launched = registry();
-    let child = cmd.spawn()?;
-    let pid = child.id();
-    launched.push(pid);
-    Ok((
-        child,
-        Profile {
-            pid,
-            dir: None,
-            ended: false,
-        },
-    ))
-}
-
-/// The profile MediaPluginCEF makes for the process `pid` from the cache path
-/// it is given: it appends `cef_cache`, the system's separator and its pid.
-/// None without a cache path: the plugin then writes in its own folder, which
-/// is not the viewer's cache.
-fn profile_dir(cache_path: &str, pid: u32) -> Option<PathBuf> {
-    (!cache_path.is_empty()).then(|| PathBuf::from(format!("{cache_path}cef_cache")).join(pid.to_string()))
-}
-
-/// A web page plugin's process and its profile: dropped once the process has
-/// ended, which removes the profile on a thread of its own when the end was
-/// confirmed.
+/// The folder of one web page plugin's profile, held while its process may
+/// run, deleted once its end was seen.
 pub(crate) struct Profile {
-    pid: u32,
-    /// None until the plugin is told its cache path.
-    dir: Option<PathBuf>,
-    /// The process was reaped: its pid may be given to another one now.
+    dir: PathBuf,
+    lock_path: PathBuf,
+    /// Locked while the folder is ours.
+    lock: Option<File>,
+    /// The process was reaped.
     ended: bool,
 }
 
+fn lock_path(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("{name}.lock"))
+}
+
 impl Profile {
-    /// The profile is made under `cache_path` (MediaPlugin's
-    /// "set_user_data_path").
-    pub(crate) fn set_cache_path(&mut self, cache_path: &str) {
-        self.dir = profile_dir(cache_path, self.pid);
+    /// A new empty folder under the browsers' shared `cache_path`. None
+    /// without an absolute cache path or when it cannot be made: the plugin
+    /// then gets the shared path, emptied at the next start.
+    pub(crate) fn create(cache_path: &str) -> Option<Profile> {
+        let root = Path::new(cache_path);
+        if cache_path.is_empty() || !root.is_absolute() {
+            return None;
+        }
+        let next_name = || format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        match Profile::make(root, next_name) {
+            Ok(profile) => Some(profile),
+            Err(e) => {
+                log::warn!("media: no browser profile folder of its own ({e}), the shared one is emptied at the next start");
+                None
+            }
+        }
+    }
+
+    /// In the first free name `next_name` gives.
+    fn make(root: &Path, mut next_name: impl FnMut() -> String) -> std::io::Result<Profile> {
+        std::fs::create_dir_all(root)?;
+        let mut last = std::io::Error::other("no free name");
+        for _ in 0..NAME_TRIES {
+            let name = next_name();
+            let lock_path = lock_path(root, &name);
+            // never a name already taken: left by an earlier viewer of the
+            // same pid, the sweep removes it
+            let lock = match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(lock) => lock,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            // a sweep took it first: it removes it
+            if let Err(e) = lock.try_lock() {
+                last = std::io::Error::other(e);
+                continue;
+            }
+            let dir = root.join(&name);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => {
+                    return Ok(Profile {
+                        dir,
+                        lock_path,
+                        lock: Some(lock),
+                        ended: false,
+                    });
+                }
+                Err(e) => {
+                    // still held: no one else takes it meanwhile
+                    let _ = std::fs::remove_file(&lock_path);
+                    if e.kind() != ErrorKind::AlreadyExists {
+                        return Err(e);
+                    }
+                    last = e;
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// The cache path the plugin is given: it appends `cef_cache` and its
+    /// pid to it as it is, so it ends with the system's separator.
+    pub(crate) fn cache_path(&self) -> String {
+        format!("{}{}", self.dir.display(), std::path::MAIN_SEPARATOR)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// The process was reaped.
@@ -113,97 +162,46 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        let pid = self.pid;
-        {
-            let mut launched = registry();
-            if let Some(i) = launched.iter().position(|p| *p == pid) {
-                launched.swap_remove(i);
-            }
-        }
-        let Some(dir) = self.dir.take() else {
+        let Some(lock) = self.lock.take() else {
             return;
         };
         if !self.ended {
+            // the plugin may still run: held until the viewer exits, then
+            // removed by the next start's sweep
             log::info!("media: a browser plugin was let go before its end was seen, its profile is removed at the next start");
+            std::mem::forget(lock);
             return;
         }
-        let spawned = std::thread::Builder::new()
-            .name("media profile removal".into())
-            .spawn(move || remove(&dir, pid, RELEASE_TIMEOUT));
+        let dir = std::mem::take(&mut self.dir);
+        let lock_path = std::mem::take(&mut self.lock_path);
+        let spawned = std::thread::Builder::new().name("media profile removal".into()).spawn(move || {
+            if remove(&dir, RELEASE_TIMEOUT) {
+                // still held: no one takes the name meanwhile
+                let _ = std::fs::remove_file(&lock_path);
+            }
+            drop(lock);
+        });
         if let Err(e) = spawned {
             log::warn!("media: no thread to remove a browser profile ({e}), it is removed at the next start");
         }
     }
 }
 
-fn with_old(dir: &Path) -> PathBuf {
-    let mut name = dir.file_name().unwrap_or_default().to_os_string();
-    name.push("_old");
-    dir.with_file_name(name)
-}
-
 fn removed(dir: &Path) -> bool {
     match std::fs::remove_dir_all(dir) {
         Ok(()) => true,
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound || !dir.exists(),
+        Err(e) => e.kind() == ErrorKind::NotFound || !dir.exists(),
     }
 }
 
-enum SetAside {
-    Renamed,
-    /// Never written, or set aside by an earlier try.
-    Gone,
-    /// A process holds files in it: tried again.
-    Held,
-    /// Another plugin runs with the pid: the profile is its own now.
-    Taken,
-}
-
-/// Rename `dir` to `old`, under the launch lock, unless a plugin with `pid`
-/// runs.
-fn set_aside(dir: &Path, old: &Path, pid: u32) -> SetAside {
-    let launched = registry();
-    if launched.contains(&pid) || pid_runs(pid) {
-        return SetAside::Taken;
-    }
-    match std::fs::rename(dir, old) {
-        Ok(()) => SetAside::Renamed,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !dir.exists() => SetAside::Gone,
-        Err(_) => SetAside::Held,
-    }
-}
-
-/// Set `dir`, the profile of the ended process `pid`, aside and delete it,
-/// trying again until `timeout` while something still holds its files.
-/// Returns whether it is gone.
-fn remove(dir: &Path, pid: u32, timeout: Duration) -> bool {
-    let old = with_old(dir);
+/// Delete `dir`, trying again until `timeout` while something still holds
+/// its files. Returns whether it is gone.
+fn remove(dir: &Path, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
-    let mut renamed = false;
     loop {
-        // an earlier removal of the same name, cut short, goes first (the
-        // rename does not replace it), and outside the lock
-        if removed(&old) {
-            if renamed {
-                // set aside by an earlier try, and now deleted
-                log::info!("media: browser profile of an ended plugin removed");
-                return true;
-            }
-            match set_aside(dir, &old, pid) {
-                SetAside::Taken => {
-                    log::info!("media: a browser profile is in use again, it is removed at the next start");
-                    return false;
-                }
-                SetAside::Renamed => {
-                    renamed = true;
-                    if removed(&old) {
-                        log::info!("media: browser profile of an ended plugin removed");
-                        return true;
-                    }
-                }
-                SetAside::Gone => return true,
-                SetAside::Held => {}
-            }
+        if removed(dir) {
+            log::info!("media: browser profile of an ended plugin removed");
+            return true;
         }
         if Instant::now() >= deadline {
             log::info!("media: a browser profile is still in use, it is removed at the next start");
@@ -213,41 +211,85 @@ fn remove(dir: &Path, pid: u32, timeout: Duration) -> bool {
     }
 }
 
-/// Whether a process with this pid runs: another viewer's plugin, once ours
-/// was reaped. Windows needs no check: the rename fails while that process
-/// holds files in the profile.
-#[cfg(unix)]
-fn pid_runs(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill with signal 0 sends nothing; it only reports whether the
-    // process exists and may be signalled.
-    let r = unsafe { libc::kill(pid, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+/// `<viewer pid>-<n>`, the name [`Profile::create`] gives: nothing else
+/// under the cache path is touched.
+fn is_profile_name(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.split_once('-').is_some_and(|(pid, n)| digits(pid) && digits(n))
 }
 
-#[cfg(not(unix))]
-fn pid_runs(_pid: u32) -> bool {
-    false
+/// The lock at `path`, taken: None when it is missing or held.
+fn take(path: &Path) -> Option<File> {
+    let lock = OpenOptions::new().read(true).write(true).open(path).ok()?;
+    lock.try_lock().ok()?;
+    Some(lock)
+}
+
+/// At start, off the UI thread: remove the profile folders under `root`
+/// (the browsers' shared cache path) that no running viewer holds, and the
+/// locks left without a folder.
+pub fn sweep(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let (name, is_lock) = match file_name.strip_suffix(".lock") {
+            Some(name) => (name, true),
+            None => (file_name, false),
+        };
+        if !is_profile_name(name) {
+            continue;
+        }
+        let dir = root.join(name);
+        let lock_path = lock_path(root, name);
+        if is_lock {
+            // a lock beside no folder: a viewer stopped while making one
+            if !dir.exists()
+                && let Some(lock) = take(&lock_path)
+            {
+                if !dir.exists() {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+                drop(lock);
+            }
+            continue;
+        }
+        if !dir.is_dir() {
+            continue;
+        }
+        // a folder is made after its lock: without one it is no one's
+        let lock = if lock_path.exists() {
+            match take(&lock_path) {
+                Some(lock) => Some(lock),
+                // held by a running viewer
+                None => continue,
+            }
+        } else {
+            None
+        };
+        if removed(&dir) {
+            count += 1;
+            if lock.is_some() {
+                let _ = std::fs::remove_file(&lock_path);
+            }
+        } else {
+            log::warn!("browser cache: a profile folder of an earlier run could not be removed, it is tried again at the next start");
+        }
+        drop(lock);
+    }
+    if count > 0 {
+        log::info!("browser cache: {count} profile folder(s) of earlier runs removed");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // pids far above any pid_max: no process runs with them on Unix, and
-    // each test has its own, as the launch registry is shared
-    const PATH: u32 = 2_147_483_001;
-    const ENDED: u32 = 2_147_483_002;
-    const OTHER: u32 = 2_147_483_003;
-    const NEVER_WRITTEN: u32 = 2_147_483_004;
-    const DROPPED: u32 = 2_147_483_005;
-    const LET_GO: u32 = 2_147_483_006;
-    const REUSED: u32 = 2_147_483_007;
 
     fn root(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("aurora-cef-profile-{}-{name}", std::process::id()));
@@ -260,135 +302,173 @@ mod tests {
         format!("{}{}", root.display(), std::path::MAIN_SEPARATOR)
     }
 
-    fn profile(cache: &Path, name: &str) -> PathBuf {
-        let dir = cache.join(name);
+    /// What the plugin writes: `<cache_path>cef_cache/<pid>`.
+    fn write_profile(p: &Profile) -> PathBuf {
+        let dir = PathBuf::from(format!("{}cef_cache", p.cache_path())).join("1234");
         std::fs::create_dir_all(dir.join("Default").join("Cache")).expect("profile");
         std::fs::write(dir.join("Default").join("Cache").join("data_0"), b"page").expect("file");
         dir
     }
 
-    /// What `spawn` returns for a plugin of `pid`, without a process.
-    fn launch(pid: u32) -> Profile {
-        registry().push(pid);
-        Profile {
-            pid,
-            dir: None,
-            ended: false,
-        }
+    fn held(p: &Profile) -> bool {
+        p.lock_path.is_file() && take(&p.lock_path).is_none()
     }
 
-    fn gone(dir: &Path) -> bool {
+    fn gone(path: &Path) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while dir.exists() && Instant::now() < deadline {
+        while path.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        !dir.exists()
+        !path.exists()
     }
 
     #[test]
-    fn the_profile_is_where_the_plugin_makes_it() {
-        let root = root("path");
-        assert_eq!(
-            profile_dir(&cache_path(&root), PATH),
-            Some(root.join("cef_cache").join(PATH.to_string()))
+    fn each_plugin_gets_a_folder_of_its_own_held_while_it_runs() {
+        let root = root("create");
+        let mut a = Profile::create(&cache_path(&root)).expect("profile");
+        let mut b = Profile::create(&cache_path(&root)).expect("profile");
+        assert_ne!(a.dir, b.dir);
+        let name = a.dir.file_name().and_then(|n| n.to_str()).expect("name").to_string();
+        assert!(a.dir.starts_with(&root) && is_profile_name(&name));
+        assert_eq!(a.lock_path, root.join(format!("{name}.lock")));
+        assert!(
+            a.cache_path().ends_with(std::path::MAIN_SEPARATOR),
+            "the plugin appends cef_cache to it"
         );
-        assert_eq!(profile_dir("", PATH), None, "no cache path: not the viewer's folder");
-    }
-
-    #[test]
-    fn the_profile_of_an_ended_plugin_is_removed_and_the_others_stay() {
-        let root = root("ended");
-        let cache = root.join("cef_cache");
-        let ended = profile(&cache, &ENDED.to_string());
-        let other = profile(&cache, &OTHER.to_string());
-        // what an earlier removal of the same name left
-        let left = profile(&cache, &format!("{ENDED}_old"));
-        assert!(remove(&ended, ENDED, Duration::from_secs(5)));
-        assert!(!ended.exists() && !left.exists());
-        assert!(other.join("Default").join("Cache").join("data_0").is_file(), "only its own profile");
-        // a plugin that never wrote its profile
-        assert!(remove(&cache.join(NEVER_WRITTEN.to_string()), NEVER_WRITTEN, Duration::ZERO));
+        assert!(held(&a) && held(&b));
+        // no folder the plugin would not find the same
+        assert!(Profile::create("").is_none());
+        assert!(Profile::create("cache/cef/").is_none(), "a relative cache path");
+        a.ended();
+        b.ended();
+        drop((a, b));
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An earlier viewer of the same pid left the next names: they are
+    /// skipped, never emptied.
     #[test]
-    fn a_profile_goes_once_the_end_of_its_plugin_is_confirmed() {
-        let root = root("drop");
-        let cache = root.join("cef_cache");
-        let dir = profile(&cache, &DROPPED.to_string());
-        let mut p = launch(DROPPED);
-        p.set_cache_path(&cache_path(&root));
+    fn a_name_left_by_an_earlier_viewer_is_not_reused() {
+        let root = root("taken");
+        std::fs::create_dir_all(&root).expect("root");
+        // a lock left alone, and a folder left without its lock
+        std::fs::write(root.join("7-0.lock"), b"").expect("lock");
+        let left = root.join("7-1");
+        std::fs::create_dir_all(&left).expect("left");
+        std::fs::write(left.join("Cookies"), b"db").expect("file");
+        let mut n = 0;
+        let mut p = Profile::make(&root, || {
+            n += 1;
+            format!("7-{}", n - 1)
+        })
+        .expect("profile");
+        assert_eq!(p.dir, root.join("7-2"));
+        assert!(
+            root.join("7-0.lock").is_file() && left.join("Cookies").is_file(),
+            "left as they were"
+        );
+        assert!(!root.join("7-1.lock").exists(), "the lock of a name not taken is not left");
         p.ended();
         drop(p);
-        assert!(gone(&dir));
-        assert!(!registry().contains(&DROPPED), "no longer registered");
-        // let go before its end was seen (its exit thread could not start,
-        // or the wait failed): the process may still run, the profile stays
-        let dir = profile(&cache, &LET_GO.to_string());
-        let mut p = launch(LET_GO);
-        p.set_cache_path(&cache_path(&root));
-        drop(p);
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(dir.join("Default").join("Cache").join("data_0").is_file());
-        assert!(!registry().contains(&LET_GO));
+        // every name taken: no folder, the shared one is used
+        assert!(Profile::make(&root, || "7-0".into()).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A new plugin of ours got the pid of one that ended, before the
-    /// profile was set aside: the profile is the new plugin's now.
     #[test]
-    fn a_plugin_launched_again_with_the_pid_keeps_the_profile() {
-        let root = root("reused");
-        let cache = root.join("cef_cache");
-        let dir = profile(&cache, &REUSED.to_string());
-        let mut first = launch(REUSED);
-        first.set_cache_path(&cache_path(&root));
-        first.ended();
-        let second = launch(REUSED);
-        drop(first);
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!remove(&dir, REUSED, Duration::from_secs(5)));
-        assert!(dir.join("Default").join("Cache").join("data_0").is_file(), "nothing deleted");
-        // once that one has ended too, the profile goes
-        drop(second);
-        assert!(remove(&dir, REUSED, Duration::from_secs(5)));
-        assert!(!dir.exists());
+    fn the_folder_goes_once_the_end_of_its_plugin_is_seen() {
+        let root = root("ended");
+        let mut p = Profile::create(&cache_path(&root)).expect("profile");
+        let profile = write_profile(&p);
+        let (dir, lock) = (p.dir.clone(), p.lock_path.clone());
+        p.ended();
+        drop(p);
+        assert!(gone(&dir) && gone(&lock));
+        assert!(!profile.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Let go before its end was seen (its exit thread could not start, or
+    /// the wait failed): the process may still run, so the folder stays,
+    /// still held, and the sweep leaves it.
+    #[test]
+    fn a_plugin_let_go_before_its_end_keeps_its_folder() {
+        let root = root("let-go");
+        let p = Profile::create(&cache_path(&root)).expect("profile");
+        let profile = write_profile(&p);
+        let (dir, lock) = (p.dir.clone(), p.lock_path.clone());
+        drop(p);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(profile.join("Default").join("Cache").join("data_0").is_file());
+        assert!(take(&lock).is_none(), "still held");
+        sweep(&root);
+        assert!(dir.is_dir() && lock.is_file(), "held: not swept");
+    }
+
+    #[test]
+    fn the_sweep_removes_what_no_running_viewer_holds() {
+        let root = root("sweep");
+        // left by a crash: a lock nobody holds, a folder without one, a
+        // lock without its folder
+        let crashed = root.join("999999-0");
+        std::fs::create_dir_all(crashed.join("cef_cache").join("1234")).expect("crashed");
+        std::fs::write(root.join("999999-0.lock"), b"").expect("lock");
+        let bare = root.join("999999-1");
+        std::fs::create_dir_all(&bare).expect("bare");
+        std::fs::write(root.join("999999-2.lock"), b"").expect("lone lock");
+        // a running plugin's folder, of this viewer or of another one
+        let mut live = Profile::create(&cache_path(&root)).expect("live");
+        write_profile(&live);
+        // what the sweep must not touch: the shared folder of the plugins
+        // without a folder of their own (cef_cache.rs empties it), other
+        // names, files
+        let shared = root.join("cef_cache").join("5678");
+        std::fs::create_dir_all(&shared).expect("shared");
+        let other = root.join("notes-1");
+        std::fs::create_dir_all(&other).expect("other");
+        std::fs::write(root.join("12-34"), b"file").expect("file");
+        sweep(&root);
+        assert!(!crashed.exists() && !root.join("999999-0.lock").exists());
+        assert!(!bare.exists() && !root.join("999999-2.lock").exists());
+        assert!(live.dir.join("cef_cache").is_dir() && held(&live), "a folder in use is left alone");
+        assert!(shared.is_dir() && other.is_dir() && root.join("12-34").is_file());
+        live.ended();
+        drop(live);
+        // nothing to do without the folder
+        let _ = std::fs::remove_dir_all(&root);
+        sweep(&root);
+    }
+
+    #[test]
+    fn only_the_names_it_gives_are_profiles() {
+        for name in ["123-0", "4567-89"] {
+            assert!(is_profile_name(name), "{name}");
+        }
+        for name in ["cef_cache", "cef_cache_old", "123", "123-", "-1", "a-1", "1-2-3", "1234_old"] {
+            assert!(!is_profile_name(name), "{name}");
+        }
     }
 
     /// A process holding a file of the profile, as Chromium's helpers do for
-    /// a moment, or another viewer's plugin that got the same pid: the rename
-    /// fails and nothing in the profile is deleted.
+    /// a moment: the removal is tried again until it lets go.
     #[cfg(windows)]
     #[test]
-    fn a_profile_held_open_is_left_whole() {
+    fn a_profile_held_open_is_removed_once_let_go() {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_SHARE_READ: u32 = 0x1;
         let root = root("held");
-        let dir = profile(&root.join("cef_cache"), "1234");
+        let dir = root.join("1-0");
+        std::fs::create_dir_all(&dir).expect("profile");
         std::fs::write(dir.join("Cookies"), b"db").expect("file");
         let held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
             .open(dir.join("Cookies"))
             .expect("open");
-        assert!(!remove(&dir, 1234, Duration::from_millis(600)));
-        assert!(dir.join("Default").join("Cache").join("data_0").is_file(), "nothing deleted");
+        assert!(!remove(&dir, Duration::from_millis(600)));
         drop(held);
-        assert!(remove(&dir, 1234, Duration::from_secs(5)), "removed once let go");
+        assert!(remove(&dir, Duration::from_secs(5)), "removed once let go");
         assert!(!dir.exists());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_profile_of_a_running_pid_is_left_alone() {
-        let root = root("running");
-        // another viewer's plugin runs with that pid (our own stands in for it)
-        let pid = std::process::id();
-        let dir = profile(&root.join("cef_cache"), &pid.to_string());
-        assert!(!remove(&dir, pid, Duration::from_secs(5)));
-        assert!(dir.join("Default").join("Cache").join("data_0").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
