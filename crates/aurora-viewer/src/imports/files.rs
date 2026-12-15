@@ -806,6 +806,15 @@ impl Imports {
         });
     }
     pub fn mesh_file_path(&mut self, id: Uuid, path: PathBuf, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+        // the file shown stays for the preview; My preset is no longer it
+        // until this one loads
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+            && let Some(Source::Mesh(draft)) = &mut entry.source
+        {
+            draft.physics_preset = false;
+            draft.physics_wanted = Some(path.clone());
+            draft.invalidate();
+        }
         let meters = self.load_preferences.local_assume_meters && self.entries.iter().any(|e| e.id == id && e.local);
         let model_limit = self.load_preferences.mesh_model_limit;
         let tx = self.tx.clone();

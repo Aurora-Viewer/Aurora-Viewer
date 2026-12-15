@@ -193,6 +193,9 @@ pub struct Draft {
     /// The physics file is the one My preset loaded (not one chosen for
     /// File): My preset prices only with it.
     pub physics_preset: bool,
+    /// The file a My preset load under way reads: the reply of an earlier
+    /// load is left, and nothing prices as My preset meanwhile.
+    pub physics_wanted: Option<PathBuf>,
     pub options: Options,
     pub lod_suffixes: [String; 5],
     pub upload_timeout: u32,
@@ -302,6 +305,7 @@ impl Draft {
             physics_file: None,
             physics_path: None,
             physics_preset: false,
+            physics_wanted: None,
             options: Options {
                 skin,
                 ..Default::default()

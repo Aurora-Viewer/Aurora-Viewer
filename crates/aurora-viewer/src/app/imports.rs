@@ -306,6 +306,7 @@ impl App {
                     known: Default::default(),
                     anchor: None,
                     scale: None,
+                    point: None,
                 });
                 if let Some(object) = self.world.objects.get_mut(index) {
                     object.owner_id = self.world.agent_id;
@@ -1005,6 +1006,7 @@ impl App {
             self.imports.anchors_dropped.push(crate::imports::local::Unclaimed {
                 at,
                 scale,
+                point: rez.point.unwrap_or(glam::Vec3::NAN),
                 known: rez.known,
             });
         }
@@ -1012,18 +1014,7 @@ impl App {
 
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
         if !self.imports.anchors_dropped.is_empty() {
-            let created: Vec<(uuid::Uuid, u32, glam::Vec3)> = self
-                .world
-                .objects
-                .iter()
-                .map(|(_, object)| object)
-                .filter(|object| {
-                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
-                        && object.parent_id == 0
-                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-                })
-                .map(|object| (object.full_id, object.key.local_id, object.scale))
-                .collect();
+            let created = self.created_prims();
             let answered = crate::imports::local::claim(
                 &mut self.imports.anchors_dropped,
                 &mut self.imports.anchors_claimed,
@@ -1053,19 +1044,7 @@ impl App {
             // the anchor the window created: the tools are closed, so it is
             // not selected; FLAGS_CREATE_SELECTED is addressed to the creating
             // client only (LLViewerObjectList::processObjectUpdate)
-            self.world
-                .objects
-                .iter()
-                .map(|(_, object)| object)
-                .find(|object| {
-                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
-                        && object.parent_id == 0
-                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-                        && !pending.known.contains(&object.full_id)
-                        && !self.imports.anchors_claimed.contains(&object.full_id)
-                        && pending.anchor_scale(object.scale)
-                })
-                .map(|object| object.full_id)
+            pending.anchor_prim(&self.imports.anchors_claimed, &self.created_prims())
         } else {
             self.build
                 .selection
@@ -1276,6 +1255,27 @@ impl App {
         self.publish_local_import(id, ctx);
     }
 
+    /// The root prims flagged created-selected for us, with their place in
+    /// the world frame.
+    fn created_prims(&self) -> Vec<crate::imports::local::Created> {
+        self.world
+            .objects
+            .iter()
+            .map(|(_, object)| object)
+            .filter(|object| {
+                object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                    && object.parent_id == 0
+                    && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+            })
+            .map(|object| crate::imports::local::Created {
+                id: object.full_id,
+                local_id: object.key.local_id,
+                scale: object.scale,
+                position: self.world.region_offset(object.key.region).unwrap_or_default() + object.position,
+            })
+            .collect()
+    }
+
     /// The prims flagged created-selected for us now: a new one is ours.
     fn created_known(&self) -> std::collections::HashSet<uuid::Uuid> {
         self.world
@@ -1311,6 +1311,7 @@ impl App {
             known: self.created_known(),
             anchor: Some(crate::imports::local::Anchor::Armed),
             scale: None,
+            point: None,
         });
         self.imports.message.clear();
         true
@@ -1396,9 +1397,9 @@ impl App {
             .place_anchor(&mut self.world, &self.settings.build, size, Some(point), target, self.cursor_pos)
         {
             self.flush_build();
+            let known = self.created_known();
             if let Some(rez) = self.imports.local_rez.as_mut() {
-                rez.anchor = Some(crate::imports::local::Anchor::Sent(std::time::Instant::now()));
-                rez.scale = Some(scale);
+                rez.sent(std::time::Instant::now(), scale, point, known);
             }
         }
     }

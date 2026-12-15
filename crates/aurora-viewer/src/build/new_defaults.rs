@@ -49,6 +49,7 @@ use aurora_net::build::TransformUpdate;
 use aurora_prim::te::TextureFace;
 use glam::{Quat, Vec3};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// TEM_FULLBRIGHT_MASK and the shininess bits of a face's bump / shiny /
 /// fullbright byte (lltextureentry.h).
@@ -97,10 +98,47 @@ impl BuildTool {
     }
 
     /// `count` objects that come created-selected without the new objects'
-    /// look (Ctrl+D's copies, an inventory rez): awaited like a prim.
-    pub(super) fn expect_copies(&mut self, count: usize) {
+    /// look (Ctrl+D's copies, an inventory rez dropped selected): awaited
+    /// like a prim.
+    pub fn expect_copies(&mut self, world: &World, count: usize) {
+        if self.copies_asked.is_empty() {
+            self.copies_known.clear();
+        }
+        self.copies_known.extend(Self::created_selected(world));
         let now = std::time::Instant::now();
         self.copies_asked.extend(std::iter::repeat_n(now, count));
+    }
+
+    fn created_selected(world: &World) -> impl Iterator<Item = Uuid> + '_ {
+        world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.parent_id == 0 && o.update_flags & FLAGS_CREATE_SELECTED != 0)
+            .map(|(_, o)| o.full_id)
+    }
+
+    /// The build tools are closed, so `pick_up_created` does not run: the
+    /// copies and rezzes awaited are answered here as they arrive.
+    pub(super) fn settle_copies(&mut self, world: &World) {
+        if self.copies_asked.is_empty() {
+            return;
+        }
+        let new: Vec<Uuid> = Self::created_selected(world).filter(|id| !self.copies_known.contains(id)).collect();
+        for id in new {
+            self.copies_known.insert(id);
+            self.copies_asked.pop_front();
+        }
+    }
+
+    /// The import window took a created prim for an anchor's: when a copy
+    /// or a rez was on its way too, the prim may have been that one, and
+    /// the anchor's own prim may still come: the hold lasts until its wait
+    /// ends.
+    fn hold_if_unsure(&mut self, asked: std::time::Instant) {
+        if !self.copies_asked.is_empty() {
+            let until = asked + std::time::Duration::from_secs(15);
+            self.held_until = Some(self.held_until.map_or(until, |held| held.max(until)));
+        }
     }
 
     /// Forgets what was asked more than 15 s ago (the build tools' wait for
@@ -118,7 +156,10 @@ impl BuildTool {
     /// is on its way: its prim is then the next one created.
     pub fn creating(&mut self, now: std::time::Instant) -> bool {
         self.expire(now);
-        !self.new_asked.is_empty() || !self.copies_asked.is_empty()
+        if self.held_until.is_some_and(|until| now >= until) {
+            self.held_until = None;
+        }
+        !self.new_asked.is_empty() || !self.copies_asked.is_empty() || self.held_until.is_some()
     }
 
     /// The import window's preview anchor (`place_anchor`) arrived: it takes
@@ -135,19 +176,20 @@ impl BuildTool {
     /// window's placement (a given-up anchor's): it is no longer awaited,
     /// and takes no look.
     pub fn created_elsewhere(&mut self) {
-        if let Some(at) = self.new_asked.iter().position(|asked| asked.anchor) {
-            self.new_asked.remove(at);
+        if let Some(at) = self.new_asked.iter().position(|asked| asked.anchor)
+            && let Some(asked) = self.new_asked.remove(at)
+        {
+            self.hold_if_unsure(asked.at);
         }
     }
 
     /// An object rezzed from inventory: nothing the Create tool asked for is
     /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
     /// parms from being applied due to lost packet"). The import window's
-    /// anchors are still awaited (their prims must not be taken for another
-    /// placement), and the rezzed object is awaited too.
+    /// anchors are still awaited: their prims must not be taken for another
+    /// placement.
     pub fn forget_new_defaults(&mut self) {
         self.new_asked.retain(|asked| asked.anchor);
-        self.expect_copies(1);
     }
 
     /// Gives a newly arrived object `idx` the new objects' look and flags,
@@ -163,6 +205,9 @@ impl BuildTool {
             return false;
         }
         let Some(asked) = self.new_asked.remove(at) else { return false };
+        if anchor {
+            self.hold_if_unsure(asked.at);
+        }
         let (handle, local_id) = (o.key.region, o.key.local_id);
         // the place Center or Rotate chose, in the region it was asked of
         if let Some((region, position, rotation)) = asked.pose

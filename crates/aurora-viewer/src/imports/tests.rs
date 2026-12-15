@@ -2412,20 +2412,48 @@ fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
     assert!(entry.watch.as_ref().is_some_and(|watch| !watch.pending));
 }
 
+fn created(local_id: u32, scale: glam::Vec3, position: glam::Vec3) -> local::Created {
+    local::Created {
+        id: Uuid::new_v4(),
+        local_id,
+        scale,
+        position,
+    }
+}
+
 /// The region's reply names no request: the preview anchor is the prim of
-/// the size sent, not another Create click's prim arriving first.
+/// the size sent where it was placed, not another Create click's prim of
+/// the same size arriving first (one the build tools gave up on included),
+/// nor a prim that came while the pointer looked for its place.
 #[test]
-fn the_preview_anchor_is_told_apart_by_its_size() {
+fn the_preview_anchor_is_told_apart_by_its_size_and_place() {
+    let size = glam::Vec3::new(0.3, 0.4, 0.5);
+    let point = glam::Vec3::new(120.0, 80.0, 22.0);
     let mut rez = local::Rez {
         entry: Uuid::new_v4(),
         known: Default::default(),
-        anchor: Some(local::Anchor::Sent(std::time::Instant::now())),
-        scale: Some(glam::Vec3::new(0.3, 0.4, 0.5)),
+        anchor: Some(local::Anchor::Armed),
+        scale: None,
+        point: None,
     };
-    assert!(rez.anchor_scale(glam::Vec3::new(0.3, 0.4, 0.5)));
-    assert!(!rez.anchor_scale(glam::Vec3::splat(0.5)), "a default box from the Create tool");
-    rez.scale = None;
-    assert!(rez.anchor_scale(glam::Vec3::splat(0.5)));
+    // came while armed: known once the cube is sent
+    let while_armed = created(10, size, point);
+    rez.sent(std::time::Instant::now(), size, point, [while_armed.id].into_iter().collect());
+    // a same-size Create prim answered late, elsewhere; a default box here
+    let late = created(11, size, point + glam::Vec3::new(12.0, 0.0, 0.0));
+    let other_size = created(12, glam::Vec3::splat(0.5), point);
+    let none = rez.anchor_prim(&HashSet::new(), &[while_armed, late, other_size]);
+    assert_eq!(none, None, "none of them is the anchor");
+    let anchor = created(13, size, point + glam::Vec3::new(0.0, 0.0, 0.25));
+    assert_eq!(
+        rez.anchor_prim(&HashSet::new(), &[late, while_armed, anchor, other_size]),
+        Some(anchor.id)
+    );
+    assert_eq!(
+        rez.anchor_prim(&[anchor.id].into_iter().collect(), &[anchor]),
+        None,
+        "claimed by a dropped anchor"
+    );
 }
 
 /// File (or My preset) chosen for the collision with no file loaded: no
@@ -2482,9 +2510,11 @@ fn a_dropped_anchor_claims_its_own_prim() {
     let now = std::time::Instant::now();
     let size = glam::Vec3::splat(0.5);
     let (old_prim, new_prim, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let point = glam::Vec3::new(30.0, 40.0, 21.0);
     let mut dropped = vec![local::Unclaimed {
         at: now,
         scale: size,
+        point,
         known: [other].into_iter().collect(),
     }];
     let mut claimed = HashSet::new();
@@ -2493,7 +2523,15 @@ fn a_dropped_anchor_claims_its_own_prim() {
         local::claim(
             &mut dropped,
             &mut claimed,
-            &[(other, 3, size), (Uuid::new_v4(), 4, glam::Vec3::ONE)],
+            &[
+                local::Created {
+                    id: other,
+                    ..created(3, size, point)
+                },
+                created(4, glam::Vec3::ONE, point),
+                // its size, far from where it was placed
+                created(5, size, point + glam::Vec3::splat(9.0)),
+            ],
             now
         ),
         0
@@ -2502,7 +2540,21 @@ fn a_dropped_anchor_claims_its_own_prim() {
     // its prim comes first: claimed; the next one of that size is free
     assert_eq!(
         // listed in reused slots' order: the region's order still decides
-        local::claim(&mut dropped, &mut claimed, &[(new_prim, 21, size), (old_prim, 20, size)], now),
+        local::claim(
+            &mut dropped,
+            &mut claimed,
+            &[
+                local::Created {
+                    id: new_prim,
+                    ..created(21, size, point)
+                },
+                local::Created {
+                    id: old_prim,
+                    ..created(20, size, point)
+                },
+            ],
+            now
+        ),
         1
     );
     assert!(dropped.is_empty());
@@ -2511,6 +2563,7 @@ fn a_dropped_anchor_claims_its_own_prim() {
     let mut late = vec![local::Unclaimed {
         at: now,
         scale: size,
+        point,
         known: HashSet::new(),
     }];
     local::claim(&mut late, &mut claimed, &[], now + std::time::Duration::from_secs(16));
@@ -2531,6 +2584,7 @@ fn closing_the_window_disarms_an_unplaced_preview() {
                 known: Default::default(),
                 anchor: Some(anchor),
                 scale: None,
+                point: None,
             }),
             ..Default::default()
         };
@@ -2625,4 +2679,87 @@ fn a_rebound_animation_goes_on_from_where_it_stood() {
     assert!(player.playing);
     assert!((player.position - 0.4).abs() < 1e-6, "{}", player.position);
     assert!(player.resume_at.is_none());
+}
+
+/// Refresh turned on for an ordinary queued texture stays on after the
+/// reload its first save started: the next save is seen too.
+#[test]
+fn refresh_stays_on_after_an_ordinary_row_reloads() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let root = std::env::temp_dir().join(format!("aurora-refresh-{}", Uuid::new_v4()));
+    demo::fixtures(&root).expect("fixtures");
+    let path = root.join("texture-demo.png");
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
+    assert!(!entry.local && entry.watch.is_none(), "an ordinary row");
+    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.local_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let saved = vec![(path, Some((std::time::SystemTime::UNIX_EPOCH, 1)))];
+    imports.tx.send(Worker::Watch(id, saved.clone())).expect("answer");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(imports.entries[0].reloading, "the save reloads it");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while imports.entries[0].reloading && std::time::Instant::now() < deadline {
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let watch = imports.entries[0].watch.as_ref().expect("Refresh still watches the file");
+    assert_eq!(watch.stamp, saved, "the save that started the reload, so a later one differs");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Loading another preset retires My preset's file until the new one
+/// loads: an earlier load's reply is left, and a failed load leaves My
+/// preset with no file of its own.
+#[test]
+fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    let scene = draft.scene.clone();
+    draft.options.physics_source = 8;
+    draft.physics_file = Some(scene.clone());
+    draft.physics_path = Some(PathBuf::from("B.dae"));
+    draft.physics_preset = true;
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let missing = std::env::temp_dir().join(format!("aurora-missing-{}.dae", Uuid::new_v4()));
+    imports.mesh_file_path(id, missing, &jobs, &ctx);
+    let draft = |imports: &Imports| match &imports.entries[0].source {
+        Some(Source::Mesh(draft)) => (draft.physics_preset, draft.physics_wanted.is_some(), draft.physics_file.is_some()),
+        _ => panic!("mesh"),
+    };
+    assert_eq!(draft(&imports), (false, true, true), "B is shown, not priced as My preset");
+    // B's own load, answered late
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, Ok((scene, Default::default(), PathBuf::from("B.dae")))))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(draft(&imports), (false, true, true), "the earlier load is left");
+    // the new file fails to load
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while draft(&imports).1 && std::time::Instant::now() < deadline {
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(draft(&imports), (false, false, true));
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(mesh)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(mesh.pending.is_none(), "no price with B for My preset");
 }

@@ -1328,6 +1328,13 @@ pub struct BuildTool {
     /// Copies selected as they come (Ctrl+D) and inventory rezzes still
     /// awaited: they arrive created-selected too (`creating`).
     copies_asked: std::collections::VecDeque<std::time::Instant>,
+    /// The created-selected prims already seen when those were asked for
+    /// or since: a new one answers one of them.
+    copies_known: std::collections::HashSet<Uuid>,
+    /// A prim the import window took as an anchor's while a copy or a rez
+    /// was also on its way: it may have been the copy, so the anchor is
+    /// still held until its own wait ends.
+    held_until: Option<std::time::Instant>,
     /// What is under the Create tool's click (`place::creation_hit`), given
     /// by the app with the click.
     pub creation_hit: Option<CreationHit>,
@@ -1415,6 +1422,8 @@ impl Default for BuildTool {
             default_object_perms_posted: false,
             new_asked: Default::default(),
             copies_asked: Default::default(),
+            copies_known: Default::default(),
+            held_until: None,
             creation_hit: None,
             rect: None,
             press: None,
@@ -2609,7 +2618,7 @@ impl BuildTool {
         if select_copy {
             self.expect_created(world);
             self.deselect_all(world);
-            self.expect_copies(roots.len());
+            self.expect_copies(world, roots.len());
         }
         let flags = if select_copy { FLAGS_CREATE_SELECTED } else { 0 };
         for (handle, ids) in self.group_by_region(world, &roots) {
@@ -2747,6 +2756,9 @@ impl BuildTool {
             // a prim the Create tool asked for, else a copy or a rez
             if !self.apply_new_defaults(world, i, s, false) {
                 self.copies_asked.pop_front();
+            }
+            if let Some(o) = world.objects.get(i) {
+                self.copies_known.insert(o.full_id);
             }
             if let Some(unit) = Self::unit_of(world, i, false) {
                 self.add(world, unit);
@@ -2932,6 +2944,7 @@ impl BuildTool {
             self.place.stop();
         }
         if !self.open || self.replacement_active() {
+            self.settle_copies(world);
             self.sync_hud_zoom(world);
             return;
         }

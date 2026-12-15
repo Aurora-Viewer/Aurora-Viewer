@@ -1629,8 +1629,15 @@ impl Imports {
                                 entry.model = None;
                                 entry.player = Default::default();
                                 entry.empty_alpha = updated.empty_alpha;
-                                let seen = entry.watch.take().map(|watch| watch.stamp);
-                                entry.watch = updated.watch.take();
+                                let old = entry.watch.take();
+                                let seen = old.as_ref().map(|watch| watch.stamp.clone());
+                                // an ordinary row's loader gives no watch:
+                                // Refresh keeps the one it had (stamped
+                                // again after a manual reload)
+                                entry.watch = updated
+                                    .watch
+                                    .take()
+                                    .or_else(|| old.map(|watch| if auto { watch } else { local::Watch::new(watch.paths) }));
                                 // A manual reload keeps the stamp taken when
                                 // the files were read: the one the watch held
                                 // is the previous load's, and would reload
@@ -1866,6 +1873,11 @@ impl Imports {
                             Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
                                 log::info!("import: collision file dropped, another shape is chosen now");
                             }
+                            // an earlier preset load, answered after another
+                            // was asked
+                            Ok((_, _, path)) if level == 8 && draft.physics_wanted.as_ref().is_some_and(|wanted| *wanted != path) => {
+                                log::info!("import: earlier preset file dropped, another is loading");
+                            }
                             Ok((scene, images, path)) => {
                                 draft.invalidate();
                                 if level == 3 {
@@ -1906,6 +1918,9 @@ impl Imports {
                                     draft.physics_file = Some(scene);
                                     draft.physics_path = Some(path);
                                     draft.physics_preset = level == 8;
+                                    if level == 8 {
+                                        draft.physics_wanted = None;
+                                    }
                                     draft.options.physics_source = if level == 8 { 8 } else { 5 };
                                 }
                                 if let Some(error) = entry.invalidate_preview()
@@ -1919,7 +1934,15 @@ impl Imports {
                                     entry.local_live = live;
                                 }
                             }
-                            Err(error) => self.message = error,
+                            Err(error) => {
+                                // a preset that did not load: My preset has
+                                // no file of its own
+                                if level == 8 {
+                                    draft.physics_preset = false;
+                                    draft.physics_wanted = None;
+                                }
+                                self.message = error;
+                            }
                         }
                     }
                 }

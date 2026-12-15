@@ -484,6 +484,7 @@ pub(super) mod tests {
             known: Default::default(),
             anchor: Some(crate::imports::local::Anchor::Armed),
             scale: None,
+            point: None,
         });
         assert_eq!(f.status(), aurora_i18n::tr!("import-try-placing-short"));
         let cancel = f.click(aurora_i18n::tr!("common-cancel"));

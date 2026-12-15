@@ -5767,7 +5767,9 @@ impl Scene {
                         mark(bits, id);
                     }
                 };
-                if o.render.local_appearance.is_empty() && te.faces.len() <= u64::BITS as usize {
+                // (a local mesh preview draws its own materials: the slow
+                // path reads what is drawn)
+                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
                     // The decoded entry usually repeats its default over many slots.
                     let mut previous = Uuid::nil();
                     for face in &te.faces {
@@ -9233,6 +9235,17 @@ mod tests {
         );
         world.objects.get_mut(att).unwrap().render.local_appearance.clear();
         assert_eq!(scene.bom_mask(&world, avatar), expected);
+        // a local mesh preview draws its own material, with no bake maps
+        let local = Uuid::from_u128(1794);
+        scene.materials.insert(local, aurora_assets::PbrMaterial::default());
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = Some(Box::new(object.volume));
+        object.render.local_mesh_materials = Some(vec![Some(local); faces].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask,
+            "the preview's material, not the simulator's"
+        );
     }
 
     #[test]

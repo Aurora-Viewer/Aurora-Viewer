@@ -175,7 +175,29 @@ impl Target {
 pub struct Unclaimed {
     pub at: std::time::Instant,
     pub scale: glam::Vec3,
+    /// Where it was placed (the world frame of `Created::position`).
+    pub point: glam::Vec3,
     pub known: HashSet<Uuid>,
+}
+
+/// A prim flagged created-selected for us: its id, its local id (the
+/// region counts them up as it makes prims), its size and its place in the
+/// world frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Created {
+    pub id: Uuid,
+    pub local_id: u32,
+    pub scale: glam::Vec3,
+    pub position: glam::Vec3,
+}
+
+/// Whether a created prim can be the anchor cube sent with `scale` at
+/// `point`: the region's reply names no request, so a prim another Create
+/// click made (one answered after the build tools gave up on it included)
+/// is told apart by its size and by where it stands. The region puts the
+/// cube on the clicked point, its centre at most its own size away.
+fn fits(prim: &Created, scale: glam::Vec3, point: Option<glam::Vec3>) -> bool {
+    (prim.scale - scale).abs().max_element() < 0.001 && point.is_none_or(|point| prim.position.distance(point) <= scale.length() + 1.0)
 }
 
 /// The prims that answer dropped anchors, the oldest anchor first (the
@@ -185,23 +207,18 @@ pub struct Unclaimed {
 /// `claimed`; an anchor unanswered for 15 s (the build tools' wait) is
 /// forgotten. Returns how many prims were claimed. (No anchor is sent
 /// while an earlier prim is on its way, `BuildTool::creating`.)
-pub fn claim(
-    unclaimed: &mut Vec<Unclaimed>,
-    claimed: &mut HashSet<Uuid>,
-    created: &[(Uuid, u32, glam::Vec3)],
-    now: std::time::Instant,
-) -> usize {
+pub fn claim(unclaimed: &mut Vec<Unclaimed>, claimed: &mut HashSet<Uuid>, created: &[Created], now: std::time::Instant) -> usize {
     unclaimed.retain(|anchor| now.saturating_duration_since(anchor.at).as_secs() < 15);
     let mut created = created.to_vec();
-    created.sort_by_key(|(_, local_id, _)| *local_id);
+    created.sort_by_key(|prim| prim.local_id);
     let before = unclaimed.len();
     unclaimed.retain(|anchor| {
-        let found = created.iter().find(|(id, _, scale)| {
-            !anchor.known.contains(id) && !claimed.contains(id) && (*scale - anchor.scale).abs().max_element() < 0.001
-        });
+        let found = created
+            .iter()
+            .find(|prim| !anchor.known.contains(&prim.id) && !claimed.contains(&prim.id) && fits(prim, anchor.scale, Some(anchor.point)));
         match found {
-            Some((id, ..)) => {
-                claimed.insert(*id);
+            Some(prim) => {
+                claimed.insert(prim.id);
                 false
             }
             None => true,
@@ -211,9 +228,26 @@ pub fn claim(
 }
 
 impl Rez {
-    /// Whether a prim of `scale` can be the anchor cube sent.
-    pub fn anchor_scale(&self, scale: glam::Vec3) -> bool {
-        self.scale.is_none_or(|sent| (scale - sent).abs().max_element() < 0.001)
+    /// The anchor cube was sent now, of `scale`, to `point`: the prims
+    /// flagged created-selected until now (`known`) are not its own, those
+    /// that came while the pointer looked for its place included.
+    pub fn sent(&mut self, now: std::time::Instant, scale: glam::Vec3, point: glam::Vec3, known: HashSet<Uuid>) {
+        self.anchor = Some(Anchor::Sent(now));
+        self.scale = Some(scale);
+        self.point = Some(point);
+        self.known = known;
+    }
+
+    /// The anchor cube's prim among the created ones: a prim it did not
+    /// know, not claimed by a dropped anchor, of its size and where it was
+    /// placed; the first the region made.
+    pub fn anchor_prim(&self, claimed: &HashSet<Uuid>, created: &[Created]) -> Option<Uuid> {
+        let scale = self.scale?;
+        created
+            .iter()
+            .filter(|prim| !self.known.contains(&prim.id) && !claimed.contains(&prim.id) && fits(prim, scale, self.point))
+            .min_by_key(|prim| prim.local_id)
+            .map(|prim| prim.id)
     }
 }
 pub struct Rez {
@@ -225,8 +259,10 @@ pub struct Rez {
     pub anchor: Option<Anchor>,
     /// The anchor cube's size as sent: the region's reply names no
     /// request, so a prim another Create click made, arriving first with
-    /// the same flag, is told apart by its size.
+    /// the same flag, is told apart by its size and its place (`point`).
     pub scale: Option<glam::Vec3>,
+    /// Where the anchor cube was placed, in the world frame.
+    pub point: Option<glam::Vec3>,
 }
 
 /// Where a preview anchor stands.

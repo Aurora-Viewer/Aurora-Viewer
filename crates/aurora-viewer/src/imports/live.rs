@@ -63,6 +63,10 @@ pub struct Ask {
     pub source: Uuid,
     pub digest: u64,
     pub explicit: bool,
+    /// When it was asked: Blender reads the scene when it handles the
+    /// request, so an object that changed since may come back as another
+    /// version than `digest` names.
+    pub at: Instant,
 }
 
 /// Where a LiveMesh row stands, for the band at the top of its settings.
@@ -261,6 +265,7 @@ impl Imports {
                 source,
                 digest: digest(source).unwrap_or_default(),
                 explicit: true,
+                at: now,
             });
             return Some(source);
         }
@@ -281,6 +286,7 @@ impl Imports {
                 source: streamed.id,
                 digest: streamed.digest,
                 explicit: false,
+                at: now,
             })
         })?;
         // a new attempt: the last one's error goes
@@ -307,17 +313,15 @@ impl Imports {
     ) -> Option<crate::blender_live::import::Bundle> {
         let source = bundle.high.id;
         let ask = self.live.asking.filter(|ask| ask.source == source);
-        let digest = ask.map_or_else(
-            || {
-                self.live
-                    .streamed
-                    .iter()
-                    .find(|s| s.id == source)
-                    .map(|s| s.digest)
-                    .unwrap_or_default()
-            },
-            |ask| ask.digest,
-        );
+        let streamed = self.live.streamed.iter().find(|s| s.id == source);
+        let digest = match ask {
+            // the object changed after it was asked for (even back to the
+            // version asked): what Blender prepared is not known, so the
+            // row is not marked current and asks again once still
+            Some(ask) if streamed.is_some_and(|s| s.since > ask.at) => 0,
+            Some(ask) => ask.digest,
+            None => streamed.map(|s| s.digest).unwrap_or_default(),
+        };
         let explicit = ask.is_none_or(|ask| ask.explicit);
         if let Some(row) = self.live_row(source) {
             // a row being priced or paid for keeps what was priced; it asks
@@ -522,7 +526,8 @@ mod tests {
             Some(Ask {
                 source: source.id,
                 digest: source.digest + 1,
-                explicit: false
+                explicit: false,
+                at: changed + QUIET,
             })
         );
         assert_eq!(imports.next_live_ask(changed + QUIET * 3), None, "one request at a time");
@@ -573,6 +578,18 @@ mod tests {
         imports.poll(&ctx, &jobs, &world, &Default::default());
         assert!(imports.live.applying.is_empty());
         assert_eq!(imports.entries[0].live_digest, source.digest + 2);
+        // the object changes after it is asked for, and back: what Blender
+        // prepared is not known, so the row asks again once still
+        let asked = later + QUIET * 4;
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 3, false, 12)], asked - QUIET * 2);
+        assert_eq!(imports.next_live_ask(asked), Some(source.id));
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 4, false, 12)], asked + QUIET / 4);
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 3, false, 12)], asked + QUIET / 2);
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_ne!(imports.entries[0].live_digest, source.digest + 3, "not marked current");
+        assert_eq!(imports.next_live_ask(asked + QUIET * 2), Some(source.id), "asked again");
+        imports.live.asking = None;
         // two objects failing keep their own failures
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         for (object, message) in [(a, "a"), (b, "b")] {
@@ -580,6 +597,7 @@ mod tests {
                 source: object,
                 digest: 1,
                 explicit: false,
+                at: Instant::now(),
             });
             imports.live_ask_failed(message.into());
         }
@@ -643,6 +661,7 @@ mod tests {
             source: source.id,
             digest: 99,
             explicit: false,
+            at: Instant::now(),
         });
         assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
         assert!(imports.live.asking.is_none());
