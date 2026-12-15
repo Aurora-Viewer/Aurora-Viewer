@@ -17208,3 +17208,12 @@ ui-weather-fall-opacity = שקיפות
 ui-weather-thickness = צפיפות ערפל
 vehicle-drift = תנועה עם הרוח
 world-ban-wall-group = רק חברי הקבוצה
+
+ui-options-far-terrain = תוואי שטח מרוחק
+ui-options-far-terrain-distance = טווח התצוגה של תוואי שטח מרוחק
+ui-options-far-objects = עצמים בתוואי שטח מרוחק
+ui-options-far-regions = אזורים שמורים
+ui-options-chat-usernames = הצגת שמות משתמשים בצ׳אט
+ui-options-bar-scale = קנה המידה של הסרגלים
+ui-options-aurora-ground-sit = התאמת הישיבה לפני הקרקע
+ui-options-aurora-ground-sit-height = התאמת גובה מרבית
