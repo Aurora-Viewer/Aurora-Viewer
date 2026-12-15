@@ -16103,7 +16103,9 @@ What the inventory must show with these scenarios:
   mini-map and the map of People › Near you each gather the avatars' places
   for themselves instead of once a frame. The picture is the same. `alt`:
   the old way one second in three, `xmode=old` / `xmode=new` at the end of the
-  `perf summary` lines. Compare `u_maps`, `u_people`, `u_tags` and
+  `perf summary` lines; it follows those lines, so it needs the profile on
+  (`AURORA_PROFILE=1`, or Dev Toolbox P6), and keeps the new way without it.
+  Compare `u_maps`, `u_people`, `u_tags` and
   `u_chat` with the mini-map, People and Conversations open: the walk
   costs most with many friends and many avatars around. Scene in demo:
   `AURORA_DEMO_SHARE=multi:n=500` (500 friends nearby),
