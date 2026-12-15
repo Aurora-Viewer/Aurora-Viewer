@@ -1896,7 +1896,7 @@ pub(crate) mod tests {
         }
         let (_, output) = frame(1.4, vec![]);
         let scope = aurora_i18n::tr!("ui-bars-tip-network-scope");
-        assert!(output.shapes.iter().any(|shape| shows_scope(&shape.shape, &scope)));
+        assert!(output.shapes.iter().any(|shape| shows_scope(&shape.shape, scope)));
 
         let button = |pressed| egui::Event::PointerButton {
             pos: pointer,
