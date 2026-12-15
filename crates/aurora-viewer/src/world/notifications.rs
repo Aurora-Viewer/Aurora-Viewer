@@ -232,6 +232,11 @@ pub enum Data {
         rating: u8,
         prompt: super::teleport_access::Prompt,
     },
+    /// A teleport refused because the region is full (`teleport_wait.rs`):
+    /// Wait for a spot or Cancel, then, `waiting`, the time waited and Cancel.
+    TeleportWait {
+        waiting: bool,
+    },
     /// A teleport request (IM_TELEPORT_REQUEST): Yes offers a teleport.
     TeleportRequest {
         from: Uuid,

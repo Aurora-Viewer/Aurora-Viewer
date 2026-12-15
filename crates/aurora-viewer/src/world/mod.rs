@@ -261,6 +261,7 @@ pub mod teleport_access;
 pub mod teleport_cancel;
 pub mod teleport_failure;
 pub mod teleport_invites;
+pub mod teleport_wait;
 pub mod temp_attachments;
 pub mod terrain;
 pub mod tphistory;
@@ -1090,6 +1091,10 @@ pub struct World {
     /// A teleport refused for its content rating: the request to restart
     /// and the prompt (`teleport_access.rs`).
     pub teleport_access: teleport_access::TeleportAccess,
+    /// "Wait for a spot" after a teleport refused for a full region
+    /// (`teleport_wait.rs`), and the second its card last showed.
+    pub teleport_wait: teleport_wait::TeleportWait,
+    teleport_wait_shown: Option<(u64, teleport_wait::Phase, Option<u8>, Option<u8>)>,
     /// World › Set Home to Here waiting for the simulator's answer.
     pub set_home: home::SetHome,
     /// Preferences › Privacy's account settings kept by the grid.
@@ -1551,6 +1556,8 @@ impl World {
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
+            teleport_wait: Default::default(),
+            teleport_wait_shown: None,
             set_home: home::SetHome::default(),
             user_info: user_info::UserInfoState::default(),
             sim_console: sim_console::SimConsole::default(),
@@ -4052,6 +4059,7 @@ impl World {
                 // (LLViewerParcelMgr's teleport finished callback)
                 if self.teleporting {
                     self.teleport_access_ended(true);
+                    self.teleport_wait_stop(teleport_wait::Stop::Arrived);
                     self.teleports_finished += 1;
                 }
                 if self.teleporting || !self.arrived_once {
@@ -4570,6 +4578,10 @@ impl World {
                 // returns before CouldNotTeleportReason (the call takes the
                 // refusal: once only)
                 let prompted = self.teleport_access_failed();
+                // a full region offers to wait for a spot instead
+                // (teleport_wait.rs): its card, or the retry's quiet
+                // "still full"
+                let prompted = prompted || self.teleport_wait_failed(code.as_deref(), &reason, &region);
                 if !prompted {
                     let said = teleport_failure::text(code.as_deref().unwrap_or_default(), &reason, &region);
                     self.system_notice(
@@ -5675,6 +5687,12 @@ impl World {
                 None
             }
             NetEvent::MapBlocks { blocks, .. } => {
+                // the count a teleport's wait watches (MapBlockReply Agents)
+                if let Some(grid) = self.teleport_wait.watched()
+                    && let Some(b) = blocks.iter().find(|b| (b.x, b.y) == grid && b.access != 255)
+                {
+                    self.teleport_wait.map_count(grid, b.agents, Instant::now());
+                }
                 self.map.apply_blocks(blocks);
                 None
             }
@@ -6916,6 +6934,12 @@ impl World {
             };
             self.invite_card_answered(invite, answer);
             return (std::mem::take(&mut self.groups.out), None);
+        }
+        // a full region's wait for a spot (teleport_wait.rs): Wait keeps
+        // the card, anything else ends the wait
+        if let Some(notifications::Data::TeleportWait { .. }) = data {
+            self.answer_teleport_wait(id, matches!(r, notifications::Response::Accept));
+            return (Vec::new(), None);
         }
         // a teleport refused for its rating (teleport_access.rs)
         if let Some(notifications::Data::MaturityChange { rating, prompt }) = data {

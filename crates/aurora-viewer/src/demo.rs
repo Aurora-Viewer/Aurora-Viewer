@@ -46,6 +46,9 @@ pub mod pointing;
 pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
+/// A full neighbour for "Wait for a spot" (AURORA_DEMO_TELEPORT_FULL).
+#[path = "demo_teleport_full.rs"]
+pub mod teleport_full;
 #[path = "demo_vehicle.rs"]
 pub mod vehicle;
 
@@ -4815,6 +4818,13 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
             }
             if *null_sims && blocks.is_empty() {
                 blocks.push(map_block(*min_x, *min_y, "", 255));
+            }
+            // AURORA_DEMO_TELEPORT_FULL: the full region's avatars
+            let now = std::time::Instant::now();
+            for b in &mut blocks {
+                if let Some(agents) = teleport_full::agents((b.x, b.y), now) {
+                    b.agents = agents;
+                }
             }
             vec![NetEvent::MapBlocks {
                 blocks,
