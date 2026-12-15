@@ -27378,19 +27378,31 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_PHYSICS: a physics layer and balls on the body of
             // our avatar and of the one in front of it
+            let cloth = crate::demo::skirt::cloth();
+            let fitting = cloth.and_then(|(length, _)| crate::demo::skirt::Fitting::load(&mut self.scene, length));
             if let Some(mode) = crate::demo::physics::mode() {
-                if let Some(g) = &mut self.gfx {
-                    self.scene.install_demo_physics_body(&mut g.renderer);
-                }
-                for ev in crate::demo::physics::events(&self.scene.avatar_lib.shape_params, mode) {
+                // Keep the same physics layer and animation. Classic events
+                // omit the marker balls when a full fitting mesh is worn.
+                let props = if fitting.is_some() {
+                    crate::demo::physics::Mode::Classic
+                } else {
+                    if let Some(g) = &mut self.gfx {
+                        self.scene.install_demo_physics_body(&mut g.renderer);
+                    }
+                    mode
+                };
+                for ev in crate::demo::physics::events(&self.scene.avatar_lib.shape_params, props) {
                     self.world.apply(ev);
                 }
             }
-            if let Some((length, split)) = crate::demo::skirt::cloth() {
-                if let Some(g) = &mut self.gfx {
-                    self.scene.install_demo_cloth(&mut g.renderer, length, split);
+            if let Some((length, split)) = cloth {
+                if let Some(body) = &fitting {
+                    body.hide_system_layers(&mut self.world);
                 }
-                for ev in crate::demo::skirt::cloth_events() {
+                if let Some(g) = &mut self.gfx {
+                    self.scene.install_demo_cloth(&mut g.renderer, length, split, fitting.as_ref());
+                }
+                for ev in crate::demo::skirt::cloth_events(fitting.as_ref()) {
                     if let NetEvent::ObjectProperties(properties) = &ev {
                         self.scene.on_hair_object_properties(&mut self.world, properties);
                     }

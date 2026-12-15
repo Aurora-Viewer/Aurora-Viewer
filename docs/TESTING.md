@@ -7069,6 +7069,13 @@ both open states and the selection count. Capture at frame 620.
   open panels remain separate and the hem settles after a movement.
   The solver approximates self-contact using nearby triangles on a
   proxy mesh. Check actual outfits separately for layering and clipping.
+  Optionally set `AURORA_DEMO_CLOTH_BODY` to a private local Collada file
+  with one skinned mesh, a pelvis and weighted legs, in metres. The offline
+  demo fits the test panel to horizontal slices of the model and adds thigh
+  weights. The file is loaded in memory only. Keep it outside the repository.
+  With `aurora_viewer::scene::cloth=debug`, check the triangle and joint counts
+  and look for `local fitting mesh supplied live cloth contacts`. A missing or
+  unsupported model falls back to the standard demo with a warning.
 - **`AURORA_DEMO_SKIRT=1`** (`demo_skirt.rs`): two long skirts on a pale
   floor either side of our avatar, for the traced indirect light on the
   ground under a hem (`AURORA_RT_GI=1`). Each is a black tube that stops

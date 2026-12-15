@@ -56,8 +56,8 @@ fn cloth_contact(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, side: vec3<f32>, fitt
 }
 
 // The local wearer has a 48 x 64 grid of signed front and back
-// intersections from the current skinned mesh. Each pair fits exactly
-// in one float. A missing ray falls back to the articulated shapes.
+// intersections from the current skinned mesh. Two depths and filtered
+// coverage share one word (Depths::finish). A missing ray falls back to the articulated shapes.
 // Return the projected position and the part of the front depth
 // extended from another cell. Only the latter can be relaxed.
 fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f32>) -> vec4<f32> {
@@ -74,22 +74,20 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     let f = fract(uv);
     var sum = 0.0;
     var weight = 0.0;
-    var support = 0.0;
     var extension = 0.0;
     for (var k = 0u; k < 4u; k++) {
         let r = first + (k & 1u) + (k >> 1u) * 48u;
         let block = skin_binds[base + r / 16u];
         let m = block.inverse_bind;
-        let pair = u32(m[(r >> 2u) & 3u][r & 3u]);
+        let pair = bitcast<u32>(m[(r >> 2u) & 3u][r & 3u]);
         if (pair != 0u) {
-            let encoded = select(pair >> 12u, pair & 4095u, facing > 0.0);
-            let w = select(1.0 - f.x, f.x, (k & 1u) != 0u) * select(1.0 - f.y, f.y, k >= 2u);
+            let encoded = select((pair >> 12u) & 4095u, pair & 4095u, facing > 0.0);
+            let coverage = f32((pair >> 24u) - 1u) / 124.0;
+            let w = coverage * select(1.0 - f.x, f.x, (k & 1u) != 0u) * select(1.0 - f.y, f.y, k >= 2u);
             sum += w * ((f32(encoded) - 2048.0) * 0.0005);
             // Mirror the slope and fade at the edge of a leg in Depths.
             let sample = (block.joint[(r >> 2u) & 3u] >> (8u * (r & 3u))) & 255u;
-            let distance = sample & 7u;
-            extension += w * f32(sample >> 3u);
-            support += w * (1.0 - smoothstep(0.6, 4.7, f32(distance)));
+            extension += w * f32(sample);
             weight += w;
         }
     }
@@ -97,7 +95,7 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
     let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
     let reach = 0.28 + 0.14 * smoothstep(0.14, 0.32, -free.z);
     let draped = free + vec3<f32>(side * clamp(gap, 0.0, reach), 0.0, 0.0);
-    return vec4<f32>(mix(fallback, draped, support * blend), extension * (0.005 * support * blend));
+    return vec4<f32>(mix(fallback, draped, weight * blend), extension * (0.001 * blend));
 }
 
 fn cloth_pose(flags: vec4<u32>, vp: vec4<f32>, original: vec4<f32>, model: mat4x4<f32>,

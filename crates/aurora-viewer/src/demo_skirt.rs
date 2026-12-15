@@ -44,7 +44,133 @@ pub fn cloth() -> Option<(f32, bool)> {
     }
 }
 
-pub fn cloth_events() -> [NetEvent; 2] {
+pub const MANNEQUIN: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0003_0000_0590);
+
+/// Optional, private fitting fixture. The source is read by the offline
+/// demo only. Neither the original nor the encoded mesh goes to the grid.
+pub struct Fitting {
+    size: Vec3,
+    // Supporting planes around a horizontal slice, in pelvis space.
+    slices: Vec<[f32; 48]>,
+}
+
+impl Fitting {
+    pub fn load(scene: &mut crate::scene::Scene, length: f32) -> Option<Self> {
+        let path = std::env::var_os("AURORA_DEMO_CLOTH_BODY")?;
+        match Self::read(scene, std::path::Path::new(&path), length) {
+            Ok(fit) => Some(fit),
+            Err(_) => {
+                log::warn!("demo cloth: cannot load the local rigged body, using the standard fixture");
+                None
+            }
+        }
+    }
+
+    fn read(scene: &mut crate::scene::Scene, path: &std::path::Path, length: f32) -> Result<Self, aurora_assets::AssetError> {
+        use aurora_assets::{
+            AssetError,
+            import_mesh::{self, encode},
+        };
+        let bytes = std::fs::read(path).map_err(|e| AssetError::invalid(e.to_string()))?;
+        let skeleton = scene
+            .avatar_lib
+            .skeleton
+            .as_ref()
+            .ok_or_else(|| AssetError::invalid("missing demo skeleton"))?;
+        // As in the importer's metres override, use the rig's actual units.
+        let mut source = import_mesh::collada::parse_with_meters(&bytes, skeleton, true)?;
+        if source.models.len() != 1 {
+            return Err(AssetError::invalid("expected one body mesh"));
+        }
+        let model = source.models.remove(0);
+        let skin = model.skin.as_ref().ok_or_else(|| AssetError::invalid("missing skin"))?;
+        let pelvis = skin
+            .names
+            .iter()
+            .position(|n| n == "mPelvis")
+            .and_then(|i| skin.inverse_bind.get(i))
+            .ok_or_else(|| AssetError::invalid("missing pelvis"))?;
+        let to_pelvis = *pelvis * skin.bind_shape;
+        let mut slices = vec![[0.10_f32; 48]; 41];
+        let normals: [Vec3; 48] = std::array::from_fn(Self::direction);
+        for v in model.faces.iter().flat_map(|f| &f.vertices) {
+            let p = to_pelvis.transform_point3(Vec3::from_array(v.position));
+            if !p.is_finite() || p.z > 0.08 || p.z < -length - 0.04 || p.y.abs() > 0.32 {
+                continue;
+            }
+            // Include both thighs. A closed panel bridges the gap between them.
+            for (i, slice) in slices.iter_mut().enumerate() {
+                let z = 0.04 - (length + 0.04) * (i as f32 / 40.0);
+                if (p.z - z).abs() < 0.024 {
+                    for (extent, n) in slice.iter_mut().zip(&normals) {
+                        *extent = extent.max(p.dot(*n) + 0.012);
+                    }
+                }
+            }
+        }
+        let size = model.size;
+        let triangles = model.triangles();
+        let data = encode::asset(
+            &[Some(model.clone()), Some(model.clone()), Some(model.clone()), Some(model)],
+            None,
+            &import_mesh::process::Physics::default(),
+            encode::Options {
+                skin: true,
+                ..Default::default()
+            },
+        )?;
+        let header = aurora_assets::parse_mesh_header(&data)?;
+        let section = header
+            .skin
+            .and_then(|r| aurora_assets::mesh::section_bytes(&data, r))
+            .ok_or_else(|| AssetError::invalid("missing encoded weights"))?;
+        let skin = aurora_assets::decode_skin(section)?;
+        log::info!(
+            "demo cloth: local fitting mesh, {} triangles, {} joints",
+            triangles,
+            skin.joint_names.len()
+        );
+        scene.meshes.insert_local(MANNEQUIN, Arc::new(data), header, Some(Arc::new(skin)));
+        Ok(Self { size, slices })
+    }
+
+    fn direction(i: usize) -> Vec3 {
+        let a = i as f32 * std::f32::consts::TAU / 48.0;
+        Vec3::new(a.cos(), a.sin(), 0.0)
+    }
+
+    pub fn radius(&self, row: usize, n: Vec3) -> f32 {
+        self.slices[row]
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| d / n.dot(Self::direction(i)).max(0.01))
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    pub fn hide_system_layers(&self, world: &mut crate::world::World) {
+        let agent = world.agent_id;
+        let Some(mut appearance) = world.server_appearance().cloned() else {
+            return;
+        };
+        let Some(avatar) = world.objects.index_of_uuid(&agent).and_then(|i| world.objects.get_mut(i)) else {
+            return;
+        };
+        let mut layers = appearance.texture_entry.or_else(|| avatar.te.clone()).unwrap_or_default();
+        for (face, name, _) in crate::scene::avatar::BAKES {
+            if matches!(name, "upper" | "lower" | "skirt") {
+                Arc::make_mut(&mut layers).faces[face].texture = crate::scene::avatar::IMG_INVISIBLE;
+            }
+        }
+        avatar.te = Some(layers.clone());
+        avatar.shape_dirty = true;
+        appearance.texture_entry = Some(layers);
+        appearance.cof_version = appearance.cof_version.max(world.outfit.stepped_cof_version()).saturating_add(1);
+        world.apply(NetEvent::Appearance(appearance));
+        world.refresh_bakes(&agent);
+    }
+}
+
+pub fn cloth_events(fitting: Option<&Fitting>) -> [NetEvent; 2] {
     let mesh = aurora_prim::SculptParams {
         texture: CLOTH_MESH,
         sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
@@ -73,12 +199,42 @@ pub fn cloth_events() -> [NetEvent; 2] {
         full: true,
         ..Default::default()
     };
+    let mut objects = vec![skirt];
+    let mut properties = vec![props];
+    if let Some(body) = fitting {
+        let sculpt = Some(aurora_prim::SculptParams {
+            texture: MANNEQUIN,
+            sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+        });
+        let mut worn = prim(
+            FIRST_ID + 91,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            body.size,
+            aurora_prim::VolumeParams {
+                sculpt,
+                ..Default::default()
+            },
+            te([0.58, 0.65, 0.72, 1.0], 0, false, 0.0),
+            ExtraParams {
+                sculpt,
+                ..Default::default()
+            },
+            "",
+        );
+        worn.parent_id = WEARER;
+        worn.state = CENTER_POINT.rotate_right(4);
+        properties.push(aurora_net::build::ObjectProps {
+            object_id: worn.full_id,
+            name: "Fitting mannequin".into(),
+            full: true,
+            ..Default::default()
+        });
+        objects.push(worn);
+    }
     [
-        NetEvent::ObjectUpdates {
-            handle: HANDLE,
-            objects: vec![skirt],
-        },
-        NetEvent::ObjectProperties(vec![props]),
+        NetEvent::ObjectUpdates { handle: HANDLE, objects },
+        NetEvent::ObjectProperties(properties),
     ]
 }
 
