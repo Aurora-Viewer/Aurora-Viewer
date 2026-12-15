@@ -250,6 +250,9 @@ pub fn update(
             // Down at the plaza's floor south of the arrival, 3 m away:
             // with AURORA_RAIN its puddles, with AURORA_SNOW_AFTER their ice.
             (Vec3::new(128.0, 118.0, 34.6), Vec3::new(132.0, 123.5, 32.0))
+        } else if mode.contains("deck") {
+            // Down at the low deck of the `deck` set from 5 m above it.
+            (Vec3::new(36.5, 109.5, 25.0), Vec3::new(40.0, 114.0, 20.15))
         } else if mode.contains("rain-sea") {
             // Across the lagoon from 2.5 m above it: with AURORA_RAIN, the
             // rain on open water.
@@ -605,7 +608,7 @@ pub fn update(
             }
         }
         // floating, physical: they ride the waves (scene/water_ride.rs) -
-        // a boat with a cabin linked to its hull, and three buoys
+        // a boat with a cabin and a mast linked to its hull, and three buoys
         let physical = |mut o: aurora_net::objects::ObjectUpdate| {
             o.update_flags |= crate::build::edits::FLAGS_USE_PHYSICS;
             o
@@ -633,6 +636,22 @@ pub fn update(
         );
         cabin.parent_id = 99590;
         objects.push(cabin);
+        // and a mast, 5.5 m over the deck: the middle of the linkset's box
+        // stands some 3 m up, and the hull must still roll about its
+        // waterline, not swing sideways under it (movement::water_ride::
+        // waterline_pivot)
+        let mut mast = super::prim(
+            99597,
+            Vec3::new(0.6, 0.0, 3.15),
+            Quat::IDENTITY,
+            Vec3::new(0.12, 0.12, 5.5),
+            box_shape,
+            super::te([0.85, 0.8, 0.7, 1.0], 0, false, 0.0),
+            Default::default(),
+            "",
+        );
+        mast.parent_id = 99590;
+        objects.push(mast);
         for (n, (x, y)) in [(38.0, 118.0), (52.0, 141.0), (24.0, 128.0)].into_iter().enumerate() {
             objects.push(physical(super::prim(
                 99592 + n as u32,
@@ -678,6 +697,7 @@ pub fn update(
             && (crate::ao::water_demo::mode().is_some()
                 || mode.contains("parts-")
                 || mode.contains("waterline")
+                || mode.contains("deck")
                 || mode.contains("optics-")
                 || mode.contains("alpha-layers")
                 || mode.contains("alpha-cross"))
@@ -691,6 +711,21 @@ pub fn update(
             scale,
             box_shape,
             super::te(color, 0, false, 0.0),
+            Default::default(),
+            "",
+        ));
+    }
+    if mode.contains("deck") {
+        // An opaque deck 15 cm above region water (20 m), over the lagoon's
+        // deep part, as the low floor of a houseboat: the crests of the
+        // swell rise above it (#4565).
+        objects.push(super::prim(
+            99550,
+            Vec3::new(40.0, 114.0, 20.0),
+            Quat::IDENTITY,
+            Vec3::new(8.0, 5.0, 0.3),
+            box_shape,
+            super::te([0.55, 0.55, 0.6, 1.0], 0, false, 0.0),
             Default::default(),
             "",
         ));

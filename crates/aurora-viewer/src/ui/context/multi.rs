@@ -58,7 +58,7 @@ pub fn facts(world: &World, ids: &[Uuid]) -> MultiFacts {
     let friend = |id: &Uuid| world.social.is_friend(id);
     // LLAvatarActions::canOfferTeleport: not ourselves, and a friend who
     // is offline cannot receive one
-    let reachable = |id: &Uuid| *id != me && world.social.friends.iter().find(|f| f.id == *id).is_none_or(|f| f.online);
+    let reachable = |id: &Uuid| *id != me && world.social.friends.get(id).is_none_or(|f| f.online);
     let im = ids.iter().filter(|id| **id != me).all(|id| world.rlva_can_start_im(*id));
     MultiFacts {
         add_friends: ids.len() == 1 && !ids.iter().any(friend),

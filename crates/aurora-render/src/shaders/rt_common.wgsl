@@ -122,11 +122,14 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
-// The instances' cull masks (rt_shadows.rs `SOLID`, `GLASS`): the opaque
+// The instances' cull masks (rt_shadows.rs): the opaque
 // and alpha-masked faces, which stop a ray, and the blended ones, which
 // only the shadow rays meet, to colour what passes (`glass_tint`).
 const SOLID: u32 = 1u;
 const GLASS: u32 = 2u;
+// (The blended faces an avatar wears: the rays to the sun and to the
+// projectors, which stop at them: `strand_stops`.)
+const STRANDS: u32 = 4u;
 
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
 @group(2) @binding(1) var tex_sampler: sampler;
@@ -353,7 +356,10 @@ struct Hit {
 // (rt_shadows.rs `cell_table`). The cell's geometries are its opaque faces
 // together, then its masked ones (one alone when it has one kind): the
 // face is the last that starts at or before the triangle. A cell part has
-// 4,096 faces at most (`PART_FACES`): twelve steps.
+// 4,096 faces at most (`PART_FACES`): twelve steps. The masked geometry's
+// triangles are the ones the rays test one by one (never committed by the
+// traversal), so the table ends with the face of each of them, among the
+// masked ones, two a word: one read instead of the steps.
 fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     if (posed) {
         return Hit(posed_records[custom + geometry], primitive);
@@ -365,8 +371,14 @@ fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     let opaque = merged_records[head];
     let masked = geometry == 1u || opaque == 0u;
     let base = head + 2u + select(0u, 2u * opaque, masked);
+    if (masked) {
+        let triangles = base + 2u * merged_records[head + 1u];
+        let face = (merged_records[triangles + primitive / 2u] >> (16u * (primitive & 1u))) & 0xFFFFu;
+        let at = base + 2u * face;
+        return Hit(merged_records[at + 1u], primitive - merged_records[at]);
+    }
     var lo = 0u;
-    var hi = select(opaque, merged_records[head + 1u], masked);
+    var hi = opaque;
     for (var step = 0u; step < 16u && hi > lo + 1u; step++) {
         let mid = (lo + hi) / 2u;
         if (merged_records[base + 2u * mid] <= primitive) {
@@ -796,7 +808,14 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
-    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    return shadows_at(c, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index), dir, curved, own);
+}
+
+// `shadows_but` for a triangle candidate whose face the caller already
+// found (`h`, `hit_of`): finding it costs a merged cell's candidate several
+// reads, and the sun's and the lamps' rays need it first to tell a pane of
+// glass.
+fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
@@ -836,6 +855,29 @@ fn face_span(record: u32, primitive: u32) -> f32 {
     let ac = (m * vec4<f32>(vertex_pos(base + index_at(first + 2u)) - a, 0.0)).xyz;
     let bc = ac - ab;
     return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
+}
+
+// Whether triangle hit `h` is of a blended face an avatar wears (hair, a
+// sheer top: the `STRANDS` instances).
+fn is_strand(h: Hit) -> bool {
+    return (record_vec(h.record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u;
+}
+
+// Whether a strand stops a shadow ray: where its texture is over the
+// Second Life viewer's cutoff for those faces, as `glass_casts`. The first
+// dense strand ends the ray; weighed as glass, every strand on its way
+// was, for twice the time of all the traced effects, and the motion of
+// its shadow was not known (`caster_shift`). A strand that lies on the
+// pixel's surface casts nothing on it, as the layers do (rt_view.wgsl
+// `lies_on`, `lying` along the ray), but from closer, for hair hangs a few
+// centimetres off what it shades: from a quarter of that, denser texels
+// first, all from a half.
+fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
+    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    if (off <= 0.0) {
+        return false;
+    }
+    return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
 // What a pane of glass (a blended face, the `GLASS` instances) that a

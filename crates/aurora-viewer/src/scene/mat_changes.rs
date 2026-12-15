@@ -12,6 +12,7 @@
 //! built.
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 use uuid::Uuid;
 
 /// AURORA_MATERIAL_REBUILD: `all` rebuilds every material user at each
@@ -54,10 +55,20 @@ pub fn alternate(n: u64) -> Option<bool> {
     })
 }
 
+// A quick rejection for a sparse batch. Equal UUIDs always give the same
+// tag within this scene. A collision only triggers an extra exact check.
+const TAGS: usize = 8192;
+
 /// The generation at which each material last changed.
 #[derive(Default)]
 pub struct MatChanges {
     at: HashMap<Uuid, u64>,
+    hash: foldhash::fast::RandomState,
+    /// A tag of zero ends the list. In first position it means to check
+    /// all the object's materials (more than four tags, or still stale).
+    users: Vec<[u16; 4]>,
+    /// The tags of the changes since the last material user scan.
+    pending: Vec<bool>,
 }
 
 impl MatChanges {
@@ -65,6 +76,77 @@ impl MatChanges {
     /// the change is counted.
     pub fn note(&mut self, id: Uuid, generation: u64) {
         self.at.insert(id, generation);
+        if self.pending.is_empty() {
+            self.pending.resize(TAGS + 1, false);
+        }
+        let tag = self.tag(&id);
+        self.pending[tag as usize] = true;
+    }
+
+    fn tag(&self, id: &Uuid) -> u16 {
+        (self.hash.hash_one(id) as usize % TAGS + 1) as u16
+    }
+
+    /// Called after every full sync of a material user. No removal needed:
+    /// the scan follows material_users and adding a slot overwrites its tags.
+    pub(super) fn watch(&mut self, idx: usize, ids: &[Uuid], stale: bool) {
+        if self.users.len() <= idx {
+            self.users.resize(idx + 1, [0; 4]);
+        }
+        let mut tags = [0; 4];
+        if !stale {
+            let mut used = 0;
+            for id in ids {
+                let tag = self.tag(id);
+                if tags.contains(&tag) {
+                    continue;
+                }
+                if used == tags.len() {
+                    tags = [0; 4];
+                    break;
+                }
+                tags[used] = tag;
+                used += 1;
+            }
+        }
+        self.users[idx] = tags;
+    }
+
+    /// Only for targeted rebuilds. Preserve the order of the user set.
+    #[inline]
+    pub(super) fn candidate(&self, idx: usize) -> bool {
+        let Some(tags) = self.users.get(idx) else {
+            return true;
+        };
+        if tags[0] == 0 || self.pending.is_empty() {
+            return true;
+        }
+        for &tag in tags {
+            if tag == 0 {
+                break;
+            }
+            if self.pending[tag as usize] {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// An object in the backlog can still need the same material at the
+    /// next change even when no new change concerns it.
+    pub(super) fn retry(&mut self, idx: usize) {
+        if let Some(tags) = self.users.get_mut(idx) {
+            *tags = [0; 4];
+        }
+    }
+
+    pub(super) fn checked(&mut self) {
+        self.pending.clear();
+    }
+
+    pub(super) fn clear_users(&mut self) {
+        self.users.clear();
+        self.pending.clear();
     }
 
     /// Whether faces built at generation `built` with `ids` must be built
@@ -83,6 +165,58 @@ impl MatChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_changes_keep_unfinished_users_and_reused_slots() {
+        let mut c = MatChanges::default();
+        let a = Uuid::from_u128(1);
+        let b = (2..).map(Uuid::from_u128).find(|id| c.tag(id) != c.tag(&a)).unwrap();
+        c.watch(1, &[a, a], false);
+        c.watch(2, &[b], false);
+        c.watch(3, &[b], true);
+        c.note(a, 2);
+        assert!(c.candidate(1));
+        assert!(!c.candidate(2));
+        assert!(c.candidate(3));
+        assert!(c.candidate(4));
+        c.retry(1);
+        c.checked();
+        c.note(b, 3);
+        assert!(c.candidate(1), "still waiting in the backlog");
+        c.watch(1, &[a], false);
+        assert!(!c.candidate(1));
+        c.watch(1, &[b], false);
+        assert!(c.candidate(1), "new occupant");
+        c.checked();
+        assert!(c.candidate(1), "a generation without reported IDs");
+    }
+
+    #[test]
+    fn a_tag_collision_does_not_make_another_material_stale() {
+        let mut c = MatChanges::default();
+        let mut seen = std::collections::HashMap::new();
+        let (a, b) = (0..=TAGS as u128)
+            .map(Uuid::from_u128)
+            .find_map(|id| seen.insert(c.tag(&id), id).map(|other| (id, other)))
+            .unwrap();
+        c.watch(0, &[a], false);
+        c.note(b, 2);
+        assert!(c.candidate(0));
+        assert!(!c.stale(&[a], 1, 2));
+        let mut ids = Vec::new();
+        for n in 1..=TAGS as u128 {
+            let id = Uuid::from_u128(n);
+            if c.tag(&id) != c.tag(&b) && !ids.iter().any(|other| c.tag(other) == c.tag(&id)) {
+                ids.push(id);
+                if ids.len() == 5 {
+                    break;
+                }
+            }
+        }
+        assert_eq!(ids.len(), 5);
+        c.watch(0, &ids, false);
+        assert!(c.candidate(0), "more tags than the short list holds");
+    }
 
     #[test]
     fn only_the_users_of_a_changed_material_are_stale() {

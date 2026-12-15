@@ -1293,6 +1293,10 @@ pub struct BuildTool {
     pub out: Vec<NetCommand>,
     /// Materials saved from the PBR panel, waiting for their upload's answer.
     pub material_uploads: std::collections::HashSet<uuid::Uuid>,
+    /// The worn attachment renamed or described from the General tab, whose
+    /// inventory item takes the same text (drained by the app with `out`):
+    /// (item, description, text). See [`BuildTool::set_name`].
+    pub worn_item_edits: Vec<(Uuid, bool, String)>,
     /// Client-only picker bindings, drained into the local preview registry.
     pub local_appearance_changes: Vec<(Uuid, Option<u8>, Option<LocalAppearance>)>,
     /// Latest color updates kept local until the pointer is released.
@@ -1398,6 +1402,7 @@ impl Default for BuildTool {
             cam: Cam::default(),
             out: Vec::new(),
             material_uploads: Default::default(),
+            worn_item_edits: Vec::new(),
             local_appearance_changes: Vec::new(),
             color_preview: Vec::new(),
             manip: manip::Manip::default(),
@@ -2193,6 +2198,33 @@ impl BuildTool {
         self.select_type(world) != SelectType::World
     }
 
+    /// LLSelectMgr::selectDuplicate when !canDuplicate: the
+    /// NoCopyPermsNoObject notice, naming the first selected root as its
+    /// properties gave it (LLSelectNode::mName). Before they come the
+    /// reference viewers name it ''; Aurora leaves the name out.
+    fn copy_refused_notice(&self, world: &mut World, key: ObjKey) {
+        let name = world
+            .objects
+            .index_of(&key)
+            .and_then(|idx| world.objects.get(idx))
+            .and_then(|o| self.props.get(&o.full_id))
+            .map(|p| p.name.clone())
+            .filter(|name| !name.trim().is_empty());
+        let text: String = match name {
+            Some(name) => aurora_i18n::tr!("build-copy-no-permission", name = name),
+            None => aurora_i18n::tr!("build-copy-no-permission-unnamed").into(),
+        };
+        // a "notify" notification in the reference viewers: one toast,
+        // shown whatever the chat's settings, kept in the Notifications
+        // window; no nearby chat line (it would toast a second time)
+        world.notifications.push(
+            crate::world::notifications::Kind::Alert,
+            aurora_i18n::tr!("common-build"),
+            text,
+            crate::world::notifications::Data::None,
+        );
+    }
+
     /// The selected roots a copy can be made of (LLSelectMgr::canDuplicate).
     pub fn copyable_roots(&self, world: &World) -> Vec<usize> {
         if self.attachment_selected(world) {
@@ -2935,6 +2967,9 @@ impl BuildTool {
                     );
                     for c in cmds {
                         self.send(c);
+                    }
+                    if let Some(key) = self.manip.take_copy_refused() {
+                        self.copy_refused_notice(world, key);
                     }
                     for idx in self.manip.take_te_dirty() {
                         self.send_te(world, idx);
