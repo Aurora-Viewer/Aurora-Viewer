@@ -86,17 +86,6 @@ impl Original {
 }
 
 impl BuildTool {
-    pub(in crate::build) fn color_highlighted(&self, world: &World) -> Vec<(usize, bool)> {
-        let mut prims = self.highlighted(world);
-        if self.ui.color_picker.pipette
-            && let Some(idx) = self.ui.color_picker.sampled.and_then(|id| world.objects.index_of_uuid(&id))
-            && !prims.iter().any(|(i, _)| *i == idx)
-        {
-            prims.push((idx, true));
-        }
-        prims
-    }
-
     pub(super) fn color_swatch_response(
         &mut self,
         world: &mut World,

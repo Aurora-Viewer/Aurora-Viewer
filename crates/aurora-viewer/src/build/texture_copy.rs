@@ -392,6 +392,8 @@ impl BuildTool {
         });
         if let Some(inv) = self.contents.objects.get_mut(&object) {
             inv.items.push(task);
+            // the Contents list shows it now, not when the listing comes back
+            inv.generation = inv.generation.wrapping_add(1);
         }
         self.request_contents(world, idx, true);
     }

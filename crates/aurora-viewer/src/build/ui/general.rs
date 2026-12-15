@@ -441,6 +441,25 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     if !root_selected {
         targets = tool.sel_prims(world);
     }
+    // Name and description follow every selected prim when Edit Linked Parts
+    // is on, root included (#5442). Permissions, owner and sale stay on the
+    // roots collected above.
+    let name_targets = if tool.selection_linked {
+        tool.sel_prims(world)
+    } else {
+        targets.clone()
+    };
+    let name_props: Vec<ObjectProps> = name_targets
+        .iter()
+        .filter_map(|&index| {
+            world
+                .objects
+                .get(index)
+                .and_then(|object| tool.props.get(&object.full_id))
+                .filter(|props| props.full)
+                .cloned()
+        })
+        .collect();
     let ids: Vec<Uuid> = targets.iter().filter_map(|&i| world.objects.get(i).map(|o| o.full_id)).collect();
     let props: Vec<ObjectProps> = ids.iter().filter_map(|id| tool.props.get(id).cloned()).collect();
     if !targets.is_empty()
@@ -473,6 +492,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     // Editing and changing ownership permissions are separate rights
     // (LLPanelPermissions::refresh / LLViewerObject::permModify).
     let modify = allowed && targets.iter().all(|&idx| tool.can_modify(world, idx));
+    let name_modify = property_policy(tool, world, &name_targets) && name_targets.iter().all(|&idx| tool.can_modify(world, idx));
     let all_volume = targets.iter().all(|&index| {
         world
             .objects
@@ -492,7 +512,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     };
     let can_transfer = owner.0 & perm::TRANSFER != 0;
     if !permissions {
-        name_description_fields(ui, p, tool, world, &props, modify);
+        name_description_fields(ui, p, tool, world, &name_props, name_modify);
         ui.add_space(4.0);
 
         // ---- creator, owner, previous owner, group
@@ -935,11 +955,13 @@ mod tests {
         use aurora_net::inventory::InvItem;
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
+        world.inventory.owner = world.agent_id;
         let full = perm::UNRESTRICTED | perm::MOVE | perm::EXPORT;
         let upload = |id: u128, asset: u128| InvItem {
             id: Uuid::from_u128(id),
             asset_id: Uuid::from_u128(asset),
             creator: Uuid::from_u128(1),
+            owner: Uuid::from_u128(1),
             base_mask: full,
             owner_mask: full,
             ..Default::default()
@@ -966,6 +988,7 @@ mod tests {
         assert!(!standard_texture(Uuid::from_u128(77)));
         let upload = InvItem {
             creator: me,
+            owner: me,
             base_mask: full,
             owner_mask: full,
             everyone_mask: 0,

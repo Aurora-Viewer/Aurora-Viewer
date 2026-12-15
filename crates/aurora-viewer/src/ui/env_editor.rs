@@ -509,7 +509,7 @@ impl EnvEditorUi {
                 ui.set_width(380.0);
                 ui.label(RichText::new(aurora_i18n::tr!("common-save-as")).size(17.0).strong().color(p.ink));
                 ui.add_space(6.0);
-                ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
                 crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
                     egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)

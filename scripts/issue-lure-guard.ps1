@@ -3,9 +3,11 @@
     Issue lure guard (HUMANS.md "Issue lure guard"), run by the Issue lure
     guard workflow on every issue comment written or edited: a comment on
     someone else's issue, from an account outside the team that is a few
-    days old at most, with a link to a file to download, is hidden as spam;
-    the reporter gets a warning on the issue and the team a message on
-    Discord. It never blocks an account: that stays an admin's decision.
+    days old at most, with a link to a file to download, is hidden as spam,
+    and so is one from an account of any age that gives a command to paste
+    that downloads and runs something; the reporter gets a warning on the
+    issue and the team a message on Discord. It never blocks an account:
+    that stays an admin's decision.
     Rules in scripts/tools/issue-lure-guard.ps1.
 
     The comment is read from the event file or through the API, as data:
@@ -107,8 +109,9 @@ function Invoke-Gh {
 
 # When an account was made, or $null when GitHub no longer knows it (a
 # deleted or suspended account answers 404; `gh api` prints that answer and
-# fails). Any other failure is tried again, then stops the run: nothing is
-# hidden on a guess.
+# fails). Any other failure is tried again, then throws: a download link's
+# verdict waits on the age, so the run stops and nothing is hidden on a
+# guess (Get-RuleAccountCreated, below).
 $accounts = @{}
 function Get-AccountCreated([string]$Login) {
     $safe = Get-LureLogin $Login
@@ -134,6 +137,19 @@ function Get-AccountCreated([string]$Login) {
     throw 'Could not read the account of the comment''s author.'
 }
 
+# The account's creation for the rule's verdict. A command is hidden
+# whatever the account's age: for one, an account that cannot be read only
+# leaves its age unknown. A download link's verdict waits on the age, and
+# the run stops (above).
+function Get-RuleAccountCreated($Row, $Candidate) {
+    if (-not $Candidate.Command) { return (Get-AccountCreated $Row.user.login) }
+    try { Get-AccountCreated $Row.user.login }
+    catch {
+        Write-Host '::warning::The account of the comment''s author could not be read: its age is left unknown.'
+        $null
+    }
+}
+
 $issueAuthors = @{}
 function Get-IssueAuthor([int]$Number) {
     if (-not $issueAuthors.ContainsKey($Number)) {
@@ -149,7 +165,7 @@ function Write-Verdict([long]$Id, [int]$Issue, [string]$Login, [string]$Associat
     $assoc = '(unknown)'
     if ($Association -cmatch '^[A-Z_]{1,40}\z') { $assoc = $Association }
     $links = @($Verdict.Links | ForEach-Object { if ($_.Host) { "$($_.Reason) [$($_.Host)]" } else { $_.Reason } }) -join '; '
-    # the account is only looked up for a comment with a download link
+    # the account is only looked up for a comment with a download link or a command
     $account = ''
     if ($Verdict.Links.Count) {
         $age = Format-LureAge $Verdict.Age
@@ -200,13 +216,13 @@ if ($Comment -or $Since) {
         $verdict = @{ Lure = $false; Why = $candidate.Why; Links = @(); Age = $null }
         if ($candidate.Candidate) {
             $ruleComment = ConvertTo-RuleComment $row (Get-IssueAuthor $number)
-            $verdict = Get-LureVerdict $ruleComment $repo (Get-AccountCreated $row.user.login) (ConvertTo-LureTime $row.created_at)
+            $verdict = Get-LureVerdict $ruleComment $repo (Get-RuleAccountCreated $row $candidate) (ConvertTo-LureTime $row.created_at)
         }
         if ($verdict.Lure) { $lures++ }
         elseif ($candidate.Candidate) { $alone++ }
         if ($Comment -or $candidate.Candidate) { Write-Verdict ([long]$row.id) $number $row.user.login $row.author_association $verdict }
     }
-    if ($Since) { Write-Host "$lures comment(s) the guard hides; $alone with a download link from outside the team that it leaves alone (own report, or an older account)." }
+    if ($Since) { Write-Host "$lures comment(s) the guard hides; $alone with a download link or a command from outside the team that it leaves alone (own report, or a download link from an older account)." }
     Write-Host 'Nothing was written.'
     exit 0
 }
@@ -228,7 +244,7 @@ if (-not $candidate.Candidate) {
     Write-Verdict $id $number $row.user.login $row.author_association @{ Lure = $false; Why = $candidate.Why; Links = @(); Age = $null }
     exit 0
 }
-$created = Get-AccountCreated $row.user.login
+$created = Get-RuleAccountCreated $row $candidate
 $verdict = Get-LureVerdict $ruleComment $repo $created ([datetime]::UtcNow)
 Write-Verdict $id $number $row.user.login $row.author_association $verdict
 if (-not $verdict.Lure) { exit 0 }
@@ -265,7 +281,7 @@ $warned = $false
 $file = [IO.Path]::GetTempFileName()
 try {
     # a body goes to the API through a file: never through a command line
-    [IO.File]::WriteAllText($file, (Format-LureWarning (Get-LureLogin $issue.user.login) $age $repo $id $hidden))
+    [IO.File]::WriteAllText($file, (Format-LureWarning (Get-LureLogin $issue.user.login) $age $repo $id $hidden ([bool]$verdict.Command)))
     Invoke-Gh api -X POST "repos/$repo/issues/$number/comments" -F "body=@$file" | Out-Null
     $warned = $true
     Write-Host 'Reporter warned on the issue.'
