@@ -17219,3 +17219,12 @@ ui-weather-fall-opacity = Neprůhlednost
 ui-weather-thickness = Hustota mlhy
 vehicle-drift = Pohyb s větrem
 world-ban-wall-group = Pouze členové skupiny
+
+ui-options-far-terrain = Vzdálený terén
+ui-options-far-terrain-distance = Vzdálenost zobrazení terénu
+ui-options-far-objects = Objekty na vzdáleném terénu
+ui-options-far-regions = Uložené regiony
+ui-options-chat-usernames = Zobrazovat uživatelská jména v chatu
+ui-options-bar-scale = Měřítko lišt
+ui-options-aurora-ground-sit = Přizpůsobit sezení terénu
+ui-options-aurora-ground-sit-height = Maximální korekce výšky
