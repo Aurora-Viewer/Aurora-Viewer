@@ -782,6 +782,7 @@ mod tests {
     #[test]
     fn a_projector_the_agent_cannot_copy_leaves_the_target_its_own() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x11a0);
         let map = uuid::Uuid::from_u128(0x11a1);
         let image = Some(aurora_prim::extra::LightImageParams {
             texture: map,

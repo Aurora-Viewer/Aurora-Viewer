@@ -44,6 +44,27 @@
 //! thread skips its own wait on the device with it ([`GpuFrames::active`]):
 //! the frames then overlap as they did before the pacing.
 //!
+//! The gate's changes stay smooth. On 2026-12-12 at KB, where the GPU and
+//! the two threads were within a few percent of each other, the gate kept
+//! turning off for a few frames and on again, and each time it turned on,
+//! the picture jumped:
+//!
+//! - **It turns only on a lasting change** ([`Gate::update`]): a heavier
+//!   interface frame or a burst of packets turned it off for 3 to 55
+//!   frames.
+//! - **It drains the queue over several frames.** While it is off, two
+//!   frames more wait in front of the GPU. The first wait once it was on
+//!   again lasted the three frames ahead (21 to 27 ms on a 7.7 ms GPU
+//!   frame), and the next frame read its input that much later. So while
+//!   that queue drains, a frame waits, on both threads, at most until its
+//!   input is the frames' pace before the gate turned on, and a quarter,
+//!   old ([`Gate::period_cap`], [`GpuFrames::bound`]): the queue
+//!   shrinks by that quarter each frame and the picture moves a quarter
+//!   faster for a few frames instead of jumping. Once a wait ends on the
+//!   news, the queue has drained and the waits are bounded no more: that
+//!   pace is the GPU's or vsync's, which the GPU's own time would not tell
+//!   apart (a 5 ms GPU frame under a 16.7 ms vsync).
+//!
 //! The Legacy Viewer reads the input, draws and swaps on one thread
 //! (`LLAppViewer::mainLoop`, indra/newview/llappviewer.cpp): only the
 //! driver's queue lies between its input and the screen. Aurora's render
@@ -54,7 +75,7 @@
 use parking_lot::{Condvar, Mutex};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Submissions kept: the frames the main thread can still wait for.
 const KEPT: usize = 4;
@@ -74,6 +95,11 @@ pub(crate) struct GpuFrames<T> {
     /// Every frame up to this one is finished on the GPU.
     finished: Mutex<Option<u64>>,
     news: Condvar,
+    /// While a queue drains ([`Gate::period_cap`]): once frame `.0` is
+    /// handed over, the waits for the frame before it end by `.1`. Set by
+    /// the main thread before it turns the waits on, so that the first
+    /// wait of both threads is bounded too.
+    bound: Mutex<Option<(u64, Instant)>>,
 }
 
 impl<T: Clone> GpuFrames<T> {
@@ -84,16 +110,32 @@ impl<T: Clone> GpuFrames<T> {
             submitted: Mutex::new(VecDeque::with_capacity(KEPT)),
             finished: Mutex::new(None),
             news: Condvar::new(),
+            bound: Mutex::new(None),
         }
     }
 
     /// Pacing on and the GPU the limit: the frames wait for it.
     pub fn active(&self) -> bool {
-        self.enabled && self.active.load(Ordering::Relaxed)
+        // (acquire: the bound set before it is seen with it)
+        self.enabled && self.active.load(Ordering::Acquire)
     }
 
     pub fn set_active(&self, on: bool) {
-        self.active.store(on, Ordering::Relaxed);
+        self.active.store(on, Ordering::Release);
+    }
+
+    /// The bound of the waits once `frame` is handed over (None: no bound,
+    /// no queue drains).
+    pub fn set_bound(&self, frame: u64, until: Option<Instant>) {
+        *self.bound.lock() = until.map(|until| (frame, until));
+    }
+
+    /// The bound of the waits once `frame` is handed over: that of `frame`,
+    /// or of a later frame when the main thread is already past it (a
+    /// later bound, never an earlier one). None when the waits are not
+    /// bounded.
+    pub fn bound(&self, frame: u64) -> Option<Instant> {
+        self.bound.lock().filter(|(f, _)| *f >= frame).map(|(_, until)| until)
     }
 
     /// Every frame up to `frame` is finished on the GPU (the newest one
@@ -153,12 +195,22 @@ pub fn always(var: Option<&str>) -> bool {
 /// Whether the GPU sets the pace alone, `G ≥ M + R` (module comment), on
 /// times smoothed over about ten frames. The margins keep a scene close to
 /// the line from switching every frame: on past 5 % above it, off past 5 %
-/// below.
+/// below, and only once the times have called for the change for
+/// [`Gate::HOLD`].
 #[derive(Default)]
 pub(crate) struct Gate {
     /// Smoothed main, render and GPU times (ms); None before the first.
     times: Option<[f32; 3]>,
     on: bool,
+    /// Since when the times have called for the other state.
+    turning: Option<Instant>,
+    /// The time between two frames' inputs while they do not wait for the
+    /// GPU (ms, smoothed): the pace of the stage that sets it, the GPU,
+    /// vsync or a thread.
+    period: Option<f32>,
+    /// Frames left in which the queue left from the gate being off drains
+    /// ([`Gate::period_cap`]); 0 once it has.
+    draining: u32,
     /// AURORA_FRAME_PACING=always: always on.
     always: bool,
 }
@@ -167,37 +219,98 @@ impl Gate {
     const SMOOTHING: f32 = 0.1;
     const ON: f32 = 1.05;
     const OFF: f32 = 0.95;
+    /// How long the times must call for the other state before the gate
+    /// turns: longer than the excursions seen at KB (55 frames, 0.43 s). A
+    /// lasting change costs at most this long of a slightly lower frame
+    /// rate (on while the threads set the pace) or of two frames more of
+    /// latency (off while the GPU does).
+    const HOLD: Duration = Duration::from_millis(500);
+    /// What a frame's period from its input may take past the frames' pace
+    /// while a queue drains (module comment): a quarter of it, 2 ms at
+    /// least. Two frames queued drain in about eight.
+    const DRAIN: f32 = 0.25;
+    const DRAIN_MS: f32 = 2.0;
+    /// The longest a drain lasts, in frames: past it, a queue that has not
+    /// drained (a pace that changed as the gate turned) is waited for at
+    /// once, as before.
+    const DRAIN_FRAMES: u32 = 30;
 
     pub fn new(always: bool) -> Gate {
         Gate { always, ..Gate::default() }
     }
 
-    /// One frame's times (ms); whether the frames should wait for the GPU.
-    /// No GPU time (no timestamp queries): the GPU is not known to be the
-    /// limit, the frames overlap as without pacing.
-    pub fn update(&mut self, main: f32, render: f32, gpu: Option<f32>) -> bool {
+    /// One frame's times (ms), at `now`; whether the frames should wait for
+    /// the GPU. No GPU time (no timestamp queries): the GPU is not known to
+    /// be the limit, the frames overlap as without pacing, at once.
+    pub fn update(&mut self, main: f32, render: f32, gpu: Option<f32>, now: Instant) -> bool {
         if self.always {
             return true;
         }
         let Some(gpu) = gpu else {
             self.times = None;
             self.on = false;
+            self.turning = None;
+            self.draining = 0;
             return false;
         };
-        let now = [main.max(0.0), render.max(0.0), gpu.max(0.0)];
+        let frame = [main.max(0.0), render.max(0.0), gpu.max(0.0)];
         let t = match self.times {
             Some(mut t) => {
-                for (s, n) in t.iter_mut().zip(now) {
+                for (s, n) in t.iter_mut().zip(frame) {
                     *s += (n - *s) * Self::SMOOTHING;
                 }
                 t
             }
-            None => now,
+            None => frame,
         };
         self.times = Some(t);
+        self.draining = self.draining.saturating_sub(1);
         let cpu = t[0] + t[1];
-        self.on = if self.on { t[2] >= cpu * Self::OFF } else { t[2] > cpu * Self::ON };
+        let wanted = if self.on { t[2] >= cpu * Self::OFF } else { t[2] > cpu * Self::ON };
+        if wanted == self.on {
+            self.turning = None;
+        } else {
+            let since = *self.turning.get_or_insert(now);
+            if now.saturating_duration_since(since) >= Self::HOLD {
+                self.on = wanted;
+                self.turning = None;
+                // on: the frames queued meanwhile drain
+                self.draining = if wanted { Self::DRAIN_FRAMES } else { 0 };
+            }
+        }
         self.on
+    }
+
+    /// A frame read its input `ms` after the one before, which did not wait
+    /// for the GPU: the frames' pace while the gate is off. (A hitch counts
+    /// as twice the pace at most.)
+    pub fn unpaced_period(&mut self, ms: f32) {
+        let ms = ms.max(0.0);
+        self.period = Some(match self.period {
+            Some(p) => p + (ms.min(p.max(1.0) * 2.0) - p) * Self::SMOOTHING,
+            None => ms,
+        });
+    }
+
+    /// A wait for the GPU ended on the news, before its bound: the queue
+    /// has drained.
+    pub fn drained(&mut self) {
+        self.draining = 0;
+    }
+
+    /// While the queue left from the gate being off drains, how long after
+    /// its input a frame waits for the GPU at most, on both threads: the
+    /// frames' pace before the gate turned on, and a quarter (module
+    /// comment). None otherwise: the waits end on the news alone. None too
+    /// before that pace is known, and with AURORA_FRAME_PACING=always
+    /// (0.8.4's wait, to compare).
+    pub fn period_cap(&self) -> Option<Duration> {
+        if self.always || self.draining == 0 {
+            return None;
+        }
+        let p = self.period?;
+        let ms = p + (p * Self::DRAIN).max(Self::DRAIN_MS);
+        Duration::try_from_secs_f32(ms / 1000.0).ok()
     }
 }
 
@@ -231,10 +344,14 @@ mod tests {
             }
         }
 
-        /// One frame; with `paced`, the wait of this module after the
-        /// hand-over. Returns the time from its input to the end of its GPU
-        /// work, and when it was handed over.
-        fn frame(&mut self, paced: bool) -> (f32, f32) {
+        /// One frame; with `paced`, the wait of this module: on the main
+        /// thread after the hand-over, on the render thread once the frame
+        /// is presented, both until the GPU is through the frame before,
+        /// and at most until this frame's input is `cap` old
+        /// ([`Gate::period_cap`]; without it, `GPU_WAIT` after the
+        /// hand-over). Returns when it read its input, the time from its
+        /// input to the end of its GPU work, and when it was handed over.
+        fn frame(&mut self, paced: bool, cap: Option<f32>) -> (f32, f32, f32) {
             let input = self.now;
             self.now += self.build;
             self.now = self.now.max(self.render_free);
@@ -248,29 +365,53 @@ mod tests {
             self.done.push(start + self.gpu);
             self.render_free = present;
             if paced && n >= 1 {
-                self.now = self.now.max(self.done[n - 1]);
+                let until = cap.map_or(handed + 100.0, |c| input + c);
+                let news = self.done[n - 1].min(until);
+                self.render_free = present.max(news);
+                self.now = self.now.max(news);
             }
-            (start + self.gpu - input, handed)
+            (input, start + self.gpu - input, handed)
         }
+    }
+
+    fn at(start: Instant, ms: f32) -> Instant {
+        start + Duration::from_secs_f32(ms / 1000.0)
+    }
+
+    fn ms(d: Duration) -> f32 {
+        d.as_secs_f32() * 1000.0
     }
 
     /// Mean input-to-GPU-done latency and frame period, once settled.
     fn run(build: f32, render: f32, gpu: f32, paced: bool) -> (f32, f32) {
-        run_with(build, render, gpu, || paced)
+        run_with(build, render, gpu, |_| (paced, None))
     }
 
-    /// Same, the wait decided by [`Gate`] each frame.
+    /// Same, the wait decided and bounded by [`Gate`] each frame, which
+    /// learns the frames' pace from those that do not wait.
     fn run_gated(build: f32, render: f32, gpu: f32) -> (f32, f32) {
         let mut gate = Gate::default();
-        run_with(build, render, gpu, || gate.update(build, render, Some(gpu)))
+        let start = Instant::now();
+        let mut last: Option<(f32, bool)> = None;
+        run_with(build, render, gpu, |now| {
+            if let Some((input, false)) = last {
+                gate.unpaced_period(now - input);
+            }
+            let on = gate.update(build, render, Some(gpu), at(start, now));
+            last = Some((now, on));
+            (on, gate.period_cap().map(ms))
+        })
     }
 
-    fn run_with(build: f32, render: f32, gpu: f32, mut paced: impl FnMut() -> bool) -> (f32, f32) {
+    /// `paced` is asked, at each frame's input (ms), whether it waits and
+    /// its bound.
+    fn run_with(build: f32, render: f32, gpu: f32, mut paced: impl FnMut(f32) -> (bool, Option<f32>)) -> (f32, f32) {
         let mut p = Pipeline::new(build, render, gpu);
         let frames = 400;
         let (mut latency, mut first, mut last) = (0.0, 0.0, 0.0);
         for i in 0..frames {
-            let (l, handed) = p.frame(paced());
+            let (on, cap) = paced(p.now);
+            let (_, l, handed) = p.frame(on, cap);
             if i == frames / 2 {
                 first = handed;
             }
@@ -321,27 +462,152 @@ mod tests {
         assert!(fresh < 33.0, "gated: {fresh} (without: {late})");
     }
 
+    /// Frames 8 ms apart for the gate.
+    struct Clock {
+        start: Instant,
+        ms: f32,
+    }
+
+    impl Clock {
+        fn new() -> Clock {
+            Clock {
+                start: Instant::now(),
+                ms: 0.0,
+            }
+        }
+
+        fn tick(&mut self, g: &mut Gate, main: f32, render: f32, gpu: Option<f32>) -> bool {
+            self.ms += 8.0;
+            g.update(main, render, gpu, at(self.start, self.ms))
+        }
+    }
+
+    /// [`Gate::HOLD`] in frames of the [`Clock`], and a few frames for the
+    /// smoothed times to cross the line.
+    const TURN: std::ops::Range<usize> = 62..80;
+
     #[test]
     fn the_gate_follows_the_scene_with_a_margin() {
         let mut g = Gate::default();
+        let mut c = Clock::new();
         // no GPU time: never on
-        assert!(!g.update(4.0, 3.0, None));
-        // the GPU covers the CPU stages: on at once
-        assert!(g.update(4.0, 3.0, 16.0.into()));
+        assert!(!c.tick(&mut g, 4.0, 3.0, None));
+        // the GPU covers the CPU stages: on once that has lasted
+        let on = (0..200).position(|_| c.tick(&mut g, 4.0, 3.0, Some(16.0)));
+        assert!(on.is_some_and(|f| TURN.contains(&f)), "{on:?}");
         // just under the line: still on (margin)
-        for _ in 0..100 {
-            assert!(g.update(4.0, 3.0, 6.9.into()));
+        for _ in 0..200 {
+            assert!(c.tick(&mut g, 4.0, 3.0, Some(6.9)));
         }
-        // the scene gets lighter on the GPU: off within a few frames
-        let off = (0..30).position(|_| !g.update(4.0, 3.0, 4.0.into()));
-        assert!(off.is_some_and(|f| f < 15), "{off:?}");
+        // the scene gets lighter on the GPU: off once that has lasted
+        let off = (0..200).position(|_| !c.tick(&mut g, 4.0, 3.0, Some(4.0)));
+        assert!(off.is_some_and(|f| TURN.contains(&f)), "{off:?}");
         // just over the line: still off (margin)
-        for _ in 0..100 {
-            assert!(!g.update(4.0, 3.0, 7.2.into()));
+        for _ in 0..200 {
+            assert!(!c.tick(&mut g, 4.0, 3.0, Some(7.2)));
         }
-        assert!((0..30).any(|_| g.update(4.0, 3.0, 12.0.into())));
-        // a frame without GPU time turns it off
-        assert!(!g.update(4.0, 3.0, None));
+        assert!((0..200).any(|_| c.tick(&mut g, 4.0, 3.0, Some(12.0))));
+        // a frame without GPU time turns it off at once
+        assert!(!c.tick(&mut g, 4.0, 3.0, None));
+    }
+
+    #[test]
+    fn a_short_spike_does_not_turn_the_gate() {
+        let mut g = Gate::default();
+        let mut c = Clock::new();
+        // KB on 2026-12-12: the GPU a little over the two threads
+        for _ in 0..100 {
+            c.tick(&mut g, 5.0, 2.3, Some(7.7));
+        }
+        assert!(c.tick(&mut g, 5.0, 2.3, Some(7.7)));
+        // a 40 ms frame of the interface, then a quarter of a second of
+        // heavier ones: on throughout
+        assert!(c.tick(&mut g, 40.0, 2.3, Some(7.7)));
+        for _ in 0..30 {
+            assert!(c.tick(&mut g, 6.0, 2.3, Some(7.7)));
+        }
+        for _ in 0..200 {
+            assert!(c.tick(&mut g, 5.0, 2.3, Some(7.7)));
+        }
+        // the main thread heavier for good: off, once that has lasted
+        let off = (0..200).position(|_| !c.tick(&mut g, 7.0, 2.3, Some(7.7)));
+        assert!(off.is_some_and(|f| TURN.contains(&f)), "{off:?}");
+    }
+
+    /// The steps between the inputs of 40 paced frames after 60 frames
+    /// without the wait: the gate turning on with two frames more in the
+    /// queue.
+    fn input_steps(build: f32, render: f32, gpu: f32, cap: Option<f32>) -> Vec<f32> {
+        let mut p = Pipeline::new(build, render, gpu);
+        for _ in 0..60 {
+            p.frame(false, None);
+        }
+        let inputs: Vec<f32> = (0..40).map(|_| p.frame(true, cap).0).collect();
+        inputs.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    /// A gate just turned on, the frames' pace `period` ms before.
+    fn just_on(period: f32) -> Gate {
+        let mut g = Gate::default();
+        let mut c = Clock::new();
+        for _ in 0..10 {
+            g.unpaced_period(period);
+        }
+        assert!((0..100).any(|_| c.tick(&mut g, 1.0, 1.0, Some(period))));
+        g
+    }
+
+    #[test]
+    fn the_gate_turning_on_drains_the_queue_over_several_frames() {
+        // KB on 2026-12-12 (main thread 5 ms, render thread 2.7, GPU 7.7),
+        // a GPU-bound scene, a light scene on a slow card
+        for (build, render, gpu) in [(5.0, 2.7, 7.7), (4.0, 3.0, 16.0), (1.0, 1.0, 8.0)] {
+            let cap = just_on(gpu).period_cap().map(ms).expect("draining");
+            assert!((cap - gpu - (gpu / 4.0).max(2.0)).abs() < 0.01, "{cap}");
+            let worst = |steps: &[f32]| steps.iter().copied().fold(0.0, f32::max);
+            // the whole queue in one wait: the next input comes more than
+            // two and a half GPU frames later, a jump in the picture
+            let at_once = input_steps(build, render, gpu, None);
+            assert!(worst(&at_once) > 2.5 * gpu, "{at_once:?}");
+            // a quarter of a GPU frame at a time, then the GPU's pace
+            let drained = input_steps(build, render, gpu, Some(cap));
+            assert!(worst(&drained) <= cap + 0.01, "{drained:?}");
+            assert!(drained.iter().rev().take(10).all(|s| (s - gpu).abs() < 0.01), "{drained:?}");
+        }
+    }
+
+    #[test]
+    fn the_waits_are_bounded_only_while_the_queue_drains() {
+        // vsync at 60 Hz sets the pace, the GPU draws a frame in 5 ms: the
+        // bound follows the pace, not the GPU's time
+        let mut g = Gate::default();
+        let mut c = Clock::new();
+        g.unpaced_period(16.7);
+        assert!((0..100).any(|_| c.tick(&mut g, 1.0, 1.0, Some(5.0))));
+        let cap = g.period_cap().map(ms);
+        assert!(cap.is_some_and(|c| (c - 16.7 * 1.25).abs() < 0.01), "{cap:?}");
+        // a wait that ends on the news: drained, no bound any more
+        g.drained();
+        assert!(g.period_cap().is_none());
+        // a queue that does not drain: no bound past DRAIN_FRAMES
+        let mut g = just_on(8.0);
+        for _ in 0..Gate::DRAIN_FRAMES - 1 {
+            assert!(c.tick(&mut g, 1.0, 1.0, Some(8.0)));
+            assert!(g.period_cap().is_some());
+        }
+        c.tick(&mut g, 1.0, 1.0, Some(8.0));
+        assert!(g.period_cap().is_none());
+        // off: no bound; nor before the pace is known
+        let off = (0..100).position(|_| !c.tick(&mut g, 4.0, 4.0, Some(2.0)));
+        assert!(off.is_some() && g.period_cap().is_none());
+        let mut g = Gate::default();
+        assert!((0..100).any(|_| c.tick(&mut g, 1.0, 1.0, Some(8.0))));
+        assert!(g.period_cap().is_none());
+        // a hitch moves the pace by twice it at most
+        let mut g = just_on(8.0);
+        g.unpaced_period(500.0);
+        let cap = g.period_cap().map(ms);
+        assert!(cap.is_some_and(|c| (c - 8.8 * 1.25).abs() < 0.01), "{cap:?}");
     }
 
     #[test]
@@ -404,13 +670,29 @@ mod tests {
     }
 
     #[test]
+    fn both_threads_read_the_bound_of_the_frame_handed_over() {
+        let frames = GpuFrames::<()>::new(true);
+        let until = Instant::now() + Duration::from_millis(10);
+        assert_eq!(frames.bound(5), None, "no queue drains");
+        frames.set_bound(5, Some(until));
+        assert_eq!(frames.bound(5), Some(until));
+        // the render thread late on frame 4: the later bound
+        assert_eq!(frames.bound(4), Some(until));
+        // never an older frame's
+        assert_eq!(frames.bound(6), None);
+        frames.set_bound(6, None);
+        assert_eq!(frames.bound(5), None, "drained");
+    }
+
+    #[test]
     fn the_switch_only_turns_pacing_off_explicitly() {
         assert!(wanted(None));
         assert!(wanted(Some("1")));
         assert!(wanted(Some("always")));
         assert!(always(Some(" Always ")));
         assert!(!always(None) && !always(Some("1")));
-        assert!(Gate::new(true).update(10.0, 8.0, None));
+        assert!(Gate::new(true).update(10.0, 8.0, None, Instant::now()));
+        assert!(Gate::new(true).period_cap().is_none());
         assert!(!wanted(Some("0")));
         assert!(!wanted(Some(" Off ")));
         assert!(!wanted(Some("false")));
