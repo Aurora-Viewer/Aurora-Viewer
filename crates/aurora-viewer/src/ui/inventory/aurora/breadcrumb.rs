@@ -163,6 +163,22 @@ struct PathMatch {
     primary: bool,
 }
 
+fn accepts_stored_top(inv: &Inventory, top: Uuid) -> bool {
+    top != inv.root && !uses_existing_path_label(inv, top)
+}
+
+fn top_suffix<'a>(inv: &Inventory, top: Uuid, text: &'a str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<&'a str> {
+    // Only newly localized folders need a second spelling at the top.
+    // The inbox keeps its existing display label as its only top prefix.
+    strip_name(text, &display_name(inv, top)).or_else(|| {
+        if accepts_stored_top(inv, top) {
+            strip_name(text, &rules::name(inv, top))
+        } else {
+            None
+        }
+    })
+}
+
 fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Option<PathMatch> {
     let text = text.trim();
     let mut rest = text.trim_start_matches(SEPARATOR);
@@ -176,14 +192,9 @@ fn resolve_match(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(
     }
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
-        let after = strip_name(rest, &display_name(inv, top));
-        // Only newly localized folders need a second spelling at the top.
-        // The inbox keeps its existing display label as its only top prefix.
-        let accepts_stored_top = top != inv.root && !uses_existing_path_label(inv, top);
-        let after = after.or_else(|| accepts_stored_top.then(|| strip_name(rest, &rules::name(inv, top))).flatten());
-        if let Some(after) = after {
+        if let Some(after) = top_suffix(inv, top, rest, &display_name) {
             // A bare translated alias must not hide a child's stored name.
-            if accepts_stored_top
+            if accepts_stored_top(inv, top)
                 && after.trim_start_matches(SEPARATOR).is_empty()
                 && strip_name(rest, &rules::name(inv, top)).is_none()
                 && let Some(child) = subfolders_with(inv, top, |inv, id| rules::name(inv, id))
@@ -292,18 +303,36 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
     };
-    let Some(parent) = resolve_with(inv, base, head, &display_name) else {
-        return Vec::new();
+    // An unfinished component can match below either interpretation of a
+    // scoped prefix. Use the same explicit-then-relative order as Enter
+    // uses for a full path, even when the bare prefix names a child.
+    let head = head.trim().trim_start_matches(SEPARATOR);
+    let scoped_prefix = (base != inv.root && base != inv.lib_root)
+        .then(|| top_suffix(inv, base, head, &display_name))
+        .flatten();
+    let parents = if let Some(after) = scoped_prefix {
+        [
+            resolve_from(inv, base, after, &display_name).map(|matched| matched.folder),
+            resolve_from(inv, base, head, &display_name).map(|matched| matched.folder),
+        ]
+    } else {
+        [resolve_with(inv, base, head, &display_name), None]
     };
-    // A suggestion keeps one folder ID and its display label regardless of
-    // which of its two accepted spellings matched the typed prefix.
     let tail = tail.to_lowercase();
-    let prefix = path_text(inv, base, parent);
-    subfolders_with(inv, parent, &display_name)
+    let mut seen = HashSet::new();
+    parents
         .into_iter()
-        .filter(|(id, label)| label.to_lowercase().starts_with(&tail) || rules::name(inv, *id).to_lowercase().starts_with(&tail))
+        .flatten()
+        .flat_map(|parent| {
+            let prefix = path_text(inv, base, parent);
+            let tail = &tail;
+            subfolders_with(inv, parent, &display_name)
+                .into_iter()
+                .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
+                .map(move |(id, name)| (id, format!("{prefix}{SEPARATOR}{name}")))
+        })
+        .filter(|(id, _)| seen.insert(*id))
         .take(COMPLETIONS)
-        .map(|(id, name)| (id, format!("{prefix}{SEPARATOR}{name}")))
         .collect()
 }
 
@@ -890,6 +919,28 @@ mod tests {
             1
         );
         assert_eq!(path_text(&inv, root, clothing), "~/Clothing");
+    }
+
+    #[test]
+    fn scoped_completion_checks_both_interpretations_when_the_top_alias_names_a_child() {
+        let (mut inv, _) = tree();
+        let clothing = Uuid::from_u128(2);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        folder(&mut inv, 10, 2, "Habits");
+        let relative = folder(&mut inv, 11, 10, "Shorts");
+        let archive = folder(&mut inv, 12, 10, "Archive");
+        let absolute = Uuid::from_u128(3);
+
+        assert_eq!(resolve_with(&inv, clothing, "Habits/Shirts", french_name), Some(absolute));
+        let ids = |text| {
+            completions_with(&inv, clothing, text, french_name)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("Habits/Shi"), [absolute]);
+        assert_eq!(ids("Habits/Sho"), [Uuid::from_u128(4), relative]);
+        assert_eq!(ids("Habits/Ar"), [archive]);
     }
 
     #[test]
