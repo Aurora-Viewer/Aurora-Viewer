@@ -1823,6 +1823,40 @@ fn triangle_budget_ignores_the_inactive_error_threshold_and_reduces_lods() {
     assert_eq!(by_error.lods[0][2].as_ref().expect("medium").triangles(), high);
 }
 
+/// A disk file chosen for High on a Live from Blender row: the row leaves
+/// its object, and Blender's next update no longer replaces the file.
+#[test]
+fn a_high_file_chosen_on_a_live_row_detaches_it_from_blender() {
+    let draft = mesh_fixture();
+    let replacement = draft.scene.clone();
+    let mut entry = Entry::new("Blender object".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    entry.live_source = Some(Uuid::from_u128(77));
+    entry.live_follow = true;
+    entry.from_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 3, Ok((replacement, HashMap::new(), "dress.dae".into()))))
+        .expect("file result");
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    imports.poll(
+        &egui::Context::default(),
+        &jobs,
+        &world,
+        &crate::ui::inventory::InventoryPreferences::default(),
+    );
+    let entry = &imports.entries[0];
+    assert_eq!(entry.path, std::path::PathBuf::from("dress.dae"));
+    assert_eq!(entry.live_source, None);
+    assert!(!entry.live_follow && !entry.from_live);
+    assert!(imports.live_row(Uuid::from_u128(77)).is_none(), "the object is listed as not added");
+}
+
 #[test]
 fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stale_errors() {
     let mut draft = mesh_fixture();

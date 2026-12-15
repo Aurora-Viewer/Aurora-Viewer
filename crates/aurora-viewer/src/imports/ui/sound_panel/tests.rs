@@ -186,6 +186,45 @@ fn the_trim_handles_set_the_part_kept() {
     assert_eq!(h.source.mono, vec![0.5; 44100 * 2], "the original PCM is intact");
 }
 
+/// The trim handles from the keyboard: each takes the focus, and Left and
+/// Right move it by a tenth of a second within the same bounds as a drag.
+#[test]
+fn the_trim_handles_move_with_the_arrow_keys() {
+    let h = Harness::new(vec![0.5; 44100 * 2]);
+    let mut editor = h.editor();
+    drop(h.frame(&mut editor, Vec::new()));
+    let key = |key: egui::Key| {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    };
+    let start = egui::Id::unique(("sound_trim_handle", h.id, true));
+    h.ctx.memory_mut(|memory| memory.request_focus(start));
+    drop(h.frame(&mut editor, Vec::new()));
+    drop(h.frame(&mut editor, key(egui::Key::ArrowRight)));
+    drop(h.frame(&mut editor, key(egui::Key::ArrowRight)));
+    assert!((editor.options.start - 0.2).abs() < 0.001, "{}", editor.options.start);
+    drop(h.frame(&mut editor, key(egui::Key::ArrowLeft)));
+    drop(h.frame(&mut editor, key(egui::Key::ArrowLeft)));
+    drop(h.frame(&mut editor, key(egui::Key::ArrowLeft)));
+    assert_eq!(editor.options.start, 0.0, "never before the sound's start");
+    let end = egui::Id::unique(("sound_trim_handle", h.id, false));
+    h.ctx.memory_mut(|memory| memory.request_focus(end));
+    drop(h.frame(&mut editor, Vec::new()));
+    drop(h.frame(&mut editor, key(egui::Key::ArrowLeft)));
+    assert!(
+        editor.options.end.is_some_and(|end| (end - 1.9).abs() < 0.001),
+        "{:?}",
+        editor.options.end
+    );
+    drop(h.frame(&mut editor, key(egui::Key::ArrowRight)));
+    assert_eq!(editor.options.end, None, "back at the end: the whole sound");
+}
+
 #[test]
 fn volume_goes_down_but_never_above_the_file() {
     let h = Harness::new(vec![0.5; 44100]);

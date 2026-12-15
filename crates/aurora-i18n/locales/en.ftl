@@ -1253,6 +1253,10 @@ import-confirm-sound-pieces = { $count ->
    *[other] { $count } sound clips will be uploaded.
 }
 import-confirm-shared-textures = Shared textures will only be uploaded once.
+import-confirm-hidden = { $count ->
+    [one] 1 checked item the category filter hides goes up too.
+   *[other] { $count } checked items the category filter hides go up too.
+}
 import-price-unavailable = The upload fee is unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.
 import-upload-payment-title = Upload
@@ -17910,6 +17914,8 @@ import-sound-pause = Pause
 import-sound-back = Back to the start
 import-sound-loop = Play in a loop
 import-sound-handle-help = Drag to trim the sound
+import-sound-trim-start = Trim start
+import-sound-trim-end = Trim end
 import-card-playback = Playback
 import-priority-help = Higher wins over lower ones, such as your AO's
 import-loop-once = plays once

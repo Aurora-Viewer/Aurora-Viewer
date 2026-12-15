@@ -37,6 +37,7 @@ impl Imports {
             return count;
         };
         local.twin_of = Some(row);
+        local.staged = true;
         local.selected = false;
         let generation = local.preview_generation;
         local.twin_synced = generation;
@@ -51,6 +52,26 @@ impl Imports {
             (copy.local_live, copy.watch) = watch;
         }
         count
+    }
+
+    /// Its row leaves the queue (removed, Clear queue): a staged local
+    /// preview becomes one of its own again, still shown where it was, with
+    /// the file's watch back. False when the row has no such twin.
+    pub fn unstage(&mut self, row: Uuid) -> bool {
+        let Some(twin) = self.entries.iter().position(|entry| entry.twin_of == Some(row) && entry.staged) else {
+            return false;
+        };
+        let watch = self.entries.iter_mut().find(|entry| entry.id == row).map(|copy| {
+            let live = std::mem::take(&mut copy.local_live);
+            (live, copy.watch.take())
+        });
+        let local = &mut self.entries[twin];
+        local.twin_of = None;
+        local.staged = false;
+        if let Some((live, watch)) = watch {
+            (local.local_live, local.watch) = (live, watch);
+        }
+        true
     }
 
     fn stage_local(
@@ -85,6 +106,7 @@ impl Imports {
             copy.description.clone_from(&original.description);
             copy.source_folders.clone_from(&original.source_folders);
             copy.material_index = original.material_index;
+            copy.loose_maps.clone_from(&original.loose_maps);
             copy.folder = if prefs.use_default_folders {
                 Self::default_folder(world, inventory, kind)
             } else {

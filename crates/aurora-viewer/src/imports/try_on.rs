@@ -89,6 +89,7 @@ impl Imports {
         twin.name.clone_from(&row.name);
         twin.description.clone_from(&row.description);
         twin.material_index = row.material_index;
+        twin.loose_maps.clone_from(&row.loose_maps);
         twin.image_size_limit = row.image_size_limit;
         twin.local_model = row.local_model;
         twin.local_use_scale = row.local_use_scale;
@@ -106,7 +107,8 @@ impl Imports {
     /// Each frame: a twin whose row changed takes the row's source again (a
     /// new generation, which `publish_local` shows in place of the old one);
     /// the twins whose row is gone are returned, for the app to take them
-    /// off what they are shown on and remove them.
+    /// off what they are shown on and remove them, except a staged local
+    /// preview, which becomes one of its own again (`stage::unstage`).
     pub fn sync_twins(&mut self) -> Vec<Uuid> {
         let mut orphans = Vec::new();
         let rows: HashMap<Uuid, (u64, Option<Source>, (usize, bool, bool, bool), import_texture::Options)> = self
@@ -128,7 +130,14 @@ impl Imports {
         for twin in self.entries.iter_mut() {
             let Some(row) = twin.twin_of else { continue };
             let Some((generation, source, (model, use_scale, scene, full_look), options)) = rows.get(&row) else {
-                orphans.push(twin.id);
+                // a local preview of its own before Add to the upload stays
+                // one when its row is gone by any way (uploaded and retired)
+                if twin.staged {
+                    twin.twin_of = None;
+                    twin.staged = false;
+                } else {
+                    orphans.push(twin.id);
+                }
                 continue;
             };
             twin.local_model = *model;

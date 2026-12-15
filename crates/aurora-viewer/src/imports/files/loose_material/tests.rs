@@ -153,3 +153,42 @@ fn a_material_that_cannot_be_read_gives_its_files_back() {
     assert!(materials.is_empty());
     assert!(consumed.is_empty(), "both load as textures, and the broken one shows its error");
 }
+
+/// Its path is only the base colour: Reload and a saved local preview build
+/// the material again from every map, packed and converted as at first.
+#[test]
+fn a_loose_material_is_built_again_from_its_maps_on_reload_and_restore() {
+    let folder = Folder::new();
+    let paths = vec![
+        folder.rgb("Crate_BaseColor.png", [200, 120, 60]),
+        folder.rgb("Crate_Normal_DirectX.png", [128, 40, 255]),
+        folder.grey("Crate_Roughness.png", 90),
+        folder.grey("Crate_Metallic.png", 30),
+        folder.grey("Crate_AO.png", 70),
+    ];
+    let options = Preferences::default().texture();
+    let (mut materials, _) = extract(&paths, options);
+    let entry = materials.pop().expect("material").1;
+    let mut kept = entry.loose_maps.clone();
+    kept.sort();
+    let mut all = paths.clone();
+    all.sort();
+    assert_eq!(kept, all);
+    let check = |entry: &Entry, how: &str| {
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            panic!("{how}: a material, not a texture")
+        };
+        assert_eq!(&images[1].as_ref().expect("normal").pixels.data[..3], &[128, 215, 255], "{how}");
+        assert_eq!(&images[2].as_ref().expect("orm").pixels.data[..3], &[70, 90, 30], "{how}");
+    };
+    // Reload (a row of the queue)
+    check(
+        &super::super::loose_material_again(&entry.loose_maps, options).expect("reload"),
+        "reload",
+    );
+    // a local preview saved and restored at the next session
+    let saved = crate::imports::persistence::Asset::capture(&entry);
+    let restored = saved.restore(&Preferences::default()).expect("restore");
+    check(&restored, "restore");
+    assert_eq!(restored.loose_maps.len(), 5);
+}

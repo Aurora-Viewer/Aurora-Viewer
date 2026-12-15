@@ -1824,7 +1824,7 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
         aurora_i18n::tr!("import-adv-avatar-about"),
         |ui| {
             if avatar {
-                avatar_controls(ui, p, id, draft, false);
+                avatar_controls(ui, p, id, draft);
             } else {
                 ui.label(RichText::new(aurora_i18n::tr!("import-adv-no-joints")).color(p.muted));
             }

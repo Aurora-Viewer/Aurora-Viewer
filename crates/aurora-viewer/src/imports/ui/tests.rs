@@ -282,7 +282,7 @@ fn import_footer_distinguishes_connection_mesh_access_quotes_and_missing_prices(
 }
 
 #[test]
-fn mixed_batch_exposes_the_mesh_fee_button() {
+fn mixed_batch_exposes_the_mesh_fee_button_for_meshes_never_opened_too() {
     let ctx = egui::Context::default();
     let theme = crate::theme::Theme::default();
     theme.apply(&ctx, 1.0);
@@ -291,12 +291,20 @@ fn mixed_batch_exposes_the_mesh_fee_button() {
     draft.prepared = Some(Arc::new(mesh::prepare(&draft).expect("ready mesh")));
     let entry = Entry::new("mesh.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
     let id = entry.id;
+    // a second mesh never selected: its shape not made yet, the price
+    // request makes it on its worker (`Imports::quote_mesh`)
+    let other = Entry::new(
+        "other.dae".into(),
+        Ok(Source::Mesh(Box::new(crate::imports::tests::mesh_fixture()))),
+        Default::default(),
+    );
+    let other_id = other.id;
     // the price is asked only while signed in (or in the demo)
     let mut imports = Imports {
         open: true,
         choice: Choice::Bulk,
         active: Some(id),
-        entries: vec![entry],
+        entries: vec![entry, other],
         demo_started: true,
         ..Default::default()
     };
@@ -348,7 +356,14 @@ fn mixed_batch_exposes_the_mesh_fee_button() {
             modifiers: egui::Modifiers::NONE,
         },
     ]);
-    assert!(matches!(actions.as_slice(), [Action::Quote(entry)] if *entry == id));
+    let quoted: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Quote(entry) => Some(*entry),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(quoted, vec![id, other_id]);
 }
 
 #[test]

@@ -733,8 +733,14 @@ impl App {
                     }
                 }
                 Action::Remove(id) => {
-                    // a row's twin (Try it on) goes with it
-                    let twin = self.imports.entries.iter().find(|e| e.twin_of == Some(id)).map(|e| e.id);
+                    // a row's twin (Try it on) goes with it, unless it was a
+                    // local preview of its own before Add to the upload: that
+                    // one stays, as Clear queue keeps the local previews
+                    let twin = if self.imports.unstage(id) {
+                        None
+                    } else {
+                        self.imports.entries.iter().find(|e| e.twin_of == Some(id)).map(|e| e.id)
+                    };
                     self.remove_import_entry(id);
                     if let Some(twin) = twin {
                         self.remove_import_entry(twin);

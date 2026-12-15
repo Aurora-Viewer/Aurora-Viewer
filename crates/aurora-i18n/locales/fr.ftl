@@ -1253,6 +1253,10 @@ import-confirm-sound-pieces = { $count ->
    *[other] { $count } morceaux audio seront importés.
 }
 import-confirm-shared-textures = Les textures partagées ne seront chargées qu’une fois.
+import-confirm-hidden = { $count ->
+    [one] 1 élément coché masqué par le filtre de catégorie est aussi importé.
+   *[other] { $count } éléments cochés masqués par le filtre de catégorie sont aussi importés.
+}
 import-price-unavailable = Tarif indisponible ; connectez-vous avant l’import.
 import-insufficient-balance = Le solde ne permet pas cet import.
 import-upload-payment-title = Import
@@ -17916,6 +17920,8 @@ import-sound-pause = Pause
 import-sound-back = Revenir au début
 import-sound-loop = Jouer en boucle
 import-sound-handle-help = Faites glisser pour couper le son
+import-sound-trim-start = Début de la coupe
+import-sound-trim-end = Fin de la coupe
 import-card-playback = Lecture
 import-priority-help = La plus haute l’emporte sur les plus basses, comme celles de votre AO
 import-loop-once = joue une fois

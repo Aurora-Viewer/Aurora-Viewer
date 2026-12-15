@@ -2445,10 +2445,18 @@ fn footer_bar(
     let meshes: Vec<(Uuid, bool, bool)> = selected
         .iter()
         .filter_map(|e| match &e.source {
+            // a mesh never shown has no shape yet (only the shown row's
+            // preview makes it): the price request makes it on its worker
+            // and stops at bad triangles (`quote_mesh`); a shape being made
+            // right now is waited for
             Some(Source::Mesh(draft)) => Some((
                 e.id,
                 draft.quote.is_some(),
-                draft.pending.is_none() && draft.prepared.as_ref().is_some_and(|pr| pr.degenerate_triangles == 0),
+                draft.pending.is_none()
+                    && match &draft.prepared {
+                        Some(prepared) => prepared.degenerate_triangles == 0,
+                        None => !e.preview_pending,
+                    },
             )),
             _ => None,
         })
@@ -2476,6 +2484,15 @@ fn footer_bar(
                     && (draft.pending.is_some()
                         || draft.prepared.is_none() && (e.preview_pending || e.preview_not_before.is_some())))
     });
+    // checked drafts the category strip hides: Upload all takes them too,
+    // so it always asks first and says how many
+    let shown_rows = imports.visible_indices();
+    let hidden = imports
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| imports.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready) && !shown_rows.contains(i))
+        .count();
     let total = imports.total(prices);
     let unquoted: Vec<Uuid> = meshes.iter().filter(|(_, quoted, _)| !quoted).map(|(id, ..)| *id).collect();
     ui.horizontal_centered(|ui| {
@@ -2497,6 +2514,10 @@ fn footer_bar(
                 }
                 if imports.has_shared_textures() {
                     notes.push(aurora_i18n::tr!("import-confirm-shared-textures"));
+                }
+                let hidden_note = (hidden > 0).then(|| aurora_i18n::tr!("import-confirm-hidden", count = hidden));
+                if let Some(note) = &hidden_note {
+                    notes.push(note.as_str());
                 }
                 if imports.folders.active() && !imports.folder_plan_ready(world) {
                     notes.push(aurora_i18n::tr!("import-folders-auto-create"));
@@ -2644,7 +2665,7 @@ fn footer_bar(
                 ui.ctx()
                     .data_mut(|data| data.insert_temp(egui::Id::unique("import_upload_action"), (upload.rect, ui.clip_rect(), can_upload)));
                 if upload.clicked() {
-                    if total != Some(0) || (imports.folders.active() && !imports.folder_plan_ready(world)) {
+                    if total != Some(0) || hidden > 0 || (imports.folders.active() && !imports.folder_plan_ready(world)) {
                         imports.confirm = true;
                     } else {
                         actions.push(start_action(imports.choice));

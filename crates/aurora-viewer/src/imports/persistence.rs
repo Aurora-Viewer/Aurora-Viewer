@@ -76,6 +76,9 @@ pub struct Asset {
     edges: bool,
     uv: bool,
     watched: Vec<PathBuf>,
+    /// A material made of loose map files: those files (`Entry::loose_maps`).
+    #[serde(default)]
+    loose_maps: Vec<PathBuf>,
 }
 impl Asset {
     pub fn capture(entry: &Entry) -> Self {
@@ -148,6 +151,7 @@ impl Asset {
             edges: entry.view.edges,
             uv: entry.view.uv,
             watched,
+            loose_maps: entry.loose_maps.clone(),
         }
     }
     fn metadata(&self, entry: &mut Entry) {
@@ -208,17 +212,27 @@ impl Asset {
         if !self.path.is_file() {
             return Err(aurora_i18n::tr!("import-local-file-missing").into());
         }
-        let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
-        if self.material_index >= loaded.len() {
-            return Err(aurora_i18n::tr!("import-reload-material-count").into());
-        }
-        let mut entry = loaded.remove(self.material_index);
+        // a material of loose map files: its path is only the base colour
+        let mut entry = if self.loose_maps.is_empty() {
+            let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
+            if self.material_index >= loaded.len() {
+                return Err(aurora_i18n::tr!("import-reload-material-count").into());
+            }
+            loaded.remove(self.material_index)
+        } else {
+            files::loose_material_again(&self.loose_maps, options)?
+        };
         match (&self.parameters, &mut entry.source) {
             (Some(Parameters::Material { asset, maps }), Some(Source::Material { value, images })) => {
                 *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
                 for (slot, map) in maps.iter().enumerate() {
                     match map {
                         Map::Source => {}
+                        // a loose material's own map, built again above with
+                        // its packing and conversion: not read raw
+                        Map::File(path) if images[slot].as_ref().is_some_and(|image| image.path.as_ref() == Some(path)) => {
+                            maps::set(value, slot, None);
+                        }
                         Map::File(path) => {
                             let pixels = files::read(path)
                                 .and_then(|bytes| import_texture::decode_map(&bytes))
@@ -535,12 +549,14 @@ impl Imports {
     }
     /// The local previews the registry keeps: those of their own, and a
     /// queue row's twin (`try_on`) only while it shows something in the
-    /// world. The queue is not kept, so a shown twin comes back as a local
+    /// world, or when it was a local preview of its own before Add to the
+    /// upload (`stage`). The queue is not kept, so a shown twin comes back as a local
     /// preview of its own, still shown; one shown on nothing would come back
     /// as a stray row.
-    fn kept_local(&self, entry: &Entry) -> bool {
+    pub(super) fn kept_local(&self, entry: &Entry) -> bool {
         entry.local
             && (entry.twin_of.is_none()
+                || entry.staged
                 || self.local_targets.values().any(|target| target.entry == entry.id)
                 || self
                     .local_appearance_targets

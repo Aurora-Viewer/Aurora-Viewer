@@ -1026,17 +1026,41 @@ fn stage(
         };
         let x = x_of(time);
         let handle = egui::Rect::from_x_y_ranges(x - 8.0..=x + 8.0, wave.top() - 26.0..=wave.bottom() + 8.0);
+        // focusable: Tab reaches it, Left and Right move it by a tenth of a
+        // second, as the screen readers' Increment and Decrement (the old
+        // window's Start and End fields did it by typing)
         let grip = ui
-            .interact(handle, egui::Id::unique(("sound_trim_handle", id, start_side)), egui::Sense::drag())
+            .interact(
+                handle,
+                egui::Id::unique(("sound_trim_handle", id, start_side)),
+                egui::Sense::click_and_drag(),
+            )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
             .on_hover_text(aurora_i18n::tr!("import-sound-handle-help"));
         ui.ctx().data_mut(|data| {
             data.insert_temp(egui::Id::unique(("sound_trim_handle_rect", id, start_side)), handle);
         });
-        if grip.is_pointer_button_down_on()
-            && let Some(pointer) = grip.interact_pointer_pos()
-        {
-            let time = time_of(pointer.x);
+        let label = if start_side {
+            aurora_i18n::tr!("import-sound-trim-start")
+        } else {
+            aurora_i18n::tr!("import-sound-trim-end")
+        };
+        grip.widget_info(|| egui::WidgetInfo::slider(true, f64::from(time), label));
+        ui.ctx().accesskit_node_builder(grip.id, |node| {
+            use egui::accesskit::Action;
+            node.set_min_numeric_value(0.0);
+            node.set_max_numeric_value(f64::from(duration));
+            node.set_numeric_value_step(0.1);
+            node.add_action(Action::SetValue);
+            node.add_action(Action::Decrement);
+            node.add_action(Action::Increment);
+        });
+        let dragged = if grip.is_pointer_button_down_on() {
+            grip.interact_pointer_pos().map(|pointer| time_of(pointer.x))
+        } else {
+            None
+        };
+        if let Some(time) = dragged.or_else(|| seek_step(ui, &grip, time, 0.1)) {
             if start_side {
                 editor.options.start = time.min(editor.options.end.unwrap_or(duration) - minimum).max(0.0);
             } else {
@@ -1052,6 +1076,14 @@ fn stage(
         let grip_rect = egui::Rect::from_center_size(egui::pos2(x, middle), Vec2::new(10.0, 28.0));
         painter.rect_filled(grip_rect.expand(2.0), small, crate::ui::object_stage::ground_color(p));
         painter.rect_filled(grip_rect, small, if grip.hovered() { p.violet_light } else { p.violet });
+        if grip.has_focus() {
+            painter.rect_stroke(
+                grip_rect.expand(3.0),
+                small,
+                egui::Stroke::new(1.0, p.violet_light),
+                egui::StrokeKind::Outside,
+            );
+        }
         let words = aurora_i18n::number(f64::from(time), 2);
         let galley = painter.layout_no_wrap(words, egui::FontId::proportional(10.5), p.on_accent);
         let pill = egui::Rect::from_center_size(egui::pos2(x, wave.top() - 18.0), galley.size() + Vec2::new(12.0, 6.0));

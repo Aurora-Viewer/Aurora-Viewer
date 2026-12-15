@@ -327,3 +327,38 @@ fn add_to_the_upload_moves_a_local_row_into_the_queue_and_keeps_its_world_previe
         0
     );
 }
+
+/// A local preview added to the upload becomes its row's twin; when the
+/// row leaves the queue (removed, Clear queue) it is a local preview of its
+/// own again, with its file's watch, never removed with the row.
+#[test]
+fn a_staged_local_preview_comes_back_when_its_row_leaves() {
+    let world = world();
+    let preview = local(Source::Texture(crate::imports::tests::image(16, 16)));
+    let id = preview.id;
+    let mut imports = Imports {
+        entries: vec![preview],
+        ..Default::default()
+    };
+    imports.entries[0].local_live = true;
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    let twin = imports.entries.iter().find(|entry| entry.id == id).expect("twin");
+    assert!(twin.staged && twin.twin_of == Some(row) && !twin.local_live);
+    assert!(imports.kept_local(twin), "kept for the next session like its own");
+    assert!(imports.unstage(row));
+    let back = imports.entries.iter().find(|entry| entry.id == id).expect("local preview");
+    assert!(back.twin_of.is_none() && !back.staged && back.local_live);
+    assert!(Imports::listed(back), "Only in your viewer again");
+    // a twin made by Preview (Try it on) is no local preview of its own
+    assert!(!imports.unstage(row));
+    // its row gone another way (uploaded and retired): back too, not removed
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    imports.entries.retain(|entry| entry.id != row);
+    assert!(imports.sync_twins().is_empty());
+    let back = imports.entries.iter().find(|entry| entry.id == id).expect("local preview");
+    assert!(back.twin_of.is_none() && !back.staged);
+}

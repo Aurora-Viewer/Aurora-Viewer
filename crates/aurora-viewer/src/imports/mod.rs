@@ -449,6 +449,14 @@ pub struct Entry {
     /// A queue row's own local preview for Try it on (`try_on`): the row it
     /// shows, hidden from the queue. None for every row of the queue.
     pub twin_of: Option<Uuid>,
+    /// A twin that was a local preview of its own before "Add to the
+    /// upload" (`stage`): it goes back to "Only in your viewer" when its row
+    /// leaves the queue, instead of leaving with it.
+    pub staged: bool,
+    /// The map files a material was made of (`files::loose_material`): its
+    /// own path is only its base colour, so Reload and a saved local preview
+    /// build it again from these. Empty for every other row.
+    pub loose_maps: Vec<PathBuf>,
     /// The row's `preview_generation` this twin last took its source from.
     pub twin_synced: u64,
     pub status: Status,
@@ -586,6 +594,8 @@ impl Entry {
             local_restore_active: false,
             local_saved: None,
             twin_of: None,
+            staged: false,
+            loose_maps: Vec::new(),
             twin_synced: 0,
             status,
         }
@@ -1843,6 +1853,12 @@ impl Imports {
                                     draft.images = images;
                                     entry.path = path;
                                     entry.from_live = false;
+                                    // a file of the person's own for High: the row
+                                    // leaves its Blender object, so a stream or a
+                                    // reply already on its way never puts the
+                                    // object back over the file
+                                    entry.live_source = None;
+                                    entry.live_follow = false;
                                 } else if level < 4 {
                                     draft
                                         .inspector

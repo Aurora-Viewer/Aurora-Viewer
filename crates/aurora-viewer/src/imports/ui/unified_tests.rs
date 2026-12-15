@@ -1463,6 +1463,40 @@ fn the_queue_top_row_the_first_card_title_and_the_preview_tools_share_one_line()
     assert_eq!(rows[1].height(), rows[0].height(), "and is as tall");
 }
 
+/// Upload all takes the checked drafts the category strip hides too: the
+/// confirmation says how many, and none when nothing is hidden.
+#[test]
+fn the_confirmation_counts_the_checked_drafts_the_filter_hides() {
+    let mut f = Fixture::new();
+    let sound = Entry::new(
+        "track.wav".into(),
+        Ok(Source::Sound(Arc::new(Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.0; 44100],
+        }))),
+        Default::default(),
+    );
+    let texture = f.imports.entries.remove(1);
+    f.imports.entries = vec![texture, sound];
+    f.imports.demo_started = true;
+    f.imports.confirm = true;
+    let note = aurora_i18n::tr!("import-confirm-hidden", count = 1);
+    let shown = |f: &mut Fixture| {
+        f.settle()
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(note.as_str())))
+    };
+    // Import textures: the sound is hidden, still checked
+    let sound_type = Imports::type_index(Imports::type_choice(&f.imports.entries[1])).expect("a type");
+    f.imports.type_filters = [true; 5];
+    f.imports.type_filters[sound_type] = false;
+    assert!(shown(&mut f), "the hidden sound is counted");
+    f.imports.type_filters = [true; 5];
+    assert!(!shown(&mut f), "nothing hidden, nothing said");
+}
+
 /// A sound's player card has no stage under it: it sits on the preview
 /// column's edges like the other types' stages, its top on the queue's top
 /// row (human request, round 15 test).

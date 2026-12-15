@@ -242,6 +242,7 @@ pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<E
         options,
     );
     entry.name = crate::text_validation::generated_name(&group.name, 63);
+    entry.loose_maps = group.paths().cloned().collect();
     Ok(entry)
 }
 

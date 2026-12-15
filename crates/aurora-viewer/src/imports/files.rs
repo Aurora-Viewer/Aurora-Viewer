@@ -132,6 +132,17 @@ fn read_document(path: &Path, external: bool) -> Result<Vec<u8>, AssetError> {
     Ok(bytes)
 }
 
+/// A material made of loose map files, read again from them (Reload, a
+/// saved local preview): the maps that still make one material, with their
+/// packing and conversions, as when they were first chosen.
+pub(super) fn loose_material_again(paths: &[PathBuf], options: import_texture::Options) -> Result<Entry, String> {
+    let group = loose_material::group(paths)
+        .into_iter()
+        .next()
+        .ok_or_else(|| aurora_i18n::tr!("import-reload-material-count").to_string())?;
+    loose_material::build(&group, options).map_err(load_error)
+}
+
 pub(super) fn load_error(error: AssetError) -> String {
     match error {
         AssetError::GltfResourceSize { bytes, limit } => aurora_i18n::tr!("import-gltf-resource-limit", bytes = bytes, limit = limit),
@@ -826,6 +837,7 @@ impl Imports {
         let sound_limit = self.sound_limit;
         let prefs = self.load_preferences.clone();
         let local = entry.local;
+        let loose = entry.loose_maps.clone();
         let choice = if entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
             Choice::Mesh
         } else if entry.local {
@@ -841,6 +853,12 @@ impl Imports {
         jobs.execute(move || {
             if let Some(remembered) = remembered {
                 let _ = tx.send(Worker::Reloaded(id, remembered.restore(&prefs).map(|entry| vec![entry])));
+                wake.request_repaint();
+                return;
+            }
+            // its path is only the base colour: the whole group again
+            if !loose.is_empty() {
+                let _ = tx.send(Worker::Reloaded(id, loose_material_again(&loose, options).map(|entry| vec![entry])));
                 wake.request_repaint();
                 return;
             }
