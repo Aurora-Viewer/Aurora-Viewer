@@ -2318,10 +2318,10 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // branches, here and around `perturb_normal`.
     let lean = read_skip();
     let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.005) && (rec.emissive.w <= 0.0);
-    let wboit_fast = WBOIT_MACOS && in_blend_shade;
+    let wboit_fast = WBOIT_MACOS && in_blend_shade && rec.legacy.w <= 0.0 && (rec.flags.x & FLAG_PBR) == 0u;
     let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
-    var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
+    var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
     var em_s = vec4<f32>(1.0);
     if (!skip_maps && (!lean || rec.tex.y != 1u)) {
         nrm_s = sample_tex(rec.tex.y, in.uv_n);
@@ -4089,6 +4089,16 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                 b_col = apply_fog(b_col, in.world_pos);
                 light = b_col * lit;
                 a8 = u32(lit * 255.0 + 0.5);
+            }
+        }
+        if (MIRROR_PATH && !frame_mirror_unset() && (m.legacy_spec.a > 0.75 || m.legacy_env > 0.0 || (1.0 - m.roughness) > 0.75)) {
+            let v_dir = normalize(frame.camera_pos.xyz - in.world_pos);
+            let m_gloss = max(m.legacy_spec.a, select(1.0 - m.roughness, 1.0, m.legacy_env > 0.0));
+            let mt = mirror_tap(in.world_pos, reflect(-v_dir, m.n), m_gloss);
+            if (mt.a > 0.0) {
+                light = mix(light, mt.rgb, mt.a);
+                a = max(a, mt.a);
+                a8 = max(a8, u32(mt.a * 255.0 + 0.5));
             }
         }
         light = blend_finite(light);

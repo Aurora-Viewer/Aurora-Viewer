@@ -16874,18 +16874,22 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
-        let eye_pos = fu.camera_pos;
-        let mut idx = 0usize;
-        for (list, _) in &main_lists {
-            for c in *list {
-                let r = c.bounds[3];
-                if r > 0.0 {
-                    let dist = eye_pos.distance(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
-                    if dist > 25.0 && r < dist * 0.0025 {
-                        cpu[idx].index_count = 0;
+        if crate::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
+            let min_dist = f32::from_bits(crate::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed));
+            let min_ratio = f32::from_bits(crate::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed));
+            let eye_pos = fu.camera_pos;
+            let mut idx = 0usize;
+            for (list, _) in &main_lists {
+                for c in *list {
+                    let r = c.bounds[3];
+                    if r > 0.0 {
+                        let dist = eye_pos.distance(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
+                        if dist > min_dist && r < dist * min_ratio {
+                            cpu[idx].index_count = 0;
+                        }
                     }
+                    idx += 1;
                 }
-                idx += 1;
             }
         }
         // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)

@@ -896,6 +896,51 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-object-fade-help"),
             &field!(object_fade),
         );
+        cx.keywords("distant small object subpixel cull performance").row(
+            "Distant small-object culling",
+            "Skip drawing tiny sub-pixel objects beyond the cull start distance to boost FPS in busy sims.",
+            &Nothing,
+
+            |ui, _| {
+                let mut on = aurora_render::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
+                if ui.checkbox(&mut on, "").changed() {
+                    aurora_render::DISTANT_CULL_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        cx.keywords("distant small object cull start distance meters").row(
+            "Distant cull start distance",
+            "Distance (in meters) beyond which tiny objects are culled.",
+            &Nothing,
+
+            |ui, _| {
+                let mut d = f32::from_bits(aurora_render::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed));
+                if ui.add(egui::Slider::new(&mut d, 5.0..=150.0).step_by(1.0).suffix(" m").trailing_fill(true)).changed() {
+                    aurora_render::DISTANT_CULL_DIST_BITS.store(d.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
+        cx.keywords("distant small object cull threshold size ratio").row(
+            "Distant small-object threshold",
+            "Minimum object radius-to-distance ratio kept visible (higher culls larger distant props).",
+            &Nothing,
+
+            |ui, _| {
+                let mut pct = f32::from_bits(aurora_render::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)) * 100.0;
+                if ui.add(egui::Slider::new(&mut pct, 0.05..=1.50).step_by(0.05).suffix("%").trailing_fill(true)).changed() {
+                    aurora_render::DISTANT_CULL_RATIO_BITS.store((pct / 100.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

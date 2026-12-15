@@ -1793,3 +1793,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(include_str!("shaders/taa.wgsl"));
     }
 }
+
+pub static DISTANT_CULL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static DISTANT_CULL_DIST_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(25.0_f32.to_bits());
+pub static DISTANT_CULL_RATIO_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0.0025_f32.to_bits());
