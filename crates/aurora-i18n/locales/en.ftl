@@ -2548,6 +2548,7 @@ ui-options-dlss-fg-status-reflex-off = Reflex: off, as the graphics driver lacks
 ui-options-dlss-fg-status-held-small = Not running: the window is smaller than { $min } pixels on a side, the least frame generation takes. It comes back at a larger size.
 ui-options-dlss-fg-status-held-memory = Not running: the video memory had no room for frame generation’s copies of the depth and the motion.
 ui-options-dlss-fg-status-held-no-copy = Not running: the depth or the motion DLSS reads cannot be copied for frame generation.
+ui-options-dlss-fg-status-held-room = Not running for now: the video memory has no room for frame generation. It starts by itself once there is enough; a lower Texture memory, a smaller window or closing other programs that use the video card makes room.
 ui-options-dlss-fg-status-present-mode = Running the fallback way: AURORA_PRESENT_MODE forces a presentation mode other than the presenter’s Fifo, so the viewer presents both frames itself, in that mode, and Reflex is off.
 ui-options-dlss-fg-status-reflex-failed = Reflex: off, as one of its calls failed (the log says which); input latency is a little higher.
 ui-options-dlss-reflex = Reflex

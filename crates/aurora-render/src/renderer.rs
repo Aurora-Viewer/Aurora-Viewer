@@ -3061,6 +3061,10 @@ pub(crate) struct Backend {
     /// The last change of the window's size: frame generation pauses while
     /// it keeps changing (`frame_gen::resize_settled`).
     frame_gen_resized: Option<std::time::Instant>,
+    /// A resize found Streamline's lock busy: frame generation's feature
+    /// of the old size is still to be given back, asked again each frame
+    /// (`dlss::fg_let_go`), and not evaluated until it is.
+    fg_resize_owed: bool,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -7427,6 +7431,7 @@ impl Backend {
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
+            fg_resize_owed: false,
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -10815,6 +10820,9 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        // (frame generation's feature waits for a reading of the video
+        // memory begun after the targets, whichever return is taken)
+        let _made = crate::dlss::FgAllocating;
         // (FSR frame generation's pacing thread ended first: it polls the
         // device beside this work, `quiet_fsr_fg`; the next frame starts it
         // again at the targets' new size)
@@ -11100,6 +11108,13 @@ impl Backend {
         }
         if (width, height) != (self.config.width, self.config.height) {
             self.frame_gen_resized = Some(std::time::Instant::now());
+            // frame generation's feature is of the old size: given back
+            // before the targets of the new one are made, as it went with
+            // the upscaler's viewport before it had its own (made again,
+            // memory allowing, once the size holds)
+            if !self.external && !self.lost.get() {
+                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, crate::dlss::FG_RESIZED);
+            }
         }
         self.config.width = width;
         self.config.height = height;
@@ -12572,6 +12587,8 @@ impl Backend {
             return false;
         }
         (self.fg, self.fg_refused) = (Some(made), None);
+        // (frame generation's feature waits for a reading that counts them)
+        crate::dlss::fg_allocated();
         true
     }
 
@@ -12701,6 +12718,11 @@ impl Backend {
                     status.reflex_failed = presenter.reflex_failed();
                 }
                 None => status.shown = FgShown::TwoPresents(self.fg_present_refused.clone()),
+            }
+            // (its feature not made: the frames as drawn alone)
+            #[cfg(feature = "dlss")]
+            if crate::dlss::fg_held_for_memory() {
+                status.shown = FgShown::HeldForMemory;
             }
         }
         // (Windows: Streamline paces and counts its presents, `fg_totals`;
@@ -14422,6 +14444,38 @@ impl Backend {
                 _ => None,
             }
         };
+        // frame generation's feature, kept while it is only paused, goes
+        // once it is off, its images were refused at the window's size (a
+        // refusal at an older size is not this one's: with the prototype's
+        // two presents the new size's images are made below), the render
+        // targets were short of memory, the window's DLSS failed, or a
+        // resize found Streamline's lock busy (before the returns below:
+        // they wait for memory it may hold; it is made again, memory
+        // allowing, once DLSS and its images are back). Never on a
+        // lost device: that renderer goes
+        if window_frame && !self.lost.get() {
+            let why = if !self.settings.frame_generation() {
+                Some("off")
+            } else if self.oom.targets || self.targets_shrunk {
+                Some("the render targets short of video memory")
+            } else if self
+                .fg_refused
+                .is_some_and(|(size, _)| size == (self.config.width, self.config.height))
+            {
+                Some("its images refused by the video memory")
+            } else if crate::dlss::fg_dropped() {
+                Some("the window's DLSS failed")
+            } else if self.fg_resize_owed {
+                Some(crate::dlss::FG_RESIZED)
+            } else {
+                None
+            };
+            if let Some(why) = why
+                && crate::dlss::fg_let_go(&self.device, &self.queue, why)
+            {
+                self.fg_resize_owed = false;
+            }
+        }
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
@@ -14527,8 +14581,16 @@ impl Backend {
         // (and runs on it: through the presenter, or the prototype's two
         // presents; not where the video memory refused its images)
         let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
+        // (not while its feature is held for video memory, nor while it
+        // waits for a reading of it: none is made; nor while a resize's
+        // release is owed: the evaluate below is skipped, the frame as
+        // drawn)
         if window_frame {
-            crate::dlss_fg::set_running(fg_linux);
+            crate::dlss_fg::set_running(crate::dlss_fg::runs_on_frame(
+                fg_linux,
+                crate::dlss::fg_held_for_memory() || crate::dlss::fg_waiting_for_memory(),
+                self.fg_resize_owed,
+            ));
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
         let t0 = Instant::now();
@@ -21215,8 +21277,21 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
-                Ok((commands, generated)) => {
+            // (not while the old size's feature is still owed back, its
+            // release having found Streamline busy: this evaluate would
+            // make the new size's on the old viewport, and the release
+            // that follows would give that one back)
+            let evaluated = if self.fg_resize_owed {
+                Ok(None)
+            } else {
+                dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
+            };
+            match evaluated {
+                // (not made for want of video memory, said once by
+                // `dlss::fg_room_for`, or a resize's release owed: the
+                // frame as drawn)
+                Ok(None) => {}
+                Ok(Some((commands, generated))) => {
                     fg_ran = true;
                     fg.ran();
                     fg.generated += u64::from(generated);

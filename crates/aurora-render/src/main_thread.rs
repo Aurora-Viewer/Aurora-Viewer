@@ -959,7 +959,7 @@ impl Renderer {
             }
         );
         let anim_clock = crate::tex_anim::AnimClock::new(Instant::now());
-        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone());
+        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone(), &device);
         let pacing = std::env::var("AURORA_FRAME_PACING").ok();
         let gpu_frames = Arc::new(crate::pacing::GpuFrames::new(crate::pacing::wanted(pacing.as_deref())));
         let pace_gate = crate::pacing::Gate::new(crate::pacing::always(pacing.as_deref()));
@@ -2182,6 +2182,16 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
+        // the video memory free, for Linux's frame generation to be made
+        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // sample, when its query began and wgpu's bytes allocated as it ran
+        // (none without them), no driver call here. Each frame,
+        // not only once frame generation is ready: DLSS turned on makes it
+        // on its first frame
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            crate::dlss::fg_memory(self.video_memory.fg_reading());
+        }
         let packet = FramePacket {
             output,
             index,
