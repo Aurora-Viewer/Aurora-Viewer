@@ -286,7 +286,11 @@ impl MuteList {
             return;
         };
         let _ = std::fs::create_dir_all(dir);
-        if let Err(e) = std::fs::write(Self::cache_file(dir, &self.agent), self.to_text()) {
+        // published whole: a write cut short (another viewer saving at the
+        // same time, a crash) must not leave a partial list, which would
+        // unmute people until the server answers (the fallback copy). No
+        // disk flush, as before: the server holds the list.
+        if let Err(e) = crate::atomic_file::publish(&Self::cache_file(dir, &self.agent), self.to_text().as_bytes()) {
             log::warn!("mute list cache: {e}");
         }
     }
@@ -665,6 +669,39 @@ mod tests {
         // the answer stands for a server list: the cache is written, empty
         let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
         assert_eq!(std::fs::read_to_string(&file).expect("cache written"), "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The cache file is published whole, through a temporary file of this
+    /// process that does not stay behind.
+    #[test]
+    fn the_mute_cache_is_published_whole() {
+        let dir = cache_dir("whole");
+        let mut m = list();
+        m.request(Some(&dir));
+        m.on_server(aurora_net::MuteListSource::ServerEmpty, Some(&dir));
+        m.add(
+            Mute {
+                id: Uuid::from_u128(5),
+                name: "Jane Doe".into(),
+                kind: MuteType::Agent,
+                flags: 0,
+            },
+            0,
+        )
+        .expect("muted");
+        m.save(Some(&dir));
+        let file = MuteList::cache_file(&dir, &Uuid::from_u128(99));
+        assert_eq!(std::fs::read_to_string(&file).expect("cache written"), m.to_text());
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .expect("cache dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            names,
+            vec![file.file_name().expect("file name").to_owned()],
+            "no temporary file left"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

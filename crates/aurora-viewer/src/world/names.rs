@@ -845,7 +845,10 @@ impl AvatarNames {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Err(e) = std::fs::write(path, aurora_llsd::to_xml(&data)) {
+        // published whole: a write cut short (two viewers ending at once, a
+        // crash) left a truncated file, which `load` then removed with every
+        // name in it. No disk flush, as before: it is a cache.
+        if let Err(e) = crate::atomic_file::publish(path, &aurora_llsd::to_xml(&data)) {
             log::warn!("avatar name cache not saved: {e}");
         }
     }
