@@ -4027,6 +4027,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         a8 = 0u;
     }
     if (WBOIT_MACOS) {
+        in_blend_shade = true;
         var light = vec3<f32>(0.0);
         if (shows) {
             if (portal) {
@@ -5458,34 +5459,29 @@ fn vs_particle(in: PartIn) -> PartOut {
 
 @fragment
 fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
-    // slot 0 is white: the default particle is a soft round dot
-    let ts = sample_tex(in.texture, in.uv);
-    var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
+    var tex: vec4<f32>;
     if ((in.flags & PART_LINE) != 0u) {
-        // a line's segment: soft across, even along (its neighbours carry
-        // on). Lines are axis (AXIS) quads, whose v runs across and u
-        // along (vs_particle); faded by u, each segment was a bead.
         let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
         let a = clamp(1.0 - d, 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
+    } else {
+        let ts = sample_tex(in.texture, in.uv);
+        tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
+    }
+    var alpha = tex.a * in.color.a;
+    if (alpha < 0.015) {
+        discard;
     }
     var col = tex.rgb * in.color.rgb;
-    var alpha = tex.a * in.color.a;
     if ((in.flags & PART_EMISSIVE) == 0u) {
-        // lit by the environment: ambient plus a share of the sun
         let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }
-    // No soft fade where a particle cuts into the scene: the Legacy Viewer
-    // has none (LLVOPartGroup and its particle shaders clip particles hard
-    // against the depth buffer), and creators build for that. Effects worn
-    // close to an avatar (a dash's ring and swirl, an aura) lay their
-    // particles within centimetres of the body and the ground, where the
-    // old 0.5 m fade left them almost invisible.
+    in_blend_shade = true;
     let additive = (in.flags & PART_ADDITIVE) != 0u;
     let in_water = water_fogs_source(in.world_pos);
     if (additive) {

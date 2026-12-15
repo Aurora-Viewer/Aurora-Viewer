@@ -20609,24 +20609,39 @@ impl Backend {
                 // the faces come nearest first: between runs of them, the cut
                 // of each pixel goes into the depth, and what lies under it
                 // in the next runs is left out before its shader
-                let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
-                let mut from = 0u32;
-                for to in crate::blend_exact::runs(bn) {
-                    if from > 0 {
-                        pass.set_pipeline(&self.pipelines.blend_cut);
-                        pass.draw(0..3, 0..1);
-                        calls.set(calls.get() + 1);
-                    }
+                #[cfg(target_os = "macos")]
+                {
                     draw_sided(
                         &mut pass,
                         match folded_blend {
                             Some(pipeline_fold::Blended::Exact(once)) => once,
                             _ => &self.pipelines.blend_once,
                         },
-                        (b0 + u64::from(from) * stride, to - from),
-                        from,
+                        (b0, bn),
+                        0,
                     );
-                    from = to;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
+                    let mut from = 0u32;
+                    for to in crate::blend_exact::runs(bn) {
+                        if from > 0 {
+                            pass.set_pipeline(&self.pipelines.blend_cut);
+                            pass.draw(0..3, 0..1);
+                            calls.set(calls.get() + 1);
+                        }
+                        draw_sided(
+                            &mut pass,
+                            match folded_blend {
+                                Some(pipeline_fold::Blended::Exact(once)) => once,
+                                _ => &self.pipelines.blend_once,
+                            },
+                            (b0 + u64::from(from) * stride, to - from),
+                            from,
+                        );
+                        from = to;
+                    }
                 }
             }
             order.count_pool(&mut encoder);
