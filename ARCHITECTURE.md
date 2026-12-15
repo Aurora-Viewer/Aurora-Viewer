@@ -327,6 +327,12 @@ unknown folders. The watchdog and subtree splitting from #4094 still handle
 unanswered or incomplete reads, while cooldown-owned folders stay with
 their pending retry.
 
+Inventory's Retry loading action gives the background loader the failed
+folders and prefers the visible folder when it still needs a read. Pending
+reads keep their retry deadlines and accepted snapshots remain visible.
+Unconfirmed edits schedule readback of their affected folders. If a read
+was already in flight when the write failed, a fresh read follows it.
+
 `session/inventory_reads.rs` coalesces ordinary and attachment AIS reads by
 owner and item within a session and admits up to 16 at once, separately
 from background folder reads. An attachment consumer promotes a queued

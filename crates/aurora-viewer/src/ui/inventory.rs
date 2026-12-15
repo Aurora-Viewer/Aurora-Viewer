@@ -241,6 +241,7 @@ pub fn show_document(
 
 pub enum InvAction {
     DefaultPermissions,
+    RetryLoading(Uuid),
     ExportMenuNotecard {
         name: String,
         text: String,
@@ -2967,6 +2968,13 @@ fn folder_window_contents(
             view::now(),
         );
     }
+    recovery_row(
+        ui,
+        p,
+        inv,
+        st.selected.filter(|id| inv.folders.contains_key(id)).unwrap_or(root),
+        actions,
+    );
     let list_h = list_height(ui);
     let zone = egui::Frame::new().fill(p.field).show(ui, |ui| {
         clipboard::list_focus(ui, st, list_h);
@@ -3087,6 +3095,52 @@ fn count_tooltip(inv: &Inventory) -> String {
         items = aurora_i18n::integer(inv.item_count() as i64),
         folders = aurora_i18n::integer(inv.folders.len() as i64)
     )
+}
+
+fn recovery_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, preferred: Uuid, actions: &mut Vec<InvAction>) {
+    use crate::world::inventory::{SHOWN_RETRY, background::STALLED_AFTER};
+
+    let now = std::time::Instant::now();
+    let failed = inv
+        .failed_at
+        .keys()
+        .any(|id| inv.can_retry_loading(*id) && inv.folders[id].state == FetchState::Failed && !inv.retrying_folders.contains(id));
+    let mut checking = false;
+    let mut stalled = inv.loading_stalled;
+    for (&id, readback) in &inv.readbacks {
+        if inv.can_retry_loading(id) && inv.folders[&id].state != FetchState::Failed {
+            checking = true;
+            stalled |= now.saturating_duration_since(readback.since) >= STALLED_AFTER;
+        }
+    }
+    let waiting = !inv.retrying_folders.is_empty();
+    let just_clicked = inv
+        .loading_retry_at
+        .is_some_and(|at| now.saturating_duration_since(at) < SHOWN_RETRY);
+    if (failed || stalled) && !just_clicked {
+        ui.horizontal(|ui| {
+            if ui.button(aurora_i18n::tr!("inventory-retry-loading")).clicked() {
+                actions.push(InvAction::RetryLoading(preferred));
+            }
+            let text = if failed {
+                aurora_i18n::tr!("inventory-sync-incomplete")
+            } else {
+                aurora_i18n::tr!("inventory-loading-stalled")
+            };
+            tree::status_text(ui, text, p.warn).on_hover_text(text);
+        });
+    } else if checking || waiting || ((failed || stalled) && just_clicked) {
+        ui.horizontal(|ui| {
+            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("inventory-retry-loading")));
+            ui.add(egui::Spinner::new().size(13.0).color(p.muted));
+            let text = if checking {
+                aurora_i18n::tr!("inventory-checking-contents")
+            } else {
+                aurora_i18n::tr!("inventory-waiting-retry")
+            };
+            tree::status_text(ui, text, p.muted).on_hover_text(text);
+        });
+    }
 }
 
 fn status(
@@ -4031,6 +4085,13 @@ fn inventory_contents(
     // the list up (the human's choice, 2026-11-21)
     drag::navigation::search_top(ui.ctx(), st.ui_id, ui.cursor().top());
     next_owner_control(ui, p, st);
+    recovery_row(
+        ui,
+        p,
+        inv,
+        st.selected.filter(|id| inv.folders.contains_key(id)).unwrap_or(root),
+        actions,
+    );
     let list_h = list_height(ui);
     let zone = tree::frame(ui, p, |ui| {
         list(ui, p, icons, inv, st, prefs, facts, actions, list_h, root, filtered, true);

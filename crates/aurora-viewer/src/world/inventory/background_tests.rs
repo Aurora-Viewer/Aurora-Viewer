@@ -1,6 +1,37 @@
 use super::*;
 use aurora_net::inventory::{FolderContents, InvFolder, InvItem};
 
+#[test]
+fn retry_loading_prefers_the_visible_failure_and_keeps_the_existing_backoff() {
+    let mut inv = skeleton(&[(10, 1, -1), (11, 1, -1), (12, 1, -1), (13, 1, -1), (14, 1, -1)]);
+    let now = Instant::now();
+    let mut fetch = cooling_read(&mut inv, Vec::new(), now);
+    let visible = id(12);
+    let other = id(11);
+    let refused = id(13);
+    let fetched = id(14);
+    inv.failed_at_time(&[other, visible, refused], now);
+    inv.retry_refused.insert(refused);
+    inv.folders.get_mut(&fetched).unwrap().state = FetchState::Fetched;
+
+    fetch.retry_loading(&mut inv, visible, now);
+    fetch.retry_loading(&mut inv, visible, now);
+    let reads = fetch.pump_at(&mut inv, AGENT, now);
+    assert!(matches!(
+        reads.as_slice(),
+        [
+            NetCommand::FetchInventoryTree { parent: first, depth: 0, .. },
+            NetCommand::FetchInventoryTree { parent: second, depth: 0, .. },
+        ] if *first == visible && *second == other
+    ));
+    assert_eq!(inv.folders[&fetched].state, FetchState::Fetched);
+    assert_eq!(inv.folders[&refused].state, FetchState::Failed);
+    assert!(inv.retrying_folders.contains(&id(10)));
+    assert!(fetch.pump_at(&mut inv, AGENT, now + BACKGROUND_BACKOFF[0] / 2).is_empty());
+    let reads = fetch.pump_at(&mut inv, AGENT, now + BACKGROUND_BACKOFF[0]);
+    assert!(matches!(reads.as_slice(), [NetCommand::FetchInventoryTree { parent, .. }] if *parent == id(10)));
+}
+
 fn cooling_read(inv: &mut Inventory, children: Vec<Uuid>, now: Instant) -> BackgroundFetch {
     let mut fetch = BackgroundFetch::default();
     let mut out = Vec::new();

@@ -55,6 +55,11 @@ pub struct Folder {
     pub library: bool,
 }
 
+pub(crate) struct Readback {
+    pub(crate) since: std::time::Instant,
+    prior_read: bool,
+}
+
 #[derive(Default)]
 pub struct Inventory {
     /// Root/system lookups retained until the inventory changes.
@@ -95,6 +100,12 @@ pub struct Inventory {
     pub too_big: HashSet<Uuid>,
     /// When each folder's last read failed (`shown_needs_fetch`).
     pub(crate) failed_at: HashMap<Uuid, std::time::Instant>,
+    /// Folders a fresh read must reconcile after an unconfirmed change.
+    pub(crate) readbacks: HashMap<Uuid, Readback>,
+    /// Explicit refusals that retrying the same read cannot resolve.
+    pub(crate) retry_refused: HashSet<Uuid>,
+    pub(crate) loading_stalled: bool,
+    pub(crate) loading_retry_at: Option<std::time::Instant>,
     /// Failed item reads (network, server error), by attempt.
     pub item_failures: HashMap<Uuid, u8>,
     /// The background walk has nothing left to read (`set_background_idle`).
@@ -356,6 +367,44 @@ impl Inventory {
         self.request(id);
     }
 
+    /// Reconcile a potentially committed write with a read. Retain cached
+    /// rows and leave in-flight reads and cooldown owners in place.
+    pub(crate) fn request_readback(&mut self, id: Uuid, now: std::time::Instant) {
+        if !self.can_retry_loading(id) {
+            return;
+        }
+        let prior_read = self.folders[&id].state == FetchState::Fetching;
+        self.readbacks.insert(id, Readback { since: now, prior_read });
+        self.queue_readback(id, now);
+    }
+
+    fn queue_readback(&mut self, id: Uuid, now: std::time::Instant) {
+        if self.folders[&id].state == FetchState::Fetched {
+            self.mark_unread([id]);
+        }
+        self.request_shown(id, now);
+    }
+
+    pub(crate) fn pump_readbacks(&mut self, now: std::time::Instant) {
+        let mut ready = Vec::new();
+        for &id in self.readbacks.keys() {
+            if self.can_retry_loading(id) && matches!(self.folders[&id].state, FetchState::Fetched | FetchState::Unknown) {
+                ready.push(id);
+            }
+        }
+        for id in ready {
+            self.queue_readback(id, now);
+        }
+    }
+
+    pub(crate) fn can_retry_loading(&self, id: Uuid) -> bool {
+        self.folders
+            .get(&id)
+            .is_some_and(|folder| folder.info.type_default != background::MARKETPLACE_LISTINGS)
+            && !self.too_big.contains(&id)
+            && !self.retry_refused.contains(&id)
+    }
+
     /// A deliberate open can take over a failed background read. Leave the
     /// retry owner in place so it can reconcile the interactive result.
     pub fn open_folder(&mut self, id: Uuid) {
@@ -472,6 +521,15 @@ impl Inventory {
                 f.info.version = c.version;
             }
             self.retrying_folders.remove(&c.folder_id);
+            self.failed_at.remove(&c.folder_id);
+            if let Some(readback) = self.readbacks.get_mut(&c.folder_id) {
+                if readback.prior_read {
+                    readback.prior_read = false;
+                } else {
+                    self.readbacks.remove(&c.folder_id);
+                }
+            }
+            self.retry_refused.remove(&c.folder_id);
             // A folder that fits again (the resident split it, or a later read
             // succeeded) is no longer over the limit.
             self.too_big.remove(&c.folder_id);
@@ -879,6 +937,9 @@ impl Inventory {
             {
                 f.state = FetchState::Failed;
                 self.failed_at.insert(*id, now);
+                if let Some(readback) = self.readbacks.get_mut(id) {
+                    readback.prior_read = false;
+                }
             }
         }
     }
@@ -964,6 +1025,11 @@ impl Inventory {
         self.repaired_parents
             .retain(|id, parent| self.items.contains_key(id) && !removed.contains(parent));
         self.pending_parent_repairs.retain(|id| self.repaired_parents.contains_key(id));
+        if folders_removed {
+            self.failed_at.retain(|id, _| !removed.contains(id));
+            self.readbacks.retain(|id, _| !removed.contains(id));
+            self.retry_refused.retain(|id| !removed.contains(id));
+        }
         self.deferred_parents.retain(|id, _| self.items.contains_key(id));
         self.repaired_folder_parents
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));

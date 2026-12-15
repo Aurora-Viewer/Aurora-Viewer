@@ -68,7 +68,8 @@ const FAILED_ROUNDS: u32 = 6;
 /// not asked every 30 s for the session.
 const UNREAD_ROUNDS: u32 = 6;
 /// LLFolderType::FT_MARKETPLACE_LISTINGS, loaded by its own window.
-const MARKETPLACE_LISTINGS: i32 = 53;
+pub(super) const MARKETPLACE_LISTINGS: i32 = 53;
+pub(crate) const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 /// Queue entries looked at per frame (bulkFetch stops after 6 ms).
 const STEPS_PER_FRAME: usize = 512;
 /// Reads the HTTP layer's own retries (ais.rs) left failed are asked again
@@ -174,6 +175,46 @@ pub struct BackgroundFetch {
 }
 
 impl BackgroundFetch {
+    /// Enqueue only unresolved reads. Existing retries keep their deadlines,
+    /// and the watchdog keeps ownership of reads that have yet to time out.
+    pub(crate) fn retry_loading(&mut self, inv: &mut Inventory, preferred: Uuid, now: Instant) {
+        if inv
+            .loading_retry_at
+            .is_some_and(|at| now.saturating_duration_since(at) < super::SHOWN_RETRY)
+        {
+            return;
+        }
+        inv.loading_retry_at = Some(now);
+        self.swept = None;
+        let mut targets: Vec<_> = inv
+            .failed_at
+            .keys()
+            .copied()
+            .filter(|id| inv.folders.get(id).is_some_and(|folder| folder.state == FetchState::Failed))
+            .collect();
+        targets.extend(inv.readbacks.keys().copied());
+        targets.retain(|id| *id != preferred);
+        targets.sort_unstable();
+        targets.dedup();
+        for id in std::iter::once(preferred).chain(targets) {
+            if !inv.can_retry_loading(id)
+                || !matches!(inv.folders[&id].state, FetchState::Unknown | FetchState::Failed)
+                || !inv.retrying_folders.insert(id)
+            {
+                continue;
+            }
+            // Leave any current server cooldowns ahead of the manual work.
+            self.retries.push(Retry {
+                due: now,
+                kind: Kind::FolderAndContent,
+                folder: id,
+                children: Vec::new(),
+                depth: 0,
+                attempt: 0,
+            });
+        }
+    }
+
     /// LLInventoryModelBackgroundFetch::start(): the root alone first (it
     /// can be huge and its system folders are asked for on their own), the
     /// library with its subtree.
@@ -244,6 +285,7 @@ impl BackgroundFetch {
     pub fn pump_at(&mut self, inv: &mut Inventory, agent: Uuid, now: Instant) -> Vec<NetCommand> {
         let mut out = Vec::new();
         self.clock = Some(now);
+        inv.pump_readbacks(now);
         // (a busy walk changes folders: the next idle sweep looks again; a
         // user's read changes the generation itself (`Inventory::request`),
         // so it is timed like any other)
@@ -401,6 +443,13 @@ impl BackgroundFetch {
                 inv.too_big.len()
             );
         }
+        inv.loading_stalled = self
+            .busy
+            .is_some_and(|(since, _)| now.saturating_duration_since(self.last_reply.unwrap_or(since).max(since)) >= STALLED_AFTER)
+            || self
+                .orphaned
+                .values()
+                .any(|since| now.saturating_duration_since(*since) >= STALLED_AFTER);
         out
     }
 
@@ -896,6 +945,9 @@ impl BackgroundFetch {
                 }
                 self.queue.push_back((folder, Kind::ContentRecursive));
                 return;
+            }
+            if depth == 0 && matches!(error.status, Some(401 | 404 | 410)) {
+                inv.retry_refused.extend(targets.iter().copied());
             }
         }
         for id in targets {

@@ -734,16 +734,21 @@ impl AppearanceUi {
         self.requested_items.clear();
         self.prepared = None;
         self.selection_info = None;
-        for f in inv.folders.values_mut().filter(|f| matches!(f.info.type_default, 46..=48)) {
-            f.state = crate::world::inventory::FetchState::Unknown;
+        let folders = [model::cof(inv), model::system_folder(inv, model::FT_MY_OUTFITS), model::base(inv)];
+        for f in inv
+            .folders
+            .values_mut()
+            .filter(|f| matches!(f.info.type_default, 46..=48) && f.state == crate::world::inventory::FetchState::Fetched)
+        {
+            if !folders.contains(&Some(f.info.id)) {
+                f.state = crate::world::inventory::FetchState::Unknown;
+            }
         }
         // asked again right away: with this window closed nothing else
         // would, and every outfit change would wait for them
-        for id in [model::cof(inv), model::system_folder(inv, model::FT_MY_OUTFITS), model::base(inv)]
-            .into_iter()
-            .flatten()
-        {
-            inv.request(id);
+        let now = std::time::Instant::now();
+        for id in folders.into_iter().flatten() {
+            inv.request_readback(id, now);
         }
     }
 
