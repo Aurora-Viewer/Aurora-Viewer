@@ -13,11 +13,19 @@
 //! action, and the reads of the owners of new objects while a rule exists,
 //! ObjectSelect / ObjectDeselect in packets as Area Search reads them
 //! (app/area_search.rs, FSAreaSearch::requestObjectProperties), each object
-//! once.
+//! once (world/owner_memory.rs keeps them across sessions).
+//!
+//! Area Search reads when the user opens it; these reads also run on their
+//! own, in every region reached while a rule is saved. So only the few
+//! seconds after the user makes a rule go at Area Search's pace; the rest
+//! is a trickle (`BACKGROUND_PACKET` objects per region every
+//! `BACKGROUND_EVERY`), nearest objects first, to keep the load on the
+//! simulator well below what opening Area Search costs.
 use super::area_search::{IN_FLIGHT, PACKET, TIMEOUT, property_commands};
 use super::*;
 use crate::world::derender::{Entry, Kind};
 use crate::world::objects::ObjKey;
+use aurora_net::RegionHandle;
 use aurora_net::build::ObjectProps;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -25,6 +33,18 @@ use uuid::Uuid;
 
 /// An object menu's owner not known yet: its properties are awaited this long.
 const PENDING_FOR: Duration = Duration::from_secs(10);
+
+/// After the user makes a rule, its owner's objects are read at Area
+/// Search's pace (`PACKET`, `IN_FLIGHT`) this long.
+const BURST_FOR: Duration = Duration::from_secs(15);
+
+/// Otherwise at most this many objects per packet and in flight per
+/// region…
+const BACKGROUND_PACKET: usize = 32;
+
+/// …and a packet per region this often: 64 objects a second at most, a
+/// busy region's few thousand root objects in about a minute.
+const BACKGROUND_EVERY: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct Reads {
@@ -35,6 +55,10 @@ pub(super) struct Reads {
     /// "Derender everything they own" asked on an object whose owner was not
     /// known: done when its properties come.
     pending: Vec<(Uuid, bool, Instant)>,
+    /// Area Search's pace until then: the user just made a rule.
+    burst_until: Option<Instant>,
+    /// The next background packets, not before then.
+    next_background: Option<Instant>,
 }
 
 impl Reads {
@@ -108,6 +132,7 @@ impl App {
             permanent,
         };
         log::info!("owner derender {owner} (permanent: {permanent})");
+        self.owner_reads.burst_until = Some(Instant::now() + BURST_FOR);
         let found = self.world.add_owner_rule(owner, entry);
         self.take_out_owned(&found);
     }
@@ -175,14 +200,16 @@ impl App {
     }
 
     /// Each frame while a rule exists: the owners of new root objects asked
-    /// for, at most a packet per region and `IN_FLIGHT` per region, as Area
-    /// Search's reads. A read with no reply in time is sent again; one whose
-    /// object went first is asked again if it comes back.
+    /// for, nearest first; at Area Search's pace (a packet and `IN_FLIGHT`
+    /// per region) for `BURST_FOR` after the user made a rule, a trickle
+    /// otherwise (`BACKGROUND_PACKET` every `BACKGROUND_EVERY`). A read with
+    /// no reply in time is sent again; one whose object went first is asked
+    /// again if it comes back.
     pub(super) fn send_owner_lookups(&mut self, now: Instant) {
+        self.world.derender.owners.save_memory_if_due(now);
         let lookups = self.world.derender.owners.take_lookups();
         let reads = &mut self.owner_reads;
         reads.queue.extend(lookups);
-        let mut lost = Vec::new();
         reads.asked.retain(|id, (key, at)| {
             let keep = now.saturating_duration_since(*at) < TIMEOUT;
             if !keep {
@@ -197,42 +224,60 @@ impl App {
             reads.queue.clear();
             return;
         }
-        let mut in_flight = HashMap::<_, usize>::new();
+        let burst = reads.burst_until.is_some_and(|until| now < until);
+        if reads.queue.is_empty() || (!burst && reads.next_background.is_some_and(|next| now < next)) {
+            return;
+        }
+        let pace = if burst {
+            Pace {
+                packet: PACKET,
+                in_flight: IN_FLIGHT,
+            }
+        } else {
+            Pace {
+                packet: BACKGROUND_PACKET,
+                in_flight: BACKGROUND_PACKET,
+            }
+        };
+        let mut in_flight = HashMap::<RegionHandle, usize>::new();
         for (key, _) in reads.asked.values() {
             *in_flight.entry(key.region).or_default() += 1;
         }
-        let mut packets = HashMap::<aurora_net::RegionHandle, Vec<u32>>::new();
-        let mut left = Vec::new();
+        // gone, or another object under that key now: dropped; the others
+        // nearest first
+        let agent = self.world.agent_global();
+        let mut lost = Vec::new();
+        let mut queue = Vec::with_capacity(reads.queue.len());
         for (key, id) in std::mem::take(&mut reads.queue) {
-            // gone, or another object under that key now
-            if self
-                .world
-                .objects
-                .index_of(&key)
-                .and_then(|i| self.world.objects.get(i))
-                .is_none_or(|o| o.full_id != id)
-            {
-                lost.push(id);
-                continue;
+            match self.world.objects.index_of(&key).and_then(|i| self.world.objects.get(i)) {
+                Some(o) if o.full_id == id => {
+                    let (x, y) = aurora_net::handle_to_origin(key.region);
+                    let at = glam::DVec3::new(x as f64 + o.position.x as f64, y as f64 + o.position.y as f64, o.position.z as f64);
+                    let distance = agent.map_or(0.0, |agent| at.distance(agent));
+                    queue.push((distance, key, id));
+                }
+                _ => lost.push(id),
             }
-            let count = in_flight.entry(key.region).or_default();
-            let packet = packets.entry(key.region).or_default();
-            if *count >= IN_FLIGHT || packet.len() >= PACKET {
-                left.push((key, id));
-                continue;
-            }
-            packet.push(key.local_id);
-            *count += 1;
-            reads.asked.insert(id, (key, now));
         }
+        queue.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (packets, left) = fill(queue.into_iter().map(|(_, key, id)| (key, id)), &mut in_flight, pace);
         reads.queue = left;
+        for (key, id) in packets.values().flatten() {
+            reads.asked.insert(*id, (*key, now));
+        }
         for id in lost {
             self.world.derender.owners.gave_up(&id);
         }
-        packets.retain(|_, ids| !ids.is_empty());
         if packets.is_empty() {
             return;
         }
+        if !burst {
+            reads.next_background = Some(now + BACKGROUND_EVERY);
+        }
+        let packets: HashMap<RegionHandle, Vec<u32>> = packets
+            .into_iter()
+            .map(|(region, objects)| (region, objects.iter().map(|(key, _)| key.local_id).collect()))
+            .collect();
         // what the build tools hold selected stays selected
         let kept: HashSet<ObjKey> = self
             .build
@@ -244,5 +289,88 @@ impl App {
         for command in property_commands(packets, &kept) {
             self.send(command);
         }
+    }
+}
+
+/// How many objects a region's packet and its reads in flight may hold.
+#[derive(Clone, Copy)]
+struct Pace {
+    packet: usize,
+    in_flight: usize,
+}
+
+/// The reads to send now, in queue order (nearest first): a packet per
+/// region at most, within `pace`; the others wait.
+fn fill(
+    queue: impl IntoIterator<Item = (ObjKey, Uuid)>,
+    in_flight: &mut HashMap<RegionHandle, usize>,
+    pace: Pace,
+) -> (HashMap<RegionHandle, Vec<(ObjKey, Uuid)>>, Vec<(ObjKey, Uuid)>) {
+    let mut packets = HashMap::<RegionHandle, Vec<(ObjKey, Uuid)>>::new();
+    let mut left = Vec::new();
+    for (key, id) in queue {
+        let count = in_flight.entry(key.region).or_default();
+        let packet = packets.entry(key.region).or_default();
+        if *count >= pace.in_flight || packet.len() >= pace.packet {
+            left.push((key, id));
+            continue;
+        }
+        packet.push((key, id));
+        *count += 1;
+    }
+    packets.retain(|_, objects| !objects.is_empty());
+    (packets, left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(region: RegionHandle, n: u32) -> Vec<(ObjKey, Uuid)> {
+        (0..n)
+            .map(|i| {
+                (
+                    ObjKey { region, local_id: i },
+                    Uuid::from_u128(u128::from(region) << 32 | u128::from(i)),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn background_reads_trickle_and_keep_the_queue_order() {
+        let background = Pace {
+            packet: BACKGROUND_PACKET,
+            in_flight: BACKGROUND_PACKET,
+        };
+        let mut in_flight = HashMap::new();
+        let all: Vec<_> = queue(1, 100).into_iter().chain(queue(2, 10)).collect();
+        let (packets, left) = fill(all.clone(), &mut in_flight, background);
+        // the nearest 32 of the first region, all 10 of the second
+        assert_eq!(packets[&1], all[..BACKGROUND_PACKET]);
+        assert_eq!(packets[&2].len(), 10);
+        assert_eq!(left, all[BACKGROUND_PACKET..100]);
+        // their replies not in yet: nothing more for the first region
+        let (packets, left) = fill(left, &mut in_flight, background);
+        assert!(packets.is_empty());
+        assert_eq!(left.len(), 100 - BACKGROUND_PACKET);
+    }
+
+    #[test]
+    fn a_new_rule_reads_at_area_search_pace() {
+        let burst = Pace {
+            packet: PACKET,
+            in_flight: IN_FLIGHT,
+        };
+        let mut in_flight = HashMap::new();
+        let (packets, left) = fill(queue(1, 1000), &mut in_flight, burst);
+        assert_eq!(packets[&1].len(), PACKET);
+        assert_eq!(left.len(), 1000 - PACKET);
+        // the next frames fill the rest of IN_FLIGHT, a packet each
+        let (_, left) = fill(left, &mut in_flight, burst);
+        let (_, left) = fill(left, &mut in_flight, burst);
+        let (packets, left) = fill(left, &mut in_flight, burst);
+        assert!(packets.is_empty());
+        assert_eq!(left.len(), 1000 - IN_FLIGHT);
     }
 }
