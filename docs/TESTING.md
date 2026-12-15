@@ -479,8 +479,10 @@ values are brought back into 10–500 fps, an invalid value is ignored). Outside
 timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) the lower cap in the background
 still applies, and so does power saving's on a Mac in Low Power Mode
 (`AURORA_LOW_POWER_MODE=0` leaves it out, "Forced settings and diagnostics").
-A timed run has neither: it keeps the user cap alone, and power saving's only
-when `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for it.
+A timed run has neither: in the world it keeps the user cap alone, and power
+saving's only when `AURORA_LOW_POWER_MODE` or `AURORA_THERMAL_STATE` asks for
+it. On the login screen every run, timed or not, also stays at or below the
+screen's refresh rate, even with the user cap off (`frame_cap`).
 
 ## Screenshots
 
