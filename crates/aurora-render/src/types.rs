@@ -1929,6 +1929,10 @@ pub struct RenderSettings {
     /// With DLSS: its frame generation shows a frame made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// With DLSS frame generation on Windows: frames generated per frame
+    /// drawn (1 for 2x; Streamline's most for the card at most, counted by
+    /// `dlss.rs` `fg_frames`).
+    pub dlss_fg_frames: u32,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2056,6 +2060,7 @@ impl Default for RenderSettings {
             metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,

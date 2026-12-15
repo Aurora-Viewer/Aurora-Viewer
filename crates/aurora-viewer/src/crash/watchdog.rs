@@ -89,6 +89,13 @@ pub struct State {
     /// options under a switch only when it is on. Kept apart from
     /// [`State::effects`], whose words the risk factors read.
     pub options: String,
+    /// DLSS's generated frames per drawn frame while frame generation
+    /// runs at more than 2x (the count as it runs, capped at the
+    /// card's maximum). Its own field, not a word in `options`: the
+    /// word lists are fixed per build, and an older build recovering
+    /// this session would drop the whole options row over a word it
+    /// does not know, while an unknown field is ignored.
+    pub dlss_fg_frames: Option<u32>,
     /// `focused`, `background`, `minimized` or `occluded`.
     pub window_state: &'static str,
     /// The latest GPU frame time measured, the longest one of the last
@@ -354,6 +361,9 @@ impl State {
         }
         if !self.options.is_empty() {
             let _ = writeln!(out, "options={}", self.options);
+        }
+        if let Some(frames) = self.dlss_fg_frames {
+            let _ = writeln!(out, "dlss_fg_frames={frames}");
         }
         if !self.window_state.is_empty() {
             let _ = writeln!(out, "window_state={}", self.window_state);

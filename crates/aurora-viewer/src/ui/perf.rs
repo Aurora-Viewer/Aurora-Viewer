@@ -136,7 +136,7 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
         aurora_i18n::tr!("fg-tag-tip-fsr")
     } else {
-        aurora_i18n::tr!("fg-tag-tip")
+        aurora_i18n::tr!("fg-tag-tip-dlss")
     })
 }
 

@@ -2207,18 +2207,64 @@ mod imp {
         }
     }
 
+    /// `AURORA_DLSS_FG_FRAMES` for a test: frames generated per frame drawn
+    /// whatever the setting; unset or empty, None. Any number is taken:
+    /// the card's most caps it later.
+    fn fg_frames_forced() -> Option<u32> {
+        static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        *N.get_or_init(|| std::env::var("AURORA_DLSS_FG_FRAMES").ok().and_then(|v| fg_frames_parse(v.trim())))
+    }
+
+    /// A frames-per-drawn-frame count as written in `AURORA_DLSS_FG_FRAMES`:
+    /// a number of 1 or more.
+    fn fg_frames_parse(v: &str) -> Option<u32> {
+        v.parse().ok().filter(|n: &u32| *n >= 1)
+    }
+
+    /// Frames generated per frame drawn chosen
+    /// (`RenderSettings::dlss_fg_frames`, within the setting's range),
+    /// unless `AURORA_DLSS_FG_FRAMES` says otherwise; before the card's
+    /// most caps it. Preferences shows what runs.
+    pub(crate) fn fg_frames_wanted(setting: u32) -> u32 {
+        fg_frames_forced().unwrap_or_else(|| setting.clamp(1, 5))
+    }
+
+    /// Windows: the frames per frame drawn the renderer asks for
+    /// ([`set_fg_frames`]).
+    #[cfg(windows)]
+    static FG_FRAMES_WANTED: AtomicU32 = AtomicU32::new(1);
+
+    /// Frames generated per frame drawn for the window's next frames: the
+    /// setting's (`RenderSettings::dlss_fg_frames`, given each frame by the
+    /// renderer).
+    pub(crate) fn set_fg_frames(frames: u32) {
+        #[cfg(windows)]
+        FG_FRAMES_WANTED.store(frames.clamp(1, 5), Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = frames;
+    }
+
     /// Windows: frames generated per frame drawn, `AURORA_DLSS_FG_FRAMES`
-    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else 1.
+    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else the
+    /// setting's.
     #[cfg(windows)]
     fn fg_frames() -> u32 {
-        static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        *N.get_or_init(|| {
-            std::env::var("AURORA_DLSS_FG_FRAMES")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .filter(|n| *n >= 1)
-                .unwrap_or(1)
-        })
+        fg_frames_forced().unwrap_or_else(|| FG_FRAMES_WANTED.load(Ordering::Relaxed))
+    }
+
+    /// The most frames Streamline reported for this GPU
+    /// (`numFramesToGenerateMax`, read in `fg_present` and `fg_end`); 0
+    /// before it was read.
+    static FG_MAX: AtomicU32 = AtomicU32::new(0);
+    /// [`FG_MAX`] for the start in effect, for Preferences.
+    pub(crate) fn fg_max() -> u32 {
+        FG_MAX.load(Ordering::Relaxed)
+    }
+
+    /// The most Preferences offers: [`fg_max`] (0 before it was read:
+    /// every choice stands then, and the ask is capped).
+    pub(crate) fn fg_limit_offered() -> u32 {
+        fg_max()
     }
 
     /// `AURORA_DLSS_FG` for a test: `1` turns frame generation on whatever
@@ -3259,6 +3305,7 @@ mod imp {
         RR_REFUSED.store(false, Ordering::Relaxed);
         FG_SUPPORTED.store(false, Ordering::Relaxed);
         FG_REFUSED.store(sl::OK, Ordering::Relaxed);
+        FG_MAX.store(0, Ordering::Relaxed);
         #[cfg(windows)]
         REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
         SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
@@ -7209,6 +7256,7 @@ mod imp {
                 self.fg_win.state_read = true;
                 if let Some(state) = self.fg_state() {
                     (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+                    FG_MAX.store(state.num_frames_to_generate_max, Ordering::Relaxed);
                     log::info!(
                         "DLSS frame generation: up to {}x here, windows from {} pixels a side",
                         state.num_frames_to_generate_max + 1,
@@ -7262,10 +7310,20 @@ mod imp {
                 );
             }
             let on = tagged.is_some();
-            let frames = match self.fg_win.max {
+            let asked_frames = fg_frames();
+            let limit = self.fg_win.max;
+            let frames = match limit {
                 0 => 1,
-                max => fg_frames().min(max),
+                max => asked_frames.min(max),
             };
+            if on && frames != asked_frames && self.fg_win.asked != frames {
+                log::warn!(
+                    "DLSS frame generation: {} generated frame(s) asked here, this card makes {}: asking {}",
+                    asked_frames,
+                    limit,
+                    frames
+                );
+            }
             let apart = on && ui_tagged.is_some();
             let mut options = sl::DlssgOptions::new(
                 if on { sl::dlssg_mode::ON } else { sl::dlssg_mode::OFF },
@@ -7538,6 +7596,7 @@ mod imp {
                 return;
             };
             (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+            FG_MAX.store(state.num_frames_to_generate_max, Ordering::Relaxed);
             self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
             self.fg_win.drawn_total += 1;
             let n = self.fg_win.presents;
@@ -7996,8 +8055,17 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        use super::shape;
+        use super::{fg_frames_parse, shape};
         use crate::{DlssModel, DlssRrModel};
+
+        #[test]
+        fn frames_written_for_a_test_are_a_count_of_one_or_more() {
+            assert_eq!(fg_frames_parse("1"), Some(1));
+            assert_eq!(fg_frames_parse("3"), Some(3));
+            assert_eq!(fg_frames_parse("0"), None);
+            assert_eq!(fg_frames_parse(""), None);
+            assert_eq!(fg_frames_parse("3x"), None);
+        }
 
         #[test]
         fn a_ray_reconstruction_model_leaves_super_resolution_as_it_is() {
@@ -8070,6 +8138,20 @@ mod imp {
     }
 
     pub(crate) fn set_reflex(_: crate::DlssReflex) {}
+
+    pub(crate) fn fg_frames_wanted(setting: u32) -> u32 {
+        setting.clamp(1, 5)
+    }
+
+    pub(crate) fn set_fg_frames(_: u32) {}
+
+    pub(crate) fn fg_max() -> u32 {
+        0
+    }
+
+    pub(crate) fn fg_limit_offered() -> u32 {
+        0
+    }
 
     pub(crate) fn set_reflex_at_start(_: crate::DlssReflex) {}
 
@@ -8656,11 +8738,11 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 }
 
 pub(crate) use imp::{
-    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
-    folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
-    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here,
-    snapshot_rr_targets_refused, support, support_on, wanted,
+    Dlss, closing, fg_dropped, fg_frames_wanted, fg_held_for_memory, fg_let_go, fg_limit_offered, fg_max, fg_ready, fg_restart,
+    fg_unavailable, fg_waiting_for_memory, fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready,
+    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
+    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_frames, set_reflex,
+    set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};

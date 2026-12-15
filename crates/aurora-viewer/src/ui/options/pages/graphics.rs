@@ -1692,7 +1692,7 @@ fn image(cx: &mut Cx) {
             let blocked = (!ready && !restart).then(unavailable);
             let greyed = (!on && !ready && !aurora_render::dlss_fg_restart(true)).then(unavailable);
             let help = if cfg!(windows) {
-                tr!("ui-options-dlss-fg-help-windows")
+                tr!("ui-options-dlss-fg-help-windows-multi")
             } else {
                 tr!("ui-options-dlss-fg-help")
             };
@@ -1716,6 +1716,54 @@ fn image(cx: &mut Cx) {
             if restart {
                 cx.note(tr!("ui-options-dlss-fg-restart"));
             }
+            // The multiplier (Windows, Streamline's present): generated
+            // frames per drawn frame, greyed above the most offered
+            // (`dlss_fg_limit`: the card's most; not read yet, every choice
+            // stands and the ask
+            // is capped). The
+            // list shows what runs under `AURORA_DLSS_FG_FRAMES`, as the
+            // Reflex list does; a pick saves the setting, which the
+            // variable still overrides.
+            cx.conditional(on && cfg!(windows), |cx| {
+                let labels = [
+                    tr!("ui-options-dlss-fg-frames-2x"),
+                    tr!("ui-options-dlss-fg-frames-3x"),
+                    tr!("ui-options-dlss-fg-frames-4x"),
+                    tr!("ui-options-dlss-fg-frames-5x"),
+                    tr!("ui-options-dlss-fg-frames-6x"),
+                ];
+                let mut words: Vec<&str> = labels.to_vec();
+                words.push("DLSS MFG");
+                cx.keywords(&words.join(" "));
+                let blocked = tr!("ui-options-dlss-fg-frames-blocked");
+                cx.experimental().row(
+                    tr!("ui-options-dlss-fg-frames"),
+                    tr!("ui-options-dlss-fg-frames-help"),
+                    &field!(dlss_fg_frames),
+                    |ui, s| {
+                        let wanted = aurora_render::dlss_fg_frames_wanted(u32::from(s.dlss_fg_frames));
+                        let max = aurora_render::dlss_fg_limit();
+                        let mut v = fg_frames_shown(wanted, max) as u8;
+                        let list: Vec<(u8, &str, Option<&str>)> = (1u8..=5)
+                            .map(|n| {
+                                (
+                                    n,
+                                    labels[(n - 1) as usize],
+                                    (u32::from(n) > fg_frames_limit(max)).then_some(blocked),
+                                )
+                            })
+                            .collect();
+                        let picked = crate::ui::options::combo_blocked_pick(ui, &mut v, &list);
+                        match fg_frames_pick(s.dlss_fg_frames, picked) {
+                            Some(v) => {
+                                s.dlss_fg_frames = v;
+                                true
+                            }
+                            None => false,
+                        }
+                    },
+                );
+            });
             // what runs once it is on, in a line (`fg_status_line`)
             if on && ready && !restart {
                 cx.note(&fg_status_line(&aurora_render::dlss_fg_status()));
@@ -2261,6 +2309,26 @@ fn reflex_pick(saved: u8, picked: Option<u8>) -> Option<u8> {
     picked.filter(|v| *v != saved)
 }
 
+/// The most generated frames per drawn frame the multiplier list offers:
+/// the card's most (`max`, 0 not read yet: every choice stands and the
+/// ask is capped at the first frame).
+fn fg_frames_limit(max: u32) -> u32 {
+    if max == 0 { 5 } else { max.min(5) }
+}
+
+/// What the multiplier list shows for the count `wanted` (generated
+/// frames per drawn frame): the setting's within what the card makes.
+fn fg_frames_shown(wanted: u32, max: u32) -> u32 {
+    wanted.clamp(1, 5).min(fg_frames_limit(max))
+}
+
+/// The setting a click in the multiplier list saves: the choice clicked
+/// (`picked`), even the one shown, when it is not the setting `saved`
+/// already.
+fn fg_frames_pick(saved: u8, picked: Option<u8>) -> Option<u8> {
+    picked.filter(|v| *v != saved)
+}
+
 /// The note under the Reflex list, from the mode `chosen` (the setting, or
 /// `AURORA_DLSS_REFLEX`), whether frame generation is on and can run
 /// (`fg`), Reflex can run in this start (`ready`) and the choice waits
@@ -2668,7 +2736,10 @@ mod fg_status_tests {
 
 #[cfg(test)]
 mod reflex_note_tests {
-    use super::{ReflexNote, fg_runs_reflex, fg_with_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
+    use super::{
+        ReflexNote, fg_frames_limit, fg_frames_pick, fg_frames_shown, fg_runs_reflex, fg_with_reflex, reflex_alone_line, reflex_note,
+        reflex_pick, reflex_shown,
+    };
     use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
 
     #[test]
@@ -2678,6 +2749,23 @@ mod reflex_note_tests {
         assert_eq!(reflex_note(R::On, false, true, false), None);
         assert_eq!(reflex_note(R::Off, false, true, false), None);
         assert_eq!(reflex_note(R::Off, false, false, false), None);
+    }
+
+    #[test]
+    fn multiplier_shows_the_counts_the_card_makes() {
+        // not read yet: the choice stands
+        assert_eq!(fg_frames_shown(3, 0), 3);
+        assert_eq!(fg_frames_limit(0), 5);
+        // an RTX 40's reported one, and unlocked to three
+        assert_eq!(fg_frames_shown(3, 1), 1);
+        assert_eq!(fg_frames_shown(3, 3), 3);
+        assert_eq!(fg_frames_limit(3), 3);
+        // a count from the test variable past the setting's range
+        assert_eq!(fg_frames_shown(9, 5), 5);
+        assert_eq!(fg_frames_shown(0, 5), 1);
+        assert_eq!(fg_frames_pick(1, Some(3)), Some(3));
+        assert_eq!(fg_frames_pick(3, Some(3)), None);
+        assert_eq!(fg_frames_pick(3, None), None);
     }
 
     #[test]
