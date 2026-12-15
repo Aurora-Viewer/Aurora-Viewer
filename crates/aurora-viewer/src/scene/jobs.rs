@@ -297,10 +297,12 @@ pub enum JobResult {
     Texture {
         id: Uuid,
         discard: u8,
-        /// Levels kept in memory (all of them unless `staged`).
+        /// RGBA levels kept for direct upload, or small UI copies when BC7/staged.
         mips: Vec<(u32, u32, Vec<u8>)>,
         /// The chain written into the renderer's staging memory by the job.
         staged: Option<aurora_render::StagedTexture>,
+        /// BC7 blocks retained when the staging pool was full.
+        compressed: Option<aurora_render::bc7::Chain>,
         alpha: AlphaKind,
         /// The image has an alpha channel (2 or 4 components), whatever its values.
         alpha_channel: bool,
@@ -1809,6 +1811,7 @@ mod tests {
                 discard: 0,
                 mips: vec![],
                 staged: None,
+                compressed: None,
                 alpha: AlphaKind::Opaque,
                 alpha_channel: false,
                 pick_mask: None,

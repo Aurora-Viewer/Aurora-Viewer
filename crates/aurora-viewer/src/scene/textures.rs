@@ -731,8 +731,10 @@ struct PendingUpload {
     discard: u8,
     /// Staged by the decode job: only the copies are left to record.
     staged: Option<StagedTexture>,
-    /// The levels in memory: the whole chain when not staged (written by
-    /// the main thread), else only those up to 256 px (UI copies).
+    /// BC7 blocks waiting for room in staging memory.
+    compressed: Option<aurora_render::bc7::Chain>,
+    /// RGBA levels: the whole chain for direct uploads, otherwise only
+    /// those up to 256 px (UI copies and foliage classification).
     mips: Vec<(u32, u32, Vec<u8>)>,
     alpha: AlphaKind,
     alpha_channel: bool,
@@ -849,6 +851,10 @@ impl PendingUpload {
                 .levels
                 .first()
                 .map(|l| (staged.format, l.width, l.height, staged.levels.len() as u32)),
+            None if self.compressed.is_some() => self
+                .compressed
+                .as_ref()
+                .and_then(|chain| chain.first().map(|m| (TexelFormat::Bc7, m.0, m.1, chain.len() as u32))),
             None => self.mips.first().map(|m| (TexelFormat::Rgba8, m.0, m.1, self.mips.len() as u32)),
         }
     }
@@ -862,7 +868,7 @@ impl PendingUpload {
         if let Some(mask) = self.pick_mask {
             trash.push(mask.bits);
         }
-        for (_, _, pixels) in self.mips {
+        for (_, _, pixels) in self.mips.into_iter().chain(self.compressed.into_iter().flatten()) {
             if !pixels.is_empty() {
                 trash.push(pixels);
             }
@@ -3770,17 +3776,21 @@ impl TextureStreamer {
                 discard,
                 mips,
                 staged,
+                compressed,
                 alpha,
                 alpha_channel,
                 pick_mask,
                 sculpt,
             } => {
                 self.decodes = self.decodes.saturating_sub(1);
-                // staged in the pool of a GPU device lost since (`gpu_reset`):
-                // decoded again into the new one
+                // Staged in a lost device's pool, or deferred for a larger
+                // pool than the replacement device has: prepare again.
                 let stale = staged
                     .as_ref()
-                    .is_some_and(|s| self.staging.as_ref().is_none_or(|pool| !s.data.is_from(pool)));
+                    .is_some_and(|s| self.staging.as_ref().is_none_or(|pool| !s.data.is_from(pool)))
+                    || compressed
+                        .as_ref()
+                        .is_some_and(|chain| !bc7_fits_pool(chain, self.staging.as_deref()));
                 let Some(e) = self.entries.get_mut(&id) else {
                     return;
                 };
@@ -3802,6 +3812,7 @@ impl TextureStreamer {
                         id,
                         discard,
                         staged,
+                        compressed,
                         mips,
                         alpha,
                         alpha_channel,
@@ -3919,6 +3930,7 @@ impl TextureStreamer {
             pick_mask: PickMask::from_rgba(32, 32, &rgba),
             mips: vec![(32, 32, rgba)],
             staged: None,
+            compressed: None,
             alpha: AlphaKind::Blend,
             alpha_channel: true,
             sculpt: None,
@@ -4052,6 +4064,8 @@ impl TextureStreamer {
         let t0 = Instant::now();
         let mut spent = 0u64;
         let mut done = 0usize;
+        let mut stage_attempts = 0usize;
+        let mut staged_bytes = 0u64;
         // uploads whose texture page is not there yet, put back at the end,
         // and their sizes
         let mut waiting: Vec<PendingUpload> = Vec::new();
@@ -4078,8 +4092,33 @@ impl TextureStreamer {
                 Self::settle(&mut self.todo, &mut self.counts, id, e);
                 continue;
             }
+            if e.slot != NO_SLOT
+                && let Some(blocks) = &u.compressed
+            {
+                // No pool wait on the frame thread. Keep failures aside until
+                // the walk ends so lower-priority staged uploads can drain the
+                // pool. Each compressed chain is tried at most once this frame.
+                if !budget.allows(stage_attempts, staged_bytes, t0.elapsed()) {
+                    waiting.push(u);
+                    continue;
+                }
+                stage_attempts += 1;
+                let levels: Vec<_> = blocks.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
+                u.staged = self
+                    .staging
+                    .as_deref()
+                    .and_then(|pool| StagedTexture::try_with_format(pool, TexelFormat::Bc7, &levels));
+                if u.staged.is_none() {
+                    waiting.push(u);
+                    continue;
+                }
+                staged_bytes += u.staged.as_ref().map_or(0, StagedTexture::bytes);
+                for (_, _, pixels) in u.compressed.take().into_iter().flatten() {
+                    self.trash.push(pixels);
+                }
+            }
             if !u.ready() {
-                // (never expected: only copyable uploads are in the heap)
+                // A retry just staged into a chunk still open for writing.
                 self.uploads.requeue(u);
                 continue;
             }
@@ -4777,6 +4816,14 @@ struct CacheWrite<'a> {
     tried: bool,
 }
 
+/// Full pools are retryable; chains larger than a chunk are not.
+fn bc7_fits_pool(chain: &aurora_render::bc7::Chain, pool: Option<&StagingPool>) -> bool {
+    pool.is_none_or(|pool| {
+        let (_, bytes) = aurora_render::upload::level_layout(TexelFormat::Bc7, chain.iter().map(|m| (m.0, m.1)));
+        bytes <= pool.max_region_bytes()
+    })
+}
+
 fn texture_result_from(
     id: Uuid,
     discard: u8,
@@ -4811,6 +4858,9 @@ fn texture_result_from(
             cache.writer.write(cache.path.to_path_buf(), file);
         }
     }
+    // A chain larger than a pool chunk can never be staged, even in an
+    // empty pool. Preserve the existing direct path for that case only.
+    let compressed = compressed.filter(|chain| bc7_fits_pool(chain, pool));
     let staged = pool.and_then(|pool| {
         let (format, chain) = match &compressed {
             Some(blocks) => (TexelFormat::Bc7, blocks),
@@ -4819,13 +4869,14 @@ fn texture_result_from(
         let levels: Vec<(u32, u32, &[u8])> = chain.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
         StagedTexture::with_format(pool, format, &levels)
     });
-    if staged.is_some() {
+    if staged.is_some() || compressed.is_some() {
         mips.retain(|m| m.0.max(m.1) <= 256);
     }
     JobResult::Texture {
         id,
         discard,
         mips,
+        compressed: if staged.is_none() { compressed } else { None },
         staged,
         alpha,
         alpha_channel,
@@ -4864,35 +4915,34 @@ struct DecodeJob {
 }
 
 /// A texture from the disk cache: its transcoded chain at `want` when
-/// `blocks` allows it and the file is there (staged, ready for the GPU),
+/// `blocks` allows it and the file is there (staged or waiting for room),
 /// else its JPEG 2000 data.
 fn read_job(dir: &std::path::Path, id: Uuid, want: u8, blocks: bool, pool: Option<&StagingPool>) -> JobResult {
     let mut keep_rgba = false;
     if blocks {
         match texture_cache::read(&TextureStreamer::transcoded_path(dir, &id), want) {
-            Some(Transcoded::Bc7(cached)) => {
+            Some(Transcoded::Bc7(cached)) if bc7_fits_pool(&cached.levels, pool) => {
                 let levels: Vec<(u32, u32, &[u8])> = cached.levels.iter().map(|(w, h, d)| (*w, *h, d.as_slice())).collect();
-                // (without room in the staging memory: decoded, as before)
-                if let Some(staged) = pool.and_then(|pool| StagedTexture::with_format(pool, TexelFormat::Bc7, &levels)) {
-                    return JobResult::TextureTranscoded {
+                let staged = pool.and_then(|pool| StagedTexture::with_format(pool, TexelFormat::Bc7, &levels));
+                return JobResult::TextureTranscoded {
+                    id,
+                    info: cached.info,
+                    finest: cached.finest,
+                    texture: Box::new(JobResult::Texture {
                         id,
-                        info: cached.info,
-                        finest: cached.finest,
-                        texture: Box::new(JobResult::Texture {
-                            id,
-                            discard: cached.discard,
-                            mips: Vec::new(),
-                            staged: Some(staged),
-                            alpha: cached.alpha,
-                            alpha_channel: cached.alpha_channel,
-                            pick_mask: cached.pick_mask.and_then(PickMask::from_parts),
-                            sculpt: None,
-                        }),
-                    };
-                }
+                        discard: cached.discard,
+                        mips: Vec::new(),
+                        compressed: if staged.is_none() { Some(cached.levels) } else { None },
+                        staged,
+                        alpha: cached.alpha,
+                        alpha_channel: cached.alpha_channel,
+                        pick_mask: cached.pick_mask.and_then(PickMask::from_parts),
+                        sculpt: None,
+                    }),
+                };
             }
             Some(Transcoded::KeepRgba) => keep_rgba = true,
-            None => {}
+            Some(Transcoded::Bc7(_)) | None => {}
         }
     }
     for complete in [true, false] {
@@ -4967,7 +5017,8 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
                 tried,
             });
             let result = texture_result_from(id, img.discard, mips, compressed, (alpha, alpha_channel), sculpt, pool, cache);
-            let as_blocks = matches!(&result, JobResult::Texture { staged: Some(s), .. } if s.format == TexelFormat::Bc7);
+            let as_blocks = matches!(&result, JobResult::Texture { compressed: Some(_), .. })
+                || matches!(&result, JobResult::Texture { staged: Some(s), .. } if s.format == TexelFormat::Bc7);
             let stages = [rgba_done, mips_done - before_mips, bc7_done - mips_done, start.elapsed() - bc7_done];
             meter.add(img.discard, pixels as u64, decode, stages, as_blocks);
             crate::deep_profile::texture_decoded(timer, tried.then_some(stages[2]));
@@ -4983,6 +5034,49 @@ fn decode_job(job: DecodeJob, data: &[u8], pool: Option<&StagingPool>, meter: &D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unstaged_bc7_keeps_blocks_and_small_rgba_copies() {
+        let blocks = vec![(512, 512, vec![7; 512 * 512]), (256, 256, vec![9; 256 * 256])];
+        let result = texture_result_from(
+            Uuid::from_u128(1),
+            0,
+            vec![(512, 512, vec![255; 512 * 512 * 4]), (256, 256, vec![255; 256 * 256 * 4])],
+            Some(blocks.clone()),
+            (AlphaKind::Opaque, false),
+            None,
+            None, // No staging allocation: exercise the same result as a full pool.
+            None,
+        );
+        let JobResult::Texture {
+            compressed, staged, mips, ..
+        } = result
+        else {
+            panic!("expected texture");
+        };
+        assert!(staged.is_none());
+        assert_eq!(compressed, Some(blocks));
+        assert_eq!(mips.len(), 1);
+        assert_eq!((mips[0].0, mips[0].1), (256, 256));
+    }
+
+    #[test]
+    fn unstaged_rgba_keeps_the_full_chain() {
+        let mips = vec![(512, 512, vec![255; 512 * 512 * 4]), (256, 256, vec![255; 256 * 256 * 4])];
+        let result = texture_result(Uuid::from_u128(2), 0, mips.clone(), (AlphaKind::Opaque, false), None, None);
+        let JobResult::Texture {
+            compressed,
+            staged,
+            mips: kept,
+            ..
+        } = result
+        else {
+            panic!("expected texture");
+        };
+        assert!(compressed.is_none());
+        assert!(staged.is_none());
+        assert_eq!(kept, mips);
+    }
 
     #[test]
     fn saved_material_local_maps_replace_earlier_asset_placeholders_and_reload_in_place() {
@@ -6314,6 +6408,7 @@ mod tests {
             id: Uuid::from_u128(id),
             discard,
             staged: None,
+            compressed: None,
             mips: vec![(1, 1, vec![0; 4])],
             alpha: AlphaKind::Opaque,
             alpha_channel: false,

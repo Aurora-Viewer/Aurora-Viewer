@@ -590,6 +590,11 @@ impl StagedTexture {
         Self::staged(pool, TexelFormat::Rgba8, mips, false)
     }
 
+    /// Non-waiting version of [`with_format`](Self::with_format) for the main thread.
+    pub fn try_with_format(pool: &StagingPool, format: TexelFormat, mips: &[(u32, u32, &[u8])]) -> Option<Self> {
+        Self::staged(pool, format, mips, false)
+    }
+
     fn staged(pool: &StagingPool, format: TexelFormat, mips: &[(u32, u32, &[u8])], wait: bool) -> Option<Self> {
         let usable = mips.iter().all(|(w, h, d)| d.len() as u64 >= format.level_bytes(*w, *h));
         if mips.is_empty() || !usable || !format.fits(mips[0].0, mips[0].1) {
