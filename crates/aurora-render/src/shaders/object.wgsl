@@ -2318,7 +2318,8 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // branches, here and around `perturb_normal`.
     let lean = read_skip();
     let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.005) && (rec.emissive.w <= 0.0);
-    let skip_maps = transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
+    let wboit_fast = WBOIT_MACOS && in_blend_shade;
+    let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
     var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
     var em_s = vec4<f32>(1.0);
@@ -2349,7 +2350,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
             m.n = mapped;
         }
     }
-    m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
+    m.occlusion = select(normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w), 1.0, wboit_fast);
     // glTF: G = roughness, B = metallic
     m.metallic = clamp(rec.params.y * mr_s.b, 0.0, 1.0);
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
@@ -2378,7 +2379,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // variance read here, where the derivatives are still allowed
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
-    if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
+    if (!wboit_fast && (frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
@@ -4000,7 +4001,9 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         a = portal_surface(rec, in.uv, portal_aa).alpha;
     } else {
         water_clip(in.world_pos);
+        in_blend_shade = WBOIT_MACOS;
         m = eval_material(in, front);
+        in_blend_shade = false;
         if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
             discard;
             return out;
