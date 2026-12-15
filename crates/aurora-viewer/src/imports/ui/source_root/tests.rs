@@ -13,28 +13,41 @@ fn loose_file_controls_update_names_immediately_and_block_invalid_names() {
         type_default: 8,
         ..Default::default()
     }]);
+    // the loose file's folder is chosen beside a folder's files (a batch of
+    // loose files alone names its folder in the path bar)
+    let mut from_folder = Entry::new(
+        "pack.png".into(),
+        Ok(Source::Texture(crate::imports::tests::image(16, 16))),
+        Default::default(),
+    );
+    from_folder.source_folders = vec!["Pack".into()];
     let mut imports = Imports {
-        entries: vec![Entry::new(
-            "file.png".into(),
-            Ok(Source::Texture(crate::imports::tests::image(16, 16))),
-            Default::default(),
-        )],
+        open: true,
+        entries: vec![
+            Entry::new(
+                "file.png".into(),
+                Ok(Source::Texture(crate::imports::tests::image(16, 16))),
+                Default::default(),
+            ),
+            from_folder,
+        ],
         ..Default::default()
     };
     let mut prefs = Preferences {
         folder_layout: Some(folders::Layout::Flat),
         ..Default::default()
     };
+    // the whole window: the destination card shows these controls only
+    // while the upload does not go to the default folders
     let frame = |imports: &mut Imports, prefs: &mut Preferences, events| {
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 650.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1100.0))),
                 events,
                 ..Default::default()
             },
             |ui| {
-                imports.sync_destinations(prefs, &world, &Default::default());
-                source_root::show(ui, &theme.palette(), imports, prefs);
+                crate::imports::ui::show(ui.ctx(), &theme.palette(), imports, prefs, &world, &Default::default());
             },
         );
         output.textures_delta.clear();
@@ -64,24 +77,31 @@ fn loose_file_controls_update_names_immediately_and_block_invalid_names() {
     for _ in 0..3 {
         frame(&mut imports, &mut prefs, vec![]);
     }
-    click(&mut imports, &mut prefs, "import_create_folder");
-    assert!(imports.folders.roots.loose.is_none(), "default folders disable custom grouping");
+    assert!(
+        ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_create_folder")))
+            .is_none(),
+        "default folders leave no custom grouping to choose"
+    );
+    assert!(imports.folders.roots.loose.is_none());
     prefs.use_default_folders = false;
-    let output = frame(&mut imports, &mut prefs, vec![]);
-    assert!(!output.shapes.iter().any(
-        |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-include-source-folder"))
-    ));
+    frame(&mut imports, &mut prefs, vec![]);
+    frame(&mut imports, &mut prefs, vec![]);
     click(&mut imports, &mut prefs, "import_create_folder");
     frame(&mut imports, &mut prefs, vec![]);
     assert!(!imports.folder_plan_valid(&world));
-    click(&mut imports, &mut prefs, "import_loose_folder_name");
-    let output = frame(&mut imports, &mut prefs, vec![egui::Event::Text("Release".into())]);
-    assert!(
-        !output
+    // the loose file's name applies as it is typed: no Apply of its own
+    // (the folder's rename beside it keeps one)
+    let applies = |output: &egui::FullOutput| {
+        output
             .shapes
             .iter()
-            .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("common-apply")))
-    );
+            .filter(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("common-apply")))
+            .count()
+    };
+    let before = applies(&frame(&mut imports, &mut prefs, vec![]));
+    click(&mut imports, &mut prefs, "import_loose_folder_name");
+    let output = frame(&mut imports, &mut prefs, vec![egui::Event::Text("Release".into())]);
+    assert_eq!(applies(&output), before);
     assert_eq!(imports.entries[0].upload_path.as_ref().unwrap(), &vec!["Release"]);
     assert!(imports.folder_plan_valid(&world));
     for name in ["", "invalid/name", "Renamed"] {
@@ -130,7 +150,9 @@ fn shared_source_root_controls_apply_renames_and_persist_the_checkbox_without_to
         Default::default(),
     );
     entry.source_folders = vec!["Pack".into(), "Nested".into()];
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let mut imports = Imports {
+        open: true,
         entries: vec![entry],
         ..Default::default()
     };
@@ -142,12 +164,12 @@ fn shared_source_root_controls_apply_renames_and_persist_the_checkbox_without_to
     let frame = |imports: &mut Imports, prefs: &mut Preferences, events| {
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 500.0))),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 1100.0))),
                 events,
                 ..Default::default()
             },
             |ui| {
-                source_root::show(ui, &theme.palette(), imports, prefs);
+                crate::imports::ui::show(ui.ctx(), &theme.palette(), imports, prefs, &world, &Default::default());
             },
         );
         output.textures_delta.clear();
