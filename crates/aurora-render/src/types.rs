@@ -3351,8 +3351,10 @@ impl MemoryWork {
 }
 
 /// Steps of the renderer's frame (`Backend::render`), in frame order
-/// (AURORA_PROFILE).
-pub const RENDER_PHASES: [&str; 17] = [
+/// (AURORA_PROFILE). `poll` is the device's poll after the present, where
+/// wgpu cleans up the frames the GPU finished: the texture pages emptied
+/// meanwhile give their memory back to the driver there (dedicated.rs).
+pub const RENDER_PHASES: [&str; 18] = [
     "acquire",
     "tessellate",
     "resources",
@@ -3370,6 +3372,7 @@ pub const RENDER_PHASES: [&str; 17] = [
     "finish",
     "submit",
     "present",
+    "poll",
 ];
 
 /// What the GPU time of a frame goes to (performance panel). Each one

@@ -115,7 +115,18 @@ impl Override {
 struct ExposureU {
     a: [f32; 4],
     b: [f32; 4],
+    c: [f32; 4],
 }
+
+/// Where the whole exposure the tone mapping applies (Preferences' times
+/// the automatic one, post.wgsl `exposure`) sits in [`Exposure::state`]:
+/// DLSS reads it there (dlss.rs), as NVIDIA's DLSS guide asks of an engine
+/// that has its own exposure.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "DLSS only")
+)]
+pub(crate) const STATE_WHOLE_OFFSET: u64 = 12;
 
 /// What the frame needs from the automatic exposure.
 pub(crate) struct FrameExposure {
@@ -130,6 +141,9 @@ pub(crate) struct FrameExposure {
     pub(crate) hold: bool,
     /// The glow of the last frame is there to add (RenderGlow).
     pub(crate) glow: bool,
+    /// Preferences' exposure as the post pass takes it (`PostU::exposure`:
+    /// 1 without HDR), for the whole exposure DLSS reads.
+    pub(crate) scale: f32,
 }
 
 pub(crate) struct Exposure {
@@ -214,13 +228,17 @@ impl Exposure {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // starts at 0: the first update takes its target at once
-        let state = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("auto exposure state"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        // the exposure starts at 0: the first update takes its target at
+        // once; the whole exposure at 1, for a DLSS frame drawn before the
+        // first update
+        let state = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("auto exposure state"),
+                contents: bytemuck::cast_slice(&[0.0f32, 0.0, 0.0, 1.0]),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            },
+        );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("auto exposure read back"),
             size: crate::readback::readback_size(16),
@@ -348,6 +366,7 @@ impl Exposure {
         let u = ExposureU {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { -SPEED_ERROR.ln() / SPEED_TARGET }],
+            c: [f.scale, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -364,11 +383,29 @@ impl Exposure {
             self.log(encoder, now);
         }
     }
+
+    /// The exposure's state on the GPU, the whole exposure at
+    /// [`STATE_WHOLE_OFFSET`]: the last frame's when a frame's DLSS reads
+    /// it, as the exposure is measured from DLSS's image (renderer.rs).
+    pub(crate) fn state(&self) -> &wgpu::Buffer {
+        &self.state
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parameters match the shader's `Params` (three vec4), and DLSS
+    /// reads the whole exposure where the shader writes it (`state[3]`).
+    #[test]
+    fn dlss_reads_the_whole_exposure_where_the_shader_writes_it() {
+        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16);
+        assert_eq!(STATE_WHOLE_OFFSET, 3 * 4);
+        let shader = include_str!("shaders/exposure.wgsl");
+        assert!(shader.contains("c: vec4<f32>,"));
+        assert!(shader.contains("state[3] = s * p.c.x;"));
+    }
 
     #[test]
     fn classic_skies_keep_the_exposure_one() {
