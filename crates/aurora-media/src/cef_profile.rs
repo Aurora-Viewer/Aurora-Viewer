@@ -134,6 +134,15 @@ impl Profile {
                 last = std::io::Error::other("its lock was taken by a sweep");
                 continue;
             };
+            let dir = root.join(&name);
+            // a folder left without its lock: never this plugin's, so its pid
+            // is not noted beside it (no one else makes a folder of this name
+            // while the lock is held)
+            if std::fs::symlink_metadata(&dir).is_ok() {
+                let _ = std::fs::remove_file(&lock_path);
+                last = std::io::Error::from(ErrorKind::AlreadyExists);
+                continue;
+            }
             // for the sweep, once this viewer has let it go: without it, a
             // folder could be removed under a plugin still running
             if let Err(e) = lock.write_all(plugin.to_string().as_bytes()) {
@@ -141,7 +150,6 @@ impl Profile {
                 let _ = std::fs::remove_file(&lock_path);
                 return Err(e);
             }
-            let dir = root.join(&name);
             match std::fs::create_dir(&dir) {
                 Ok(()) => {
                     return Ok(Profile {
