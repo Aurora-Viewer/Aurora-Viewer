@@ -1156,6 +1156,7 @@ import-preview-reset-view = Reset view
 import-preview-sphere = Sphere
 import-preview-cube = Cube
 import-no-map = None
+import-map-from-inventory = From your inventory
 keybinds-import-files = Open the import window
 keybinds-hide-interface = Hide / show interface
 keybinds-ui-feature = Show / hide whole interface (Rendering features › UI)

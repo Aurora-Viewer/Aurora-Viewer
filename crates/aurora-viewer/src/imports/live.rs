@@ -49,9 +49,13 @@ pub struct Follow {
     pub asking: Option<Ask>,
     /// Objects a person asked for, waiting for Blender to be free.
     pub wanted: Vec<Uuid>,
-    /// The last request that failed: not asked again on its own until the
-    /// object changes or Try again is pressed.
-    pub failed: Option<(Uuid, u64, String)>,
+    /// The last request that failed, for each object (its digest then, and
+    /// the error): not asked again on its own until it changes or Try again
+    /// is pressed.
+    pub failed: HashMap<Uuid, (u64, String)>,
+    /// Objects whose levels came back and are being made into their row on
+    /// a worker: not asked again on their own until that is done.
+    pub applying: HashSet<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,9 +230,7 @@ impl Imports {
     /// Add, or Import in the LiveMesh window: the object's levels are asked
     /// of Blender as soon as it is free.
     pub fn want_live(&mut self, source: Uuid) {
-        if self.live.failed.as_ref().is_some_and(|(id, ..)| *id == source) {
-            self.live.failed = None;
-        }
+        self.live.failed.remove(&source);
         if !self.live.wanted.contains(&source) && self.live.asking.is_none_or(|ask| ask.source != source) {
             self.live.wanted.push(source);
         }
@@ -256,9 +258,10 @@ impl Imports {
             let failed = self
                 .live
                 .failed
-                .as_ref()
-                .is_some_and(|(id, digest, _)| *id == streamed.id && *digest == streamed.digest);
+                .get(&streamed.id)
+                .is_some_and(|(digest, _)| *digest == streamed.digest);
             (row.live_follow
+                && !self.live.applying.contains(&streamed.id)
                 && streamed.digest != row.live_digest
                 && now.duration_since(streamed.since) >= QUIET
                 && !failed
@@ -270,9 +273,7 @@ impl Imports {
             })
         })?;
         // a new attempt: the last one's error goes
-        if self.live.failed.as_ref().is_some_and(|(id, ..)| *id == ask.source) {
-            self.live.failed = None;
-        }
+        self.live.failed.remove(&ask.source);
         self.live.asking = Some(ask);
         Some(ask.source)
     }
@@ -280,7 +281,7 @@ impl Imports {
     /// Blender could not prepare the levels asked for.
     pub fn live_ask_failed(&mut self, message: String) {
         if let Some(ask) = self.live.asking.take() {
-            self.live.failed = Some((ask.source, ask.digest, message));
+            self.live.failed.insert(ask.source, (ask.digest, message));
         }
     }
 
@@ -322,12 +323,14 @@ impl Imports {
                 self.active = Some(id);
                 self.show_window(ctx);
             }
+            // asked of Blender no more until the row has them
+            self.live.applying.insert(source);
             let prefs = self.load_preferences.clone();
             let tx = self.tx.clone();
             let wake = ctx.clone();
             jobs.execute(move || {
                 let updated = entry_lods(bundle.high, bundle.images, &prefs, Some(bundle.lods));
-                let _ = tx.send(Worker::LiveUpdated(id, Box::new(updated), digest));
+                let _ = tx.send(Worker::LiveUpdated(id, source, Box::new(updated), digest, explicit));
                 wake.request_repaint();
             });
             return None;
@@ -356,9 +359,9 @@ impl Imports {
             LiveStatus::Paused
         } else if self.live_held(row) {
             LiveStatus::Held
-        } else if self.live.asking.is_some_and(|ask| ask.source == source) {
+        } else if self.live.asking.is_some_and(|ask| ask.source == source) || self.live.applying.contains(&source) {
             LiveStatus::Updating
-        } else if let Some((_, digest, message)) = self.live.failed.as_ref().filter(|(id, ..)| *id == source)
+        } else if let Some((digest, message)) = self.live.failed.get(&source)
             && streamed.is_none_or(|s| s.digest == *digest)
         {
             LiveStatus::Failed(message.clone())
@@ -525,6 +528,54 @@ mod tests {
         assert_eq!(imports.live_status(id), Some(LiveStatus::Gone));
     }
 
+    /// Levels a person asked for reach a row that does not follow on its
+    /// own; levels being made into a row are not asked again meanwhile;
+    /// each object keeps its own failure.
+    #[test]
+    fn asked_levels_reach_a_paused_row_and_an_object_is_prepared_once() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (source, bundle) = static_bundle();
+        let mut imports = Imports::default();
+        let mut row = row_from(&bundle);
+        row.live_follow = false;
+        imports.entries.push(row);
+        let start = Instant::now();
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 1, false, 12)], start);
+        // Import in the LiveMesh window, with Get updates off
+        imports.want_live(source.id);
+        assert_eq!(imports.next_live_ask(start), Some(source.id));
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(imports.entries[0].live_digest, source.digest + 1, "the row took them");
+        // following: once the levels are back, nothing is asked again
+        // before the row has them
+        imports.entries[0].live_follow = true;
+        let later = start + QUIET * 4;
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 2, false, 12)], later);
+        assert_eq!(imports.next_live_ask(later + QUIET), Some(source.id));
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        assert_eq!(imports.live_status(imports.entries[0].id), Some(LiveStatus::Updating));
+        assert_eq!(imports.next_live_ask(later + QUIET * 2), None, "one preparation");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(imports.live.applying.is_empty());
+        assert_eq!(imports.entries[0].live_digest, source.digest + 2);
+        // two objects failing keep their own failures
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for (object, message) in [(a, "a"), (b, "b")] {
+            imports.live.asking = Some(Ask {
+                source: object,
+                digest: 1,
+                explicit: false,
+            });
+            imports.live_ask_failed(message.into());
+        }
+        assert_eq!(imports.live.failed.get(&a), Some(&(1, "a".to_owned())));
+        assert_eq!(imports.live.failed.get(&b), Some(&(1, "b".to_owned())));
+    }
+
     #[test]
     fn a_person_asking_comes_first_and_a_streamed_object_without_a_row_is_offered() {
         let (source, _) = static_bundle();
@@ -593,7 +644,7 @@ mod tests {
         assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
         assert!(matches!(
             imports.rx.recv_timeout(Duration::from_secs(10)),
-            Ok(Worker::LiveUpdated(row, _, _)) if row == id
+            Ok(Worker::LiveUpdated(row, ..)) if row == id
         ));
         // an object no row holds: a new row is on its way
         imports.entries.clear();

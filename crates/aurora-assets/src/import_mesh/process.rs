@@ -35,10 +35,10 @@ pub enum Method {
     Fast,
     /// The Legacy Viewer's own automatic chain, part by part (`legacy_lod`).
     Legacy,
-    /// The Legacy Viewer's "Generate Precise": each face on its own, its
+    /// The Second Life viewer's "Generate Precise": each face on its own, its
     /// topology kept (`legacy_faces`).
     Precise,
-    /// The Legacy Viewer's "Generate Sloppy": each face on its own, without
+    /// The Second Life viewer's "Generate Sloppy": each face on its own, without
     /// its topology, the precise pass where that fails (`legacy_faces`).
     Sloppy,
 }

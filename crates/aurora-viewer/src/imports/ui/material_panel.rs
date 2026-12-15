@@ -191,10 +191,13 @@ fn map_tile(
         ui.set_width(text_width);
         ui.add_space(4.0);
         ui.add(egui::Label::new(RichText::new(map_label(slot)).strong()).truncate());
-        let name = images[slot]
-            .as_ref()
-            .map(|image| image.name.as_str())
-            .unwrap_or_else(|| aurora_i18n::tr!("import-no-map"));
+        // a texture from inventory has no file: its pixels may not be here
+        // yet, but it is set and goes up with the material
+        let name = match &images[slot] {
+            Some(image) => image.name.as_str(),
+            None if present => aurora_i18n::tr!("import-map-from-inventory"),
+            None => aurora_i18n::tr!("import-no-map"),
+        };
         ui.add(egui::Label::new(RichText::new(name).size(12.0).color(if present { p.ink } else { p.muted })).truncate())
             .on_hover_text(name);
     });

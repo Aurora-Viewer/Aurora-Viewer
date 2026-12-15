@@ -44,7 +44,7 @@ impl Imports {
         let placement = (local.local_model, local.local_use_scale, local.local_scene);
         // the file's watch moves to the row (its refresh switch in the band):
         // the twin then follows the row, never the disk on its own
-        let watch = (local.local_live, local.watch.take());
+        let watch = (local.local_live, local.watch.take().map(local::Watch::moved));
         local.local_live = false;
         if let Some(copy) = self.entries.iter_mut().find(|entry| entry.id == row) {
             (copy.local_model, copy.local_use_scale, copy.local_scene) = placement;
@@ -63,7 +63,7 @@ impl Imports {
         };
         let watch = self.entries.iter_mut().find(|entry| entry.id == row).map(|copy| {
             let live = std::mem::take(&mut copy.local_live);
-            (live, copy.watch.take())
+            (live, copy.watch.take().map(local::Watch::moved))
         });
         let local = &mut self.entries[twin];
         local.twin_of = None;

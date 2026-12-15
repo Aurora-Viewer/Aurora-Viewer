@@ -169,6 +169,12 @@ impl Target {
         }
     }
 }
+impl Rez {
+    /// Whether a prim of `scale` can be the anchor cube sent.
+    pub fn anchor_scale(&self, scale: glam::Vec3) -> bool {
+        self.scale.is_none_or(|sent| (scale - sent).abs().max_element() < 0.001)
+    }
+}
 pub struct Rez {
     pub entry: Uuid,
     pub known: HashSet<Uuid>,
@@ -176,6 +182,10 @@ pub struct Rez {
     /// click places a plain cube, as a Create tool click, without the build
     /// tools; the prim is then found by its create-selected flag.
     pub anchor: Option<Anchor>,
+    /// The anchor cube's size as sent: the region's reply names no
+    /// request, so a prim another Create click made, arriving first with
+    /// the same flag, is told apart by its size.
+    pub scale: Option<glam::Vec3>,
 }
 
 /// Where a preview anchor stands.
@@ -284,6 +294,14 @@ pub struct Watch {
     pub auto: bool,
 }
 impl Watch {
+    /// Moved to another entry (Add to the upload, and back): a check
+    /// running for the old one is answered to it, so the new owner checks
+    /// again now, from the same stamp.
+    pub fn moved(mut self) -> Self {
+        self.pending = false;
+        self.next = Instant::now();
+        self
+    }
     pub fn new(mut paths: Vec<PathBuf>) -> Self {
         paths.sort();
         paths.dedup();

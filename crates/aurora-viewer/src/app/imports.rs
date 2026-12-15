@@ -305,6 +305,7 @@ impl App {
                     entry: id,
                     known: Default::default(),
                     anchor: None,
+                    scale: None,
                 });
                 if let Some(object) = self.world.objects.get_mut(index) {
                     object.owner_id = self.world.agent_id;
@@ -1015,6 +1016,7 @@ impl App {
                         && object.parent_id == 0
                         && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
                         && !pending.known.contains(&object.full_id)
+                        && pending.anchor_scale(object.scale)
                 })
                 .map(|object| object.full_id)
         } else {
@@ -1259,6 +1261,7 @@ impl App {
             entry: id,
             known: self.created_known(),
             anchor: Some(crate::imports::local::Anchor::Armed),
+            scale: None,
         });
         self.imports.message.clear();
         true
@@ -1323,6 +1326,8 @@ impl App {
         self.scene.creation_preview.candidates = candidates;
         let size = self.anchor_size();
         let settings = crate::build::BuildTool::anchor_settings(&self.settings.build, size);
+        // the size the ObjectAdd carries (BuildTool::place)
+        let scale = self.world.prim_limits().clamp3(glam::Vec3::from_array(settings.new_prim_size));
         self.build.creation_hit =
             surface.map(|(point, target)| crate::build::place::creation_hit(&self.world, &self.scene, &settings, ray, point, target));
         let Some((point, target)) = surface else { return };
@@ -1334,6 +1339,7 @@ impl App {
             self.flush_build();
             if let Some(rez) = self.imports.local_rez.as_mut() {
                 rez.anchor = Some(crate::imports::local::Anchor::Sent(std::time::Instant::now()));
+                rez.scale = Some(scale);
             }
         }
     }

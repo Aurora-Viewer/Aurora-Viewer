@@ -1,9 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmeshrepository.cpp
+//   [Firestorm] newview/llmeshrepository.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llfloatermodelpreview.cpp
+//   [Firestorm] newview/llfloatermodelpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -718,7 +718,7 @@ fn apply(draft: &mut mesh::Draft, fix: Fix, model_triangles: usize) -> Applied {
                 source: draft.options.physics_source,
                 decompose: draft.options.decompose,
             };
-            // the Lowest level, as the Legacy Viewer's physics combo names it
+            // the Lowest level, as the Second Life viewer's physics combo names it
             draft.options.physics_source = 0;
             draft.options.decompose = false;
             before

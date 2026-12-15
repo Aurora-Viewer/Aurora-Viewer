@@ -1,10 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/llviewermenufile.cpp, newview/llfloatermodelpreview.cpp,
+//   newview/llfloaterperms.cpp, llinventory/llinventory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerassetupload.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The import window (human design, 2026-11-28; mockup reviewed over five
 //! rounds): the queue on the left, grouped by where the files came from,
 //! the selected item's settings in the middle, a full-height preview on the
 //! right, and under the first two a footer that calculates the price, then
 //! uploads after an inline confirmation.
 //!
-//! The upload itself, its order and its messages stay the Legacy Viewer's
+//! The upload itself, its order and its messages stay the Second Life viewer's
 //! (llviewermenufile.cpp, llviewerassetupload.cpp, LLFloaterModelPreview's
 //! separate calculate and upload steps): this module only lays them out.
 
@@ -2497,7 +2512,7 @@ fn footer_bar(
     let unquoted: Vec<Uuid> = meshes.iter().filter(|(_, quoted, _)| !quoted).map(|(id, ..)| *id).collect();
     ui.horizontal_centered(|ui| {
         if imports.confirm {
-            // The Legacy Viewer asks before each paid upload; the question
+            // The Second Life viewer asks before each paid upload; the question
             // is inline here instead of a dialog.
             ui.vertical(|ui| {
                 let cost = total.unwrap_or(0);

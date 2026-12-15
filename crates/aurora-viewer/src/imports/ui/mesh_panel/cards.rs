@@ -1,9 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatermodelpreview.cpp
+//   [Firestorm] newview/llfloatermodelpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_model_preview.xml
+//   [Firestorm] newview/llmodelpreview.cpp
+//     Copyright (C) 2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/floater_model_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -77,7 +80,7 @@ fn card_with(
     ui.add_space(8.0);
 }
 
-/// The source of a level, as the Legacy Viewer's lod_source combo lists it
+/// The source of a level, as the Second Life viewer's lod_source combo lists it
 /// (floater_model_preview.xml): Load from file, Generate Auto / Precise /
 /// Sloppy / Reliable, Use LoD above (not for High). A LiveMesh level made
 /// in Blender reads "Blender".
@@ -663,7 +666,7 @@ fn levels(
 
 /// Exact fit's presets over the convex decomposition's settings (fill mode,
 /// resolution, most hulls, vertices per hull, error tolerance). Balanced is
-/// the Legacy Viewer's defaults (mesh::Options); Fast and Precise are Aurora
+/// the Second Life viewer's defaults (mesh::Options); Fast and Precise are Aurora
 /// shortcuts over the same settings; Custom shows all five.
 const QUALITIES: [(u32, u32, u32, u32, f32); 3] = [(0, 200_000, 4, 16, 1.0), (0, 400_000, 8, 32, 1.0), (0, 1_200_000, 16, 64, 1.0)];
 
@@ -1345,7 +1348,7 @@ fn toggle_chip(
 /// The Model card on one line (human design, round 8, 2026-11-30, made one
 /// line 2026-12-06): its title, its size as it goes up, the scale to drag
 /// or type, and Textures as a chip; the rigging options have their own card
-/// (`rigging`). With it, every option of the Legacy Viewer's Upload options
+/// (`rigging`). With it, every option of the Second Life viewer's Upload options
 /// tab (floater_model_preview.xml: import scale, dimensions, include
 /// textures, skin weights, joint positions, lock scale, pelvis Z offset).
 fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
@@ -1415,7 +1418,7 @@ fn model(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {
 /// The Rigging card of a rigged mesh (round 14 board 5, 2026-12-14): how
 /// it follows the avatar, its bones and Fitted Mesh bones in a pill, then
 /// one row each for skin weights, joint positions, lock scale and the
-/// pelvis offset. The Legacy Viewer's Upload options tab holds the same
+/// pelvis offset. The Second Life viewer's Upload options tab holds the same
 /// four (floater_model_preview.xml), with its rules: joints need weights,
 /// lock scale needs joints.
 fn rigging(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft) {

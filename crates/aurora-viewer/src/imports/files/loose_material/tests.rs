@@ -192,3 +192,60 @@ fn a_loose_material_is_built_again_from_its_maps_on_reload_and_restore() {
     check(&restored, "restore");
     assert_eq!(restored.loose_maps.len(), 5);
 }
+
+/// A metallic-roughness map is no ORM: its red channel is not occlusion.
+/// A separate occlusion map goes into the packed map whichever it is, and a
+/// separate roughness or metallic map a packed map already gives stays a
+/// texture of its own.
+#[test]
+fn a_packed_map_takes_a_separate_occlusion_and_leaves_what_it_already_gives() {
+    assert_eq!(classify("Rock_Metallic_Roughness"), Some(("Rock".into(), Role::MetallicRoughness)));
+    let options = Preferences::default().texture();
+    let orm_of = |paths: &[PathBuf]| {
+        let (materials, consumed) = extract(paths, options);
+        let Some(Source::Material { images, .. }) = &materials[0].1.source else {
+            panic!("material")
+        };
+        (images[2].as_ref().expect("orm").pixels.data[..3].to_vec(), consumed)
+    };
+    let folder = Folder::new();
+    let base = folder.rgb("Rock_BaseColor.png", [10, 20, 30]);
+    // metallic-roughness alone: no occlusion
+    let mr = folder.rgb("Rock_Metallic_Roughness.png", [0, 90, 30]);
+    assert_eq!(orm_of(&[base.clone(), mr.clone()]).0, vec![255, 90, 30]);
+    // with a separate occlusion map: its red, and the file is used
+    let ao = folder.grey("Rock_AO.png", 70);
+    let (orm, consumed) = orm_of(&[base.clone(), mr, ao.clone()]);
+    assert_eq!(orm, vec![70, 90, 30]);
+    assert!(consumed.contains(&ao));
+    // an ORM keeps its own red without one, and takes the separate one
+    let other = Folder::new();
+    let base = other.rgb("Wall_BaseColor.png", [10, 20, 30]);
+    let packed = other.rgb("Wall_ORM.png", [40, 90, 30]);
+    assert_eq!(orm_of(&[base.clone(), packed.clone()]).0, vec![40, 90, 30]);
+    let ao = other.grey("Wall_AO.png", 70);
+    let rough = other.grey("Wall_Roughness.png", 200);
+    let (orm, consumed) = orm_of(&[base, packed, ao.clone(), rough.clone()]);
+    assert_eq!(orm, vec![70, 90, 30], "the ORM's roughness, not the separate one");
+    assert!(consumed.contains(&ao));
+    assert!(!consumed.contains(&rough), "the separate roughness loads as a texture");
+}
+
+/// With only Textures asked for (the texture toolbar's chooser), map files
+/// chosen together stay textures.
+#[test]
+fn maps_chosen_for_textures_alone_stay_textures() {
+    let folder = Folder::new();
+    let paths = vec![
+        folder.rgb("Rock_BaseColor.png", [10, 20, 30]),
+        folder.rgb("Rock_Normal.png", [128, 128, 255]),
+    ];
+    let prefs = Preferences::default();
+    let load = |filters| super::super::load_paths(paths.clone(), Choice::Bulk, prefs.texture(), 30, &prefs, false, filters);
+    let textures = load([true, false, false, false, false]);
+    assert_eq!(textures.len(), 2);
+    assert!(textures.iter().all(|entry| matches!(entry.source, Some(Source::Texture(_)))));
+    let everything = load([true; 5]);
+    assert_eq!(everything.len(), 1);
+    assert!(matches!(everything[0].source, Some(Source::Material { .. })));
+}

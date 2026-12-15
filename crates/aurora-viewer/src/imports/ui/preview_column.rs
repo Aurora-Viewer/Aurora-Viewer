@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/llpreviewtexture.cpp, newview/llfloaterimagepreview.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The import window's full-height preview column: the selected item as it
 //! will look once uploaded, on the stage the AO window's preview and Inspect
 //! use (`ui::object_stage`): edge to edge, lit as in a photo studio on its
@@ -212,6 +223,7 @@ fn stage(
     studio: bool,
     own_background: bool,
     icon: &str,
+    failed: bool,
 ) -> egui::Response {
     let (ground, _) = ground(ui, p);
     ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, ground);
@@ -224,10 +236,14 @@ fn stage(
             egui::Rect::from_center_size(rect.center(), Vec2::splat(48.0)),
             p.muted_dim,
         );
-        ui.put(
-            egui::Rect::from_center_size(rect.center() + Vec2::new(0.0, 48.0), Vec2::splat(20.0)),
-            egui::Spinner::new(),
-        );
+        // a spinner only while it is being made: a preview that failed
+        // shows its error elsewhere, and nothing turns
+        if !failed {
+            ui.put(
+                egui::Rect::from_center_size(rect.center() + Vec2::new(0.0, 48.0), Vec2::splat(20.0)),
+                egui::Spinner::new(),
+            );
+        }
         return response;
     };
     let moving = response.dragged_by(egui::PointerButton::Secondary)
@@ -370,7 +386,7 @@ fn stage_bar(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, view: &mut aurora
 // ---------------------------------------------------------------- texture --
 
 /// A texture: on its own (as uploaded, tiled, or its alpha channel) over a
-/// checkerboard, or worn by one of the Legacy Viewer's preview bodies
+/// checkerboard, or worn by one of the Second Life viewer's preview bodies
 /// (LLPreviewTexture's and LLFloaterImagePreview's "Preview image as").
 fn texture_preview(
     ui: &mut egui::Ui,
@@ -399,6 +415,7 @@ fn texture_preview(
     if worn {
         apply_preview_colors(&mut entry.view, p, prefs);
         let caption = caption_top(rect, CAPTION);
+        let failed = entry.preview_error.is_some() && !entry.preview_pending;
         let response = stage(
             ui,
             p,
@@ -411,6 +428,7 @@ fn texture_preview(
             true,
             prefs.preview_background.is_some(),
             "photo-filled",
+            failed,
         );
         widgets::local_texture::paint(ui, p, response.rect);
         foot(ui, p, rect, caption);
@@ -447,6 +465,7 @@ fn texture_preview(
             if widgets::icon_button(ui, p, "refresh", aurora_i18n::tr!("import-preview-reset-view"), true) {
                 entry.view.reset_camera();
             }
+            let before = entry.texture_target;
             egui::ComboBox::from_id_salt(("import_texture_target", id))
                 .width(150.0)
                 .selected_text(labels[entry.texture_target.min(9)])
@@ -457,6 +476,11 @@ fn texture_preview(
                 })
                 .response
                 .on_hover_text(aurora_i18n::tr!("import-view-shown-on"));
+            // the flat picture moves in points, the 3D stage in parts of
+            // its view: from one to the other the camera starts again
+            if (before == 0) != (entry.texture_target == 0) {
+                entry.view.reset_camera();
+            }
         },
     );
     if worn {
@@ -565,6 +589,7 @@ fn material_preview(
     let old_shape = entry.material_shape;
     let caption = caption_top(rect, CAPTION);
     let model = entry.model.as_ref().filter(|_| !loading_demo);
+    let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let response = stage(
         ui,
         p,
@@ -577,6 +602,7 @@ fn material_preview(
         true,
         prefs.preview_background.is_some(),
         "cube-3d-sphere",
+        failed,
     );
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique(("material_canvas", id)), response.rect));
@@ -673,9 +699,11 @@ fn animation_preview(
                 true,
                 false,
                 "user",
+                false,
             );
         }
     } else {
+        let failed = entry.preview_error.is_some() && !entry.preview_pending;
         let response = stage(
             ui,
             p,
@@ -688,6 +716,7 @@ fn animation_preview(
             true,
             prefs.preview_background.is_some(),
             "run",
+            failed,
         );
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique(("animation_canvas", id)), response.rect));
@@ -775,6 +804,7 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     let caption = caption_top(rect, CAPTION + 8.0 + strip);
     mesh_panel::prepare_view(entry, p, prefs);
     // the studio's light for the model as it is; the diagnostic views flat
+    let failed = entry.preview_error.is_some() && !entry.preview_pending;
     let response = stage(
         ui,
         p,
@@ -787,6 +817,7 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
         mode == 0,
         prefs.preview_background.is_some(),
         "cube-3d-sphere",
+        failed,
     );
     let _ = response;
     // the view rebuilt alone; while the shape is made, "Checked for you"

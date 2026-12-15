@@ -213,6 +213,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     // what is happening, between them
     let (status, ink) = if placing {
         (aurora_i18n::tr!("import-try-placing-short").to_owned(), p.ink)
+    } else if !ready {
+        // the action is off while the row loads, converts or failed: say
+        // which, never Ready
+        match &entry.status {
+            Status::Error(error) => (error.clone(), p.warn),
+            Status::Uploading => (aurora_i18n::tr!("import-uploading").to_owned(), p.muted),
+            _ if entry.source.is_none() => (aurora_i18n::tr!("import-loading").to_owned(), p.muted),
+            _ => (aurora_i18n::tr!("import-preparing").to_owned(), p.muted),
+        }
     } else if live {
         (aurora_i18n::tr!("import-try-live").to_owned(), p.muted)
     } else {
@@ -474,6 +483,7 @@ pub(super) mod tests {
             entry: twin,
             known: Default::default(),
             anchor: Some(crate::imports::local::Anchor::Armed),
+            scale: None,
         });
         assert_eq!(f.status(), aurora_i18n::tr!("import-try-placing-short"));
         let cancel = f.click(aurora_i18n::tr!("common-cancel"));

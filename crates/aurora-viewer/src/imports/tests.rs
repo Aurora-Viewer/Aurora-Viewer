@@ -2351,3 +2351,77 @@ fn a_material_s_maps_are_uploaded_by_what_they_hold() {
     assert_ne!(key(0), key(1));
     assert_ne!(key(1), key(2));
 }
+
+/// A sound preview that cannot be made (a part kept past the sound's end)
+/// frees Play again instead of leaving it busy.
+#[test]
+fn a_sound_preview_that_cannot_be_made_frees_play() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut entry = Entry::new(
+        "short.wav".into(),
+        Ok(Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.1; 4410],
+        }))),
+        Default::default(),
+    );
+    entry.sound.options.start = 5.0;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let rig = Arc::new(crate::scene::anim::Rig::new(
+        &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+    ));
+    imports.play(id, &jobs, &ctx, rig);
+    assert!(imports.entries[0].sound.preparing);
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(!imports.entries[0].sound.preparing, "Play is free again");
+    assert_eq!(imports.play_request, None);
+}
+
+/// Refresh automatically turned off while a check of the file runs: its
+/// answer reloads nothing.
+#[test]
+fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut entry = Entry::new("wood.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    let mut watch = local::Watch::new(vec![entry.path.clone()]);
+    watch.pending = true;
+    entry.watch = Some(watch);
+    entry.local_live = false;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let changed = vec![(PathBuf::from("wood.png"), Some((std::time::SystemTime::now(), 9)))];
+    imports.tx.send(Worker::Watch(id, changed)).expect("answer");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let entry = &imports.entries[0];
+    assert!(!entry.reloading, "nothing reloads");
+    assert!(entry.watch.as_ref().is_some_and(|watch| !watch.pending));
+}
+
+/// The region's reply names no request: the preview anchor is the prim of
+/// the size sent, not another Create click's prim arriving first.
+#[test]
+fn the_preview_anchor_is_told_apart_by_its_size() {
+    let mut rez = local::Rez {
+        entry: Uuid::new_v4(),
+        known: Default::default(),
+        anchor: Some(local::Anchor::Sent(std::time::Instant::now())),
+        scale: Some(glam::Vec3::new(0.3, 0.4, 0.5)),
+    };
+    assert!(rez.anchor_scale(glam::Vec3::new(0.3, 0.4, 0.5)));
+    assert!(!rez.anchor_scale(glam::Vec3::splat(0.5)), "a default box from the Create tool");
+    rez.scale = None;
+    assert!(rez.anchor_scale(glam::Vec3::splat(0.5)));
+}

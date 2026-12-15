@@ -274,12 +274,22 @@ fn volume_goes_down_but_never_above_the_file() {
 
 #[test]
 fn equal_pieces_hold_their_count_within_the_grid_limit() {
-    // 10 s in 3: 3.34 s each, so the count holds and the last is shorter
-    assert!((equal_length(10.0, 3, 30.0) - 3.34).abs() < 1e-4);
-    assert_eq!(piece_bounds_of(10.0, equal_length(10.0, 3, 30.0)), 3);
+    let kept = |seconds: f32| sound::Options {
+        end: Some(seconds),
+        ..Default::default()
+    };
+    // 10 s in 3: a third each, in whole samples, so the count holds
+    assert!((equal_length(kept(10.0), 10.0, 3, 30.0) - 10.0 / 3.0).abs() < 1e-4);
+    assert_eq!(piece_bounds_of(10.0, equal_length(kept(10.0), 10.0, 3, 30.0)), 3);
     // never longer than the grid plays, never shorter than the backend takes
-    assert_eq!(equal_length(100.0, 1, 30.0), 30.0);
-    assert_eq!(equal_length(0.3, 50, 30.0), SHORTEST_PIECE);
+    assert_eq!(equal_length(kept(100.0), 100.0, 1, 30.0), 30.0);
+    assert_eq!(equal_length(kept(0.3), 0.3, 50, 30.0), SHORTEST_PIECE);
+    // + always gives one more, where a length rounded to the hundredth
+    // came back to the same count (20 s at 0.11 s: 182 pieces)
+    let at = |count| piece_bounds_of(20.0, equal_length(kept(20.0), 20.0, count, 30.0));
+    for count in [181, 182, 183, 184, 199, 200] {
+        assert_eq!(at(count), count);
+    }
     // 74 s needs 3 pieces at least; 30 s exactly fits in one
     assert_eq!(count_range(74.0, 30.0).0, 3);
     assert_eq!(count_range(30.0, 30.0).0, 1);
@@ -295,19 +305,45 @@ fn piece_bounds_of(kept: f32, length: f32) -> usize {
     piece_bounds(options, kept).len()
 }
 
+/// The rows and the strip list the pieces the upload makes: the same
+/// sample ranges, where seconds rounded made one fewer (6 s at 0.12 s).
+#[test]
+fn the_pieces_shown_are_the_pieces_uploaded() {
+    for (seconds, length) in [(6.0_f32, 0.12_f32), (6.0, 0.5), (20.0, 0.11), (3.2, 1.0)] {
+        let source = Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.1; (sound::RATE as f32 * seconds) as usize],
+        };
+        let options = sound::Options {
+            segment: Some(length),
+            ..Default::default()
+        };
+        let bounds = piece_bounds(options, source.duration());
+        assert_eq!(bounds.len(), options.pieces(&source).expect("pieces"), "{seconds} s at {length} s");
+        let last = sound::Options {
+            piece: Some(bounds.len() - 1),
+            ..options
+        };
+        let range = last.range(&source).expect("the last piece goes up");
+        assert!((bounds[bounds.len() - 1].0 - range.start as f32 / sound::RATE as f32).abs() < 1e-5);
+    }
+}
+
 #[test]
 fn pieces_rows_and_strip_pick_what_the_preview_plays() {
     let h = Harness::new(vec![0.2; 44100 * 3]);
     let mut editor = h.editor();
     let split = h.rect(("sound_split", h.id)).center();
     drop(h.click(&mut editor, split));
-    assert_eq!(editor.options.segment, Some(1.5), "on: two equal pieces");
+    let near = |editor: &sound::Editor, seconds: f32| editor.options.segment.is_some_and(|length| (length - seconds).abs() < 1e-4);
+    assert!(near(&editor, 1.5), "on: two equal pieces");
     let (output, _) = h.frame(&mut editor, Vec::new());
     assert!(text_at(&output, &aurora_i18n::tr!("import-pieces-count", count = 2)).is_some());
     // + adds a piece, the pieces staying equal
     let more = h.rect(("sound_piece_more", h.id)).center();
     drop(h.click(&mut editor, more));
-    assert_eq!(editor.options.segment, Some(1.0));
+    assert!(near(&editor, 1.0));
     // A set length: + lengthens by half a second
     let (output, _) = h.frame(&mut editor, Vec::new());
     let set_length = text_at(&output, aurora_i18n::tr!("import-pieces-set-length")).expect("mode");
@@ -347,18 +383,19 @@ fn pieces_rows_and_strip_pick_what_the_preview_plays() {
 fn a_sound_longer_than_the_grid_plays_is_always_cut() {
     let h = Harness::new(vec![0.2; 44100 * 40]);
     let mut editor = h.editor();
-    assert_eq!(editor.options.segment, Some(20.0), "40 s: two pieces of 20 s");
+    let twenty = |editor: &sound::Editor| editor.options.segment.is_some_and(|length| (length - 20.0).abs() < 1e-4);
+    assert!(twenty(&editor), "40 s: two pieces of 20 s");
     // the switch is held on
     let split = h.rect(("sound_split", h.id)).center();
     drop(h.click(&mut editor, split));
-    assert_eq!(editor.options.segment, Some(20.0));
+    assert!(twenty(&editor));
     let (output, _) = h.frame(&mut editor, Vec::new());
     assert!(text_at(&output, &aurora_i18n::tr!("import-pieces-must", limit = 30)).is_some());
     // − cannot go below what the grid takes
     let more = h.rect(("sound_piece_more", h.id));
     let less = more.center() - Vec2::new(more.width() + 2.0 + 84.0 + 2.0, 0.0);
     drop(h.click(&mut editor, less));
-    assert_eq!(editor.options.segment, Some(20.0));
+    assert!(twenty(&editor));
 }
 
 #[test]
@@ -387,9 +424,61 @@ fn the_stage_listens_from_a_click_and_pause_keeps_the_place() {
             .any(|action| matches!(action, Action::SeekSound(entry, position) if *entry == h.id && (*position - 1.0).abs() < 0.05)),
         "a second click seeks"
     );
-    // pause keeps the place for the next play
+    // the app applies that seek; pause then keeps the new place
+    assert!(editor.seek(1.0).is_some());
     let play = h.rect(("sound_play_button", h.id)).center();
     let actions = h.click(&mut editor, play);
     assert!(actions.iter().any(|action| matches!(action, Action::Play(_, false))));
-    assert!(editor.start_at.is_some_and(|start| start >= 0.9), "paused where it was");
+    assert!(
+        editor.start_at.is_some_and(|start| (0.95..1.5).contains(&start)),
+        "paused where the seek put it, not near 2 s: {:?}",
+        editor.start_at
+    );
+}
+
+/// A piece row's pause keeps the place, and the same row then goes on from
+/// there; another row starts from its own beginning.
+#[test]
+fn a_piece_row_pauses_and_goes_on_from_the_same_place() {
+    let h = Harness::new(vec![0.2; 44100 * 3]);
+    let mut editor = h.editor();
+    editor.options.segment = Some(1.0);
+    drop(h.frame(&mut editor, Vec::new()));
+    let second = h.rect(("sound_piece_row", h.id, 1usize)).center();
+    drop(h.click(&mut editor, second));
+    assert_eq!(editor.preview_piece, Some(1));
+    let clip = aurora_audio::SoundClip::from_pcm(&vec![0.2; 44100], 1, sound::RATE);
+    let _ = editor.start(clip, 1.0);
+    assert!(editor.seek(0.5).is_some());
+    let actions = h.click(&mut editor, second);
+    assert!(actions.iter().any(|action| matches!(action, Action::Play(_, false))));
+    let paused = editor.start_at.expect("the place kept");
+    assert!((0.45..0.9).contains(&paused), "{paused}");
+    editor.stop();
+    let actions = h.click(&mut editor, second);
+    assert!(actions.iter().any(|action| matches!(action, Action::Play(_, true))));
+    assert_eq!(editor.start_at, Some(paused), "goes on from the pause");
+    let first = h.rect(("sound_piece_row", h.id, 0usize)).center();
+    drop(h.click(&mut editor, first));
+    assert_eq!(
+        (editor.preview_piece, editor.start_at),
+        (Some(0), None),
+        "another piece from its start"
+    );
+}
+
+/// A one-sample file keeps its sample whatever the start handle does.
+#[test]
+fn a_one_sample_sound_keeps_its_sample() {
+    let h = Harness::new(vec![0.5]);
+    let mut editor = h.editor();
+    drop(h.frame(&mut editor, Vec::new()));
+    let handle = h.rect(("sound_trim_handle_rect", h.id, true));
+    let wave = h.rect(("sound_waveform", h.id));
+    let target = egui::pos2(wave.right(), handle.center().y);
+    drop(h.frame(&mut editor, press(handle.center(), true)));
+    drop(h.frame(&mut editor, vec![egui::Event::PointerMoved(target)]));
+    drop(h.frame(&mut editor, press(target, false)));
+    let rendered = editor.preview_options(&h.source).render(&h.source).expect("still playable");
+    assert_eq!(rendered.mono.len(), 1);
 }

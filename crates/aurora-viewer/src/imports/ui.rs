@@ -1,13 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloatermodelpreview.cpp, newview/llfloatermodelpreview.h,
+//   [Firestorm] newview/llfloatermodelpreview.cpp, newview/llfloatermodelpreview.h,
 //   newview/llmeshrepository.h
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llfloaterimagepreview.cpp
+//   [Firestorm] newview/llfloaterimagepreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_image_preview.xml
+//   [Firestorm] newview/skins/default/xui/en/floater_image_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

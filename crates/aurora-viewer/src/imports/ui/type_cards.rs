@@ -1,9 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp
+//   [Firestorm] newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/floater_animation_bvh_preview.xml
+//   [Firestorm] newview/skins/default/xui/en/floater_animation_bvh_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -16,7 +16,7 @@
 //! pieces every type's cards share (a labelled row, a row of choice tiles).
 //! Materials and sounds lay out their cards in their own panels with these.
 //!
-//! The options and their rules are the Legacy Viewer's: LLFloaterImagePreview
+//! The options and their rules are the Second Life viewer's: LLFloaterImagePreview
 //! (indra/newview/llfloaterimagepreview.cpp) for textures, LLFloaterBvhPreview
 //! (indra/newview/llfloaterbvhpreview.cpp, floater_animation_bvh_preview.xml)
 //! for animations, both originally LGPL 2.1; the layout is the import

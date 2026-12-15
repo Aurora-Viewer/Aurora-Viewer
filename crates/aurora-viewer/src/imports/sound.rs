@@ -32,19 +32,24 @@ impl Default for Options {
 }
 impl Options {
     fn selection(self, sound: &Sound) -> Result<Range<usize>, String> {
-        let end = self.end.unwrap_or(sound.duration());
+        self.selection_in(sound.mono.len())
+    }
+    /// The part kept of `len` samples, in samples.
+    fn selection_in(self, len: usize) -> Result<Range<usize>, String> {
+        let duration = len as f32 / RATE as f32;
+        let end = self.end.unwrap_or(duration);
         if !self.gain.is_finite()
             || !(0.0..=MAX_GAIN).contains(&self.gain)
             || !self.start.is_finite()
             || !end.is_finite()
             || self.start < 0.0
             || end <= self.start
-            || end > sound.duration() + 0.0001
+            || end > duration + 0.0001
         {
             return Err(aurora_i18n::tr!("import-sound-edit-invalid").into());
         }
         let start = (self.start * RATE as f32).round() as usize;
-        let end = ((end * RATE as f32).round() as usize).min(sound.mono.len());
+        let end = ((end * RATE as f32).round() as usize).min(len);
         if start >= end {
             return Err(aurora_i18n::tr!("import-sound-edit-invalid").into());
         }
@@ -58,6 +63,23 @@ impl Options {
             Some(_) => Err(aurora_i18n::tr!("import-sound-edit-invalid").into()),
             None => Ok(None),
         }
+    }
+    /// Each piece's samples of a sound of `len` samples, as the upload cuts
+    /// them: the part kept, every `segment` seconds, the last shorter.
+    pub fn piece_ranges(self, len: usize) -> Result<Vec<Range<usize>>, String> {
+        let range = self.selection_in(len)?;
+        let Some(chunk) = self.chunk()?.filter(|chunk| *chunk > 0) else {
+            return Ok(vec![range]);
+        };
+        Ok(range
+            .clone()
+            .step_by(chunk)
+            .map(|start| start..(start + chunk).min(range.end))
+            .collect())
+    }
+    /// How many samples the part kept of a sound of `len` samples holds.
+    pub fn kept_samples(self, len: usize) -> Option<usize> {
+        self.selection_in(len).ok().map(|range| range.len())
     }
     pub fn pieces(self, sound: &Sound) -> Result<usize, String> {
         let range = self.selection(sound)?;
@@ -250,7 +272,8 @@ pub fn spectrum(mono: &[f32]) -> Vec<f32> {
     let mut im = vec![0.0_f32; N];
     let span = mono.len().saturating_sub(N);
     for frame in 0..SPECTRUM_FRAMES {
-        let at = frame * span / SPECTRUM_FRAMES;
+        // the first window at the start, the last one ending at the end
+        let at = frame * span / (SPECTRUM_FRAMES - 1).max(1);
         for i in 0..N {
             re[i] = mono.get(at + i).copied().unwrap_or(0.0) * window[i];
             im[i] = 0.0;
@@ -315,6 +338,23 @@ pub fn piece_name(name: &str, index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The spectrum's last column reaches the sound's end: a tone in its
+    /// last 90 ms shows there.
+    #[test]
+    fn the_spectrum_reaches_the_end_of_the_sound() {
+        let mut mono = vec![0.0_f32; RATE as usize * 20];
+        let tail = (RATE as f32 * 0.09) as usize;
+        let len = mono.len();
+        for (i, sample) in mono[len - tail..].iter_mut().enumerate() {
+            *sample = (std::f32::consts::TAU * 1000.0 * i as f32 / RATE as f32).sin() * 0.8;
+        }
+        let levels = spectrum(&mono);
+        let last = &levels[levels.len() - SPECTRUM_BANDS..];
+        let first = &levels[..SPECTRUM_BANDS];
+        let loudest = |frame: &[f32]| frame.iter().copied().fold(0.0_f32, f32::max);
+        assert!(loudest(last) > loudest(first) + 0.3, "{} vs {}", loudest(last), loudest(first));
+    }
 
     #[test]
     fn sound_preview_seek_uses_a_playback_offset_within_the_selection() {

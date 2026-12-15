@@ -171,6 +171,9 @@ impl Asset {
         entry.view.pan = self.pan;
         entry.view.edges = self.edges;
         entry.view.uv = self.uv;
+        // kept on an entry that could not be restored too, so the next save
+        // keeps how to build it again once its files are back
+        entry.loose_maps.clone_from(&self.loose_maps);
         let paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
         entry.watch = Some(local::Watch::new(paths.into_iter().chain(self.watched.iter().cloned()).collect()));
         entry.local_saved = Some(self.clone());
@@ -1406,5 +1409,21 @@ mod tests {
         assert!(matches!(imports.entries[0].source, Some(Source::Texture(_))));
         assert_eq!(imports.entries[0].id, id);
         assert!(imports.entries[0].local);
+    }
+
+    /// A saved loose material whose maps are missing comes back unavailable
+    /// with its list of maps, so the next save keeps it and it can be built
+    /// again once the files are back.
+    #[test]
+    fn a_loose_material_that_cannot_be_restored_keeps_its_maps() {
+        let maps = vec![PathBuf::from("gone/Crate_BaseColor.png"), PathBuf::from("gone/Crate_Normal.png")];
+        let mut entry = Entry::new(maps[0].clone(), Err("missing".into()), Default::default());
+        entry.local = true;
+        entry.loose_maps = maps.clone();
+        let saved = Asset::capture(&entry);
+        assert!(saved.restore(&Preferences::default()).is_err());
+        let unavailable = saved.unavailable("missing".into());
+        assert_eq!(unavailable.loose_maps, maps);
+        assert_eq!(Asset::capture(&unavailable).loose_maps, maps, "the next save keeps them");
     }
 }

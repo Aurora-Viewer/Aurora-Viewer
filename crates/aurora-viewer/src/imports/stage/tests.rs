@@ -353,6 +353,43 @@ fn a_staged_local_preview_comes_back_when_its_row_leaves() {
     assert!(Imports::listed(back), "Only in your viewer again");
     // a twin made by Preview (Try it on) is no local preview of its own
     assert!(!imports.unstage(row));
+    // a check running when the watch moves is not waited for: the new
+    // owner checks again at once
+    if let Some(local) = imports.entries.iter_mut().find(|entry| entry.id == id) {
+        let mut watch = local::Watch::new(vec![local.path.clone()]);
+        watch.pending = true;
+        local.watch = Some(watch);
+    }
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    let next = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == row)
+        .and_then(|entry| entry.watch.as_ref())
+        .map(|watch| (watch.pending, watch.next));
+    assert!(
+        next.is_some_and(|(pending, at)| !pending && at <= std::time::Instant::now()),
+        "the row checks now"
+    );
+    if let Some(watch) = imports
+        .entries
+        .iter_mut()
+        .find(|entry| entry.id == row)
+        .and_then(|entry| entry.watch.as_mut())
+    {
+        watch.pending = true;
+    }
+    assert!(imports.unstage(row));
+    let back = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.watch.as_ref())
+        .expect("watch back");
+    assert!(!back.pending, "not waiting for the row's answer");
+    imports.entries.retain(|entry| entry.id != row);
     // its row gone another way (uploaded and retired): back too, not removed
     let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
     assert_eq!(staged, 1);

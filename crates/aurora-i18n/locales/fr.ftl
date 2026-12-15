@@ -1155,6 +1155,7 @@ import-preview-camera-help = Glisser : tourner · Maj + glisser ou bouton du mil
 import-preview-reset-view = Réinitialiser la vue
 import-preview-sphere = Sphère
 import-preview-cube = Cube
+import-map-from-inventory = Depuis votre inventaire
 import-no-map = Aucune
 keybinds-import-files = Ouvrir la fenêtre d’import
 keybinds-hide-interface = Masquer / afficher l'interface

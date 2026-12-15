@@ -1,10 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/llmaterialeditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Materials made from loose image files: the maps a texturing tool writes
 //! side by side ("Dress_BaseColor.png", "Dress_Normal.png", "Dress_ORM.png"
 //! or separate roughness, metallic and occlusion maps) become one material,
 //! instead of as many textures.
 //!
 //! An Aurora addition (human design, 2026-11-28, kits from a folder): the
-//! Legacy Viewer builds a material only from a glTF file. The material is
+//! Second Life viewer builds a material only from a glTF file. The material is
 //! the same as LLMaterialEditor would make from a glTF naming those maps:
 //! its maps go up first as its textures, named like a glTF import's
 //! (texture_names), then their ids are written into it. Maps it uses are not
@@ -24,6 +35,9 @@ pub(super) enum Role {
     /// Occlusion, roughness and metallic already packed (ORM, or ARM, the
     /// same layout).
     Orm,
+    /// glTF's metallic-roughness map: green roughness, blue metallic, and a
+    /// red channel nothing reads, so not taken as occlusion.
+    MetallicRoughness,
     Roughness,
     Metallic,
     Occlusion,
@@ -37,8 +51,8 @@ const ENDINGS: &[(&str, Role)] = &[
     ("occlusionroughnessmetallic", Role::Orm),
     ("ambient_occlusion", Role::Occlusion),
     ("ambientocclusion", Role::Occlusion),
-    ("metallic_roughness", Role::Orm),
-    ("metallicroughness", Role::Orm),
+    ("metallic_roughness", Role::MetallicRoughness),
+    ("metallicroughness", Role::MetallicRoughness),
     ("normal_directx", Role::Normal(true)),
     ("normal_opengl", Role::Normal(false)),
     ("normaldirectx", Role::Normal(true)),
@@ -116,9 +130,26 @@ impl Group {
             _ => None,
         })
     }
-    /// The files it reads, which are then not loaded as textures.
+    /// The packed map it takes, ORM before metallic-roughness.
+    fn packed(&self) -> Option<(&PathBuf, Role)> {
+        [Role::Orm, Role::MetallicRoughness]
+            .into_iter()
+            .find_map(|role| self.map(role).map(|path| (path, role)))
+    }
+    /// The files the material reads, which are then not loaded as
+    /// textures: separate roughness and metallic maps are left out when a
+    /// packed map already gives them (they then load as textures), and a
+    /// separate occlusion map goes into the packed one.
     pub fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.maps.iter().map(|(_, path)| path)
+        let packed = self.packed().map(|(_, role)| role);
+        self.maps
+            .iter()
+            .filter(move |(role, _)| match role {
+                Role::Orm | Role::MetallicRoughness => Some(*role) == packed,
+                Role::Roughness | Role::Metallic => packed.is_none(),
+                _ => true,
+            })
+            .map(|(_, path)| path)
     }
 }
 
@@ -201,12 +232,17 @@ pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<E
         };
         images[1] = Some(named(pixels, Some(path), 1, &label(path)));
     }
-    if let Some(path) = group.map(Role::Orm) {
-        let pixels = aurora_assets::import_material::orm(Some(&decode(path, true)?), None, true)?
+    let read = |role| group.map(role).map(|path| decode(path, true)).transpose();
+    if let Some((path, role)) = group.packed() {
+        // a separate occlusion map takes the red channel, as a glTF import
+        // merges one; without it an ORM keeps its own red, and a
+        // metallic-roughness map's unused red becomes no occlusion (white)
+        let occlusion = read(Role::Occlusion)?;
+        let keep_red = role == Role::Orm || occlusion.is_some();
+        let pixels = aurora_assets::import_material::orm(Some(&decode(path, true)?), occlusion.as_ref(), keep_red)?
             .ok_or_else(|| AssetError::invalid("metallic-roughness map"))?;
         images[2] = Some(named(pixels, Some(path), 2, &label(path)));
     } else {
-        let read = |role| group.map(role).map(|path| decode(path, true)).transpose();
         let (occlusion, roughness, metallic) = (read(Role::Occlusion)?, read(Role::Roughness)?, read(Role::Metallic)?);
         if let Some(packed) = aurora_assets::import_material::pack(occlusion.as_ref(), roughness.as_ref(), metallic.as_ref())? {
             // packed from several files: named after the material, like an

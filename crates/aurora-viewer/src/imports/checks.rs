@@ -1,9 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/floater_model_preview.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The import window's "Checked for you" (human design, 2026-11-28): what
 //! the window noticed about an item before it goes up, each with a one-press
 //! fix, "Leave it", and Undo; and the "set for you" lines, which say what it
 //! already decided on its own.
 //!
-//! These are Aurora additions: the Legacy Viewer's import floaters only show
+//! These are Aurora additions: the Second Life viewer's import floaters only show
 //! their settings. Every fix sets a setting the item's cards already have, to
 //! a value the user could pick there, and none is applied without a press: a
 //! tip suggests, it never refuses a choice.
@@ -186,7 +197,7 @@ pub fn fix(entry: &mut Entry, check: Check, limit_texture_size: bool, actions: &
         (Some(Source::Mesh(draft)), Kind::NoPhysics) => {
             draft.one_press_fix();
             let old = draft.options.clone();
-            // the Lowest level, as the Legacy Viewer's physics combo names it
+            // the Lowest level, as the Second Life viewer's physics combo names it
             draft.options.physics_source = 0;
             draft.options.decompose = false;
             let undo = Undo::Physics {

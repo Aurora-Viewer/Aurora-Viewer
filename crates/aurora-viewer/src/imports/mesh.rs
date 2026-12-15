@@ -35,7 +35,7 @@ pub enum LodSource {
     /// Automatic generation retains the Legacy Viewer's chain and saved identity.
     #[serde(alias = "Auto", alias = "Combine", alias = "Fast")]
     Legacy,
-    /// The Legacy Viewer's "Generate Precise" and "Generate Sloppy"
+    /// The Second Life viewer's "Generate Precise" and "Generate Sloppy"
     /// (MeshOptCombine and MeshOptSloppy in floater_model_preview.xml).
     Precise,
     Sloppy,
@@ -64,7 +64,7 @@ fn by_triangles(lod: &Lod) -> bool {
 /// level using the one above, or limited by error (no number of triangles to
 /// compare), is passed over.
 ///
-/// The Legacy Viewer takes each level's limit as typed
+/// The Second Life viewer takes each level's limit as typed
 /// (LLModelPreview::genMeshOptimizerLODs), so a lower level may ask for more
 /// than the one above; Aurora keeps them in order (human decision,
 /// 2026-11-30): a farther level never holds more detail than a nearer one.

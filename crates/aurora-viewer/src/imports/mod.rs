@@ -109,7 +109,7 @@ pub enum ImageSizeLimit {
     Size1024,
     Size2048,
     /// An Aurora addition (the import window's size tiles): smaller than
-    /// any of the Legacy Viewer's choices, never larger.
+    /// any of the Second Life viewer's choices, never larger.
     Size512,
 }
 impl ImageSizeLimit {
@@ -607,7 +607,9 @@ pub(super) enum Worker {
     Loaded(Uuid, Vec<Entry>),
     Reloaded(Uuid, Result<Vec<Entry>, String>),
     /// A LiveMesh row's new levels, with the digest they were asked at.
-    LiveUpdated(Uuid, Box<Entry>, u64),
+    /// A row's new levels from Blender: the row, the object, the levels,
+    /// their digest, and whether a person asked for them.
+    LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
     Encoded(Uuid, Result<Vec<u8>, String>),
     Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
     Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>),
@@ -629,6 +631,8 @@ pub(super) enum Worker {
     Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>),
     Remote(Uuid, LocalImage),
     Audio(Uuid, Uuid, aurora_audio::SoundClip, f32),
+    /// A sound preview that could not be made: Play is free again.
+    AudioFailed(Uuid, Uuid),
     Animation(Uuid, Uuid, Arc<crate::scene::anim::BoundAnim>),
 }
 pub enum Playback {
@@ -1564,11 +1568,16 @@ impl Imports {
                         self.active = Some(id);
                     }
                 }
-                Worker::LiveUpdated(id, updated, digest) => {
+                Worker::LiveUpdated(id, source, updated, digest, explicit) => {
+                    self.live.applying.remove(&source);
                     let held = self.entries.iter().find(|e| e.id == id).is_some_and(|e| self.live_held(e));
+                    // Import in the LiveMesh window takes them even when
+                    // the row does not follow on its own; never a row now
+                    // detached from that object
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && !held
-                        && entry.live_follow
+                        && entry.live_source == Some(source)
+                        && (entry.live_follow || explicit)
                     {
                         live::follow(entry, *updated, digest, &mut self.discarded_quotes, jobs);
                     }
@@ -1736,7 +1745,10 @@ impl Imports {
                         && let Some(watch) = &mut entry.watch
                     {
                         watch.pending = false;
-                        changed = stamp != watch.stamp || (entry.source.is_none() && stamp.iter().all(|(_, value)| value.is_some()));
+                        // Refresh automatically turned off while the check
+                        // ran: nothing reloads (Reload still does)
+                        changed = entry.local_live
+                            && (stamp != watch.stamp || (entry.source.is_none() && stamp.iter().all(|(_, value)| value.is_some())));
                     }
                     // A change whose reload cannot start now (one already
                     // running) stays unseen and is noticed again at the next
@@ -1890,6 +1902,12 @@ impl Imports {
                 Worker::Audio(request, entry, clip, duration) if self.play_request == Some(request) => {
                     self.playback.push(Playback::Audio { entry, clip, duration })
                 }
+                Worker::AudioFailed(request, id) if self.play_request == Some(request) => {
+                    self.play_request = None;
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                        entry.sound.preparing = false;
+                    }
+                }
                 Worker::Animation(request, id, animation) if self.play_request == Some(request) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.player.request = Some(request);
@@ -2031,9 +2049,8 @@ impl Imports {
         let wake = ctx.clone();
         jobs.execute(move || {
             match source {
-                Source::Sound(sound) => {
-                    let preview = sound_options.render(&sound);
-                    if let Ok(preview) = preview {
+                Source::Sound(sound) => match sound_options.render(&sound) {
+                    Ok(preview) => {
                         let duration = preview.duration();
                         let _ = tx.send(Worker::Audio(
                             request,
@@ -2042,7 +2059,11 @@ impl Imports {
                             duration,
                         ));
                     }
-                }
+                    Err(error) => {
+                        log::warn!("import: no sound preview: {error}");
+                        let _ = tx.send(Worker::AudioFailed(request, id));
+                    }
+                },
                 Source::Animation { animation, .. } => {
                     let _ = tx.send(Worker::Animation(
                         request,

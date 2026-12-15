@@ -1023,8 +1023,11 @@ pub(super) fn load_paths(
     filters: [bool; 5],
 ) -> Vec<Entry> {
     let mut entries = Vec::new();
-    // several map images of one material dropped or chosen together
-    let paths = if choice == Choice::Bulk && !local && paths.len() > 1 {
+    // several map images of one material dropped or chosen together, while
+    // materials are among the types asked for: with Textures alone, the
+    // maps stay textures
+    let material = Imports::type_index(Choice::Material).is_some_and(|index| filters[index]);
+    let paths = if choice == Choice::Bulk && !local && paths.len() > 1 && material {
         let (materials, consumed) = loose_material::extract(&paths, options);
         entries.extend(materials.into_iter().map(|(_, entry)| entry));
         paths.into_iter().filter(|path| !consumed.contains(path)).collect()
