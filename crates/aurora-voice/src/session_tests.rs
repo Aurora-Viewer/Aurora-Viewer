@@ -534,8 +534,9 @@ fn check_loopback_channel(channel: ChannelKind) {
     };
     let http = VoiceHttp::of_one_session(reqwest::Client::builder().no_proxy().build().unwrap());
     let session = VoiceSession::connect(http, params, sink);
+    // the avatar's head, as the viewer gives it (1 m above the avatar)
     session.set_position(
-        DVec3::new(256_100.0, 256_200.0, 22.0),
+        DVec3::new(256_100.0, 256_200.0, 23.0),
         Quat::IDENTITY,
         DVec3::new(256_101.0, 256_200.0, 24.0),
         Quat::IDENTITY,
@@ -617,7 +618,7 @@ fn check_loopback_channel(channel: ChannelKind) {
 
     // Exercise the periodic position path as well as the initial join.
     session.set_position(
-        DVec3::new(256_110.0, 256_200.0, 22.0),
+        DVec3::new(256_110.0, 256_200.0, 23.0),
         Quat::from_rotation_z(1.0),
         DVec3::new(256_111.0, 256_200.0, 24.0),
         Quat::from_rotation_z(1.0),
