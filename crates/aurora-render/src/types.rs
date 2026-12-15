@@ -141,7 +141,10 @@ pub struct SkinVertex {
 
 /// The packed weight of a joint influence, 0.0..=1.0 in 65535 steps.
 pub fn pack_skin_weight(w: f32) -> u16 {
-    (w.clamp(0.0, 1.0) * 65535.0).round() as u16
+    // Double the scale exactly so the truncated integer retains the
+    // half-step bit. Rounding the shift then matches f32::round, ties up.
+    let twice = (w.clamp(0.0, 1.0) * (2.0 * 65535.0)) as i32;
+    ((twice + 1) >> 1) as u16
 }
 
 /// Terrain has no skeleton: its parallel stream holds octahedral
@@ -410,7 +413,8 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
+    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
 }
@@ -715,6 +719,47 @@ impl BlendPrecision {
     }
 }
 
+/// Bounds on raw texture alpha times base alpha in the rigged passes.
+/// `Half` and `Opaque` are upper bounds only. Even `Opaque` can have
+/// holes. The uniform variants also exclude every texel below 0.5.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RiggedCoverage {
+    Fringe,
+    Half,
+    Opaque,
+    UniformHalf,
+    UniformOpaque,
+}
+
+impl RiggedCoverage {
+    /// Only these fixed slot numbers have a permanent one-texel texture
+    /// with full alpha. A streaming slot may point at such a layer for
+    /// one frame and change without any write to the draw record.
+    pub(crate) fn fixed_alpha(slot: u32) -> bool {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, WHITE};
+        matches!(slot, WHITE | FLAT_NORMAL | BLACK | PLACEHOLDER | MISSING)
+    }
+
+    pub(crate) fn of(record: &DrawRecord) -> Self {
+        let alpha = record.base_color[3];
+        // depth_contact gives the solid core of a portal full coverage.
+        // fs_blend handles its surface before testing the split.
+        if record.flags[0] & flags::PORTAL_EFFECT != 0 || !alpha.is_finite() {
+            return Self::Opaque;
+        }
+        // UNORM texture alpha is at most one. Leave equality to the shader.
+        if alpha < 0.5 {
+            return Self::Fringe;
+        }
+        match (Self::fixed_alpha(record.tex[0]), alpha < 0.95) {
+            (false, true) => Self::Half,
+            (false, false) => Self::Opaque,
+            (true, true) => Self::UniformHalf,
+            (true, false) => Self::UniformOpaque,
+        }
+    }
+}
+
 /// How the blended faces of rigged meshes (`DrawLists::blend_depth`) write
 /// depth.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -853,6 +898,9 @@ pub struct DrawLists {
     /// behind it (eyelashes) whatever the order of the two objects
     /// (LLDrawPoolAlpha::render: forwardRender(true) first, depth written).
     pub blend_depth: usize,
+    /// Filled at packet submission from this frame's draw records, in
+    /// the order of the rigged prefix. Missing entries keep every face.
+    pub blend_coverage: Vec<RiggedCoverage>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
@@ -1075,6 +1123,7 @@ impl DrawLists {
         self.blend_double_sided.clone_from(&src.blend_double_sided);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
+        self.blend_coverage.clone_from(&src.blend_coverage);
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
@@ -1148,6 +1197,7 @@ impl DrawLists {
         self.blend.clear();
         self.blend_under_water.clear();
         self.blend_depth = 0;
+        self.blend_coverage.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
@@ -3301,8 +3351,10 @@ impl MemoryWork {
 }
 
 /// Steps of the renderer's frame (`Backend::render`), in frame order
-/// (AURORA_PROFILE).
-pub const RENDER_PHASES: [&str; 17] = [
+/// (AURORA_PROFILE). `poll` is the device's poll after the present, where
+/// wgpu cleans up the frames the GPU finished: the texture pages emptied
+/// meanwhile give their memory back to the driver there (dedicated.rs).
+pub const RENDER_PHASES: [&str; 18] = [
     "acquire",
     "tessellate",
     "resources",
@@ -3320,6 +3372,7 @@ pub const RENDER_PHASES: [&str; 17] = [
     "finish",
     "submit",
     "present",
+    "poll",
 ];
 
 /// What the GPU time of a frame goes to (performance panel). Each one
@@ -3483,6 +3536,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn packed_skin_weights_match_float_round_at_every_half_step() {
+        let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
+        for step in 0..u16::MAX {
+            let tie = (f32::from(step) + 0.5) / 65535.0;
+            for w in [tie.next_down(), tie, tie.next_up()] {
+                check(w);
+            }
+        }
+        for w in [0.0, 1.0, -0.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(w);
+        }
+    }
 
     #[test]
     fn small_weights_on_long_bone_offsets_deform_smoothly() {
@@ -3655,6 +3722,7 @@ mod tests {
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
+        scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
         scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
@@ -3718,6 +3786,7 @@ mod tests {
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
+        assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
         assert!(packet.selection_occlusion);
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));

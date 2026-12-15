@@ -157,7 +157,7 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.saved_regions").row_with(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-help"),
             &Nothing,
@@ -783,17 +783,22 @@ fn quality(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-presets"), |cx| {
         let p = cx.p;
-        cx.wide().keywords(tr!("ui-options-preset-custom")).row_with(
-            tr!("ui-options-preset-level"),
-            tr!("ui-options-preset-level-help"),
-            // a level writes the page's settings: they are the rows below
+        cx.link_as("graphics.level")
+            .wide()
+            .keywords(tr!("ui-options-preset-custom"))
+            .row_with(
+                tr!("ui-options-preset-level"),
+                tr!("ui-options-preset-level-help"),
+                // a level writes the page's settings: they are the rows below
+                &Nothing,
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+            );
+        cx.link_as("graphics.saved_profiles").below().row_with(
+            tr!("graphics-saved-title"),
+            tr!("graphics-saved-help"),
             &Nothing,
-            |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+            |ui, s, st, _| super::super::saved_graphics::controls(ui, &p, s, st),
         );
-        cx.below()
-            .row_with(tr!("graphics-saved-title"), tr!("graphics-saved-help"), &Nothing, |ui, s, st, _| {
-                super::super::saved_graphics::controls(ui, &p, s, st)
-            });
     });
     cx.group(tr!("ui-options-distance-and-detail"), |cx| {
         cx.slider(
@@ -1958,7 +1963,7 @@ fn world_look(cx: &mut Cx) {
             &field!(world_look.on),
         );
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.world_look_filters").row_with(
             tr!("ui-options-world-look-choose"),
             tr!("ui-options-world-look-choose-help"),
             &Nothing,
@@ -2313,6 +2318,8 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        // (Linux: its feature not made for want of video memory)
+        DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2542,6 +2549,21 @@ mod fg_status_tests {
         assert!(small_en.contains("Not running") && small_en.contains("64"), "{small_en}");
         assert!(text_in("en", "ui-options-dlss-fg-status-held-memory").contains("video memory"));
         assert!(text_in("en", "ui-options-dlss-fg-status-held-no-copy").contains("cannot be copied"));
+    }
+
+    #[test]
+    fn frame_generation_held_for_video_memory_says_it_waits_for_room() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::HeldForMemory,
+            ..DlssFgStatus::default()
+        });
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-held-room"));
+        let en = text_in("en", "ui-options-dlss-fg-status-held-room");
+        assert!(
+            en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
     }
 
     #[test]
