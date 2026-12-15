@@ -324,6 +324,11 @@ impl<T: Kept> Store<T> {
         }
     }
 
+    /// The grid whose regions are held.
+    pub fn grid(&self) -> &str {
+        &self.grid
+    }
+
     /// The grid we are on; another one starts empty. Whether it changed.
     pub fn set_grid(&mut self, grid: &str) -> bool {
         if self.grid == grid {

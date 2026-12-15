@@ -897,9 +897,15 @@ impl FarTerrain {
         }
     }
 
-    /// A region forgotten (Saved regions › Forget): its files are being
-    /// deleted, and what was read of them goes too.
-    pub fn forget(&mut self, cell: Cell) {
+    /// A region of `grid` forgotten (Saved regions › Forget): its files are
+    /// being deleted, and what was read of them goes too. Not while what is
+    /// held is another grid's (the far terrain is not updated with the
+    /// terrain hidden, and may still be on the last grid while the window
+    /// lists the new one): the same cell there is another region.
+    pub fn forget(&mut self, grid: &str, cell: Cell) {
+        if self.store.grid() != grid {
+            return;
+        }
         self.store.forget(cell);
         self.surveys.forget(cell);
         self.objects.forget(cell);
@@ -1601,6 +1607,17 @@ mod tests {
         let small = reach(16_000.0, 30.0, 20.0, Some(1_000_000.0));
         assert!((small - (4472.1 + 8944.3)).abs() < 1.0, "{small}");
         assert!(reach(16_000.0, 20.0, 20.0, Some(1_000_000.0)) < small);
+    }
+
+    #[test]
+    fn a_forget_of_another_grid_leaves_what_is_held() {
+        let mut far = FarTerrain::new(None);
+        far.store.set_grid("one");
+        far.marks.insert((1000, 1000), 7);
+        far.forget("two", (1000, 1000));
+        assert_eq!(far.marks.len(), 1);
+        far.forget("one", (1000, 1000));
+        assert!(far.marks.is_empty());
     }
 
     #[test]

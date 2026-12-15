@@ -41,11 +41,12 @@ impl App {
         );
         self.panels.far_regions = open;
         for cell in forgot {
-            if let Some(far) = &mut self.far_terrain {
-                far.forget(cell);
-            }
-            // (the window's grid, which the maps may not be on yet)
+            // (the window's grid, which the far terrain and the maps may
+            // not be on yet)
             if let Some(grid) = &place {
+                if let Some(far) = &mut self.far_terrain {
+                    far.forget(grid, cell);
+                }
                 self.map_tiles.surveys.forget(grid, cell);
             }
             log::info!("far terrain: saved region {cell:?} forgotten");
