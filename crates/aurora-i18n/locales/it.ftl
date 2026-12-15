@@ -13580,7 +13580,6 @@ poser-tip-sliders-show-detail = Mostra un cursore per ogni asse.
 poser-tip-sliders-hide = Regolazione fine
 poser-tip-sliders-hide-detail = Nasconde i cursori.
 poser-tip-reset = Ripristina la giuntura
-poser-tip-reset-detail = Maiusc+clic ripristina l'intera posa. Ctrl+Z annulla entrambe.
 poser-tip-reset-joint = Ripristina { $joint }
 poser-tip-reset-pose = Ripristina l'intera posa
 poser-tip-reset-pose-detail = Ogni giuntura torna dove era all'inizio. Ctrl+Z la annulla.

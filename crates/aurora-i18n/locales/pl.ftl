@@ -13913,7 +13913,6 @@ poser-tip-sliders-show-detail = Pokaż suwak dla każdej osi.
 poser-tip-sliders-hide = Dostrajanie
 poser-tip-sliders-hide-detail = Ukryj suwaki.
 poser-tip-reset = Resetuj staw
-poser-tip-reset-detail = Shift+klik resetuje całą pozę. Ctrl+Z cofa każde z nich.
 poser-tip-reset-joint = Resetuj: { $joint }
 poser-tip-reset-pose = Resetuj całą pozę
 poser-tip-reset-pose-detail = Każdy staw wraca do położenia początkowego. Ctrl+Z cofa to.

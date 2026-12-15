@@ -401,14 +401,26 @@ impl Session {
     /// Anamnesis's Update baseline, Anamnesis/Actor/Pages/PosePage.xaml.cs):
     /// resets come back to it and no joint counts as edited. Saves keep
     /// every change since the capture. Not an undo step: the pose is the
-    /// same.
+    /// same. It holds no pin: a reset takes pins off, whichever it is.
     pub fn set_starting_point(&mut self) {
-        self.base = self.pose.clone();
+        let mut base = (*self.pose).clone();
+        base.locks.clear();
+        self.base = Arc::new(base);
     }
     pub fn edited(&self, bone: usize) -> bool {
-        self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
-            || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
-            || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
+        moved(&self.pose, &self.base, bone)
+    }
+    /// Whether the joint differs from the capture: what closing loses and a
+    /// save keeps, wherever the starting point is.
+    pub fn posed(&self, bone: usize) -> bool {
+        moved(&self.pose, &self.capture, bone)
+    }
+    /// Whether a reset would change the joint: `edited`, or what only an
+    /// export shows (its origin, whether its rotation is held).
+    pub fn resettable(&self, bone: usize) -> bool {
+        self.edited(bone)
+            || self.pose.origin[bone].dot(self.base.origin[bone]).abs() < SAME_TURN
+            || self.pose.hold_rotation[bone] != self.base.hold_rotation[bone]
     }
     /// The pose an export writes: the user's changes on the rest skeleton,
     /// without what the captured pose brought (FSPoserAnimator::
@@ -457,4 +469,16 @@ fn rebase_pose(pose: &mut Pose, old: &SkeletonBase, new: &SkeletonBase) {
 pub(super) fn mirrored(rig: &Rig, q: Quat, from: usize, to: usize) -> Quat {
     let relative = rig.local_rot[from].inverse() * q;
     (rig.local_rot[to] * Quat::from_xyzw(-relative.x, relative.y, -relative.z, relative.w)).normalize()
+}
+/// Two rotations at least this close (the dot of their quaternions) are the
+/// same turn.
+const SAME_TURN: f32 = 0.9999999;
+/// Two positions or scales at most this far apart (squared) are the same.
+const SAME_PLACE: f32 = 1e-10;
+
+/// Whether `bone` is turned, moved or sized differently in the two poses.
+fn moved(pose: &Pose, other: &Pose, bone: usize) -> bool {
+    pose.rotations[bone].dot(other.rotations[bone]).abs() < SAME_TURN
+        || pose.positions[bone].distance_squared(other.positions[bone]) > SAME_PLACE
+        || pose.scales[bone].distance_squared(other.scales[bone]) > SAME_PLACE
 }

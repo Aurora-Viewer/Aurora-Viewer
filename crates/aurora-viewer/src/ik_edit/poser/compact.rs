@@ -824,7 +824,7 @@ impl Editor {
                 let detail = aurora_i18n::text(match reset {
                     controls::Operation::ResetAll => "poser-tip-reset-pose-detail",
                     controls::Operation::ResetGroup => "poser-tip-reset-group-detail",
-                    _ => "poser-tip-reset-detail",
+                    _ => "poser-tip-reset-parts-detail",
                 });
                 if square(ui, p, "restore", (&title, detail), false, self.reset_available(rig, reset)).clicked() {
                     self.pose_operation(rig, frame, reset);
@@ -883,14 +883,18 @@ impl Editor {
     /// (Shift) when any joint is edited or locked, `ResetGroup` (Ctrl) when
     /// one of the open tab's is; otherwise the joints `ResetJoint` resets
     /// (`reset_joints`: the selection, and in Mirror the counterparts).
+    /// Edited as a reset sees it (`Session::resettable`): what only an
+    /// export shows counts too.
     pub(super) fn reset_available(&self, rig: &Rig, reset: controls::Operation) -> bool {
         let Some(session) = self.poser.sessions.get(&self.poser.subject).filter(|s| s.enabled) else {
             // stopped: `pose_operation` leaves the pose as it is
             return false;
         };
-        let changed = |b: usize| session.edited(b) || session.pose.locks.contains_key(&b);
+        let changed = |b: usize| session.resettable(b) || session.pose.locks.contains_key(&b);
         match reset {
-            controls::Operation::ResetAll => !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.edited(b)),
+            controls::Operation::ResetAll => {
+                !session.pose.locks.is_empty() || (0..session.pose.rotations.len()).any(|b| session.resettable(b))
+            }
             controls::Operation::ResetGroup => self.group_joints(rig).into_iter().any(changed),
             _ => self.reset_joints().into_iter().any(changed),
         }

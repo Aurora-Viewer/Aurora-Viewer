@@ -64,6 +64,10 @@ impl Editor {
             Operation::ResetGroup => self.group_joints(rig),
             _ => self.reset_joints(),
         };
+        // a tab with nothing to reset is no step: redo stays
+        if matches!(operation, Operation::ResetGroup) && !self.reset_available(rig, operation) {
+            return;
+        }
         let release = self.poser.export_on_screen();
         let mut held: Vec<usize> = Vec::new();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
@@ -454,7 +458,7 @@ impl Editor {
         let tip = format!(
             "{}\n{}",
             aurora_i18n::text("poser-tip-reset"),
-            aurora_i18n::text("poser-tip-reset-detail")
+            aurora_i18n::text("poser-tip-reset-parts-detail")
         );
         if widgets::icon_button(ui, p, "restore", &tip, true) {
             self.pose_operation(rig, frame, Self::reset_clicked(ui));

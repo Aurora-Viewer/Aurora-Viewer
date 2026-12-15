@@ -13565,7 +13565,6 @@ poser-tip-sliders-show-detail = 為每個軸顯示滑塊。
 poser-tip-sliders-hide = 微調
 poser-tip-sliders-hide-detail = 隱藏滑塊。
 poser-tip-reset = 重設關節
-poser-tip-reset-detail = Shift+點選可重設整個姿勢。Ctrl+Z 可復原任一操作。
 poser-tip-reset-joint = 重設 { $joint }
 poser-tip-reset-pose = 重設整個姿勢
 poser-tip-reset-pose-detail = 所有關節都回到起始狀態。Ctrl+Z 可復原。

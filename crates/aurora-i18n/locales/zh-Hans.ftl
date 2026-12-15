@@ -13549,7 +13549,6 @@ poser-tip-sliders-show-detail = 为每个轴显示滑块。
 poser-tip-sliders-hide = 微调
 poser-tip-sliders-hide-detail = 隐藏滑块。
 poser-tip-reset = 重置关节
-poser-tip-reset-detail = Shift+单击可重置整个姿势。Ctrl+Z 可撤销任一操作。
 poser-tip-reset-joint = 重置 { $joint }
 poser-tip-reset-pose = 重置整个姿势
 poser-tip-reset-pose-detail = 所有关节都回到起始状态。Ctrl+Z 可撤销。

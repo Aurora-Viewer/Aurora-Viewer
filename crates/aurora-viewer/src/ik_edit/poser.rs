@@ -420,7 +420,7 @@ impl Editor {
     }
     /// The Other bones listed this frame: weighted by a rigged mesh of the
     /// subject, or moved by its pose (a loaded pose that bends a wing keeps
-    /// it reachable to reset). Aurora's own: the Legacy Viewer lists every
+    /// it reachable to reset, a starting point set on it too). Aurora's own: the Legacy Viewer lists every
     /// Other bone. The ones inside the body (`inner_bone`: the spine, the
     /// groin, the skull) go to the full window's list alone, never to the
     /// world nor the compact window, even used: the spine's are collapsed
@@ -432,7 +432,7 @@ impl Editor {
         let session = self.poser.sessions.get(&self.poser.subject);
         let (inner, outer): (std::collections::HashSet<String>, _) = (0..rig.len())
             .filter(|b| group(&rig.canonical_names[*b]) == OTHER_GROUP)
-            .filter(|b| self.poser.rigged.contains(b) || session.is_some_and(|s| s.edited(*b)))
+            .filter(|b| self.poser.rigged.contains(b) || session.is_some_and(|s| s.edited(*b) || s.posed(*b)))
             .map(|b| rig.canonical_names[b].clone())
             .partition(|name| inner_bone(name));
         self.poser.other_used = outer;

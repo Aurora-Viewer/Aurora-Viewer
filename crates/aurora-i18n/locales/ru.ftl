@@ -14047,7 +14047,6 @@ poser-tip-sliders-show-detail = Показать ползунок для каж�
 poser-tip-sliders-hide = Точная настройка
 poser-tip-sliders-hide-detail = Скрыть ползунки.
 poser-tip-reset = Сбросить сустав
-poser-tip-reset-detail = Щелчок с Shift сбрасывает всю позу. Ctrl+Z отменяет любое из этих действий.
 poser-tip-reset-joint = Сбросить сустав «{ $joint }»
 poser-tip-reset-pose = Сбросить всю позу
 poser-tip-reset-pose-detail = Все суставы вернутся в исходное положение. Ctrl+Z отменяет сброс.

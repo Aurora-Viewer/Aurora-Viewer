@@ -217,7 +217,7 @@ a continuous drag creates one checkpoint. The title bar's curved arrows undo
 and redo, as do Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), unless a text field has
 the keyboard or the build tools' window is in front of the poser's (their
 Undo then). Gestures bound to these keys wait while the poser is open. Reset joint, the tab's reset and
-Reset all restore the captured initial channels. T-pose restores the rig's neutral rotations.
+Reset all restore the starting point's channels (the captured ones until Set as starting point moves it) and take pins off. T-pose restores the rig's neutral rotations.
 
 Stop releases a subject's pose while retaining its edits for Start. Closing
 stops posing by default; disable that setting to keep poses with the window
