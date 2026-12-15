@@ -9208,11 +9208,21 @@ photo-saved = 保存しました：{ $name }
 photo-saved-title = 写真を保存しました
 photo-failed = 写真は保存されませんでした：{ $error }
 photo-draw-failed = 写真を描画できませんでした。
-photo-draw-why-memory = { $failed }ビデオメモリが不足していました。
-photo-draw-why-lost = { $failed }グラフィックカードが応答しなくなりました。
-photo-draw-why-late = { $failed }時間内に準備できませんでした。
-photo-draw-why-nothing = { $failed }レンダラーから画像が返されませんでした。
-photo-draw-why-360 = { $failed }３６０度画像の作成中でした。
+photo-draw-why-memory =
+    { $failed }
+    ビデオメモリが不足しています。
+photo-draw-why-lost =
+    { $failed }
+    グラフィックカードがリセットされました。
+photo-draw-why-late =
+    { $failed }
+    時間内に準備できませんでした。
+photo-draw-why-nothing =
+    { $failed }
+    画像が返されませんでした。
+photo-draw-why-360 =
+    { $failed }
+    ３６０度画像の作成中でした。
 photo-open = 開く
 photo-exit-full-frame = Escでフルフレームを終了
 photo-guide-thirds = 三分割法

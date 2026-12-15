@@ -9330,11 +9330,21 @@ photo-saved = Enregistrée : { $name }
 photo-saved-title = Photo enregistrée
 photo-failed = La photo n'a pas été enregistrée : { $error }
 photo-draw-failed = La photo n'a pas pu être rendue.
-photo-draw-why-memory = { $failed } La mémoire vidéo était insuffisante.
-photo-draw-why-lost = { $failed } La carte graphique ne répondait plus.
-photo-draw-why-late = { $failed } Elle n'a pas été prête à temps.
-photo-draw-why-nothing = { $failed } Le moteur de rendu n'a renvoyé aucune image.
-photo-draw-why-360 = { $failed } Une image 360° était en cours de création.
+photo-draw-why-memory =
+    { $failed }
+    Mémoire vidéo insuffisante.
+photo-draw-why-lost =
+    { $failed }
+    Carte graphique réinitialisée.
+photo-draw-why-late =
+    { $failed }
+    Pas prête à temps.
+photo-draw-why-nothing =
+    { $failed }
+    Aucune image reçue.
+photo-draw-why-360 =
+    { $failed }
+    Une image 360° est en cours.
 photo-open = Ouvrir
 photo-exit-full-frame = Échap pour quitter le plein cadre
 photo-guide-thirds = Règle des tiers

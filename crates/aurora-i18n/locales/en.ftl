@@ -9319,11 +9319,21 @@ photo-saved = { $name } saved
 photo-saved-title = Photo saved
 photo-failed = Could not save the photo: { $error }
 photo-draw-failed = Could not draw the photo.
-photo-draw-why-memory = { $failed } There was not enough video memory.
-photo-draw-why-lost = { $failed } The graphics card stopped responding.
-photo-draw-why-late = { $failed } It was not ready in time.
-photo-draw-why-nothing = { $failed } No picture came back from the renderer.
-photo-draw-why-360 = { $failed } A 360° snapshot was being taken.
+photo-draw-why-memory =
+    { $failed }
+    Not enough video memory.
+photo-draw-why-lost =
+    { $failed }
+    The graphics card was reset.
+photo-draw-why-late =
+    { $failed }
+    It was not ready in time.
+photo-draw-why-nothing =
+    { $failed }
+    No picture came back.
+photo-draw-why-360 =
+    { $failed }
+    A 360° snapshot is under way.
 photo-open = Open
 photo-exit-full-frame = Press Esc to exit full frame
 photo-guide-thirds = Rule of thirds

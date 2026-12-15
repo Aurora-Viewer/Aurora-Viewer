@@ -379,7 +379,7 @@ impl SnapshotUi {
         let before = s.clone();
         // the settings scroll between the preview and the shutter, which
         // stay in sight on a short screen
-        let room = (ui.ctx().content_rect().height() - 470.0).max(150.0);
+        let room = (ui.ctx().content_rect().height() - 490.0).max(150.0);
         egui::ScrollArea::vertical()
             .id_salt("photo_settings")
             .max_height(room)
