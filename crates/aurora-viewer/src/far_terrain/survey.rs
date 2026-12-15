@@ -694,10 +694,20 @@ pub struct Rounds {
     tries: HashMap<Place, u8>,
 }
 
+/// How high the eye is over what lies under it: the sea, or the land where
+/// it stands higher. The range of a survey is counted down to there: from a
+/// plateau far above the sea, the land underfoot is as near as it looks,
+/// while from a skybox nothing down there is in range.
+pub fn over(eye: f32, water: f32, ground: Option<f32>) -> f32 {
+    let under = ground.filter(|g| g.is_finite()).map_or(water, |g| g.max(water));
+    (eye - under).max(0.0)
+}
+
 /// What `Rounds` goes by.
 pub struct Around<'a> {
     pub now: Instant,
-    /// The camera's place on the grid (m), and how high it is over the sea.
+    /// The camera's place on the grid (m), and how high it is over the sea
+    /// or over the land under it, the higher of the two (`over`).
     pub eye: (f64, f64),
     pub over_sea: f32,
     pub draw_distance: f32,
@@ -1309,6 +1319,15 @@ mod tests {
         let mut high = around(200, true);
         high.over_sea = 300.0;
         assert_eq!(Rounds::default().next(&high), None);
+        assert!(Rounds::default().near(&high).iter().all(|n| n.2 == 0));
+        // on a plateau as far above the sea, the land underfoot is
+        high.over_sea = over(302.0, 20.0, Some(300.0));
+        assert!(Rounds::default().near(&high).iter().any(|n| n.2 == ALL));
+        // (a skybox over low land, the land under the sea, no land there)
+        assert_eq!(over(320.0, 20.0, Some(25.0)), 295.0);
+        assert_eq!(over(22.0, 20.0, Some(5.0)), 2.0);
+        assert_eq!(over(22.0, 20.0, None), 2.0);
+        assert_eq!(over(10.0, 20.0, Some(f32::NAN)), 0.0);
         // land not all there
         let half = HashMap::from([((1000, 1000), [0, 0])]);
         let mut none = Rounds::default();

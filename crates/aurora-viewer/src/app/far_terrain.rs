@@ -150,10 +150,12 @@ impl App {
             named_before: self.world.grid_named,
         });
         let keep = far_terrain::grid_sure(said);
+        let ground = self.world.ground_height(self.camera.position);
         let frame = far.update(
             &mut self.world,
             &Input {
                 eye: self.camera.position,
+                ground,
                 distance: distance.unwrap_or_default(),
                 draw_distance: self.scene.draw_distance,
                 radius: self.settings.planet_radius(),

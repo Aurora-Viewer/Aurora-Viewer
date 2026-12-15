@@ -107,6 +107,8 @@ fn forced_km(value: &str) -> Option<f32> {
 /// What a frame needs to know.
 pub struct Input<'a> {
     pub eye: Vec3,
+    /// The land's height under the eye (m), None where there is none.
+    pub ground: Option<f32>,
     /// The setting (m).
     pub distance: f32,
     /// The draw distance now, while it is still stepping up too (m).
@@ -720,7 +722,7 @@ impl FarTerrain {
         let next = self.rounds.next(&survey::Around {
             now,
             eye: global,
-            over_sea: (input.eye.z - water).max(0.0),
+            over_sea: survey::over(input.eye.z, water, input.ground),
             draw_distance: input.draw_distance,
             land: &self.land,
             quiet: input.quiet || !input.land,
