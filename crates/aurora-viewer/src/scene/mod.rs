@@ -7556,7 +7556,11 @@ impl Scene {
                 // that the time after the release is not counted as paused
                 // (the hidden update still runs LLMotionController's clock)
                 if let Some(motions) = self.motions.get_mut(&owner) {
-                    // with the playback mode of now, as the posed path below
+                    // with the rate and playback mode of now, as the posed path below
+                    motions.set_time_factor(
+                        anim::effective_animation_speed(self.animation_speed, self.slow_motion_animations, owner == world.agent_id),
+                        now,
+                    );
                     motions.set_synchronized(self.synchronize_animations);
                     motions.set_paused(paused, now);
                 }
