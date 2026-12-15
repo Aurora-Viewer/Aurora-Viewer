@@ -4225,12 +4225,13 @@ A general walk taken by the human on Agni on 2026-12-13 (release build of `main`
 
 A reading of the code asked by the human (no build, no viewer run), 20 readers. Five small fixes, sure of their result, are grouped in one task.
 
-- 🔧 **Five small fixes from the audit** (task `audit-small-fixes`, no issue):
+- ✅ **Five small fixes from the audit** (task `audit-small-fixes`, no issue):
   - Voice: the avatar's head height is added once. `listening_positions` raised the avatar 1 m and `aurora-voice` added another metre, so the position sent was 2 m above the avatar's centre; the Second Life viewer adds 1 m once and hears the "avatar" ear from that raised point (`LLWebRTCVoiceClient::updatePosition`, `enforceTether`).
   - Inventory: the startup repair (`repair_lost_hierarchy`) sorts every list once; the folder repair it calls sorted them all a first time, and the item lists of that sort were rebuilt and sorted again right after. Same order, ties included.
   - Settings: a `settings.json` another program holds is read again for up to 1 s (Windows), and one still refused is no longer taken for a first launch: the session runs on the defaults and never writes over the player's file (`atomic_file::read_published`). Only an absent file is a new profile.
   - Mute list and avatar name caches are published whole (`atomic_file::publish`): a write cut short left a truncated mute list (people muted came back until the server answered) or a truncated name cache, which the next start removed.
   - Download connections: only an AQtion or Aquantia adapter whose link may carry the downloads limits them (#1545); one Windows reports down or not present, such as an unplugged second port of the motherboard, no longer holds every download at 24 requests.
+  - Validated by the human on the grid on 2026-12-15 (dev build of the branch): voice and inventory as before; the log of this PC names its unplugged AQtion adapter `link down` and starts the downloads adaptive.
   - ⬜ Later (no issue): an AQtion adapter whose link comes up after the start is not limited until the next start; the route (an AQtion connected but without the default route) is not read yet. Settings: a lock between viewers that save at once, so that each keeps the other's changes.
 
 ## Caches
