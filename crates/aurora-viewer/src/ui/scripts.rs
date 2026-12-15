@@ -106,6 +106,9 @@ pub struct Editor {
     experience: experiences::State,
     lua_scripts: bool,
     running: Option<bool>,
+    requested_running: Option<bool>,
+    // Keep the requested state when the simulator stops a failed compile.
+    resume_running: bool,
     status: String,
     errors: Vec<String>,
     compile_failed: bool,
@@ -171,14 +174,30 @@ impl Editor {
         self.submit()
     }
 
+    fn request_running(&mut self, running: bool) {
+        self.requested_running = Some(running);
+        if self.compile_failed {
+            self.resume_running = running;
+        }
+    }
+
+    fn set_resume_running(&mut self, running: bool) {
+        self.resume_running = running;
+    }
+
     fn submit(&mut self) -> Option<Action> {
         let request = Uuid::new_v4();
+        let running = if self.compile_failed {
+            self.resume_running
+        } else {
+            self.requested_running.unwrap_or(self.running.unwrap_or(false))
+        };
         self.saving = Some(PendingSave {
             request,
             source: self.source.clone(),
             compile: self.compile,
             experience: self.experience.selected,
-            running: self.running.unwrap_or(false),
+            running,
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
@@ -200,7 +219,7 @@ impl Editor {
             target: self.target,
             options: ScriptOptions {
                 compile: self.compile,
-                running: self.running.unwrap_or(false),
+                running,
                 experience: self.experience.selected.unwrap_or_default(),
             },
             source: self.source.clone(),
@@ -308,6 +327,12 @@ impl Editors {
         std::mem::take(&mut self.compiled)
     }
 
+    pub fn request_running(&mut self, target: ScriptTarget, running: bool) {
+        if let Some(editor) = self.documents.iter_mut().find(|editor| editor.target == target) {
+            editor.request_running(running);
+        }
+    }
+
     pub fn disconnected(&mut self) {
         // the latest text is copied, and the copies stay for the next login
         // whatever the editors do now (LLScriptEdContainer's destructor
@@ -328,6 +353,7 @@ impl Editors {
             e.can_edit = false;
             e.can_reset = false;
             e.running = None;
+            e.requested_running = None;
             e.close_prompt = false;
             e.close_after_save = false;
             e.status = aurora_i18n::tr!("script-disconnected").into();
@@ -615,6 +641,8 @@ impl Editors {
             experience: experiences::State::default(),
             lua_scripts: false,
             running: None,
+            requested_running: None,
+            resume_running: false,
             status: if can_read {
                 aurora_i18n::tr!("common-loading-2")
             } else {
@@ -723,6 +751,7 @@ impl Editors {
                 e.baseline_compile = pending.compile;
                 e.experience.baseline = pending.experience;
                 e.compile_failed = !saved.compiled;
+                e.resume_running = !saved.compiled && pending.running;
                 // #5064: the lines of a preprocessed upload are the
                 // preprocessor's; an error is told where it is in the script
                 // once, here, not on every frame
@@ -765,6 +794,9 @@ impl Editors {
             {
                 e.compile = compile;
                 e.baseline_compile = compile;
+            }
+            if e.requested_running == Some(running) {
+                e.requested_running = None;
             }
             e.running = Some(running);
         }
@@ -1133,6 +1165,42 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn a_failed_compile_resume_choice_can_be_cancelled_without_running_the_script() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(86),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+
+        let Some(Action::Save { request, .. }) = editors.documents[0].save() else {
+            panic!("save the invalid source")
+        };
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(87),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        editors.running(target, false, None);
+        editors.documents[0].set_resume_running(false);
+        editors.documents[0].source = "default { state_entry() {} }".into();
+
+        let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+            panic!("save corrected source")
+        };
+        assert!(!options.running, "canceling resume must not send a live Run request");
     }
 
     #[test]
@@ -1928,6 +1996,111 @@ print(\"bye\")"
 print(\"bye\")"
         );
         assert_eq!(options.compile, CompileTarget::Luau);
+    }
+
+    #[test]
+    fn a_running_script_resumes_after_a_compile_error_is_fixed() {
+        let target = ScriptTarget {
+            object: Uuid::from_u128(82),
+            item: Uuid::from_u128(1),
+        };
+        let mut editors = Editors::default();
+        let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+        editors.loaded(load, target, Ok("default {}".into()));
+        editors.running(target, true, Some(CompileTarget::Mono));
+        editors.documents[0].experience.selected = Some(Uuid::nil());
+        editors.documents[0].source = "syntax error".into();
+
+        let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+            panic!("save the invalid source")
+        };
+        assert!(options.running);
+        editors.saved(
+            request,
+            target,
+            &Ok(ScriptSaved {
+                asset: Uuid::from_u128(83),
+                compiled: false,
+                checked: true,
+                errors: vec!["syntax error".into()],
+            }),
+        );
+        editors.running(target, false, None);
+
+        editors.documents[0].processor_settings.preprocessor = true;
+        editors.documents[0].source = "default { state_entry() {} }".into();
+        assert!(editors.documents[0].save().is_none(), "preprocess before upload");
+
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let mut settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut upload_running = None;
+        while std::time::Instant::now() < deadline && upload_running.is_none() {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                actions = editors.show(
+                    ui.ctx(),
+                    &palette,
+                    &mut settings,
+                    &mut super::super::color_picker::Preferences::default(),
+                );
+            });
+            output.textures_delta.clear();
+            upload_running = actions.into_iter().find_map(|action| match action {
+                Action::Save { options, .. } => Some(options.running),
+                _ => None,
+            });
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(upload_running, Some(true), "the preprocessed upload must resume the script");
+    }
+
+    #[test]
+    fn a_stopped_script_stays_stopped_after_a_compile_error_is_fixed() {
+        for stop_after_error in [false, true] {
+            let target = ScriptTarget {
+                object: Uuid::from_u128(84),
+                item: Uuid::from_u128(1),
+            };
+            let mut editors = Editors::default();
+            let load = editors.open(target, "Test".into(), true, true, 0).expect("load");
+            editors.loaded(load, target, Ok("default {}".into()));
+            editors.running(target, stop_after_error, Some(CompileTarget::Mono));
+            editors.documents[0].experience.selected = Some(Uuid::nil());
+            editors.documents[0].source = "syntax error".into();
+
+            let Some(Action::Save { request, options, .. }) = editors.documents[0].save() else {
+                panic!("save the invalid source")
+            };
+            assert_eq!(options.running, stop_after_error);
+            editors.saved(
+                request,
+                target,
+                &Ok(ScriptSaved {
+                    asset: Uuid::from_u128(85),
+                    compiled: false,
+                    checked: true,
+                    errors: vec!["syntax error".into()],
+                }),
+            );
+            editors.running(target, false, None);
+            if stop_after_error {
+                editors.request_running(target, false);
+                assert!(!editors.documents[0].resume_running);
+                editors.running(target, true, None);
+                assert_eq!(editors.documents[0].requested_running, Some(false));
+            }
+
+            editors.documents[0].source = "default { state_entry() {} }".into();
+            let Some(Action::Save { options, .. }) = editors.documents[0].save() else {
+                panic!("save the corrected source")
+            };
+            assert!(!options.running, "a stopped script must not be resumed automatically");
+        }
     }
 
     #[test]

@@ -1886,6 +1886,7 @@ script-saved-not-compiled = スクリプトを保存しました。このグリ�
 script-compile-failed = ソースは保存されましたが、コンパイルに失敗しました。下のエラーを修正してください。
 script-save-hint = スクリプトを保存してコンパイル（Ctrl＋S）。
 script-running = 実行中
+script-run-after-compile = コンパイル成功後に実行
 script-target-mono = Mono上のＬＳＬ
 script-target-lsl2 = 従来のＬＳＬ
 script-target-lsl-luau = Lua上のＬＳＬ

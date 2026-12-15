@@ -488,9 +488,16 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
                 }
             });
             ui.add_enabled_ui(e.can_edit && e.running.is_some() && e.saving.is_none(), |ui| {
-                let mut running = e.running.unwrap_or(false);
+                let mut running = e.requested_running.unwrap_or(e.running.unwrap_or(false));
                 if crate::ui::widgets::checkbox(ui, p, &mut running, aurora_i18n::tr!("script-running")).changed() {
+                    e.request_running(running);
                     actions.push(Action::Running { target: e.target, running });
+                }
+                if e.compile_failed && e.can_edit && e.saving.is_none() {
+                    let mut resume_running = e.resume_running;
+                    if crate::ui::widgets::checkbox(ui, p, &mut resume_running, aurora_i18n::tr!("script-run-after-compile")).changed() {
+                        e.set_resume_running(resume_running);
+                    }
                 }
             });
         }

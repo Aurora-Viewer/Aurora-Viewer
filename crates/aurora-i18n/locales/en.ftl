@@ -1937,6 +1937,7 @@ script-saved-not-compiled = Script saved. This grid compiles scripts when they a
 script-compile-failed = Source saved, but it could not be compiled. Correct the errors below.
 script-save-hint = Save and compile the script (Ctrl+S).
 script-running = Running
+script-run-after-compile = Run after successful compile
 script-target-mono = LSL on Mono
 script-target-lsl2 = LSL Legacy
 script-target-lsl-luau = LSL on Lua
