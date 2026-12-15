@@ -10230,7 +10230,7 @@ failure. Grid validation and any paid upload are performed by the human.
   letters (bold, script, fraktur, double-struck), symbols and
   enclosed characters, Cyrillic and Greek, Japanese / Korean / Chinese, Arabic
   and Hebrew, other scripts (Canadian syllabics, Cherokee, Devanagari,
-  Thai, Tamil, Tibetan…), emojis. `2`: same messages in reverse
+  Thai, Lao, Khmer, Tamil, Tibetan…), emojis. `2`: same messages in reverse
   order (the default chat window shows the last four).
   What to see: no square in the labels, the floating text,
   the chat and its list; all the characters of a line sitting on the same

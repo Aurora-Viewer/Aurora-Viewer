@@ -123,27 +123,37 @@ pub const CANDIDATES: &[Candidate] = &[
     // loaded twice. The Noto names are the Linux packages: the static
     // `…-Regular.ttf`, then the variable `…[wght].ttf`, the only one a default
     // Fedora installs (names from Fedora 45's package index; a script
-    // without a `[wght]` name has no variable file there).
+    // without a `[wght]` name has no variable file there). Fedora's own
+    // default fonts come last where it installs no Noto face for a script:
+    // RIT Meera New (Malayalam), Jomolhari (Tibetan), Padauk (Myanmar).
     candidate("Kannada", 'ಠ', "Nirmala.ttc|Nirmala.ttf|NotoSansKannada-Regular.ttf|NotoSansKannada[wght].ttf"),
     candidate("Oriya", '୨', "Nirmala.ttc|Nirmala.ttf|NotoSansOriya-Regular.ttf|NotoSansOriya[wght].ttf"),
     candidate("Bengali", 'অ', "Nirmala.ttc|Nirmala.ttf|NotoSansBengali-Regular.ttf|NotoSansBengali[wght].ttf"),
     candidate("Gujarati", 'અ', "Nirmala.ttc|Nirmala.ttf|NotoSansGujarati-Regular.ttf|NotoSansGujarati[wght].ttf"),
     candidate("Gurmukhi", 'ਅ', "Nirmala.ttc|Nirmala.ttf|NotoSansGurmukhi-Regular.ttf|NotoSansGurmukhi[wght].ttf"),
-    candidate("Malayalam", 'അ', "Nirmala.ttc|Nirmala.ttf|NotoSansMalayalam-Regular.ttf|NotoSansMalayalam[wght].ttf"),
+    candidate("Malayalam", 'അ', "Nirmala.ttc|Nirmala.ttf|NotoSansMalayalam-Regular.ttf|NotoSansMalayalam[wght].ttf|RIT-MeeraNew.otf"),
     candidate("Telugu", 'అ', "Nirmala.ttc|Nirmala.ttf|NotoSansTelugu-Regular.ttf|NotoSansTelugu[wght].ttf"),
     candidate("Sinhala", 'අ', "Nirmala.ttc|Nirmala.ttf|NotoSansSinhala-Regular.ttf|NotoSansSinhala[wght].ttf"),
     candidate("Tamil", 'ஐ', "Nirmala.ttc|Nirmala.ttf|latha.ttf|NotoSansTamil-Regular.ttf|NotoSansTamil[wght].ttf"),
     candidate("Thai, Lao, Khmer", 'ก', "LeelawUI.ttf|leelawad.ttf|tahoma.ttf|Thonburi.ttc|NotoSansThai-Regular.ttf|NotoSansThai[wght].ttf"),
+    // Leelawadee UI draws the three scripts on Windows, where these two
+    // lines find it already taken. A Noto file draws one script: Lao and
+    // Khmer were squares on Linux (Lao only without DejaVu, which has it).
+    candidate("Lao", 'ກ', "LeelawUI.ttf|NotoSansLao-Regular.ttf|NotoSansLao[wght].ttf|DejaVuSans.ttf"),
+    candidate("Khmer", 'ក', "LeelawUI.ttf|NotoSansKhmer-Regular.ttf|NotoSansKhmer[wght].ttf"),
     candidate("Ethiopic, N'Ko, Tifinagh, Vai", 'ጀ', "ebrima.ttf|nyala.ttf|NotoSansEthiopic-Regular.ttf|NotoSansEthiopic[wght].ttf"),
     // Ebrima draws Vai on Windows. The Ethiopic file above does not, so the
     // Linux Noto face is a separate candidate.
-    candidate("Vai", 'ꕤ', "ebrima.ttf|NotoSansVai-Regular.ttf"),
+    candidate("Vai", 'ꕤ', "ebrima.ttf|NotoSansVai-Regular.ttf|FreeSans.ttf"),
     candidate("Cherokee, Canadian syllabics", 'ᗩ', "gadugi.ttf|euphemia.ttf|NotoSansCanadianAboriginal-Regular.ttf|NotoSansCanadianAboriginal[wght].ttf|DejaVuSans.ttf"),
-    candidate("Tibetan", '༺', "himalaya.ttf|NotoSerifTibetan-Regular.ttf|NotoSerifTibetan[wght].ttf"),
+    // Gadugi draws both on Windows; on Linux the syllabics file has no
+    // Cherokee, which was squares there.
+    candidate("Cherokee", 'Ꮤ', "gadugi.ttf|NotoSansCherokee-Regular.ttf|NotoSansCherokee[wght].ttf"),
+    candidate("Tibetan", '༺', "himalaya.ttf|NotoSerifTibetan-Regular.ttf|NotoSerifTibetan[wght].ttf|Jomolhari-alpha3c-0605331.ttf"),
     candidate("Javanese", '꧁', "javatext.ttf|NotoSansJavanese-Regular.ttf|NotoSansJavanese[wght].ttf"),
     candidate("Yi", 'ꋬ', "msyi.ttf|NotoSansYi-Regular.ttf"),
     candidate("Mongolian", 'ᠠ', "monbaiti.ttf|NotoSansMongolian-Regular.ttf"),
-    candidate("Myanmar", 'က', "mmrtext.ttf|NotoSansMyanmar-Regular.ttf|NotoSansMyanmar[wght].ttf"),
+    candidate("Myanmar", 'က', "mmrtext.ttf|NotoSansMyanmar-Regular.ttf|NotoSansMyanmar[wght].ttf|Padauk-Regular.ttf"),
     candidate("Thaana", 'ހ', "mvboli.ttf|NotoSansThaana-Regular.ttf|NotoSansThaana[wght].ttf"),
     candidate("runes, ogham, old scripts", 'ᚱ', "seguihis.ttf|NotoSansRunic-Regular.ttf|DejaVuSans.ttf"),
     candidate("rare Han characters", '𠀀', "simsunb.ttf|mingliub.ttc"),
@@ -555,6 +565,16 @@ mod tests {
         assert!(has("Linear A", "NotoSansLinearA-Regular.ttf"));
         assert!(has("Bamum", "NotoSansBamum-Regular.ttf"));
         assert!(has("Cham", "NotoSansCham-Regular.ttf"));
+        // Scripts whose line named the font of another script only: the
+        // Canadian syllabics file for Cherokee, the Thai one for Lao and Khmer.
+        assert!(has("Cherokee", "NotoSansCherokee-Regular.ttf"));
+        assert!(has("Khmer", "NotoSansKhmer-Regular.ttf"));
+        assert!(has("Lao", "NotoSansLao-Regular.ttf"));
+        // Fedora's own default fonts for these scripts, and FreeSans for Vai.
+        assert!(has("Malayalam", "RIT-MeeraNew.otf"));
+        assert!(has("Tibetan", "Jomolhari-alpha3c-0605331.ttf"));
+        assert!(has("Myanmar", "Padauk-Regular.ttf"));
+        assert!(has("Vai", "FreeSans.ttf"));
         // ttf-dejavu ships this file name; it was already the Latin fallback.
         assert!(has("Georgian, Armenian", "DejaVuSans.ttf"));
     }
@@ -583,6 +603,9 @@ mod tests {
             "NotoSansThai",
             "NotoSansEthiopic",
             "NotoSansCanadianAboriginal",
+            "NotoSansCherokee",
+            "NotoSansKhmer",
+            "NotoSansLao",
             "NotoSerifTibetan",
             "NotoSansJavanese",
             "NotoSansMyanmar",
