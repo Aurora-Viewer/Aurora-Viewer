@@ -1724,8 +1724,9 @@ fn rail_add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choos
             (true, false, _) => p.violet.gamma_multiply(0.45),
             (true, true, true) => p.violet.lerp_to_gamma(p.violet_light, 0.25),
             (true, true, false) => p.violet,
-            (false, true, true) => p.raised,
-            (false, _, _) => p.bar.lerp_to_gamma(p.raised, 0.6),
+            (false, true, true) => ui.visuals().widgets.hovered.weak_bg_fill,
+            (false, true, false) => ui.visuals().widgets.inactive.weak_bg_fill,
+            (false, false, _) => p.bar.lerp_to_gamma(p.raised, 0.6),
         };
         ui.painter().rect_filled(rect, radius, face);
         let ink = match (main, can_choose) {
@@ -1812,8 +1813,11 @@ fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bo
         (true, false, _) => p.violet.gamma_multiply(0.45),
         (true, true, true) => p.violet.lerp_to_gamma(p.violet_light, 0.25),
         (true, true, false) => p.violet,
-        (false, true, true) => p.raised,
-        (false, _, _) => p.bar.lerp_to_gamma(p.raised, 0.6),
+        // the theme's button faces, as every other button (human request,
+        // round 14 grid test: the dimmer face had no contrast on the glass)
+        (false, true, true) => ui.visuals().widgets.hovered.weak_bg_fill,
+        (false, true, false) => ui.visuals().widgets.inactive.weak_bg_fill,
+        (false, false, _) => p.bar.lerp_to_gamma(p.raised, 0.6),
     };
     let face = face_for(response.hovered());
     let (ink, quiet) = if primary {
@@ -1873,10 +1877,10 @@ fn add_buttons(ui: &mut egui::Ui, p: &Palette, imports: &Imports, can_choose: bo
             if can_choose { egui::Sense::click() } else { egui::Sense::hover() },
         )
         .on_hover_text(aurora_i18n::tr!("import-add-folder-help"));
-    let face = if response.hovered() && can_choose {
-        p.raised
-    } else {
-        p.bar.lerp_to_gamma(p.raised, 0.6)
+    let face = match (can_choose, response.hovered()) {
+        (true, true) => ui.visuals().widgets.hovered.weak_bg_fill,
+        (true, false) => ui.visuals().widgets.inactive.weak_bg_fill,
+        (false, _) => p.bar.lerp_to_gamma(p.raised, 0.6),
     };
     ui.painter().rect_filled(rect, radius, face);
     let ink = if can_choose { p.ink } else { p.muted_dim };
