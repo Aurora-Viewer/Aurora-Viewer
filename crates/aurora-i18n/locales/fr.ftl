@@ -2604,6 +2604,7 @@ ui-options-metalfx-fg = Interpolation d'images MetalFX
 ui-options-metalfx-fg-help = Interpolation d'images Apple MetalFX : jusqu'à deux fois plus d'images à l'écran, une image étant créée entre chaque paire que la visionneuse dessine. Ajoute environ une demi-image de délai ; les mouvements rapides et les nouvelles particules peuvent laisser des défauts. Non utilisée en VR ni pour les photos.
 ui-options-metalfx-fg-no-device = Le processeur graphique de ce Mac ou sa version de macOS ne propose pas l'interpolation d'images de MetalFX : elle nécessite macOS 26 ou une version ultérieure.
 ui-options-metalfx-fg-failed = MetalFX n'a pas pu interpoler les images à cette taille de fenêtre. Le journal dit pourquoi.
+ui-options-metalfx-fg-power-saving = En pause tant que le mode économie d'énergie ou la chaleur de l'ordinateur limite les images par seconde. Elle reprend d'elle-même à la fin de la limite.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit
 ui-options-transparency = Transparence

@@ -15912,8 +15912,6 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
-        gfx.renderer
-            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed));
         let cap = frame_cap(
             &self.settings,
             self.in_front(),
@@ -15943,6 +15941,9 @@ impl App {
         // so that it knows the rate it lowers (app/power_saving.rs)
         let shown = shown_rate(cap, vsync, monitor_hz);
         let cap = self.power_saving_cap(cap, shown, timed, gfx.renderer.vr_engaged());
+        // (after it: frame generation rests while it holds the rate)
+        gfx.renderer
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
         let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
@@ -29175,8 +29176,19 @@ fn frame_cap(
 /// another workspace, under Fifo, the window's first images once it was in
 /// front again waited up to 1 s each: the window froze for up to 11 s on
 /// 4 of 10 returns, against 0 of 13 with it stopped behind.
-fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
-    in_front || timed
+///
+/// Nor while power saving holds the frame rate (`power_held`: Low Power
+/// Mode or a hot computer lowers it, app/power_saving.rs), a timed run that
+/// asks for the hold included. The cap counts the frames shown
+/// (`drawn_cap`), so under it a generator halves the frames drawn and
+/// invents every other one from that slow base, where it smears most and
+/// answers the hand a drawn frame later; and it keeps the GPU busier than
+/// the real frames it replaces (an M5 Pro in the demo's plaza under Low
+/// Power Mode's 30: 34 % busy with 30 drawn, 52 % with 15 drawn and 15
+/// from MetalFX). The setting is not touched: the generator is back at the
+/// frame the hold ends.
+fn frame_generation_allowed(in_front: bool, timed: bool, power_held: bool) -> bool {
+    (in_front || timed) && !power_held
 }
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
@@ -30215,9 +30227,27 @@ mod tests {
 
     #[test]
     fn frame_generation_waits_for_the_window_in_front() {
-        assert!(frame_generation_allowed(true, false));
-        assert!(!frame_generation_allowed(false, false), "behind: stopped");
-        assert!(frame_generation_allowed(false, true), "a timed run behind keeps it");
+        assert!(frame_generation_allowed(true, false, false));
+        assert!(!frame_generation_allowed(false, false, false), "behind: stopped");
+        assert!(frame_generation_allowed(false, true, false), "a timed run behind keeps it");
+    }
+
+    /// Power saving holds the frame rate (Low Power Mode, a hot computer):
+    /// no frame is generated, in front or in a timed run, and it comes back
+    /// when the hold ends. With the window behind as well, it waits for
+    /// both to end.
+    #[test]
+    fn frame_generation_rests_while_power_saving_holds_the_frame_rate() {
+        assert!(!frame_generation_allowed(true, false, true), "held: rests");
+        assert!(
+            !frame_generation_allowed(false, true, true),
+            "a timed run that asks for the hold rests too"
+        );
+        assert!(frame_generation_allowed(true, false, false), "the hold over: back");
+        // behind and held: back only once neither stands
+        assert!(!frame_generation_allowed(false, false, true));
+        assert!(!frame_generation_allowed(true, false, true), "in front again, still held");
+        assert!(!frame_generation_allowed(false, false, false), "the hold over, still behind");
     }
 
     #[test]

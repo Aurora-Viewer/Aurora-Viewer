@@ -2598,6 +2598,7 @@ ui-options-metalfx-fg = MetalFX frame interpolation
 ui-options-metalfx-fg-help = Use Apple MetalFX frame interpolation to show up to twice as many frames on screen: it makes one between each two the viewer draws. It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
 ui-options-metalfx-fg-no-device = This Mac's graphics or its version of macOS has no MetalFX frame interpolation: it needs macOS 26 or later.
 ui-options-metalfx-fg-failed = MetalFX could not interpolate frames at this window size. The log says why.
+ui-options-metalfx-fg-power-saving = Paused while Low Power Mode or the computer's heat limits the frame rate. It starts again by itself when the limit ends.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calm the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free.
 ui-options-transparency = Transparency

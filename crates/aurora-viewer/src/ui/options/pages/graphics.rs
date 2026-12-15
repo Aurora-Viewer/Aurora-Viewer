@@ -1850,7 +1850,14 @@ fn image(cx: &mut Cx) {
             // switch and the note follow what runs, as the DLSS row does)
             let on = aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg);
             let no_device = cx.st.metalfx_fg == aurora_render::MetalFxSupport::NoDevice;
-            let failed = cx.st.metalfx_fg == aurora_render::MetalFxSupport::Failed && on;
+            // (it rests while power saving holds the frame rate, app.rs
+            // `frame_generation_allowed`: the switch stays as saved, the
+            // note says why no frame is made)
+            let note = metalfx_fg_note(cx.st.metalfx_fg, on, cx.st.power_limit.is_some()).map(|note| match note {
+                MetalFxFgNote::NoDevice => tr!("ui-options-metalfx-fg-no-device"),
+                MetalFxFgNote::Failed => tr!("ui-options-metalfx-fg-failed"),
+                MetalFxFgNote::PowerSaving => tr!("ui-options-metalfx-fg-power-saving"),
+            });
             cx.experimental().keywords("MetalFX frame generation").row(
                 tr!("ui-options-metalfx-fg"),
                 tr!("ui-options-metalfx-fg-help"),
@@ -1862,10 +1869,12 @@ fn image(cx: &mut Cx) {
                     let r = ui.add_enabled_ui(!no_device, |ui| toggle(ui, &p, &mut shown));
                     // said on the switch too: the notes below are not drawn
                     // in the rows the search and the Modified list show
-                    if no_device {
-                        r.response.on_disabled_hover_text(tr!("ui-options-metalfx-fg-no-device"));
-                    } else if failed {
-                        r.response.on_hover_text(tr!("ui-options-metalfx-fg-failed"));
+                    if let Some(note) = note {
+                        if no_device {
+                            r.response.on_disabled_hover_text(note);
+                        } else {
+                            r.response.on_hover_text(note);
+                        }
                     }
                     if r.inner {
                         s.metalfx_fg = shown;
@@ -1873,10 +1882,8 @@ fn image(cx: &mut Cx) {
                     r.inner
                 },
             );
-            if no_device {
-                cx.note(tr!("ui-options-metalfx-fg-no-device"));
-            } else if failed {
-                cx.note(tr!("ui-options-metalfx-fg-failed"));
+            if let Some(note) = note {
+                cx.note(note);
             }
         });
     }
@@ -2668,6 +2675,47 @@ mod fg_status_tests {
         );
         assert!(text_in("en", "ui-options-dlss-update-done").to_lowercase().contains("restart"));
         assert!(dlss_update_line(&DlssUpdate::Licence).is_some_and(|l| l.contains(aurora_render::DLSS_SETUP)));
+    }
+}
+
+/// What is said under MetalFX frame interpolation's switch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MetalFxFgNote {
+    /// MetalFX has none on this Mac.
+    NoDevice,
+    /// It could not be made at this window size.
+    Failed,
+    /// It rests while power saving holds the frame rate.
+    PowerSaving,
+}
+
+/// `on`: the switch as it runs; `power_held`: power saving lowers the frame
+/// rate now (`State::power_limit`).
+fn metalfx_fg_note(support: aurora_render::MetalFxSupport, on: bool, power_held: bool) -> Option<MetalFxFgNote> {
+    use aurora_render::MetalFxSupport as S;
+    match support {
+        S::NoDevice => Some(MetalFxFgNote::NoDevice),
+        S::Failed if on => Some(MetalFxFgNote::Failed),
+        _ if on && power_held => Some(MetalFxFgNote::PowerSaving),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod metalfx_fg_note_tests {
+    use super::{MetalFxFgNote as N, metalfx_fg_note};
+    use aurora_render::MetalFxSupport as S;
+
+    #[test]
+    fn frame_interpolation_says_it_rests_only_while_on_and_held() {
+        assert_eq!(metalfx_fg_note(S::Ready, true, true), Some(N::PowerSaving));
+        assert_eq!(metalfx_fg_note(S::Ready, true, false), None, "the hold over: nothing to say");
+        assert_eq!(metalfx_fg_note(S::Ready, false, true), None, "off: nothing rests");
+        // what keeps it from running at all is said first
+        assert_eq!(metalfx_fg_note(S::NoDevice, true, true), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::NoDevice, false, false), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::Failed, true, true), Some(N::Failed));
+        assert_eq!(metalfx_fg_note(S::Failed, false, true), None);
     }
 }
 

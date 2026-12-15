@@ -1647,10 +1647,12 @@ impl Renderer {
         self.vsync = vsync;
     }
 
-    /// DLSS frame generation may run on the next frames: only while the
-    /// window is in front, or for a timed run. Behind another workspace it
-    /// stops, and the window presents in the vsync setting's mode until it
-    /// is in front again (`Renderer::fg_on` on the render thread).
+    /// Frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run, and not while power saving
+    /// holds the frame rate (the viewer's `frame_generation_allowed`).
+    /// Behind another workspace DLSS's stops, and the window presents in
+    /// the vsync setting's mode until it is in front again
+    /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
     }

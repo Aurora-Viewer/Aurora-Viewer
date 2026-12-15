@@ -2532,6 +2532,7 @@ ui-options-metalfx-fg = MetalFXのフレーム補間
 ui-options-metalfx-fg-help = Apple MetalFXのフレーム補間です。ビューアーが描画する２つのフレームの間に１つ作り、画面に表示されるフレームが最大で約２倍になります。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
 ui-options-metalfx-fg-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのフレーム補間に対応していません。macOS２６以降が必要です。
 ui-options-metalfx-fg-failed = このウィンドウサイズでは、MetalFXでフレームを補間できませんでした。理由はログにあります。
+ui-options-metalfx-fg-power-saving = 低電力モードまたはコンピュータの高温によりフレームレートが制限されている間は一時停止します。制限が終わると自動的に再開します。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度

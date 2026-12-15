@@ -15731,7 +15731,15 @@ What the inventory must show with these scenarios:
   limit lowers the frame rate: with "Limit frame rate" at 20 the viewer
   stays at 20 and says nothing of 30 (the log line is the same), and they
   come when that limit is raised above 30. Turning the switch off frees
-  the rate at once (`the frame rate is no longer held`). With
+  the rate at once (`the frame rate is no longer held`). Frame generation
+  rests while the limit lowers the frame rate, and comes back by itself
+  (with `AURORA_METALFX_FG=1` on a Mac: `power saving: frame generation
+  rests while the frame rate is held`, 30 frames drawn a second and no
+  `frame gen present` line, and under the switch of Preferences ›
+  Graphics › Frame generation, which stays on, "Paused while Low Power
+  Mode or the computer's heat limits the frame rate."; a start still logs
+  `frame generation: on (MetalFX)` for its first frame, drawn before the
+  limit is known, and generates nothing from it). With
   `AURORA_HEAT_LIMIT=1`,
   `AURORA_THERMAL_STATE=serious` holds the heat's rate (30) and `critical`
   15 at most (the variable is read by the limiter and never written to the
