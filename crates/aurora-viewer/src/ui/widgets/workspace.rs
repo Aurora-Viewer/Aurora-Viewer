@@ -701,6 +701,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "import_settings" => "settings-filled",
         "toolbar_editor" => "layout-bottombar-filled",
         "particle_editor" => "sparkles-filled",
+        "doom" => "skull",
         _ => "layout-grid-filled",
     }
 }

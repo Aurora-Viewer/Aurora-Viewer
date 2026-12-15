@@ -879,6 +879,10 @@ pub struct ToolbarUi {
     pub photo_roll_active: bool,
     /// Gaming mode is on (app/gaming_mode.rs).
     pub gaming_mode_active: bool,
+    /// What DOOM is doing (app/doom.rs), for its button and its menu, and
+    /// what that menu asked.
+    pub doom: super::doom::MenuState,
+    pub doom_choice: Option<super::doom::Choice>,
     /// The nearby chat bar is shown (MainChatbarVisible).
     pub chat_bar_active: bool,
     /// The windows the app opens itself, for their buttons' highlight.
@@ -1206,6 +1210,11 @@ impl ToolbarUi {
             if let Some(choice) = crate::ui::chat::button_menu(ui, p, self.flash_nearby, self.has_open_ims) {
                 self.conversations_menu = Some(choice);
             }
+        }
+        if button.is_some_and(|b| b.command == "doom")
+            && let Some(choice) = super::doom::button_menu(ui, p, &self.doom)
+        {
+            self.doom_choice = Some(choice);
         }
         // the Favorites button: where the favourites live
         if button.is_some_and(|b| b.command == "favorites")

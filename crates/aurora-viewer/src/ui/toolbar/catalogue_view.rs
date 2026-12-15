@@ -148,6 +148,7 @@ pub(super) fn category(command: &str) -> Category {
         | "hide_interface"
         | "huds"
         | "gaming_mode"
+        | "doom"
         | "toolbar_separator"
         | "toolbar_divider"
         | "toolbar_floating"

@@ -61,6 +61,7 @@ pub mod creation_preview;
 pub mod debris_textures;
 pub(crate) mod default_motions;
 pub mod describe;
+pub mod doom_table;
 pub mod draw_limits;
 pub mod drawn;
 pub mod edge_fade;
@@ -1098,6 +1099,7 @@ pub struct Scene {
     pub banlines: banlines::BanLines,
     /// The easter egg's cat and its circle (`crate::oiia`).
     pub spinning_cat: spinning_cat::SpinningCat,
+    pub doom_table: doom_table::DoomTable,
     pub portals: portals::Portals,
     pub particles: particles::ParticleManager,
     /// Bundled swimming fallback for our own rendering only. Its private ID
@@ -2323,6 +2325,7 @@ impl Scene {
             water_effects: Default::default(),
             banlines: banlines::BanLines::default(),
             spinning_cat: Default::default(),
+            doom_table: Default::default(),
             portals: portals::Portals::default(),
             particles: particles::ParticleManager::default(),
             movement_preview: None,
@@ -3200,6 +3203,7 @@ impl Scene {
         self.snow_detail.texture_lost(&mut left, renderer, refused);
         self.water_foam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
+        self.doom_table.texture_lost(&mut left, renderer);
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
     }
@@ -3239,6 +3243,7 @@ impl Scene {
         self.debris_textures.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
+        self.doom_table.clear(renderer);
         self.portals.clear(renderer);
         self.creation_preview.clear(renderer);
         self.build_hologram.clear(renderer);

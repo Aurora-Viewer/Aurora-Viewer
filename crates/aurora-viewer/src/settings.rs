@@ -3650,6 +3650,21 @@ pub fn media_plugins_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("media-plugins"))
 }
 
+/// Where the DOOM game files and their saved games are (`crate::doom`): next
+/// to the media plugins, for the same reasons. `AURORA_DOOM_DIR` names
+/// another folder (tests).
+pub fn doom_dir() -> PathBuf {
+    if let Some(root) = unit_test_root() {
+        return root.join("doom");
+    }
+    if let Some(chosen) = std::env::var_os("AURORA_DOOM_DIR") {
+        return PathBuf::from(chosen);
+    }
+    directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
+        .map(|d| d.data_local_dir().join("doom"))
+        .unwrap_or_else(|| PathBuf::from("doom"))
+}
+
 /// What a settings file says of the viewer window: (its maximized state,
 /// whether it gives a size).
 fn saved_window_state(file: &serde_json::Value) -> (Option<bool>, bool) {
