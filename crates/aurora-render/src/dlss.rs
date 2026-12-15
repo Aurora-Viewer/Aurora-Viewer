@@ -3150,8 +3150,12 @@ mod imp {
         // two shown: with the cache raised from the start, a multiplier
         // raised in Preferences later applies as it stands, with no
         // restart. Without the opt-in nothing is loaded or patched.
+        // (the RTX 30 spike instead, on RTX 30 cards only: 2x only,
+        // so nothing is recorded here; `dlss_rtx30.rs`)
         #[cfg(windows)]
-        if fg && fg_unlock_current() {
+        if fg && crate::dlss_rtx30::is_rtx30_card() {
+            crate::dlss_rtx30::prepare(&lib.dir.to_string_lossy());
+        } else if fg && fg_unlock_current() {
             if crate::dlss_unlock::prepare(&lib.dir.to_string_lossy()) {
                 FG_PREPARED.store(true, Ordering::Relaxed);
                 // (the patches are in: Preferences' unlocked note and the
@@ -7599,7 +7603,9 @@ mod imp {
                         ))
                         .map_err(|e| format!("slSetTagForFrame (frame generation): {e}"))?;
                     }
-                    sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))
+                    crate::dlss_rtx30::around_set_options(|| {
+                        sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))
+                    })
                 }))
             })
             .flatten();
@@ -7668,10 +7674,11 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                Some(
-                    lib.dlssg()
-                        .and_then(|f| sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))),
-                )
+                Some(lib.dlssg().and_then(|f| {
+                    crate::dlss_rtx30::around_set_options(|| {
+                        sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))
+                    })
+                }))
             })
             .flatten()
             .unwrap_or(Ok(()))

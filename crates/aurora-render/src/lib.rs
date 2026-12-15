@@ -55,6 +55,8 @@ mod device_lost;
 mod dlss;
 mod dlss_fg;
 #[cfg(all(feature = "dlss", windows))]
+mod dlss_rtx30;
+#[cfg(all(feature = "dlss", windows))]
 mod dlss_unlock;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };

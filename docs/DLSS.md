@@ -544,6 +544,32 @@ Windows.
   This unlock is only for libraries the user installed themselves: a
   build that ever ships NVIDIA's files with permission must remove it
   first, before redistributing them.
+- **RTX 30 (experimental spike, no opt-in).** On RTX 30 cards (NVAPI
+  arch 0x170, GA102/103/104/106/107; GA100 excluded) with frame
+  generation wanted at the start, `dlss_rtx30.rs` prepares both
+  libraries before Streamline initialises, following nefh's
+  MFGAmpereUnlock-RenoDx (MIT; NOTICE.md) instead of an
+  MFG-Unlocker-style backend: the provider's SM89 PTX is retargeted
+  to SM86 in memory (fatbin rewrite, so the driver JITs it), its
+  minimum-architecture declarations (the `GetGPUArchitecture`
+  export and the Vulkan requirements record) are lowered from
+  0x190 to 0x170, the Streamline plugin's availability branch is
+  made unconditional (MFG-Unlocker's Ampere patterns), and NGX
+  core's two arch branches are flipped around each
+  `slDLSSGSetOptions` call and restored after. Only the pinned
+  builds (provider 310.9.16, plugin 2.14.16), only where each site
+  matches exactly once, every stage validated before the next is
+  written and all of it rolled back on a refusal; the log names
+  each stage (detected, retargeted containers, lowered, patched,
+  or refused with the reason). 2x only: the multiplier stays at
+  what Streamline reports (one generated frame), and the temporal
+  midpoint correction is not ported yet. Open questions for a
+  tester RTX 30 card: whether Streamline keeps `sl.dlss_g` at
+  `slInit` with only these patches, and whether the retargeted PTX
+  fits the provider's fatbin slots (the log says how many
+  containers were retargeted). The warning above applies here
+  too: remove this spike before redistributing NVIDIA's files.
+  Not yet verified on an RTX 30 card or on the grid.
 - **The log.** `DLSS: frame generation supported here` (or why not) at the
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,

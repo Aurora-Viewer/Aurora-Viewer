@@ -45,10 +45,10 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 
 /// The provider build the validator patch is tested on (`nvngx_dlssg.dll`
 /// of the Streamline release `scripts/dlss-setup.ps1` pins).
-const PROVIDER_VERSION: (u16, u16, u16, u16) = (310, 9, 16, 0);
+pub(crate) const PROVIDER_VERSION: (u16, u16, u16, u16) = (310, 9, 16, 0);
 /// The plugin build the clamp patch is tested on (`sl.dlss_g.dll` of the
 /// same release).
-const WRAPPER_VERSION: (u16, u16, u16, u16) = (2, 14, 16, 0);
+pub(crate) const WRAPPER_VERSION: (u16, u16, u16, u16) = (2, 14, 16, 0);
 
 /// The provider's frame-count gate: `test dl,dl; je <count == 1 check>`
 /// (its target compares the count with 1), the fall-through loading the
@@ -234,7 +234,7 @@ static WRAPPER_LOAD_LOGGED: AtomicBool = AtomicBool::new(false);
 /// cannot be loaded is logged once (`logged` turns true) and left
 /// unloaded: no refusal settles on it ([`attempt`] then reports it not
 /// loaded, and the next ask tries again).
-fn load(path: &Path, name: &str, logged: &AtomicBool) {
+pub(crate) fn load(path: &Path, name: &str, logged: &AtomicBool) {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: `wide` is NUL-terminated and lives through the call. The
@@ -319,14 +319,14 @@ fn restore_all(written: &[(usize, Vec<u8>)]) -> Result<(), String> {
     failed.map_or(Ok(()), Err)
 }
 
-fn version_text((a, b, c, d): (u16, u16, u16, u16)) -> String {
+pub(crate) fn version_text((a, b, c, d): (u16, u16, u16, u16)) -> String {
     format!("{a}.{b}.{c}.{d}")
 }
 
 /// The loaded module `name` based at the file `path` (the DLSS folder's
 /// own copy, not one loaded from elsewhere), as a base address; None
 /// while it is not loaded, or loaded from another file.
-fn module_at(name: &str, path: &Path) -> Option<usize> {
+pub(crate) fn module_at(name: &str, path: &Path) -> Option<usize> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
     let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: `name_w` is NUL-terminated and lives through the call;
@@ -351,7 +351,7 @@ fn module_at(name: &str, path: &Path) -> Option<usize> {
 
 /// A file's version resource as (major, minor, build, revision); None
 /// where it has none or it cannot be read.
-fn file_version(path: &Path) -> Option<(u16, u16, u16, u16)> {
+pub(crate) fn file_version(path: &Path) -> Option<(u16, u16, u16, u16)> {
     use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW};
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let mut dummy = 0u32;
@@ -398,8 +398,33 @@ fn image_layout(base: usize) -> Option<(usize, Vec<(usize, usize)>)> {
     parse_layout(bytes)
 }
 
+/// Every section of the loaded image at `base` as (start, end,
+/// characteristics), clamped to the image size; None where it is not
+/// the PE32+ [`image_layout`] accepts. For the RTX 30 spike's data
+/// section scan beside this module's executable ranges.
+pub(crate) fn image_sections(base: usize) -> Option<(usize, Vec<(usize, usize, u32)>)> {
+    // SAFETY: as in `image_layout`.
+    let bytes = unsafe { std::slice::from_raw_parts(base as *const u8, 4096) };
+    parse_sections(bytes)
+}
+
 /// [`image_layout`]'s parse, over a header slice (for the tests).
 fn parse_layout(bytes: &[u8]) -> Option<(usize, Vec<(usize, usize)>)> {
+    let (size, sections) = parse_sections(bytes)?;
+    Some((
+        size,
+        sections
+            .into_iter()
+            .filter(|&(_, _, chars)| chars & 0x2000_0000 != 0)
+            .map(|(va, end, _)| (va, end))
+            .collect(),
+    ))
+}
+
+/// [`parse_layout`]'s header parse without the executable filter: the
+/// image size and every section's clamped RVA range with its
+/// characteristics.
+fn parse_sections(bytes: &[u8]) -> Option<(usize, Vec<(usize, usize, u32)>)> {
     let u16_at = |off: usize| -> Option<u16> { bytes.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]])) };
     let u32_at = |off: usize| -> Option<u32> { bytes.get(off..off + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])) };
     if u16_at(0)? != 0x5A4D {
@@ -428,11 +453,37 @@ fn parse_layout(bytes: &[u8]) -> Option<(usize, Vec<(usize, usize)>)> {
             u32_at(at + 16)? as usize,
             u32_at(at + 36)?,
         );
-        if chars & 0x2000_0000 != 0 && va < size {
-            ranges.push((va, (va + vsize.max(raw)).min(size)));
+        if va < size {
+            ranges.push((va, (va + vsize.max(raw)).min(size), chars));
         }
     }
     Some((size, ranges))
+}
+
+/// The one offset `pattern` (masked by `mask`: a zero mask byte is
+/// a wildcard) occurs at in `ranges` of `image`, as an RVA; None where
+/// it occurs none or more than once, as [`find_unique`].
+pub(crate) fn find_unique_masked(image: &[u8], ranges: &[(usize, usize)], pattern: &[u8], mask: &[u8]) -> Option<usize> {
+    if pattern.is_empty() || pattern.len() != mask.len() {
+        return None;
+    }
+    let mut found = None;
+    for &(start, end) in ranges {
+        let end = end.min(image.len());
+        if start >= end || pattern.len() > end - start {
+            continue;
+        }
+        for (i, w) in image[start..end].windows(pattern.len()).enumerate() {
+            let matched = w.iter().zip(pattern.iter()).zip(mask.iter()).all(|((&b, &p), &m)| m == 0 || b == p);
+            if matched && found.is_some() {
+                return None;
+            }
+            if matched {
+                found = Some(start + i);
+            }
+        }
+    }
+    found
 }
 
 /// The one offset `pattern` occurs at in the executable ranges of
@@ -488,7 +539,7 @@ fn find_wrapper(image: &[u8], ranges: &[(usize, usize)]) -> Option<usize> {
 
 /// Make `len` bytes at `addr` writable, returning the protection to
 /// restore. Err with the Win32 error where the change was refused.
-fn writable(addr: usize, len: usize) -> Result<u32, String> {
+pub(crate) fn writable(addr: usize, len: usize) -> Result<u32, String> {
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     let mut old = 0u32;
     // SAFETY: `addr`/`len` name bytes inside a loaded module (checked by
@@ -506,7 +557,7 @@ fn writable(addr: usize, len: usize) -> Result<u32, String> {
 /// cache there (the bytes changed are code). Err where either cleanup
 /// was refused: handing Streamline a page whose protection or cache
 /// is not settled is no success to report.
-fn restore(addr: usize, len: usize, old: u32) -> Result<(), String> {
+pub(crate) fn restore(addr: usize, len: usize, old: u32) -> Result<(), String> {
     use windows_sys::Win32::System::{Diagnostics::Debug::FlushInstructionCache, Memory::VirtualProtect, Threading::GetCurrentProcess};
     let mut prev = 0u32;
     // SAFETY: same checked range as in `writable`; `old` is the
@@ -603,7 +654,7 @@ fn apply_wrapper(addr: usize) -> Result<(), String> {
 /// `bytes` written at `addr` ([`writable`]'s range), with the page
 /// protection restored and the instruction cache flushed checked
 /// ([`restore`]); Err with the reason where any step was refused.
-fn patch_bytes(addr: usize, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn patch_bytes(addr: usize, bytes: &[u8]) -> Result<(), String> {
     let old = writable(addr, bytes.len())?;
     // SAFETY: `addr` is inside the loaded plugin image, just made
     // writable; the patch bytes replace the conditional move. The
