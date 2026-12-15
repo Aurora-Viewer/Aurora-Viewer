@@ -2158,9 +2158,9 @@ ui-options-chat-text-size-hint = Dimensiunea mesajelor din chat-ul din apropiere
 ui-options-chat-beyond-range = Luminozitate dincolo de intervalul de chat
 ui-options-chat-beyond-range-hint = Liniile de la rezidenți și obiecte aflate mai departe decât raza chat-ului (20 m), auzite printr-un strigăt, de exemplu, sunt desenate la această luminozitate: 1 le menține la fel de luminoase ca celelalte, valorile mai mici le diminuează mai mult.
 ui-options-chat-keep-focus = Păstrați bara de chat activă după trimitere
-ui-options-chat-enter-toggles = Introduceți comutatoarele de tastare în conversații
-ui-options-chat-enter-last-field = Introduceți întoarce la ultimul câmp de chat utilizat
-ui-options-chat-enter-last-field-hint = Din lume, Enter se întoarce la câmpul de chat pe care l-ați utilizat ultima dată (ați făcut clic sau ați vorbit), în apropiere, un grup sau un IM, atunci când fereastra este deschisă, în loc să fie întotdeauna bara de chat.Dezactivat sau cu acea fereastră închisă, Enter utilizează bara de Chat.
+ui-options-chat-enter-toggles = Enter comută între tastare și deplasare în Conversații
+ui-options-chat-enter-last-field = Enter revine la ultimul câmp de chat folosit
+ui-options-chat-enter-last-field-hint = Dacă fereastra conversației este deschisă, Enter revine la ultimul câmp în care ați scris sau pe care ați făcut clic, fie în chatul din apropiere, fie într-un grup sau într-un mesaj instant. Dacă opțiunea este dezactivată sau fereastra este închisă, Enter folosește bara de chat.
 ui-options-gesture-autocomplete = Gesturi complete în chat din apropiere
 ui-options-gesture-autocomplete-hint = După / și o literă, câmpul completează declanșatorul unui gest activ și listează cele care se potrivesc: săgețile aleg, Enter spune, Tab păstrează.
 ui-options-name-prediction = Completați numele locuitorilor din jurul dvs.
@@ -3338,8 +3338,8 @@ ui-options-chat-thumbnails-hint = O imagine pentru fiecare conversație deschis�
 ui-options-chat-thumbnails-off = Ascuns
 ui-options-chat-thumbnails-chat-bar = Lângă bara de chat
 ui-options-chat-thumbnails-top-right = Dreapta sus
-ui-options-chat-thumbnails-flash = Flash miniaturile pentru mesaje noi
-ui-options-chat-thumbnails-flash-hint = Miniatura unei conversații care primește un mesaj clipește, apoi păstrează o marcare până când conversația este citită.
+ui-options-chat-thumbnails-flash = Fă miniaturile să clipească la mesaje noi
+ui-options-chat-thumbnails-flash-hint = Miniatura conversației clipește când sosește un mesaj și rămâne marcată până când citiți conversația.
 ui-chat-thumbnails-more =
     { $n ->
         [one] { $n } Mai multă conversație
@@ -5262,8 +5262,8 @@ toolbar-command-gaming-mode = Modul de joc
 gaming-mode-notice = Modul de joc: Aurora se odihnește în timp ce te joci, întoarce-te la fereastră pentru a continua.
 gaming-mode-notice-button = Modul joc: Aurora se odihneşte în timp ce te joci. Apăsaţi din nou pe modul joc pentru a continua.
 gaming-mode-window-title = { $title } — Mod de joc
-ui-options-gaming-mode-leave-on-focus = Ieșiți din modul de joc când Aurora se întoarce în față
-ui-options-gaming-mode-leave-on-focus-tip = Modul de joc (un buton din bara de instrumente) oprește desenarea lumii și încetinește Aurora, astfel încât un joc să obțină placa grafică, în timp ce rămâneți conectat. Cu această opțiune activată, se termină imediat ce reveniți la fereastră; dezactivată, doar butonul său o încheie. Activat în mod implicit
+ui-options-gaming-mode-leave-on-focus = Ieși din modul Jocuri la revenirea în Aurora
+ui-options-gaming-mode-leave-on-focus-tip = Modul Jocuri se activează din bara de instrumente. Oprește randarea lumii și reduce activitatea Aurora pentru a elibera resursele plăcii grafice pentru alt joc, iar contul rămâne conectat. Dacă opțiunea este activată, modul se încheie imediat ce reveniți la fereastră. Altfel, numai butonul din bara de instrumente îl încheie. Implicit activată.
 ui-land-sound-restrict-voice-chat-to-this-parcel = Restricționați chat-ul vocal la acest pachet
 ui-land-sound-restrict-gesture-and-object-sounds-to-this-parcel = Restricționați gesturile și sunetele obiectelor la acest pachet
 common-limits = Limite
@@ -7148,11 +7148,11 @@ ui-options-borderless-fullscreen = Ecran complet
 ui-options-borderless-fullscreen-help = Umple monitorul curent, fără margini. Alt+Enter îl activează sau dezactivează (nu în timp ce tastați).
 ui-options-graphics-card = Placă grafică
 ui-options-graphics-card-automatic = Automat
-ui-options-graphics-card-help = Automat ia primul card dedicat. Aplicat la următoarea pornire.
+ui-options-graphics-card-help = Setarea „Automat” acordă prioritate plăcii grafice dedicate. Se aplică la următoarea pornire.
 ui-options-graphics-card-in-use = În uz: { $name }.
-ui-options-graphics-card-choice = Cardul de utilizat
-ui-options-graphics-card-no-discrete = Numai grafica integrată este vizibilă pentru vizualizator.Pe un PC cu o placă NVIDIA, setați "Preferred graphics processor" la placa NVIdia pentru aurora-viewer.exe în panoul de control NVIDIO, apoi reporniți PC-ul dacă placa tot nu se afișează.
-ui-options-graphics-card-cannot-present = Placa dedicată nu poate desena fereastra vizualizatorului: conectați monitorul la ieșirile plăcii dedicate, nu la cele ale placii de bază.
+ui-options-graphics-card-choice = Placa grafică de folosit
+ui-options-graphics-card-no-discrete = Aurora detectează doar placa grafică integrată. Pe un PC cu o placă NVIDIA, deschideți Panoul de control NVIDIA și alegeți placa NVIDIA ca procesor grafic preferat („Preferred graphics processor”) pentru aurora-viewer.exe. Dacă placa tot nu apare, reporniți PC-ul.
+ui-options-graphics-card-cannot-present = Placa grafică dedicată nu poate afișa fereastra Aurora. Conectați monitorul la o ieșire a plăcii grafice dedicate, nu la placa de bază.
 ui-options-overlays = Suprapuneri
 ui-options-allow-overlays = Permiteți suprapunerile altor programe
 ui-options-allow-overlays-help = Suprapunerea Steam, RivaTuner (MSI Afterburner), suprapunerea Epic Games și altele se introduc în afișajul vizualizatorului și adesea provoacă accidente sau o fereastră albă: acestea sunt ținute afară dacă nu le permiteți. Captura de joc a OBS Studio este păstrată și afară: captarea ferestrei funcționează întotdeauna. Suprapunerea Discord nu poate fi ținută afară, dacă fereastra devine albă, dezactivați-o pentru Aurora în Discord. Aplicat la următoarea pornire.
@@ -8676,7 +8676,7 @@ ui-places-no-match = Niciun loc nu se potrivește „{ $text }”.
 ui-places-no-favorites = Faceți clic pe steaua unui punct de reper pentru a-l adăuga la favorite.
 ui-places-no-landmarks = Fă unul în locul unde te afli cu „Landmark here” (Remarcare aici).
 ui-places-choose = Alegeți un loc din listă.
-ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "Esti pe cale sa abandonezi " }{ $value0 }{ " m² of land. If you abandon this parcel, it will no longer belong to you, but you will receive no L$.\u000A\u000AAbandon this land?" }
+ui-land-dialogs-you-are-about-to-abandon-m2-of-land-if = { "Sunteți pe cale să renunțați la " }{ $value0 }{ " m² de teren. Dacă renunțați la această parcelă, ea nu vă va mai aparține și nu veți primi nicio sumă în L$.\u000A\u000ARenunțați la acest teren?" }
 ui-worldmap-you-are-here = Sunteți aici
 ui-land-dialogs-you-are-about-to-remove-all-applied-settings-do = Sunteți pe cale să eliminați toate setările aplicate. Sigur doriți să continuați?
 ui-emoji-travel = Călătorii
@@ -10926,7 +10926,7 @@ ui-options-history-fade-hint = Cât de vizibile sunt liniile anterioare încărc
 ui-options-open-on-offline = Deschiderea conversațiilor atunci când sosesc mesaje offline
 ui-options-open-on-offline-help = Deschide fereastra de conversații atunci când mesajele private sau invitațiile trimise în timp ce ați fost plecat sosesc la conectare.
 ui-options-chat-logs-dated = Fișiere datate
-ui-options-chat-logs-dated-help = Un fișier pe lună pentru fiecare conversație (name-2026-10) și unul pe zi pentru chat-ul din apropiere (chat-2102-12), în loc de un singur fișiere în creștere.
+ui-options-chat-logs-dated-help = Salvează câte un fișier pe lună pentru fiecare conversație (name-2026-10) și câte unul pe zi pentru chatul din apropiere (chat-2026-10-12), în loc să adauge toate mesajele într-un singur fișier.
 ui-options-chat-logs-note = Aceste fișiere sunt text simplu, lizibile de oricine poate folosi acest calculator; ele rămân pe această mașină, separat pentru fiecare cont și fiecare grilă, și nu sunt atașate niciodată la un raport de eroare.
 ui-options-chat-logs-open = Deschide folderul
 ui-options-chat-logs-folder-help = Fișierele acestui cont sunt mutate în folderul nou.
@@ -13411,20 +13411,20 @@ build-link-unconfirmed = Legătura nu a fost confirmată de simulator.
 # Local visual water
 water-effects-title = Apă
 water-effects-enabled = Efecte de apă îmbunătățite
-water-effects-help = Efecte locale de apă pentru apa din regiune. Obiectele și avatarii își păstrează fizica simulatorului.
+water-effects-help = Aceste efecte schimbă aspectul apei din regiune. Serverul regiunii continuă să calculeze fizica obiectelor și a avatarurilor.
 water-effects-quality = Calitatea efectelor
 
 water-effects-waves = Valuri geometrice
-water-effects-shore = Spumă de coastă
+water-effects-shore = Spumă la țărm
 water-effects-contact = Spumă în jurul obiectelor
-water-effects-crests = Spumă pe creste de valuri
-water-effects-interactions = Obiect și avatar ripples / urme
-water-effects-caustics = Substanțe caustice subacvatice
+water-effects-crests = Spumă pe crestele valurilor
+water-effects-interactions = Ondulații și siaje lăsate de obiecte și avataruri
+water-effects-caustics = Jocuri de lumină sub apă
 water-effects-splashes = Stropi și pulverizare
 water-effects-bubbles = Bule subacvatice
 water-effects-medium = Mediu
-water-effects-absorption = Adâncimea culorii şi ceaţa subacvatică
-water-effects-fresnel = Reflecții cu unghi de vizualizare
+water-effects-absorption = Culoare în funcție de adâncime și ceață sub apă
+water-effects-fresnel = Reflexii în funcție de unghiul de observare
 water-effects-wet-ground = Pământ umed de-a lungul țărmului
 # Unified inventory library type filter
 texture-library-animations = Animații
@@ -15124,18 +15124,18 @@ ui-weather-northern-lights-colours = Culori
 ui-weather-northern-lights-green = Verde
 ui-weather-northern-lights-violet = Violet
 ui-weather-northern-lights-red = Roșu
-ui-weather-window-tip = Ploaie, zăpadă, vânt, tunete și luminile nordice, desenate doar pentru tine
-ui-weather-window-help = Vremea Aurora atrage doar pentru tine: ce cade și cât de tare, vântul, tunetul și luminile nordice.Alți oameni văd propria vreme
+ui-weather-window-tip = Ploaie, zăpadă, vânt, tunete și aurore boreale vizibile doar pentru dvs.
+ui-weather-window-help = Aurora redă vremea doar pentru dvs.: tipul și intensitatea precipitațiilor, vântul, tunetele și aurorele boreale. Ceilalți văd propria vreme.
 ui-weather-amount = Suma
 ui-weather-amount-tip = Cât de mult cade: o ploaie în stânga, o averse în dreapta
 ui-weather-wind = Vânt
-ui-weather-wind-tip = Cât de tare suflă vântul ploaia şi zăpada în odihnă; se rătăceşte între acestea şi rafale
+ui-weather-wind-tip = Puterea vântului între rafale. Vântul variază între această valoare și puterea rafalelor.
 ui-weather-gusts = Rafale
 ui-weather-gusts-tip = Cât de tare bate vântul în rafale,
-ui-weather-wind-from = Vânt dinspre nord-est
-ui-weather-wind-from-tip = De unde vine vântul, ca pe o busolă; sau propriul vânt al regiunii
-ui-weather-wind-region = Regiuni
-ui-weather-wind-follow-region-tip = Vântul bate în felul în care bate vântul propriu al regiunii; off, vine din direcția stabilită mai jos
+ui-weather-wind-from = Direcția din care bate vântul
+ui-weather-wind-from-tip = Direcția din care bate vântul, ca pe o busolă. Puteți folosi și direcția vântului din regiune.
+ui-weather-wind-region = Al regiunii
+ui-weather-wind-follow-region-tip = Vântul bate din aceeași direcție ca vântul regiunii. Dacă dezactivați opțiunea, se folosește direcția aleasă mai jos.
 ui-weather-compass-n = N
 ui-weather-compass-ne = NE
 ui-weather-compass-e = E
@@ -15177,11 +15177,11 @@ ui-weather-flake-medium = Fulgi de dimensiuni medii
 ui-weather-flake-big = Fulgi mari umede
 ui-weather-ground = Pe teren
 ui-weather-lulls = Pauze
-ui-weather-wind-calm = Calmează-te.
+ui-weather-wind-calm = Calm
 ui-weather-wind-breeze = Briză
 ui-weather-wind-steady = Vânt constant
-ui-weather-wind-strong = Vânt foarte puternic
-ui-weather-wind-gale = Gale.
+ui-weather-wind-strong = Vânt puternic
+ui-weather-wind-gale = Vijelie
 ui-weather-thunder-snow-note = Tunetul vine cu ploaie torenţială: se odihneşte în timp ce ninge.
 ui-weather-strikes-seldom = Rare
 ui-weather-strikes-storm = Ritmul furtunii
@@ -15194,7 +15194,7 @@ ui-weather-snow-fill = Umple cu zăpadă
 ui-weather-enabled-tip = Aurora Vremea activată: ploaie sau zăpadă, vânt, tunete și luminile nordice conform setărilor de mai jos.Dezactivată, nu este desenat nimic; setările sunt păstrate
 ui-weather-now-off = Vremea în afara
 ui-weather-precipitation-on-tip = Ploaie sau zăpadă cade după cum este stabilit mai jos; oprit, nimic nu cade și nu există tunete
-ui-weather-wind-on-tip = Vântul vremii suflă ploaia și zăpada și se aude afară; oprit, aerul este calm
+ui-weather-wind-on-tip = Vântul pune în mișcare ploaia și zăpada și se aude în aer liber. Când este dezactivat, aerul este calm.
 ui-weather-wind-follow-region = Vântul din regiune
 picker-pipette-hint = Faceți clic pe o față de obiect pentru a selecta textura sau materialul din inventar.
 picker-pipette-no-texture = Nicio textură copiabilă găsită în inventarul tău.
@@ -15843,7 +15843,7 @@ inventory-search-no-copy = Nici o copie
 inventory-search-no-modify = Nu poate fi modificat
 inventory-search-no-transfer = Fără transfer
 ui-options-chat-keep-focus-hint = Enter trimite mesajul și lasă bara de chat activă pentru mesajul următor, chiar dacă bara este goală. Apasă Esc sau fă clic în lume pentru a reveni la controlul mișcării.
-ui-options-chat-enter-toggles-hint = În fereastra Conversații, Enter într-un câmp gol revine la controlul mișcării în chatul din apropiere, mesajele private și chaturile de grup. Apasă Enter din lume pentru a scrie din nou.
+ui-options-chat-enter-toggles-hint = Dacă apăsați Enter într-un câmp gol din fereastra Conversații, reveniți la controlul mișcării. Funcționează în chatul din apropiere, în mesajele instant și în chaturile de grup. Apăsați din nou Enter din lume pentru a scrie.
 build-ui-features-physics-none-root-hint = Numai primele copil ale unui linkset pot folosi forma fizică None: prima rădăcină, sau o primă de sine stătătoare, păstrează Prim sau Convex hull.
 controls-position-tip = Poziția camerei: setați în cazul în care camera se sprijină în spatele avatarului, exact
 camera-position-hint = În metri de la avatar: X înainte, Y stânga, Z sus. Ctrl + roata ridică camera, Shift + roată punctul de focalizare.
@@ -17262,3 +17262,1311 @@ ui-options-object-chat-bubbles-hint = Afișează timp de 24 de secunde mesajele 
 
 ui-options-power-saving-heat = Computerul se încălzește. Rata cadrelor este limitată la { $fps } FPS.
 ui-options-power-saving-low-power = Modul Consum redus este activ. Rata cadrelor este limitată la { $fps } FPS.
+
+### Romanian catalog additions reviewed against d91933fb
+
+render-types-load-objects = Încarcă obiectele
+
+toolbar-interface-lock = Blochează interfața
+
+login-news-all = Toate știrile
+
+login-news-read = Citește articolul
+
+import-local-gpu-refused = Nu mai este suficientă memorie video pentru această textură. Încearcă din nou peste câteva momente.
+
+import-quick-preview = Previzualizează imaginile înainte de a le încărca prin „Importă texturi”
+
+import-quick-preview-help = Pentru fiecare selecție se afișează imaginile, numele, descrierile și dimensiunea încărcării, apoi poți alege „Încarcă” sau „Anulează”, chiar și când încărcarea este gratuită. Dacă opțiunea este dezactivată, imaginile gratuite se încarcă imediat, iar pentru cele cu plată se cere doar confirmarea prețului.
+
+import-quick-preview-position = Imaginea { $index } din { $count }
+
+import-quick-preview-upload = { $count ->
+        [one] Încarcă (L${ $cost })
+       *[other] Încarcă { $count } imagini (L${ $cost })
+    }
+
+ui-profile-pick-saving = Se salvează locul preferat…
+
+ui-profile-pick-location-pending = Se așteaptă confirmarea locației pentru locul preferat
+
+ui-profile-pick-unconfirmed = Locația nu a fost confirmată, așa că este posibil ca locul preferat să nu fi fost salvat. Alege „Încearcă din nou” pentru a solicita din nou locația. După confirmare, poți salva modificările.
+
+cli-login-requires-two-values = --login necesită un prenume și un nume de familie
+
+cli-login-password-ignored = --login nu mai acceptă o parolă. Dacă furnizezi una, aceasta este ignorată. Aurora folosește parola salvată pentru acest cont.
+
+ui-options-dlss-fg-status-held-room = Generarea cadrelor este oprită temporar din lipsă de memorie video. Repornește automat când se eliberează suficientă memorie. Pentru a elibera memorie, redu valoarea setării „Memorie de textur?”, micșorează fereastra sau închide alte programe care folosesc placa video.
+
+ui-options-metalfx-reactive-help = MetalFX preia sticla, particulele și apa din fiecare cadru așa cum sunt desenate, pentru ca acestea să nu lase urme. Opțiunea este experimentală și dezactivată implicit. Crește cu câteva procente timpul de randare al cadrului, iar până acum nu s-a observat un câștig vizibil.
+
+ui-options-far-terrain-help = Afișează terenul aflat dincolo de distanța de afișare, cu linii de coastă, dealuri și munți în locul ceții. La început, terenul este plat. O regiune își capătă forma reală după ce ai vizitat-o cu această opțiune activată, iar calculatorul păstrează forma pentru vizitele viitoare. Regiunile nevizitate apar ca teren plat, pe baza hărții lumii. La acea distanță, avatarurile nu sunt afișate, iar obiectele apar doar dacă activezi „Obiecte pe terenul îndepărtat”. Nu poți face clic pe nimic de acolo. Funcționează diferit față de Firestorm.
+
+ui-options-far-terrain-distance-help = Distanța până la care se afișează terenul îndepărtat, în kilometri. 0,25 km acoperă aproximativ o regiune în jurul tău. Cu curbura planetei activată, terenul se oprește la orizont.
+
+ui-options-far-objects-help = Afișează versiuni simplificate ale clădirilor și ale altor obiecte mari din regiunile vizitate, până la aproximativ 2,5 km și cel mult până la limita terenului îndepărtat. Versiunile sunt salvate pe acest calculator în timpul vizitei, așa că pot fi neactualizate. Nu poți face clic pe ele. Funcționează diferit față de Firestorm.
+
+ui-options-far-regions-help = Regiunile din grila curentă al căror teren și ale căror obiecte sunt păstrate pe acest calculator pentru afișarea terenului îndepărtat. Pentru fiecare, vezi data ultimei vizite și spațiul ocupat. Alege „Șterge din cache” pentru a elimina o regiune. Va fi salvată din nou la următoarea vizită.
+
+far-regions-title = Regiuni salvate
+
+far-regions-help = Regiunile păstrate pe acest calculator pentru terenul îndepărtat din grila curentă, începând cu cea mai recent vizitată. „Șterge din cache” elimină datele unei regiuni, de exemplu dacă ai salvat-o înainte să se încarce complet. Datele vor fi salvate din nou la următoarea vizită.
+
+far-regions-offline = Conectează-te pentru a vedea regiunile salvate pentru grila respectivă.
+
+far-regions-reading = Se citesc regiunile salvate…
+
+far-regions-none = Nu s-a salvat încă nimic pentru { $grid }. Regiunile se salvează când le vizitezi cu afișarea terenului îndepărtat activată.
+
+far-regions-summary = { $count ->
+        [one] 1 regiune, { $size }
+        [few] { $count } regiuni, { $size }
+       *[other] { $count } de regiuni, { $size }
+    }
+
+far-regions-search = Caută după numele regiunii
+
+far-regions-land = Teren
+
+far-regions-land-objects = Teren și obiecte
+
+far-regions-forget = Șterge din cache
+
+far-regions-forget-sure = Ștergi regiunea din cache?
+
+app-gpu-stall-software = Nu s-a afișat nicio imagine nouă de { $seconds } secunde. Nicio placă video nu randează interfața, așa că procesorul (CPU) o randează în locul ei. O scenă aglomerată poate dura atât. Aurora rulează în continuare: lumea, sunetul și chatul funcționează.
+
+    Ce poți face:
+    • Mai așteaptă puțin. Imaginea va reveni încet.
+    • La următoarea pornire a Aurora, alege setările grafice sigure propuse de aplicație.
+    • Pentru a folosi din nou placa video, află de ce nu este folosită. Vezi explicația de pe ecranul de conectare și din Preferințe › Grafică › Placă video.
+
+    Mai aștepți? Alege „Da” pentru a aștepta sau „Nu” pentru a închide Aurora și a te deconecta în mod normal.
+
+app-gpu-stall-software-chosen = Nu s-a afișat nicio imagine nouă de { $seconds } secunde. Ai ales randarea software, așa că procesorul (CPU) randează interfața, iar o scenă aglomerată poate dura atât. Aurora rulează în continuare: lumea, sunetul și chatul funcționează.
+
+    Ce poți face:
+    • Mai așteaptă puțin. Imaginea va reveni încet.
+    • Pentru a folosi placa video la următoarea pornire, alege „Automat” în Preferințe › Grafică › Placă video și elimină variabila AURORA_GPU dacă este setată.
+
+    Mai aștepți? Alege „Da” pentru a aștepta sau „Nu” pentru a închide Aurora și a te deconecta în mod normal.
+
+app-gpu-software-failed = Aurora nu a putut deschide placa { $gpu }, așa că procesorul (CPU) randează fiecare imagine. Aplicația va funcționa foarte lent și este posibil să nu mai răspundă. Motivul este afișat mai jos. Un driver grafic mai nou poate ajuta dacă placa este compatibilă cu Aurora.
+
+app-gpu-software-cannot-present = Placa { $gpu } nu poate afișa imagini în fereastra aplicației, așa că procesorul (CPU) randează fiecare imagine. Aplicația va funcționa foarte lent și este posibil să nu mai răspundă. Conectează monitorul la placa video, nu la placa de bază.
+
+app-gpu-software-asked-gone = Placa { $gpu }, selectată în Preferințe sau prin AURORA_GPU, nu a fost găsită. Vulkan nu detectează altă placă video, așa că procesorul (CPU) randează fiecare imagine. Aplicația va funcționa foarte lent și este posibil să nu mai răspundă. Driverul poate lipsi sau poate să nu fie încărcat. Reinstalează-l, apoi repornește calculatorul.
+
+app-gpu-software-chosen = Ai ales randarea software, de aici sau prin AURORA_GPU. Procesorul (CPU) randează fiecare imagine, iar aplicația funcționează foarte lent. Pentru a folosi placa video la următoarea pornire, alege aici „Automat” și elimină variabila AURORA_GPU dacă este setată.
+
+app-gpu-software-lacks-descriptor-indexing = driverul grafic nu acceptă indexarea descriptorilor (tablouri de legături pentru texturi), necesară pentru Aurora.
+
+app-gpu-software-lacks-first-instance = driverul grafic nu poate porni o comandă de desenare indirectă de la o instanță aleasă (indirect first instance), funcție necesară pentru Aurora.
+
+ui-options-chat-usernames-hint = Afișează numele de utilizator lângă numele afișat la fiecare mesaj, în chatul din apropiere și în toate conversațiile. Etichetele cu nume și bara de sus a conversației îl afișează în continuare. Necesită opțiunea cu numele de utilizator din Avataruri › Nume.
+
+ui-options-recent-emojis-toggle = Comandă pentru afișarea emojiurilor recente
+
+ui-options-recent-emojis-toggle-hint = Alege cum afișezi sau ascunzi rândul de emojiuri recente din bara de chat și din Conversații. Cu „Doar din Preferințe”, rândul urmează comutatorul de mai sus.
+
+ui-options-recent-emojis-toggle-arrow = Săgeata dinaintea butonului pentru emojiuri
+
+ui-options-recent-emojis-toggle-right-click = Clic dreapta pe butonul pentru emojiuri
+
+ui-options-recent-emojis-toggle-off = Doar din Preferințe
+
+ui-options-chat-people-look-hint = Mesajele din Persoane urmează stilul pentru Conversații din Preferințe › Aurora › Ferestre. Cele două opțiuni pentru rânduri compacte de pe această pagină nu le modifică. Stilul „Compact” afișează un rând fără imagini pentru fiecare mesaj, în chatul din apropiere și în toate conversațiile.
+
+ui-options-unread-mark = Marcarea conversațiilor necitite în listă
+
+ui-options-unread-mark-hint = Alege cum sunt marcate în lista Conversații mesajele necitite: o bifă la marginea din stânga, o pulsație gri în fundal sau o aură gri în jurul imaginii. Pulsația și aura se animă la sosirea unui mesaj, apoi rămân discrete până citești conversația.
+
+ui-options-unread-mark-tick = Bifă
+
+ui-options-unread-mark-pulse = Pulsație
+
+ui-options-unread-mark-glow = Aură
+
+ui-options-chat-thumbnails-scroll-hint = Când ai mai multe conversații deschise decât încap pe ecran, derulează miniaturile cu două săgeți, iar butoanele din centrul barei de jos rămân la locul lor. Dacă opțiunea este dezactivată, un pătrat „+N” afișează lista celorlalte conversații, iar miniaturile deplasează butoanele.
+
+ui-contacts-enter-confirms-tip = Enter confirmă acțiunea, la fel ca butonul de mai jos.
+
+dev-toolbox-kind-action = Acțiune
+
+dev-toolbox-t2 = Reîncarcă shaderele
+
+dev-toolbox-shader-reload-started = Se reîncarcă shaderele din copia locală a codului sursă…
+
+dev-toolbox-shader-reload-done = Shaderele au fost reîncărcate în { $ms } ms. Fișiere modificate: { $files }
+
+dev-toolbox-shader-reload-failed = Reîncărcarea shaderelor a eșuat. Shaderele actuale rămân în uz: { $error }
+
+monitor-gpu-by-pass = Timp măsurat pentru fiecare etapă de randare pe această placă video. Terenul și cerul sunt incluse în „Obiecte și avataruri”, iar suprafața apei, strălucirea și solul umed în „Obiecte transparente și particule”.
+
+ui-chat-recent-emojis-right-click-show = Clic dreapta: afișează emojiurile recente
+
+ui-chat-recent-emojis-right-click-hide = Clic dreapta: ascunde emojiurile recente
+
+ui-appearance-portrait-wait = Pauză înaintea fotografierii automate în serie
+
+ui-appearance-portrait-wait-help = Timp suplimentar după încărcarea fiecărei ținute, pentru a ajusta transparența și poziția picioarelor înainte de fotografiere. Pentru poziția picioarelor, alege „Poziția curentă”.
+
+ui-appearance-batch-adjusting = Ajustează transparența sau poziția…
+
+build-copy-no-permission = Copierea a eșuat deoarece nu ai permisiunea de a copia obiectul „{ $name }”.
+
+build-copy-no-permission-unnamed = Copierea a eșuat deoarece nu ai permisiunea de a copia obiectul.
+
+world-inventory-actions-the-selection-contains-a-protected-item = Selecția conține un element protejat.
+
+shader-notice-compiling = Se compilează shaderul
+
+shader-notice-loading = Se încarcă shaderul
+
+ui-options-low-power-limit-tip = Cât timp modul de consum redus este activ în Configurări sistem, Aurora afișează mai puține cadre pe secundă pentru a consuma mai puțină energie. Calitatea imaginii rămâne aceeași. Opțiunea este activată implicit.
+
+ui-options-heat-limit-tip = Când macOS semnalează că temperatura calculatorului este ridicată, Aurora afișează mai puține cadre pe secundă pentru a-i permite să se răcească înainte ca macOS să reducă performanța. Limita se menține încă două minute cât timp calculatorul este cald. La temperaturi critice, limita este de { $critical } FPS. Calitatea imaginii rămâne aceeași. Opțiunea este experimentală și dezactivată implicit.
+
+power-saving-title = Rata cadrelor este limitată
+
+power-saving-low-power = Modul de consum redus este activ. Aurora afișează cel mult { $fps } cadre pe secundă pentru a consuma mai puțină energie. Calitatea imaginii rămâne aceeași. Pentru a modifica această setare, vezi „Limitează în modul de consum redus” în Preferințe › Grafică › Fluiditate.
+
+power-saving-heat = Calculatorul este prea cald. Aurora afișează cel mult { $fps } cadre pe secundă cât timp calculatorul se răcește. Calitatea imaginii rămâne aceeași. Pentru a modifica această setare, vezi „Limitează când calculatorul este prea cald” în Preferințe › Grafică › Fluiditate.
+
+ui-options-mute-when-minimized-or-hidden-help = Oprește complet sunetul cât timp aplicația este minimizată. Pierderea focalizării nu este suficientă. Pe Wayland, sunetul se oprește și când fereastra nu este vizibilă: dacă este pe alt spațiu de lucru sau, în unele medii de birou, acoperită complet de altă fereastră. Microfonul este dezactivat în acest timp.
+
+ui-options-lod-test-bar-hint = O bară în partea de jos a ecranului, din care poți activa sau dezactiva fiecare optimizare cu un clic, evidenția obiectele afectate și vedea costul fiecărei combinații: rata cadrelor, timpul plăcii video și numărul de triunghiuri.
+
+ui-inventory-controls-clear-filters = Elimină filtrele
+
+ui-minimap-scale-m = { $d }{ " m" }
+
+ui-minimap-height-above = { $d }{ " m mai sus" }
+
+ui-minimap-height-below = { $d }{ " m mai jos" }
+
+ui-options-with-username-hint = Sub numele afișat în etichete și lângă acesta în chat, dacă este activată setarea Chat › Afișează numele de utilizator în chat
+
+ui-options-fun-classic-pay = Terminalul face parte din fereastra Aurora Pay. Dacă selectezi fereastra clasică din pagina Aurora, plata se face la clic.
+
+ui-options-ground-sit = Așezare pe sol
+
+login-vr-start-off-title = Aplicația a pornit fără VR
+
+login-vr-start-off = La ultima pornire, Aurora s-a închis neașteptat când aplicația VR (de exemplu, SteamVR) accesa placa video. De data aceasta, Aurora a pornit fără VR. Opțiunea „Configurează VR la pornire” este acum dezactivată (Preferințe › Cameră › VR), iar butonul VR îți permite să repornești în VR. Poți reactiva opțiunea oricând pentru a încerca din nou să pornești direct în VR.
+
+login-vr-start-off-ok = OK
+
+hover-height-separate-crouching = Înălțime separată în poziție ghemuită
+
+hover-height-separate-crouching-tip = Înălțimea este transmisă regiunii de fiecare dată când te ghemuiești sau te ridici, pe loc sau în mers ghemuit. Cu opțiunea dezactivată, se folosește înălțimea din poziția în picioare.
+
+hover-height-crouch-glide = Durata tranziției (secunde)
+
+hover-height-crouch-glide-tip = Cât durează tranziția avatarului tău între înălțimea în picioare și cea în poziție ghemuită în această aplicație. La 0, tranziția este instantanee. Ceilalți rezidenți văd schimbarea așa cum o afișează propria aplicație.
+
+hover-height-ground-automatic = Înălțime automată la așezarea pe sol
+
+hover-height-ground-automatic-tip = Disponibil doar în Aurora. Când te așezi pe sol, pe o pantă sau pe o podea din primuri, ajustează înălțimea transmisă regiunii, astfel încât corpul să se sprijine pe suprafață în loc să plutească ori să intre în ea. Toți rezidenții văd ajustarea, indiferent de aplicația folosită. Efectul este limitat de „Ajustare maximă” (Preferințe › Avataruri › Animații › Așezare pe sol, implicit 0,25 m). Cât timp este activ, corpul rămâne pe suprafață, iar o modificare a înălțimii pe sol de mai sus este anulată la următoarea așezare sau animație.
+
+hover-height-ground-automatic-now = Ajustare automată acum: { $value } m
+
+photo-quality-capped = Calitatea fotografiei a fost limitată pentru a lăsa memorie video disponibilă
+
+ui-worldmap-globe = Glob
+
+ui-worldmap-globe-hint = Afișează harta ca glob la orice nivel de zoom
+
+ui-worldmap-keep-place-on-teleport = Păstrează locul afișat după teleportare
+
+ui-worldmap-keep-place-on-teleport-help = După teleportare, harta continuă să arate locul afișat anterior, fără să se deplaseze la noua ta poziție.
+
+login-timed-out = Serverul de conectare nu a răspuns în { $seconds } secunde. Verifică legătura la rețea, inclusiv dacă un VPN sau un proxy a fost activat ori dezactivat în timpul conectării, apoi încearcă din nou. Dacă se repetă, verifică pagina de stare a grilei pentru probleme cunoscute.
+
+ui-options-window-scale = Scara ferestrelor
+
+ui-options-window-scale-help = Trage glisorul pentru a redimensiona în timp real ferestrele, dialogurile și notificările. Centrul corespunde dimensiunii implicite (100%). Poți introduce și un procent, apoi apăsa Enter.
+
+ui-options-bar-scale-help = Trage glisorul pentru a redimensiona în timp real bara de sus, barele de instrumente, bara de chat și meniurile pe care le deschid. Centrul corespunde dimensiunii implicite (100%). Poți introduce și un procent, apoi apăsa Enter.
+
+script-error-in-include = (în { $file }, la linia { $line })
+
+ui-options-title-bars = Bare de titlu ale ferestrelor
+
+ui-options-title-bars-note = Butonul de închidere și butoanele proprii fiecărei ferestre rămân mereu vizibile. Acțiunea unui buton ascuns rămâne disponibilă în meniul deschis prin clic dreapta pe bara de titlu. Acolo poți alege și butoanele pentru fiecare tip de fereastră.
+
+ui-options-title-bars-sample = Toate ferestrele
+
+ui-options-title-bars-sample-hint = Bara de titlu comună tuturor ferestrelor, cu excepția celor care au propria configurație a butoanelor.
+
+ui-options-title-bars-sync-hint = Când opțiunea este activată, modificarea făcută din bara de titlu a unei ferestre se aplică tuturor, iar toate afișează aceleași butoane. Dacă activezi opțiunea dintr-o bară de titlu, configurația ferestrei respective devine cea comună. Configurațiile individuale se păstrează și revin când dezactivezi opțiunea.
+
+ui-options-title-bars-button-hint = Butonul apare în bara de titlu a fiecărei ferestre care îl are, cu excepția tipurilor de fereastră configurate separat.
+
+ui-options-title-bars-windows-like = { $title } și ferestrele de același tip
+
+ui-options-title-bars-window-hint = Configurația proprie acestui tip de fereastră are prioritate față de cea comună. Pentru a o modifica, fă clic dreapta pe bara de titlu. Resetează rândul pentru a reveni la configurația comună.
+
+ui-options-title-bars-hidden = Ascunse: { $buttons }
+
+ui-options-title-bars-shown = Afișate: { $buttons }
+
+ui-options-title-bars-none = Niciun tip de fereastră nu are butoane configurate separat. Fă clic dreapta pe o bară de titlu pentru a le alege.
+
+ui-options-title-bars-synced = Toate ferestrele sunt sincronizate. Configurațiile individuale se păstrează și revin când dezactivezi „Sincronizează toate ferestrele”.
+
+ui-options-title-bars-reset = Toate butoanele, în toate ferestrele
+
+ui-options-title-bars-reset-hint = Afișează din nou toate butoanele în toate ferestrele și șterge configurațiile individuale.
+
+ui-options-title-bars-reset-button = Afișează-le pe toate
+
+ui-options-windows-tear-off = Desprinde ferestrele prin tragere în afara ferestrei principale
+
+ui-options-windows-tear-off-help = Cu opțiunea activată, tragerea barei de titlu dincolo de marginea ferestrei principale desprinde fereastra, pe care apoi o poți muta pe alt ecran. Cu opțiunea dezactivată, fereastra glisează în afara ecranului, ca în Firestorm. Butonul „Mută în afara ferestrei principale” din bara de titlu funcționează indiferent de această setare.
+
+chat-service-teleport-request-sent = Cererea de teleportare a fost trimisă către { $name }
+
+chat-service-inventory-offer-sent = I-ai oferit lui { $name } elementul „{ $item }” din inventar.
+
+chat-service-friendship-offer-sent = I-ai trimis lui { $name } o cerere de prietenie.
+
+ui-land-overview-objects-free = { $n ->
+        [one] { $count } disponibil
+        [few] { $count } disponibile
+       *[other] { $count } disponibile
+    }
+
+ui-land-overview-in-search = În rezultatele căutării
+
+ui-land-state-on = Activat
+
+ui-land-state-off = Dezactivat
+
+ui-land-head-rename-tip = Redenumește parcela
+
+ui-land-head-region-tip = Deschide „Regiune / Domeniu”
+
+ui-land-head-previewing-visitor = Previzualizare ca vizitator: nu poți modifica nimic
+
+ui-land-head-previewing-officer = Previzualizare ca responsabil al grupului { $group }: nu poți modifica nimic
+
+ui-land-manage-lock-preview-officer = Vezi parcela așa cum o vede un responsabil al grupului { $group }. Nu poți modifica nimic în acest mod. Schimbă din nou opțiunea „Vezi ca” pentru a modifica setările.
+
+ui-land-manage-officers-can-all = Responsabilii grupului pot modifica toate setările de pe această pagină.
+
+ui-land-manage-officers-cannot = Responsabilii grupului nu pot modifica: { $powers }.
+
+ui-land-who-can = Cine poate
+
+ui-land-on-this-land = Pe acest teren
+
+ui-land-who-everyone = Toată lumea
+
+ui-land-who-group = Grupul
+
+ui-land-who-owner-only = Doar proprietarul
+
+ui-land-who-nobody = Nimeni
+
+ui-land-who-bring-objects = Aduce obiecte
+
+ui-land-who-run-scripts = Rula scripturi
+
+ui-land-who-edit-terrain = Modifica terenul
+
+ui-land-who-terrain-everyone-tip = Oricine poate modifica terenul acestei parcele.
+
+ui-land-who-terrain-owner-tip = Doar proprietarul și membrii grupului cu permisiunea necesară pot modifica terenul.
+
+ui-land-who-terrain-region-tip = Regiunea nu permite nimănui să modifice terenul.
+
+ui-land-who-comes-anyone = Toată lumea
+
+ui-land-who-comes-group-and-list = Membrii grupului și rezidenții autorizați
+
+ui-land-who-comes-list-only = Doar rezidenții autorizați
+
+ui-land-covenant-updated = Actualizat la { $date }
+
+ui-land-covenant-read = Citește regulamentul
+
+ui-land-covenant-resale-allowed = Revânzare permisă
+
+ui-land-covenant-resale-not-allowed = Revânzare interzisă
+
+ui-land-covenant-join-allowed = Comasarea și divizarea sunt permise
+
+ui-land-covenant-join-not-allowed = Comasarea și divizarea sunt interzise
+
+ui-land-facts-owner = Proprietar
+
+ui-land-facts-passes = Permise de acces: L$ { $price } pentru { $hours } h
+
+ui-land-facts-area = Suprafață
+
+ui-land-facts-whole-region = Întreaga regiune
+
+ui-land-facts-region-fraction = 1/{ $parts } din regiune
+
+ui-land-facts-region-percent = { $percent }% din regiune
+
+ui-land-facts-land-impact = Impact asupra terenului
+
+ui-land-facts-of = din { $max }
+
+ui-land-facts-for-sale = De vânzare
+
+ui-land-facts-type = Tip
+
+ui-land-facts-claimed = În proprietate din
+
+ui-land-foot-show-on-map = Afișează pe hartă
+
+ui-land-foot-home-here = Mergi pe această parcelă pentru a o stabili ca locuință.
+
+ui-land-foot-buy-pass = Cumpără permis de acces
+
+ui-land-foot-buy-land = Cumpără terenul
+
+ui-land-overview-read-more = Mai multe
+
+ui-land-covenant-view = Vezi
+
+ui-land-facts-traffic-daily = Actualizat zilnic
+
+ui-land-details = Detalii
+
+ui-land-details-access = Acces
+
+ui-land-details-you = { $name } (tu)
+
+ui-land-foot-set-home = Stabilește ca locuință
+
+ui-land-read-description = Descriere
+
+ui-land-m-a-picture = Imagine configurată
+
+ui-land-m-no-picture = Nicio imagine
+
+ui-land-m-access-all-sub = Oricine poate intra, cu excepția rezidenților cu acces interzis.
+
+ui-land-m-access-group-sub = { $n ->
+        [one] Plus { $n } persoană din lista de acces
+        [few] Plus { $n } persoane din lista de acces
+       *[other] Plus { $n } de persoane din lista de acces
+    }
+
+ui-land-m-people = { $n ->
+        [one] { $n } persoană
+        [few] { $n } persoane
+       *[other] { $n } de persoane
+    }
+
+ui-land-m-av-sounds-all = Gesturile și atașamentele oricui pot reda sunete aici.
+
+ui-land-m-av-sounds-group = Doar gesturile și atașamentele membrilor grupului pot reda sunete aici.
+
+ui-land-m-av-sounds-none = Gesturile și atașamentele nu pot reda sunete aici.
+
+ui-land-m-available = Disponibile: { $n }
+
+ui-land-m-build-all = Oricine poate plasa obiecte aici.
+
+ui-land-m-build-group = Doar membrii grupului pot plasa obiecte aici.
+
+ui-land-m-build-you = Doar tu poți plasa obiecte aici.
+
+ui-land-m-entry-all = Obiectele de pe alte parcele pot intra.
+
+ui-land-m-entry-group = Doar obiectele membrilor grupului pot intra de pe alte parcele.
+
+ui-land-m-entry-you = Obiectele de pe alte parcele nu pot intra.
+
+ui-land-m-scripts-all = Scripturile oricui pot rula aici.
+
+ui-land-m-scripts-group = Aici pot rula doar scripturile membrilor grupului.
+
+ui-land-m-scripts-here = Scripturi de pe acest teren
+
+ui-land-m-scripts-here-says = Vezi ce scripturi consumă cea mai multă memorie și cel mai mult timp de procesare.
+
+ui-land-m-scripts-you = Aici pot rula doar scripturile tale.
+
+ui-land-m-buy-group-says = Cumpără parcela pentru unul dintre grupurile tale.
+
+ui-land-m-cap-allow = Cine poate
+
+ui-land-m-cap-auto-return = Returnare automată
+
+ui-land-m-cap-cannot-undo = Acțiunea este ireversibilă
+
+ui-land-m-cap-damage = Siguranță
+
+ui-land-m-cap-day = Ciclu zi-noapte
+
+ui-land-m-cap-impact = Impact asupra terenului
+
+ui-land-m-cap-media = Conținut media
+
+ui-land-m-cap-music = Muzică
+
+ui-land-m-cap-on-land = Pe acest teren
+
+ui-land-m-cap-owner = Proprietar · { $owner } · din { $date }
+
+ui-land-m-cap-owner-only = Proprietar · { $owner }
+
+ui-land-m-cap-owners = Proprietarii obiectelor
+
+ui-land-m-cap-search = Căutare
+
+ui-land-m-cap-sell = Vânzare
+
+ui-land-m-cap-xp-allowed = Experiențe permise
+
+ui-land-m-cap-xp-blocked = Experiențe blocate
+
+ui-land-m-category-says = Categoria în care apare parcela în rezultatele căutării.
+
+ui-land-m-count-of = { $n } din { $max } caractere
+
+ui-land-m-day-cycle = Ciclu zi-noapte
+
+ui-land-m-day-words = Zi de { $length } h, decalaj de { $offset } h
+
+ui-land-m-days = { $n ->
+        [one] { $n } zi
+        [few] { $n } zile
+       *[other] { $n } de zile
+    }
+
+ui-land-m-hours = { $n ->
+        [one] { $n } oră
+        [few] { $n } ore
+       *[other] { $n } de ore
+    }
+
+ui-land-m-minutes = { $n ->
+        [one] { $n } minut
+        [few] { $n } minute
+       *[other] { $n } de minute
+    }
+
+ui-land-m-deed-abandon = Transferă sau abandonează parcela
+
+ui-land-m-deed-abandon-says = Transferă parcela grupului ei sau cedeaz-o înapoi regiunii. Niciuna dintre acțiuni nu poate fi anulată.
+
+ui-land-m-discard = Renunță la modificări
+
+ui-land-m-discard-close = Renunță la modificări și închide
+
+ui-land-m-edit-sale = Editează vânzarea
+
+ui-land-m-env-custom-sub = Un ciclu zi-noapte propriu, editat aici.
+
+ui-land-m-env-info = Modificările de mediu sunt trimise când salvezi.
+
+ui-land-m-env-inventory-sub = Un ciclu zi-noapte din inventarul tău.
+
+ui-land-m-env-region-sub = Cerul și apa regiunii.
+
+ui-land-m-fix-auto-return = Returnează după { $time }
+
+ui-land-m-fix-terrain = Doar tu
+
+ui-land-m-fly-on = Toată lumea poate zbura aici.
+
+ui-land-m-fly-off = Doar tu poți zbura aici.
+
+ui-land-m-foot-changes = { $n ->
+        [one] { $n } modificare nesalvată
+        [few] { $n } modificări nesalvate
+       *[other] { $n } de modificări nesalvate
+    }
+
+ui-land-m-foot-locked = Aici nu poți modifica nimic.
+
+ui-land-m-foot-quiet = Modificările se aplică atunci când salvezi.
+
+ui-land-m-foot-saved = Salvat
+
+ui-land-m-foot-waiting = Se așteaptă răspunsul regiunii…
+
+ui-land-m-for-sale = De vânzare
+
+ui-land-m-forget-stream = Elimină fluxul
+
+ui-land-m-group-says = Membrii grupului primesc permisiunile de grup de mai jos.
+
+ui-land-m-impact-n = Impact asupra terenului: { $n }
+
+ui-land-m-in-search = Afișează în rezultatele căutării
+
+ui-land-m-keep-old = Revino la setarea anterioară
+
+ui-land-m-media-desc = Descriere media
+
+ui-land-m-media-none = Nu este configurat niciun conținut media.
+
+ui-land-m-music-says = Se redă pentru toată lumea de pe parcelă.
+
+ui-land-m-music-url = Flux muzical
+
+ui-land-m-name = Nume
+
+ui-land-m-no-group-choice = Această setare nu are o opțiune pentru grup.
+
+ui-land-m-no-group-set = Parcela nu are un grup.
+
+ui-land-m-no-one = Nimeni
+
+ui-land-m-only-you = Doar tu
+
+ui-land-m-out-of = din { $max }
+
+ui-land-m-owned-by-owner = Proprietar
+
+ui-land-m-set-to-group = Grup
+
+ui-land-m-owned-by-others = Alții
+
+ui-land-m-parcel-only = Doar parcela
+
+ui-land-m-pass-to = Vândut către
+
+ui-land-m-pass-words = L${ $price } pentru { $hours } h
+
+ui-land-m-passes-on = Vizitatorii care nu sunt pe listă pot cumpăra un permis de acces.
+
+ui-land-m-passes-off = Vizitatorii care nu sunt pe listă nu pot cumpăra un permis de acces.
+
+ui-land-m-payment-says = Pot intra numai rezidenții cu date de plată înregistrate.
+
+ui-land-m-rating-says = Marchează parcela cu clasificarea Moderate în rezultatele căutării.
+
+ui-land-m-rating-region = Stabilită de clasificarea regiunii.
+
+ui-land-m-reclaim-says = Recuperează parcela pentru proprietarul regiunii.
+
+ui-land-m-recommended = { $value } (recomandat)
+
+ui-land-m-remove = Elimină
+
+ui-land-m-return = Returnează
+
+ui-land-m-return-after = Returnează după
+
+ui-land-m-return-on = Obiectele celorlalți rezidenți sunt returnate după { $time }.
+
+ui-land-m-return-off = Obiectele celorlalți rezidenți rămân pe teren până când le returnezi.
+
+ui-land-m-risk-access = Acum poate intra oricine, cu excepția rezidenților cu acces interzis.
+
+ui-land-m-risk-auto-return = La mai puțin de 15 minute, obiectele vizitatorilor pot fi returnate în timp ce aceștia încă le folosesc.
+
+toolbar-saved-missing = Această configurație a interfeței nu mai este în listă.
+
+toolbar-saved-delete-confirm = Ștergi configurația interfeței „{ $name }”? Va fi eliminată pentru toate conturile de pe acest calculator. Fișele din inventarul tău rămân neschimbate.
+
+toolbar-import-notecard = Importă dintr-o fișă
+
+toolbar-import-notecard-short = Importă
+
+toolbar-import-notecard-tip = Adaugă la configurațiile interfeței configurația salvată într-o fișă din inventar.
+
+toolbar-import-notecard-confirm = Importă
+
+toolbar-imported = Interfața „{ $name }” a fost adăugată la configurațiile interfeței.
+
+toolbar-import-existing = Interfața „{ $name }” există deja printre configurațiile interfeței.
+
+toolbar-export-notecard = Exportă într-o fișă
+
+toolbar-export-notecard-short = Exportă
+
+toolbar-export-notecard-tip = Salvează configurația selectată într-o fișă din { $folder }, ca să o poți partaja sau transfera pe alt calculator.
+
+toolbar-export-notecard-select = Selectează configurația de exportat. Dacă este una predefinită sau are modificări nesalvate, salveaz-o mai întâi.
+
+toolbar-exported = Interfața „{ $name }” a fost exportată într-o fișă din { $folder }.
+
+toolbar-export-failed = Interfața nu a putut fi exportată într-o fișă.
+
+toolbar-export-unavailable = „{ $name }” nu poate fi exportată. Dosarul { $folder } conține o fișă cu acest nume care nu poate fi înlocuită. Redenumește interfața sau fișa.
+
+toolbar-item-source = Element din inventar: { $name }
+
+toolbar-item-place = Este căutat după nume în inventarul acestui cont, în dosarul { $folder }.
+
+toolbar-item-missing = Acest cont nu are niciun element „{ $name }” în { $folder }.
+
+toolbar-item-loading = Dosarul din inventar nu s-a încărcat încă.
+
+world-ban-wall-banned = Acces refuzat
+
+world-ban-wall-list = Doar rezidenții din lista de acces
+
+world-ban-wall-pass = Permis de acces disponibil
+
+ui-land-m-risk-build = Acum oricine poate plasa obiecte aici.
+
+ui-land-m-risk-damage = Acum avatarurile pot fi rănite aici.
+
+ui-land-m-risk-sale-anyone = Oricine poate cumpăra parcela cu L${ $price }.
+
+ui-land-m-risk-sale-buyer = { $who } poate cumpăra parcela cu L${ $price }.
+
+ui-land-m-risk-sale-objects = Obiectele de pe parcelă se vând împreună cu aceasta.
+
+ui-land-m-risk-scripts = Acum pot rula aici scripturile oricui.
+
+ui-land-m-risk-search = Listarea în rezultatele căutării costă L${ $fee } pe săptămână.
+
+ui-land-m-risk-terrain = Acum oricine poate modifica forma terenului.
+
+ui-land-m-routing-point = Vizitatorii ajung întotdeauna la punctul de sosire.
+
+ui-land-m-routing-anywhere = Vizitatorii ajung în locul în care se teleportează.
+
+ui-land-m-routing-blocked = Vizitatorii nu se pot teleporta pe parcelă.
+
+ui-land-m-safe-on = Nimeni nu poate fi rănit aici.
+
+ui-land-m-safe-off = Avatarurile pot fi rănite aici.
+
+ui-land-m-sale-words = L${ $price }, cumpărător: { $who }
+
+ui-land-m-save-stream = Salvează fluxul
+
+ui-land-m-saved-streams = Fluxuri salvate:
+
+ui-land-m-holds-general = Numele, descrierea și afișarea în rezultatele căutării.
+
+ui-land-m-holds-access = Cine poate intra și unde sosește.
+
+ui-land-m-holds-rules = Ce pot face vizitatorii aici.
+
+ui-land-m-holds-objects = Capacitatea și returnarea automată.
+
+ui-land-m-holds-media = Voce, muzică și conținut media.
+
+ui-land-m-holds-experiences = Scripturi care pot acționa asupra vizitatorilor.
+
+ui-land-m-holds-environment = Cer și apă.
+
+ui-land-m-holds-ownership = Vinde, transferă sau abandonează parcela.
+
+ui-land-m-save-first = Mai întâi, salvează modificările sau renunță la ele.
+
+ui-land-m-day-elsewhere = Ciclul zi-noapte nu a fost salvat. Poți modifica acest ciclu doar pentru terenurile din regiunea în care te afli.
+
+ui-land-m-undo-elsewhere = Anularea nu a fost trimisă. Poți modifica ciclul zi-noapte doar pentru terenurile din regiunea în care te afli.
+
+ui-land-env-other-region = Nu poți modifica mediul unui teren din altă regiune. Mergi mai întâi în regiunea lui.
+
+ui-land-m-review-save = { $n ->
+        [one] Salvezi { $n } modificare?
+        [few] Salvezi { $n } modificări?
+       *[other] Salvezi { $n } de modificări?
+    }
+
+ui-land-m-access-allowed-only = Doar rezidenții autorizați
+
+ui-land-m-cap-visitors = Vizitatori
+
+ui-land-m-cap-arrival = Sosire
+
+ui-land-m-people-row = Persoane
+
+ui-land-m-people-counts = { $allowed } cu acces permis · { $banned } cu acces interzis
+
+ui-land-m-pass-hours = Durată (ore)
+
+ui-land-m-sec-general = General
+
+ui-land-m-sec-access = Acces
+
+ui-land-m-sec-objects = Obiecte
+
+ui-land-m-sec-media = Sunet și conținut media
+
+ui-land-m-sec-environment = Mediu
+
+ui-land-m-see-says = Avatarurile de pe alte parcele pot vedea avatarurile de aici și pot discuta cu ele prin chat.
+
+ui-land-m-set = Setează
+
+ui-land-m-sound-local-on = Sunetele gesturilor și ale obiectelor se aud doar pe această parcelă.
+
+ui-land-m-sound-local-off = Sunetele gesturilor și ale obiectelor se aud și dincolo de această parcelă.
+
+ui-land-m-teleport = Mergi acolo
+
+ui-land-m-terrain-on = Oricine poate modifica terenul.
+
+ui-land-m-terrain-off = Doar tu poți modifica terenul.
+
+ui-land-m-type-name = Tastează „{ $name }” pentru a confirma.
+
+ui-land-m-undo = Anulează ultima acțiune
+
+ui-land-m-unit-minutes = minute
+
+ui-land-m-unit-hours = ore
+
+ui-land-m-voice = Voce
+
+ui-land-m-voice-on = Avatarurile pot comunica vocal aici.
+
+ui-land-m-voice-parcel = Vocea se aude doar pe această parcelă.
+
+ui-land-m-voice-off = Comunicarea vocală este dezactivată aici.
+
+ui-land-m-was = Valoare anterioară: { $value }
+
+ui-land-m-who-comes-in = Cine poate intra
+
+ui-land-m-worth-a-look = Merită verificat
+
+ui-land-m-worth-build = Oricine poate construi, iar obiectele nu sunt returnate, așa că terenul se poate aglomera cu obiecte abandonate.
+
+ui-land-m-worth-terrain = Oricine poate modifica forma terenului.
+
+ui-land-m-xp-allow = Permite
+
+ui-land-m-xp-block = Blochează
+
+ui-land-m-xp-info = Modificările privind experiențele sunt trimise atunci când salvezi.
+
+ui-land-manage-impact-region = Regiune: { $used } din { $max }
+
+ui-land-p-of-max = din { $max }
+
+ui-land-p-for = Durată
+
+ui-land-p-nearby-tip = Interzice-le accesul acum, pentru durata aleasă mai sus.
+
+ui-land-p-permanent = Permanent
+
+ui-land-p-sent = Interdicțiile și modificările listelor sunt trimise imediat. Fiecare dintre ele poate fi anulată.
+
+ui-land-people-tab = Persoane
+
+ui-land-p-undo-full = Anularea ar duce la o listă cu mai mult de { $max } rezidenți, așa că nu s-a modificat nimic.
+
+ui-land-p-did-ban = Accesul lui { $name } este interzis.
+
+ui-land-p-did-allow = { $name } are întotdeauna acces.
+
+ui-land-p-did-remove = { $count ->
+        [one] { $count } rezident a fost eliminat din listă.
+        [few] { $count } rezidenți au fost eliminați din listă.
+       *[other] { $count } de rezidenți au fost eliminați din listă.
+    }
+
+ui-land-p-ban-hint = Numele persoanei căreia îi interzici accesul, apoi Enter
+
+ui-land-p-allow-hint = Numele persoanei căreia îi permiți accesul, apoi Enter
+
+ui-land-p-dur-hour = 1 oră
+
+ui-land-p-dur-day = 1 zi
+
+ui-land-p-dur-week = 1 săptămână
+
+ui-land-p-change-duration = Modifică durata
+
+ui-land-p-remove-tip = Elimină din listă
+
+ui-land-p-duration-tip = Modifică durata interdicției
+
+ui-land-p-searching = Se caută…
+
+ui-land-p-type-more = Tastează cel puțin 3 litere pentru a căuta după nume.
+
+ui-land-p-nobody = Niciun rezident cu acest nume.
+
+ui-group-admin-bans-filter = Filtrează rezidenții cu acces interzis…
+
+ui-group-admin-bans-col-resident = Rezident
+
+ui-group-admin-bans-col-date = Data interdicției
+
+ui-group-admin-bans-none-found = Nu s-a găsit niciun rezident cu acces interzis.
+
+cli-usage = { "Aurora Viewer\u000A\u000AMod de utilizare: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Dă un nume ferestrei (\"Aurora Viewer <version> - <text>\") și jurnalului ei\u000A                   (aurora-<text>.log sau aurora-demo-<text>.log în modul demonstrativ)\u000A  --fps-limit <fps>  Limitează acest proces la 1..500 FPS fără a salva preferințele\u000A  --language <code>  Schimbă limba interfeței pentru acest proces (" }{ $languages }{ ")\u000A  --grid <name>    Pornește pe agni, aditi, o grilă salvată sau un URI de autentificare (și --loginuri <uri>)\u000A  --login <first> <last>  Autentifică imediat contul cu parola salvată\u000A  <slurl>, --url <slurl>  Pornește în locul indicat. Argumentele de după el sunt ignorate.\u000A                   Dacă Viewer-ul rulează deja, adresa îi este transmisă lui\u000A  --vr             Intră în VR după încărcarea lumii (cu casca conectată)\u000A  -V, --version   Afișează versiunea compilată fără a porni aplicația\u000A  --uninstall      Elimină ce a înregistrat Aurora în afara folderelor sale (gestionarea linkurilor,\u000A                   datele de autentificare și extensia Blender), afișează ce a eliminat și folderele rămase, apoi se închide\u000A  -h, --help       Afișează acest ajutor\u000A\u000AOpțiunile de testare sunt variabile de mediu (AURORA_DEMO=1, AURORA_CAPTURE=...).\u000AConsultați README.md." }
+
+monitor-info-textures-given-back = { $place ->
+        [gaming] Mod Jocuri: memoria video folosită de texturi a fost eliberată pentru celelalte programe. Texturile se încarcă din nou când se încheie modul Jocuri.
+        [minimized] Fereastră minimizată: memoria video folosită de texturi a fost eliberată pentru celelalte programe. Texturile se încarcă din nou când reveniți la fereastră.
+       *[behind] Fereastră în fundal: memoria video folosită de texturi a fost eliberată pentru celelalte programe. Texturile se încarcă din nou când reveniți la fereastră.
+    }
+
+monitor-textures-given-back = eliberată
+
+monitor-folder-terrain = Teren îndepărtat
+
+update-installed-version = Versiunea instalată: { $version }
+
+update-released-installed = Publicată pe { $date } · versiunea instalată: { $version }
+
+update-notes-breaking = Modificări care afectează compatibilitatea
+
+update-notes-features = Funcții noi
+
+update-notes-fixes = Remedieri
+
+update-notes-performance = Performanță
+
+update-notes-docs = Documentație
+
+update-notes-other = Alte modificări
+
+script-recompile = Recompilează
+
+script-recompile-hint = Compilează din nou scriptul, chiar dacă nu a fost modificat
+
+build-show-detailed-selection = Afișează selecția detaliată
+
+build-occlude-selection = Ascunde liniile de selecție acoperite
+
+build-show-detailed-selection-tip = Afișează muchiile plasei 3D pentru fiecare primitivă selectată. Dezactivați selecția detaliată pentru a afișa doar conturul fiecărei primitive.
+
+build-occlude-selection-tip = Ascunde liniile de selecție aflate în spatele obiectelor opace, inclusiv al altor primitive selectate.
+
+build-selection-wireframe-unavailable = Acest dispozitiv grafic acceptă doar contururile de selecție.
+
+ui-title-buttons-collapse = Restrânge la vizualizarea compactă
+
+ui-title-buttons-expand = Extinde la vizualizarea completă
+
+ui-title-buttons-help = Ajutor
+
+ui-title-buttons-menu = Butoanele barei de titlu
+
+ui-title-buttons-sync = Sincronizează cu toate ferestrele
+
+ui-title-buttons-preferences = Preferințele barei de titlu…
+
+ui-title-buttons-sample-title = Fereastră
+
+ui-options-aurora-ground-sit-help = Doar în Aurora. Animațiile personalizate de așezare pe sol sunt create pentru o singură dimensiune a corpului și pentru teren plat. De aceea, avatarurile pot pluti deasupra solului sau se pot afunda în el. Opțiunea coboară corpul până când primul punct de sprijin (șezut, genunchi sau picior) atinge solul, în fiecare etapă a animației. Pe pante, îndoaie apoi piciorul care încă plutește sau intră în sol. În pozițiile ghemuit sau pe vine, tălpile rămân la locul lor. Se aplică avatarului propriu și avatarurilor apropiate, conform limitei „Numărul maxim de alte avataruri” din secțiunea pentru picioare. Efectul este vizibil doar în Aurora. Opțiunea de reglare automată a înălțimii la așezarea pe sol, din fereastra pentru înălțimea avatarului, transmite poziția proprie astfel încât ceilalți să o vadă. Implicit dezactivată.
+
+ui-options-aurora-ground-sit-experimental-help = Doar în Aurora, experimental. Completează așezarea adaptată la sol: mâinile sprijinite ajung la sol, genunchiul ridicat se întinde până când piciorul atinge solul, iar spatele unui avatar culcat urmează panta. Unele poziții pot arăta în continuare incorect. Sunt ajustate numai pozițiile verticale și cele culcat pe spate. Implicit dezactivată.
+
+ui-options-aurora-ground-sit-height-help = Corecția verticală maximă, în sus sau în jos, pentru așezarea adaptată la sol și reglarea automată a înălțimii la așezarea pe sol. Valoare implicită: 0,25 m. Maxim: 0,5 m.
+
+gesture-demo-voice-level = Nivelul vocii { $level }
+
+water-effects-quality-detail-help = Controlează distanța de interacțiune, detaliile simulării și numărul de picături și bule. Nivelul Scăzut păstrează forma valurilor pe o rază de 500 m, redă de aproape o spumă mai simplă, fără ondulațiile cele mai fine, și lasă pe plajă o fâșie umedă fixă în loc să redea cum urcă fiecare val pe nisip. Alegerile individuale se păstrează.
+
+water-effects-wet-avatars = Avataruri ude
+
+water-effects-wet-avatars-help = Zonele avatarului care au fost în apă rămân ude, mai închise la culoare și lucioase. Se usucă după aproximativ un minut.
+
+poser-scale-change = Cursoarele afișează doar modificările mele (1 pentru valorile nemodificate)
+
+poser-saved-with-bvh = Poziția a fost salvată în { $path }, iar fișierul .bvh în { $bvh }.
+
+poser-export-shown = Articulațiile modificate afișează acum valorile exportate, care cuprind modificările dvs. fără animația care rula.
+
+poser-lock-needs-export = Exportul .bvh este activat. Puteți bloca o articulație după ce toate articulațiile afectate de blocare afișează valorile exportate. Activați-le mai întâi pe acestea: { $joints }.
+
+poser-tip-values-total-scale = Fiecare cursor afișează dimensiunea totală a articulației, inclusiv dimensiunea inițială.
+
+poser-tip-values-change-scale = Fiecare cursor afișează doar modificarea făcută de la începutul editării poziției. Pentru valorile nemodificate se afișează 1.
+
+wearable-texture-not-material = În acest câmp nu se poate folosi un fișier de material. Alegeți o textură.
+
+about-window-scale = Scalarea ferestrelor
+
+about-bar-scale = Scalarea barelor
+
+vr-restart-crashed-title = Reporniți în VR?
+
+vr-restart-crashed-body = Aurora a pornit de data aceasta fără VR, deoarece s-a închis neașteptat la ultima pornire, în timp ce programul VR inițializa placa grafică. Reporniți pentru a încerca din nou VR. Opțiunea „Configurarea VR la pornire” se reactivează, iar Aurora intră automat în VR după revenirea în lume. Dacă se închide din nou, următoarea pornire va fi din nou fără VR.
+
+ui-weather-northern-lights-colours-choice-tip = Verde peste tot, verde sub violet, verde sub roșu ca într-o furtună geomagnetică puternică sau turcoazul Aurora sub violet
+
+ui-weather-northern-lights-aurora = Aurora
+
+ui-sea = Mare
+
+ui-sea-source = Sursa valurilor
+
+ui-sea-source-tip = Vântul care formează valurile apei îmbunătățite: vântul din vremea locală cât timp suflă și altfel vântul regiunii, întotdeauna vântul regiunii, întotdeauna vântul din vremea locală sau starea mării setată aici
+
+ui-sea-source-auto = Automat
+
+ui-sea-source-region = Vântul regiunii
+
+ui-sea-source-weather = Vântul din vremea locală
+
+ui-sea-state = Starea mării
+
+ui-sea-state-tip = Cât de agitată e marea, de la luciul perfect neted până la furtună, exprimat prin vântul care ar ridica valurile (cu opțiunea de setare locală)
+
+ui-sea-state-value = { $speed } m/s · Beaufort { $force }
+
+ui-sea-from-tip = Direcția din care bate vântul care ridică valurile, ca pe o busolă (cu opțiunea de setare locală)
+
+ui-sea-preset-tip = O stare predefinită sau salvată a mării. Include starea mării și toate setările avansate.
+
+ui-sea-preset-calm = Lac liniștit
+
+ui-sea-preset-swell = Hulă în larg
+
+ui-sea-preset-storm = Furtună
+
+ui-sea-preset-stylized = Stilizată
+
+ui-sea-preset-custom = Personalizată
+
+ui-sea-forget-tip = Șterge această presetare salvată
+
+ui-sea-style = Stil
+
+ui-sea-style-tip = Cum sunt redate valurile produse de vânt: o mare în formare, un ocean deschis cu valuri complet formate sau câteva valuri bine definite care se încrucișează
+
+ui-sea-style-natural = Natural
+
+ui-sea-style-ocean = Ocean
+
+ui-sea-style-stylized = Stilizat
+
+ui-sea-swell = Hulă
+
+ui-sea-swell-tip = Înălțimea valurilor lungi de hulă care vin din larg și se sparg la țărm
+
+ui-sea-chop = Valuri scurte
+
+ui-sea-chop-tip = Înălțimea valurilor scurte ridicate de vânt
+
+ui-sea-fetch = Distanța de acțiune a vântului
+
+ui-sea-fetch-tip = Distanța pe care suflă vântul deasupra apei deschise. O distanță mică menține valurile joase și scurte, iar una mare le permite să crească.
+
+ui-sea-sharpness = Creste
+
+ui-sea-sharpness-tip = Cât de ascuțite sunt crestele valurilor, de la rotunjite până la abrupte și răsfrânte
+
+ui-sea-foam = Spumă
+
+ui-sea-foam-tip = Câtă spumă produc crestele valurilor când se sparg
+
+ui-sea-spray = Stropi
+
+ui-sea-spray-tip = Câtă apă aruncă valurile în aer. Valorile mai mari produc mai mulți stropi, chiar și când marea e mai calmă. La 100 % marea se comportă ca în realitate.
+
+ui-sea-save = Salvează ca
+
+ui-sea-save-tip = Salvează starea actuală a mării ca presetare. Dacă există deja o presetare cu acest nume, aceasta va fi înlocuită.
+
+ui-sea-save-hint = Numele presetării
+
+ui-sea-limit = Limită de înălțime
+
+ui-sea-limit-tip = Înălțimea maximă a valurilor de la bază la creastă, indiferent de vânt sau de celelalte cursoare. La capătul superior al cursorului nu există limită.
+
+ui-sea-limit-none = Fără limită
+
+ui-sea-extreme = Valuri extreme
+
+ui-sea-extreme-tip = Extinde cursoarele mult dincolo de valorile reale: valuri de hulă și valuri scurte de până la șase ori mai înalte, vânt de uragan și valuri de zeci de metri. Bărcile și înotătorii sunt purtați și ei de valuri.
+
+ui-sea-now = Starea actuală a mării
+
+ui-sea-now-tip = Profilul la scară al mării redate de apa îmbunătățită, cu valurile de hulă și valurile scurte ale vântului. Linia chihlimbar punctată indică limita de înălțime.
+
+ui-sea-now-summary = Beaufort { $force } · { $speed } m/s · hulă de { $swell } m înălțime și { $length } m lungime · valuri scurte de { $chop } m
+
+ui-sea-shape = Formă
+
+ui-sea-foam-spray = Spumă și stropi
+
+ui-sea-water-on = Sistemul de apă Aurora redă marea configurată pe această pagină. Aceeași opțiune se află în Preferințe › Grafică.
+
+ui-sea-water-off = Dezactivată: se folosește apa din Second Life. Activați opțiunea pentru a reda marea configurată aici și pentru a vedea avatarurile ude.
+
+ui-sea-wet-darken-tip = Cât de mult se închid la culoare pielea și hainele ude. La 100 % se folosește aspectul standard. Valorile din stânga dau un aspect mai deschis, iar cele din dreapta unul mai închis.
+
+ui-sea-wet-shine = Luciu
+
+ui-sea-wet-shine-tip = Cât de mult lucește pielea udă și suprafețele impermeabile, inclusiv reflexiile peliculei de apă. La 100 %, efectul este la jumătatea intensității din Radiance Viewer. La 200 %, arată ca în Radiance Viewer, inclusiv pe țesături.
+
+ui-sea-wet-drying = Uscare
+
+ui-sea-wet-drying-tip = Cât timp rămân ude avatarurile după ieșirea din apă. În modul Rapid se usucă de două ori mai repede decât în modul Normal. În modul Lent uscarea durează de două ori mai mult.
+
+ui-sea-wet-drying-quick = Rapid
+
+ui-sea-wet-drying-normal = Normal
+
+ui-sea-wet-drying-slow = Lent
+
+ui-sea-wet-beads = Picături pe suprafețe
+
+ui-sea-wet-beads-tip = Picături de apă care se adună și curg pe piele, pe pielea tăbăcită și pe alte suprafețe impermeabile
+
+ui-sea-wet-drips = Apă care se scurge
+
+ui-sea-wet-drips-tip = Apa se scurge de pe avatarurile ude și șiroiește de pe mâinile îmbibate. Necesită activarea opțiunii „Stropi și pulverizare” din Preferințe › Grafică.
+
+ui-sea-wet-line = Linia apei
+
+ui-sea-wet-line-tip = O linie subțire și luminoasă acolo unde apa întâlnește avatarurile și obiectele aflate în ea. Se mișcă odată cu valurile.
+
+ui-sea-wet-others = Și celelalte avataruri se udă
+
+ui-sea-wet-others-tip = Dezactivată: doar avatarul propriu se udă
+
+ui-weather-tint = Culoare
+
+ui-weather-rain-colour = Culoarea ploii
+
+ui-weather-snow-colour = Culoarea zăpezii
+
+ui-weather-fall-colour-tip = Culoarea precipitațiilor și a urmelor pe care le lasă pe sol și pe avataruri. Albul redă ploaia sau zăpada obișnuită, fără nuanțare.
+
+ui-weather-presets = Presetări
+
+ui-weather-presets-tip = Setează împreună culoarea precipitațiilor, felul în care cad, bălțile, ceața, puterea vântului și particulele purtate de vânt. Presetarea „Standard” restabilește valorile inițiale.
+
+ui-weather-preset-saved-tip = Presetarea dvs. setează întreaga vreme, inclusiv direcția vântului și imaginile. Distanța și calitatea de randare se păstrează.
+
+ui-weather-preset-forget-tip = Șterge această presetare salvată
+
+ui-weather-preset-save = Salvează ca
+
+ui-weather-preset-save-tip = Salvează vremea actuală ca presetare. Dacă există deja o presetare cu acest nume, aceasta va fi înlocuită.
+
+ui-weather-preset-save-hint = Numele presetării
+
+ui-weather-fall-opacity-tip = Cât de vizibile sunt precipitațiile. La 100 % se păstrează vizibilitatea obișnuită. Reduceți valoarea pentru un efect mai discret sau măriți-o până la dublu.
+
+ui-weather-thickness-tip = Cât de densă este ploaia. Apa limpede este transparentă și reflectă cerul. Un lichid dens, precum sângele sau vopseaua, este opac, iar bălțile au culoarea lui, mai mată și mai închisă.
+
+ui-weather-thickness-clear = Apă limpede
+
+ui-weather-thickness-thick = Lichid dens
+
+ui-weather-fall-speed = Viteza de cădere
+
+ui-weather-fall-speed-tip = Cât de repede cad fulgii. Cenușa cade mai lent decât zăpada.
+
+ui-weather-flutter = Legănare
+
+ui-weather-flutter-tip = Cât de mult se leagănă fulgii dintr-o parte în alta în timp ce cad
+
+ui-weather-fall-melts = Topire
+
+ui-weather-fall-melts-tip = Stratul depus pe sol se topește când încetează precipitațiile. Dacă dezactivați opțiunea, stratul rămâne, ca în cazul cenușii, însă ploaia îl poate îndepărta.
+
+ui-weather-fog-follows-fall = Ceața preia această culoare
+
+ui-weather-fog-follows-fall-tip = Ceața preia culoarea ploii sau a zăpezii în timpul precipitațiilor. Precipitațiile albe nu schimbă culoarea ceții.
+
+ui-weather-debris = Particule purtate de vânt
+
+ui-weather-debris-on-tip = Vântul din panoul „Vânt” împrăștie frunze, nisip, hârtie sau jar. Nisipul și hârtia se mișcă doar când bate vântul. Efectul este vizibil doar pentru dvs.
+
+ui-weather-debris-leaves = Frunze
+
+ui-weather-debris-sand = Nisip
+
+ui-weather-debris-paper = Hârtie
+
+ui-weather-debris-embers = Jar
+
+ui-weather-debris-motes = Praf
+
+ui-weather-debris-pictures = Imagini
+
+ui-weather-debris-pictures-tip = Puteți folosi până la 8 imagini proprii. Fiecare particulă folosește aleatoriu una dintre imagini și urmează forma dată de transparență. Pentru frunze, așezați codița la baza imaginii. Dacă nu alegeți nicio imagine, Aurora redă frunzele și hârtia standard. Fișierele rămân pe acest computer.
+
+ui-weather-debris-pictures-add = Adaugă…
+
+ui-weather-debris-pictures-type = Imagini
+
+ui-weather-debris-pictures-remove = Elimină această imagine
+
+ui-weather-debris-density = Cantitate
+
+ui-weather-debris-density-tip = Cantitatea de particule purtate de vânt. Crește în vânt puternic și la rafale.
+
+ui-weather-debris-few = Puține
+
+ui-weather-debris-many = Multe
+
+ui-weather-debris-stream = Frunze în bătaia vântului
+
+ui-weather-debris-stream-tip = Câteva frunze sosesc din direcția vântului, chiar dacă nu există copaci în apropiere. Dacă opțiunea este dezactivată, frunzele cad doar din copacii din apropiere.
+
+ui-weather-tumbleweeds = Tufe rostogolite de vânt
+
+ui-weather-tumbleweeds-tip = Tufele sunt rostogolite de vânt pe teren deschis și se opresc când întâlnesc ziduri.
+
+weather-preset-clear = Standard
+
+weather-preset-blood-rain = Ploaie de sânge
+
+weather-preset-ash = Cenușă
+
+weather-preset-acid-rain = Ploaie acidă
+
+weather-preset-dust-storm = Furtună de praf
+
+weather-preset-autumn = Toamnă
+
+toolbar-edit-lock-paused = Interfața este blocată. Poate fi editată cât timp această fereastră rămâne deschisă și se blochează din nou când o închideți.
+
+toolbar-shortcut-overrides-gesture = Tasta gestului { $names }: această comandă rapidă execută acțiunea din bara de instrumente. Tasta nu mai declanșează gestul.
+
+ui-options-smooth-lod = Tranziții line între nivelurile de detaliu
+
+ui-options-smooth-lod-hint = Când se schimbă nivelul de detaliu al unui obiect, cele două niveluri se îmbină pe durata unui sfert de secundă. Un obiect aflat chiar la prag nu mai oscilează între niveluri.
+
+ui-options-object-fade = Estompează apariția și dispariția obiectelor
+
+ui-options-object-fade-help = Obiectele care intră în raza de randare, ies din ea sau se încarcă în fața dvs. apar și dispar treptat. Avatarurile și obiectele pe care le poartă nu sunt estompate. Tranziția este mai lină cu TAA sau FSR. Efectul diferă de cel din Firestorm.
+
+ui-options-lod-repair-hint = Aurora poate genera variante pentru distanță dacă plasa 3D are variante aproape goale (obiectul se deformează ori dispare la câțiva metri), cu o formă diferită de cea de aproape sau prea complexe. Variantele generate se abat de la original cu aproximativ un pixel. Procesorul le calculează în fundal la prima afișare a unei plase și le păstrează în memoria cache. Încărcarea procesorului crește când ajungeți într-un loc nou.
+
+lod-repair-bar-show = { $count ->
+        [0] Niciun obiect corectat în câmpul vizual
+        [one] Afișează obiectul corectat
+        [few] Afișează cele { $count } obiecte corectate
+       *[other] Afișează cele { $count } de obiecte corectate
+    }
+
+lod-repair-bar-show-hint = Face să clipească pentru scurt timp obiectele redate cu un nivel de detaliu corectat.
+
+lod-repair-bar-repaired = Corectat, factor LOD { $factor }: { $fps } fps · { $triangles } triunghiuri
+
+lod-repair-bar-uploaded = În forma încărcată, factor LOD { $factor }: { $fps } fps · { $triangles } triunghiuri
+
+ui-options-lod-lighten-hint = O plasă 3D cu multe triunghiuri, care nu umple ecranul, și obiectele purtate de un avatar văzut de la câțiva metri se redau într-o versiune simplificată de Aurora, cu o abatere de aproximativ un pixel față de original. De aproape se redau în forma încărcată inițial. Procesorul calculează variantele în fundal la prima afișare a plasei și le păstrează în memoria cache. Încărcarea procesorului crește când ajungeți într-un loc nou.
+
+lod-repair-bar-show-light = { $count ->
+        [0] Niciun obiect simplificat în câmpul vizual
+        [one] Afișează obiectul simplificat
+        [few] Afișează cele { $count } obiecte simplificate
+       *[other] Afișează cele { $count } de obiecte simplificate
+    }
+
+lod-repair-bar-show-light-hint = Face să clipească pentru scurt timp obiectele redate cu o versiune simplificată a nivelului lor maxim de detaliu.
+
+lod-repair-bar-both = Corectat și simplificat, factor LOD { $factor }: { $fps } fps · { $triangles } triunghiuri
+
+lod-repair-bar-lightened = Simplificat, factor LOD { $factor }: { $fps } fps · { $triangles } triunghiuri
+
+lod-repair-bar-gpu = GPU { $ms } ms
+
+lod-repair-bar-jobs = Ultimele { $seconds } s: procesarea plaselor a folosit { $ms } ms de procesor ({ $levels ->
+        [one] { $levels } nivel
+        [few] { $levels } niveluri
+       *[other] { $levels } de niveluri
+    }) · cadre peste { $slow } ms: { $count }, cel mai lent: { $worst } ms
+
+ui-options-lod-worn-original = Păstrează de aproape forma originală a obiectelor purtate de avataruri
+
+ui-options-lod-worn-original-hint = Cu „Simplifică plasele 3D dense văzute de la distanță”, avatarurile aflate mai aproape decât distanța de mai jos sunt redate cu plasele originale. Când această opțiune este dezactivată, versiunile simplificate se redau la orice distanță.
+
+lod-repair-bar-worn-original = Avataruri în forma originală la distanțe sub
+
+lod-repair-bar-worn-original-hint = Când opțiunea este dezactivată, obiectele purtate de avataruri sunt redate în forma simplificată la orice distanță.
+
+vehicle-menu = Vehicule
+
+vehicle-mode-boating = Navigație pe apă
+
+vehicle-mode-flying = Zbor
+
+vehicle-mode-driving = Condus
+
+vehicle-show-boating = Afișează instrumentele de navigație pe apă
+
+vehicle-show-flying = Afișează instrumentele de zbor
+
+vehicle-show-driving = Afișează instrumentele de condus
+
+vehicle-speed = Viteză
+
+vehicle-wind = Vânt
+
+vehicle-depth = Adâncimea apei
+
+vehicle-heel = Înclinare laterală
+
+vehicle-horizon = Orizont
+
+vehicle-altitude = Altitudine
+
+vehicle-lap = Cronometru de tur
+
+vehicle-navigation = Navigație
+
+vehicle-radar = Radar pentru vehicule
+
+vehicle-unit-knots = noduri
+
+vehicle-unit-kmh = km/h
+
+vehicle-unit-mph = mph
+
+vehicle-unit-ms = m/s
+
+vehicle-unit-metres = m
+
+vehicle-unit-feet = ft
+
+vehicle-calibrate = Calibrează: mențineți vehiculul drept și orizontal
+
+vehicle-aboard = Doar la bordul unui vehicul
+
+vehicle-feet = Înălțimi și distanțe în picioare
+
+vehicle-top-speed = max. { $speed }
+
+vehicle-top-speed-clear = Resetează viteza maximă
+
+vehicle-hide-instrument = Ascunde acest instrument
+
+vehicle-hide-all = Ascunde toate instrumentele
+
+vehicle-wind-true = În regiune { $speed }
+
+vehicle-wind-felt = Resimțit { $speed }
+
+vehicle-depth-dry = uscat
+
+vehicle-depth-ahead = în față { $depth }
+
+vehicle-pitch-bank = tangaj { $pitch }° · ruliu { $bank }°
+
+vehicle-terrain = TEREN { $seconds } s
+
+vehicle-above-ground = { $height } deasupra solului
+
+vehicle-lap-last = Ultimul tur { $time }
+
+vehicle-lap-best = Cel mai bun tur { $time }
+
+vehicle-lap-count = Tururi { $laps }
+
+vehicle-lap-set = Pune linia de sosire aici și începe un tur
+
+vehicle-lap-clear = Elimină linia de sosire
+
+vehicle-course = direcție { $course }
+
+vehicle-no-waypoint = Nicio destinație pe hartă
+
+vehicle-no-region = Nicio regiune în față
+
+vehicle-next-region = Regiunea următoare
+
+vehicle-radar-restricted = Restricție RLVa
+
+vehicle-radar-risk = TRAIECTORIE DE COLIZIUNE
