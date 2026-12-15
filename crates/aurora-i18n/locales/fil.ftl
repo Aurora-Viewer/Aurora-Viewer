@@ -17220,3 +17220,12 @@ ui-weather-fall-opacity = Opacity
 ui-weather-thickness = Densidad ng fog
 vehicle-drift = Pagkilos na may hangin
 world-ban-wall-group = Mga miyembro ng grupo lamang
+
+ui-options-far-terrain = Malayong lupain
+ui-options-far-terrain-distance = Saklaw ng pagpapakita ng malayong lupain
+ui-options-far-objects = Mga bagay sa malayong lupain
+ui-options-far-regions = Mga naka-save na rehiyon
+ui-options-chat-usernames = Ipakita ang mga username sa chat
+ui-options-bar-scale = Sukat ng mga bar
+ui-options-aurora-ground-sit = Iangkop sa lupa ang posisyon ng pag-upo
+ui-options-aurora-ground-sit-height = Pinakamalaking pagsasaayos ng taas
