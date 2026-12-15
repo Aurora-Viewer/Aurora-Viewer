@@ -1422,11 +1422,8 @@ mod raw {
                 Ok(_) => {
                     let _ = hand.send(self);
                 }
-                // (the queue is idle: nothing to wait for)
-                Err(_) if through => {
-                    drop(self);
-                    ENDING.fetch_sub(1, Ordering::AcqRel);
-                }
+                // (kept even with the last copy through: its fence says
+                // nothing of the present queued after it)
                 Err(e) => {
                     log::warn!("frame gen: no thread to wait for the second queue ({e}), its objects are kept");
                     std::mem::forget(self);
