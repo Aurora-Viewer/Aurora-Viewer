@@ -5589,6 +5589,18 @@ impl App {
                 flags,
             } => {
                 self.flush_object_sounds();
+                // the packet is the object's latest sound intent: keep
+                // the stored snapshot in step, so a deferred restore of
+                // a suppressed sound replays this, not the last full
+                // update's -- a stop packet cancels that restore, and a
+                // replacement while blocked is what later restores
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.id = sound;
+                    o.sound.gain = gain;
+                    o.sound.flags = flags;
+                }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
                     return;
                 }
@@ -5599,6 +5611,11 @@ impl App {
             }
             NetEvent::AttachedSoundGain { object, gain } => {
                 self.flush_object_sounds();
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.gain = gain;
+                }
                 self.scene.sounds.set_gain(object, gain);
             }
             NetEvent::PreloadSounds(sounds) => {
@@ -29606,6 +29623,25 @@ mod tests {
         };
         sounds.update(None, &world, &listener, std::time::Instant::now());
         assert_eq!(sounds.voices(), 1, "the restored loop plays");
+        // a stop packet while suppressed again (ancestry unresolved):
+        // the packet handler writes the nil intent into the snapshot,
+        // so when the parent arrives the deferred restore must not
+        // resurrect the loop
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.objects.get_mut_untracked(idx).unwrap().sound.id = Uuid::nil();
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.is_empty(), "the stop intent is consumed by the restore");
+        sounds.update(
+            None,
+            &world,
+            &listener,
+            std::time::Instant::now() + std::time::Duration::from_millis(10),
+        );
+        assert_eq!(sounds.voices(), 0, "the stopped loop is not resurrected");
     }
 
     #[test]
