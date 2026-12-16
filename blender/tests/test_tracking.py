@@ -147,6 +147,44 @@ class TrackingTests(unittest.TestCase):
             self.assertNotEqual(edited["lod_inputs"], named["lod_inputs"])
             self.assertEqual(edited["faces"], first["faces"])
 
+    def test_lod_inputs_change_after_a_pause_or_a_reconnection(self):
+        self.shirt.name = "Shirt"
+        tracking.add(bpy.context.scene, [self.shirt])
+        entry = bpy.context.scene.aurora_live.objects[0]
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live.time, "monotonic", return_value=100) as clock:
+            def at(now):
+                clock.return_value = now
+                self.tick()
+                return self.sent[-1]["meshes"][0]["lod_inputs"]
+            first = at(100)
+            entry.enabled = False
+            clock.return_value = 101.5
+            self.tick()
+            self.assertEqual(self.sent[-1]["meshes"], [], "paused")
+            entry.enabled = True
+            resumed = at(103)
+            self.assertNotEqual(resumed, first, "an edit made while paused may hide behind the same key")
+            aurora_live._stop()
+            aurora_live._client = self.fake
+            reconnected = at(104.5)
+            self.assertNotEqual(reconnected, resumed)
+            sent = len(self.sent)
+            at(106)
+            self.assertEqual(len(self.sent), sent, "idle tracking keeps its key")
+
+    def test_a_texture_paint_import_reads_the_latest_pixels(self):
+        context = SimpleNamespace(mode="PAINT_TEXTURE")
+        calls = []
+        with patch.object(aurora_live, "_client", self.fake), \
+                patch.object(aurora_live.materials, "invalidate", side_effect=lambda: calls.append("invalidate")), \
+                patch.object(aurora_live.lods, "prepare", side_effect=lambda *args: calls.append("prepare") or {}):
+            aurora_live._prepare_import(context, {}, self.names)
+            self.assertEqual(calls, ["invalidate", "prepare"])
+            calls.clear()
+            context.mode = "OBJECT"
+            aurora_live._prepare_import(context, {}, self.names)
+            self.assertEqual(calls, ["prepare"])
+
     def test_animation_playback_does_not_wait_indefinitely_for_editing_to_stop(self):
         context = SimpleNamespace(mode="EDIT_MESH", window_manager=SimpleNamespace(windows=[
             SimpleNamespace(screen=SimpleNamespace(is_animation_playing=True), modal_operators=[])]))

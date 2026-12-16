@@ -61,6 +61,19 @@ const TEM_SHINY_MASK: u8 = 0xc0;
 /// (own_full_perm: permYouOwner, permModify, permTransfer, permCopy).
 const FULL_RIGHTS: u32 = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
 
+/// Whether a created prim of `prim_scale` standing at `prim_position` can
+/// answer a request for a prim of `scale` placed at `point` (both in the
+/// world frame): the region's reply names no request, so a prim is told
+/// apart by its size and by where it stands. The region puts it on the
+/// clicked point, its centre at most its own size away.
+pub fn created_fits(prim_scale: Vec3, prim_position: Vec3, scale: Vec3, point: Option<Vec3>) -> bool {
+    (prim_scale - scale).abs().max_element() < 0.001 && point.is_none_or(|point| prim_position.distance(point) <= scale.length() + 1.0)
+}
+
+/// How long a request the build tools stopped waiting for (15 s) is still
+/// counted as able to answer late (`BuildTool::take_late`).
+const LATE_SECONDS: u64 = 60;
+
 /// A face with the new objects' look.
 pub fn styled_face(face: &TextureFace, s: &BuildSettings) -> TextureFace {
     let [r, g, b, _] = s.new_prim_color;
@@ -85,7 +98,50 @@ impl BuildTool {
             at: std::time::Instant::now(),
             pose: exact,
             anchor: false,
+            placed: None,
         });
+    }
+
+    /// The prim just asked for is of `scale`, placed at `point` (world
+    /// frame): what tells its reply apart (`created_fits`).
+    pub(super) fn note_placed(&mut self, scale: Vec3, point: Vec3) {
+        if let Some(last) = self.new_asked.back_mut() {
+            last.placed = Some((scale, point));
+        }
+    }
+
+    /// Whether a newly arrived prim `idx` is an awaited preview anchor's: of
+    /// its size and place. An anchor is sent only when nothing else is on
+    /// its way (`creating`), so it is older than any copy, rez or prim asked
+    /// since, and the region answers in order: the prim is the anchor's,
+    /// never a copy's or a rez's reply, and the import window takes it.
+    pub(super) fn awaited_anchor(&self, world: &World, idx: usize) -> bool {
+        let Some(o) = world.objects.get(idx) else { return false };
+        let position = world.region_offset(o.key.region).unwrap_or_default() + o.position;
+        self.new_asked.iter().any(|asked| {
+            asked.anchor
+                && asked
+                    .placed
+                    .is_some_and(|(scale, point)| created_fits(o.scale, position, scale, Some(point)))
+        })
+    }
+
+    /// A created prim of `scale` at `position` (world frame) answers a
+    /// request asked before the anchor's that the build tools stopped
+    /// waiting for (`late`), the oldest first: the region answers in the
+    /// order asked, so it is that request's prim. Each late request answers
+    /// once.
+    pub fn take_late(&mut self, scale: Vec3, position: Vec3, now: std::time::Instant) -> bool {
+        self.expire(now);
+        let Some(at) = self
+            .late
+            .iter()
+            .position(|late| created_fits(scale, position, late.scale, Some(late.point)))
+        else {
+            return false;
+        };
+        self.late.remove(at);
+        true
     }
 
     /// The prim just asked for is the import window's preview anchor: only
@@ -123,10 +179,18 @@ impl BuildTool {
         if self.copies_asked.is_empty() {
             return;
         }
-        let new: Vec<Uuid> = Self::created_selected(world).filter(|id| !self.copies_known.contains(id)).collect();
-        for id in new {
+        let new: Vec<(Uuid, bool)> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.parent_id == 0 && o.update_flags & FLAGS_CREATE_SELECTED != 0 && !self.copies_known.contains(&o.full_id))
+            .map(|(i, o)| (o.full_id, self.awaited_anchor(world, i)))
+            .collect();
+        for (id, anchor) in new {
             self.copies_known.insert(id);
-            self.copies_asked.pop_front();
+            // an anchor's prim answers no copy (`awaited_anchor`)
+            if !anchor {
+                self.copies_asked.pop_front();
+            }
         }
     }
 
@@ -144,10 +208,22 @@ impl BuildTool {
     /// Forgets what was asked more than 15 s ago (the build tools' wait for
     /// a created prim: the region refused it), its place and rotation with
     /// it.
+    /// A prim asked with its size and place is still counted as able to
+    /// answer late for `LATE_SECONDS` (`take_late`).
     fn expire(&mut self, now: std::time::Instant) {
         let young = |at: &std::time::Instant| now.saturating_duration_since(*at).as_secs() < 15;
+        let late = self.new_asked.iter().filter(|asked| !young(&asked.at)).filter_map(|asked| {
+            asked.placed.map(|(scale, point)| Late {
+                at: asked.at,
+                scale,
+                point,
+            })
+        });
+        self.late.extend(late.collect::<Vec<_>>());
         self.new_asked.retain(|asked| young(&asked.at));
         self.copies_asked.retain(young);
+        self.late
+            .retain(|late| now.saturating_duration_since(late.at).as_secs() < LATE_SECONDS);
     }
 
     /// Whether something asked of the region that comes created-selected (a
@@ -266,6 +342,17 @@ pub(super) struct Asked {
     pub(super) at: std::time::Instant,
     pub(super) pose: Option<(RegionHandle, Vec3, Quat)>,
     pub(super) anchor: bool,
+    /// Its size and where it was placed, in the world frame
+    /// (`note_placed`).
+    pub(super) placed: Option<(Vec3, Vec3)>,
+}
+
+/// A prim asked with its size and place that the build tools stopped
+/// waiting for: it may still come (`BuildTool::take_late`).
+pub(super) struct Late {
+    pub(super) at: std::time::Instant,
+    pub(super) scale: Vec3,
+    pub(super) point: Vec3,
 }
 
 #[cfg(test)]

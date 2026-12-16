@@ -97,6 +97,7 @@ pub mod mesh_physics;
 use material_preview::MaterialTabKey;
 pub mod materials;
 mod new_defaults;
+pub use new_defaults::created_fits;
 mod object_snap;
 pub mod particle_editor;
 pub mod place;
@@ -1325,6 +1326,9 @@ pub struct BuildTool {
     /// again the same way), and whether it is the import window's preview
     /// anchor (new_defaults.rs).
     new_asked: std::collections::VecDeque<new_defaults::Asked>,
+    /// Prims asked that the build tools stopped waiting for, which may still
+    /// come (`take_late`).
+    late: std::collections::VecDeque<new_defaults::Late>,
     /// Copies selected as they come (Ctrl+D) and inventory rezzes still
     /// awaited: they arrive created-selected too (`creating`).
     copies_asked: std::collections::VecDeque<std::time::Instant>,
@@ -1421,6 +1425,7 @@ impl Default for BuildTool {
             default_object_perms: None,
             default_object_perms_posted: false,
             new_asked: Default::default(),
+            late: Default::default(),
             copies_asked: Default::default(),
             copies_known: Default::default(),
             held_until: None,
@@ -2753,6 +2758,14 @@ impl BuildTool {
         }
         self.selection_linked = s.edit_linked;
         for i in new {
+            // the import window's preview anchor: its own, neither selected
+            // nor a copy's reply (`awaited_anchor`)
+            if self.awaited_anchor(world, i) {
+                if let Some(o) = world.objects.get(i) {
+                    self.copies_known.insert(o.full_id);
+                }
+                continue;
+            }
             // a prim the Create tool asked for, else a copy or a rez
             if !self.apply_new_defaults(world, i, s, false) {
                 self.copies_asked.pop_front();
@@ -3473,6 +3486,7 @@ impl BuildTool {
             self.expect_created(world);
             // (trees and grass are not created selected: no look of their own)
             self.expect_new_defaults(exact);
+            self.note_placed(scale, point);
         }
         // LLToolPlacer::addObject
         world.ui_sounds.push(crate::ui_sound::UiSound::ObjectCreate);

@@ -2501,13 +2501,19 @@ fn footer_bar(
     });
     // checked drafts the category strip hides: Upload all takes them too,
     // so it always asks first and says how many
-    let shown_rows = imports.visible_indices();
+    // (one pass: a folder can queue thousands of rows)
+    let mut shown_rows = vec![false; imports.entries.len()];
+    for i in imports.visible_indices() {
+        if let Some(shown) = shown_rows.get_mut(i) {
+            *shown = true;
+        }
+    }
     let hidden_names: Vec<String> = imports
         .entries
         .iter()
-        .enumerate()
-        .filter(|(i, e)| imports.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready) && !shown_rows.contains(i))
-        .map(|(_, e)| e.name.clone())
+        .zip(&shown_rows)
+        .filter(|(e, shown)| imports.choice.accepts(e) && e.selected && matches!(e.status, Status::Ready) && !**shown)
+        .map(|(e, _)| e.name.clone())
         .collect();
     let hidden = hidden_names.len();
     let total = imports.total(prices);

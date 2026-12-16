@@ -1044,7 +1044,12 @@ impl App {
             // the anchor the window created: the tools are closed, so it is
             // not selected; FLAGS_CREATE_SELECTED is addressed to the creating
             // client only (LLViewerObjectList::processObjectUpdate)
-            pending.anchor_prim(&self.imports.anchors_claimed, &self.created_prims())
+            let created = self.created_prims();
+            let now = std::time::Instant::now();
+            let build = &mut self.build;
+            crate::imports::local::anchor_target(pending, &mut self.imports.anchors_claimed, &created, |prim| {
+                build.take_late(prim.scale, prim.position, now)
+            })
         } else {
             self.build
                 .selection

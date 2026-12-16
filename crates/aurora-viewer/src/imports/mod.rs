@@ -624,9 +624,12 @@ pub(super) enum Worker {
         Uuid,
         Result<(Arc<mesh::Prepared>, Option<aurora_net::inventory::mesh_upload::Request>), String>,
     ),
+    /// A file read for a level or the physics shape: the draft, its level,
+    /// the request's number (`mesh::Draft::takes_file`) and the file.
     MeshFile(
         Uuid,
         usize,
+        u64,
         Result<(Arc<aurora_assets::import_mesh::Scene>, HashMap<usize, LocalImage>, PathBuf), String>,
     ),
     Local(Uuid, u64, Result<local::Prepared, String>),
@@ -721,6 +724,8 @@ pub struct Imports {
     pub picker_files: bool,
     pub(super) tx: Sender<Worker>,
     rx: Receiver<Worker>,
+    /// Numbers the file requests of every draft (`Worker::MeshFile`).
+    file_requests: Arc<std::sync::atomic::AtomicU64>,
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
@@ -810,6 +815,7 @@ impl Default for Imports {
             picker_files: false,
             tx,
             rx,
+            file_requests: Default::default(),
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
@@ -1863,20 +1869,20 @@ impl Imports {
                         }
                     }
                 }
-                Worker::MeshFile(id, level, result) => {
+                Worker::MeshFile(id, level, request, result) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                     {
+                        if !draft.takes_file(level, request) {
+                            // a newer file was asked for or came back first
+                            log::info!("import: an earlier file's reply dropped, a newer one was asked");
+                            continue;
+                        }
                         match result {
                             // another collision shape chosen while the file
                             // loaded (Hull meanwhile): the late file is left
                             Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
                                 log::info!("import: collision file dropped, another shape is chosen now");
-                            }
-                            // an earlier preset load, answered after another
-                            // was asked
-                            Ok((_, _, path)) if level == 8 && draft.physics_wanted.as_ref().is_some_and(|wanted| *wanted != path) => {
-                                log::info!("import: earlier preset file dropped, another is loading");
                             }
                             Ok((scene, images, path)) => {
                                 draft.invalidate();
@@ -1918,9 +1924,6 @@ impl Imports {
                                     draft.physics_file = Some(scene);
                                     draft.physics_path = Some(path);
                                     draft.physics_preset = level == 8;
-                                    if level == 8 {
-                                        draft.physics_wanted = None;
-                                    }
                                     draft.options.physics_source = if level == 8 { 8 } else { 5 };
                                 }
                                 if let Some(error) = entry.invalidate_preview()
@@ -1939,7 +1942,6 @@ impl Imports {
                                 // no file of its own
                                 if level == 8 {
                                     draft.physics_preset = false;
-                                    draft.physics_wanted = None;
                                 }
                                 self.message = error;
                             }

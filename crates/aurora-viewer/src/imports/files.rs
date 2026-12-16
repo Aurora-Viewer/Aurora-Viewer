@@ -790,29 +790,34 @@ impl Imports {
         let model_limit = self.load_preferences.mesh_model_limit;
         let tx = self.tx.clone();
         let wake = ctx.clone();
+        let requests = self.file_requests.clone();
         jobs.execute(move || {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title(aurora_i18n::tr!("import-choose-files"))
                 .add_filter(aurora_i18n::tr!("import-mesh"), &["dae", "gltf", "glb"])
                 .pick_file()
             {
+                // numbered once chosen: a picker left open, or closed
+                // without a file, holds back no other request
+                let request = requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 let result = read(&path)
                     .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
                     .map(|(scene, images)| (Arc::new(scene), images, path))
                     .map_err(|e| e.to_string());
-                let _ = tx.send(Worker::MeshFile(id, level, result));
+                let _ = tx.send(Worker::MeshFile(id, level, request, result));
                 wake.request_repaint();
             }
         });
     }
     pub fn mesh_file_path(&mut self, id: Uuid, path: PathBuf, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
         // the file shown stays for the preview; My preset is no longer it
-        // until this one loads
+        // until this one loads, and an earlier request's reply is left
+        let request = self.file_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
             && let Some(Source::Mesh(draft)) = &mut entry.source
         {
             draft.physics_preset = false;
-            draft.physics_wanted = Some(path.clone());
+            draft.file_asked[mesh::Draft::file_slot(8)] = request;
             draft.invalidate();
         }
         let meters = self.load_preferences.local_assume_meters && self.entries.iter().any(|e| e.id == id && e.local);
@@ -824,7 +829,7 @@ impl Imports {
                 .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
                 .map(|(scene, images)| (Arc::new(scene), images, path))
                 .map_err(|e| e.to_string());
-            let _ = tx.send(Worker::MeshFile(id, 8, result));
+            let _ = tx.send(Worker::MeshFile(id, 8, request, result));
             wake.request_repaint();
         });
     }

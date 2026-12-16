@@ -193,9 +193,12 @@ pub struct Draft {
     /// The physics file is the one My preset loaded (not one chosen for
     /// File): My preset prices only with it.
     pub physics_preset: bool,
-    /// The file a My preset load under way reads: the reply of an earlier
-    /// load is left, and nothing prices as My preset meanwhile.
-    pub physics_wanted: Option<PathBuf>,
+    /// The newest file request asked and answered for each slot
+    /// (`file_slot`): requests are numbered when My preset's file is asked
+    /// for or a picker's file is chosen, and a reply older than either is
+    /// left (`takes_file`), its failure as much as its file.
+    pub file_asked: [u64; 5],
+    pub file_done: [u64; 5],
     pub options: Options,
     pub lod_suffixes: [String; 5],
     pub upload_timeout: u32,
@@ -246,6 +249,28 @@ impl Prepared {
     }
 }
 impl Draft {
+    /// The slot a file of `level` fills: a level of detail (0 to 3, High
+    /// last) or the physics file (4 for File, 8 for My preset).
+    pub fn file_slot(level: usize) -> usize {
+        level.min(4)
+    }
+    /// Whether the reply to file request `request` for `level` is still
+    /// wanted: no newer request for its slot was asked or answered. A
+    /// wanted reply becomes the slot's answered one.
+    pub fn takes_file(&mut self, level: usize, request: u64) -> bool {
+        let slot = Self::file_slot(level);
+        let wanted = request >= self.file_asked[slot] && request > self.file_done[slot];
+        if wanted {
+            self.file_done[slot] = request;
+        }
+        wanted
+    }
+    /// A file request for `level` is under way and not answered yet.
+    #[cfg(test)]
+    pub fn file_loading(&self, level: usize) -> bool {
+        let slot = Self::file_slot(level);
+        self.file_asked[slot] > self.file_done[slot]
+    }
     /// LLModelPreview::rebuildUploadData: per-prim scale and whole-scene span
     /// both constrain the upload factor (64 m prims, 240 m linkset span on SL).
     pub fn dimensions_and_limit(&self) -> (glam::Vec3, f32) {
@@ -305,7 +330,8 @@ impl Draft {
             physics_file: None,
             physics_path: None,
             physics_preset: false,
-            physics_wanted: None,
+            file_asked: [0; 5],
+            file_done: [0; 5],
             options: Options {
                 skin,
                 ..Default::default()

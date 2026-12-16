@@ -192,12 +192,28 @@ pub struct Created {
 }
 
 /// Whether a created prim can be the anchor cube sent with `scale` at
-/// `point`: the region's reply names no request, so a prim another Create
-/// click made (one answered after the build tools gave up on it included)
-/// is told apart by its size and by where it stands. The region puts the
-/// cube on the clicked point, its centre at most its own size away.
+/// `point` (`crate::build::created_fits`): a prim another Create click made
+/// elsewhere, or of another size, is not it.
 fn fits(prim: &Created, scale: glam::Vec3, point: Option<glam::Vec3>) -> bool {
-    (prim.scale - scale).abs().max_element() < 0.001 && point.is_none_or(|point| prim.position.distance(point) <= scale.length() + 1.0)
+    crate::build::created_fits(prim.scale, prim.position, scale, point)
+}
+
+/// The anchor's prim, as `poll_local_rez` chooses it: `Rez::anchor_prim`,
+/// except a prim that an earlier request also fits, one the build tools
+/// stopped waiting for (`late`, `BuildTool::take_late`: the same size and
+/// place). The region answers in the order asked, so that prim is the
+/// earlier request's: it is claimed, so nothing takes it, and the anchor
+/// waits for its own (or gives up after its 15 s).
+pub fn anchor_target(rez: &Rez, claimed: &mut HashSet<Uuid>, created: &[Created], mut late: impl FnMut(&Created) -> bool) -> Option<Uuid> {
+    loop {
+        let id = rez.anchor_prim(claimed, created)?;
+        let prim = created.iter().find(|prim| prim.id == id)?;
+        if !late(prim) {
+            return Some(id);
+        }
+        log::info!("import: created prim {id} answers an earlier request, not the preview anchor");
+        claimed.insert(id);
+    }
 }
 
 /// The prims that answer dropped anchors, the oldest anchor first (the

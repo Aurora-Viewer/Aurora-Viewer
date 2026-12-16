@@ -227,6 +227,10 @@ def _check_lods(scene):
         if entry.enabled and entry.source_id and tracking.valid(scene, entry.object):
             lods.initialize(entry)
             found[entry.source_id] = lods.inputs(scene, entry)
+            # back after a pause or a reconnection: its level meshes were not
+            # watched meanwhile, so the same key may hide an edit
+            if entry.source_id not in _lod_inputs:
+                _lod_edits[entry.source_id] = _lod_edits.get(entry.source_id, 0) + 1
     changed = {source: key for source, (key, _objects) in found.items()} != {
         source: key for source, (key, _objects) in _lod_inputs.items()}
     _lod_inputs.clear()
@@ -248,6 +252,15 @@ def with_lod_inputs(value):
     return dict(value, meshes=meshes)
 
 
+def _prepare_import(context, request, supported):
+    """The levels asked for. In Texture Paint the image cache is cleared
+    first: its key cannot see a stroke on an image already dirty, and the
+    automatic capture that clears it runs later, or not at all."""
+    if context.mode == "PAINT_TEXTURE":
+        materials.invalidate()
+    return lods.prepare(context, request, supported, _client.rest_axes())
+
+
 def _update():
     global _dirty, _revision, _last_capture, _exporting, _error, _material_signature, _object_signature
     global _force_capture, _last_snapshot, _incoming_shape
@@ -260,7 +273,7 @@ def _update():
     if request is not None:
         _exporting = True
         try:
-            _client.import_result(lods.prepare(bpy.context, request, supported, _client.rest_axes()))
+            _client.import_result(_prepare_import(bpy.context, request, supported))
         except (ValueError, RuntimeError, KeyError, TypeError, OverflowError) as error:
             _client.import_result(dict(request, error=pgettext_iface(str(error))[:512]))
         finally:

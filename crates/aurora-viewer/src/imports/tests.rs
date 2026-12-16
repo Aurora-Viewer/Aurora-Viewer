@@ -1840,7 +1840,7 @@ fn a_high_file_chosen_on_a_live_row_detaches_it_from_blender() {
     };
     imports
         .tx
-        .send(Worker::MeshFile(id, 3, Ok((replacement, HashMap::new(), "dress.dae".into()))))
+        .send(Worker::MeshFile(id, 3, 1, Ok((replacement, HashMap::new(), "dress.dae".into()))))
         .expect("file result");
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
@@ -1873,7 +1873,12 @@ fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stal
     };
     imports
         .tx
-        .send(Worker::MeshFile(id, 2, Ok((replacement, HashMap::new(), "replacement.dae".into()))))
+        .send(Worker::MeshFile(
+            id,
+            2,
+            1,
+            Ok((replacement, HashMap::new(), "replacement.dae".into())),
+        ))
         .expect("file result");
     imports.tx.send(Worker::PreviewFailed(id, 0, error)).expect("stale result");
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -2609,12 +2614,13 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
         entries: vec![entry],
         ..Default::default()
     };
-    for level in [8, 4] {
+    for (request, level) in [(1, 8), (2, 4)] {
         imports
             .tx
             .send(Worker::MeshFile(
                 id,
                 level,
+                request,
                 Ok((scene.clone(), Default::default(), PathBuf::from("preset.dae"))),
             ))
             .expect("send");
@@ -2634,6 +2640,7 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
         .send(Worker::MeshFile(
             id,
             8,
+            3,
             Ok((scene, Default::default(), PathBuf::from("preset.dae"))),
         ))
         .expect("send");
@@ -2715,8 +2722,8 @@ fn refresh_stays_on_after_an_ordinary_row_reloads() {
 }
 
 /// Loading another preset retires My preset's file until the new one
-/// loads: an earlier load's reply is left, and a failed load leaves My
-/// preset with no file of its own.
+/// loads: an earlier load's reply is left, its file or its failure, and a
+/// failed load leaves My preset with no file of its own.
 #[test]
 fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
     let ctx = egui::Context::default();
@@ -2739,14 +2746,19 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
     let missing = std::env::temp_dir().join(format!("aurora-missing-{}.dae", Uuid::new_v4()));
     imports.mesh_file_path(id, missing, &jobs, &ctx);
     let draft = |imports: &Imports| match &imports.entries[0].source {
-        Some(Source::Mesh(draft)) => (draft.physics_preset, draft.physics_wanted.is_some(), draft.physics_file.is_some()),
+        Some(Source::Mesh(draft)) => (draft.physics_preset, draft.file_loading(8), draft.physics_file.is_some()),
         _ => panic!("mesh"),
     };
     assert_eq!(draft(&imports), (false, true, true), "B is shown, not priced as My preset");
     // B's own load, answered late
     imports
         .tx
-        .send(Worker::MeshFile(id, 8, Ok((scene, Default::default(), PathBuf::from("B.dae")))))
+        .send(Worker::MeshFile(
+            id,
+            8,
+            0,
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"))),
+        ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(draft(&imports), (false, true, true), "the earlier load is left");
@@ -2762,4 +2774,31 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
         panic!("mesh")
     };
     assert!(mesh.pending.is_none(), "no price with B for My preset");
+    // two loads asked: the newer loads first, the older fails late
+    if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+        draft.file_asked[4] = draft.file_done[4] + 2;
+    }
+    let (older, newer) = (draft_requests(&imports).1 - 1, draft_requests(&imports).1);
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            newer,
+            Ok((scene, Default::default(), PathBuf::from("D.dae"))),
+        ))
+        .expect("send");
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, older, Err("C is gone".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(draft(&imports), (true, false, true), "D stays My preset's file");
+}
+
+fn draft_requests(imports: &Imports) -> (u64, u64) {
+    match &imports.entries[0].source {
+        Some(Source::Mesh(draft)) => (draft.file_done[4], draft.file_asked[4]),
+        _ => panic!("mesh"),
+    }
 }
