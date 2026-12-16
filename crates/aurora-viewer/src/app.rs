@@ -20784,10 +20784,7 @@ impl App {
                     &self.login_info,
                     progress,
                 );
-                if std::mem::take(&mut self.login_form.cancel_login)
-                    && self.cancel_login()
-                    && matches!(a.login, LoginAction::Login)
-                {
+                if std::mem::take(&mut self.login_form.cancel_login) && self.cancel_login() && matches!(a.login, LoginAction::Login) {
                     a.login = LoginAction::None;
                 }
                 self.grid_link_question(&ctx, &p);
