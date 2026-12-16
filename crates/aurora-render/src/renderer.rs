@@ -3072,10 +3072,11 @@ pub(crate) struct Backend {
     /// The last change of the window's size: frame generation pauses while
     /// it keeps changing (`frame_gen::resize_settled`).
     frame_gen_resized: Option<std::time::Instant>,
-    /// A resize found Streamline's lock busy: frame generation's feature
-    /// of the old size is still to be given back, asked again each frame
-    /// (`dlss::fg_let_go`), and not evaluated until it is.
-    fg_resize_owed: bool,
+    /// Frame generation's feature is still to be given back, and why: a
+    /// resize (the old size's), or failures that turned it off, found
+    /// Streamline's lock busy. Asked again each frame (`dlss::fg_let_go`),
+    /// and not evaluated until it is.
+    fg_release_owed: Option<&'static str>,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -3242,6 +3243,13 @@ pub(crate) struct Backend {
     /// refused frame generation's images at: off at that size, the frame
     /// presented as drawn, until the window's size changes (`make_fg`)
     fg_refused: Option<((u32, u32), bool)>,
+    /// Frame generation turned off after failures in a row
+    /// (`dlss_fg::GaveUp`), and what Preferences was last told: None while
+    /// it is not off, else whether it will be tried again by itself. Outer
+    /// None before this renderer's first frame, which clears what the one
+    /// before it left (GPU recovery)
+    fg_gave_up: crate::dlss_fg::GaveUp,
+    fg_gave_up_shown: Option<Option<bool>>,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -3255,9 +3263,10 @@ pub(crate) struct Backend {
     /// Linux: a presenter that could not be stopped (Streamline's lock not
     /// had, `Presenter::end`): its swapchain may still hold the window, so
     /// the window is not configured and no frame is drawn to it until a
-    /// later frame stops it (`fg_presenter_left_ended`)
+    /// later frame stops it (`fg_presenter_left_ended`). With it the ring
+    /// it may still read, let go once it stops
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fg_presenter_left: Option<crate::dlss::Presenter>,
+    fg_presenter_left: Option<(crate::dlss::Presenter, Option<crate::dlss_fg::FrameGen>)>,
     /// Linux: the presenter's stalls (`FgRefusal::Stalled`) since the
     /// setting was last off, and when the last one stopped it: the first
     /// is tried again once, `FG_STALL_RETRY` later
@@ -3340,7 +3349,9 @@ impl Drop for Backend {
         // (Preferences' line under the switch is the window renderer's:
         // never left showing frame generation's rates after it, through a
         // remake or a device loss; the next renderer measures its own)
-        if self.fg_meter.take().is_some() {
+        // (nor saying it was turned off after failures: the next one's has
+        // not failed)
+        if self.fg_meter.take().is_some() || matches!(self.fg_gave_up_shown, Some(Some(_))) {
             crate::dlss_fg::set_status(None);
         }
         // (and the line under Reflex, Linux's Reflex alone, the same way)
@@ -3355,15 +3366,13 @@ impl Drop for Backend {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         let window_held = {
             let mut held = false;
-            for mut presenter in [self.fg_presenter.take(), self.fg_presenter_left.take()].into_iter().flatten() {
+            let running = self.fg_presenter.take().map(|presenter| (presenter, self.fg.take()));
+            for (mut presenter, ring) in [running, self.fg_presenter_left.take()].into_iter().flatten() {
                 if !presenter.end() {
                     held = true;
                     // (its drop would only wait for the lock once more)
-                    std::mem::forget(presenter);
+                    std::mem::forget((presenter, ring));
                 }
-            }
-            if held {
-                std::mem::forget(self.fg.take());
             }
             held
         };
@@ -7455,7 +7464,7 @@ impl Backend {
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
-            fg_resize_owed: false,
+            fg_release_owed: None,
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -7524,6 +7533,8 @@ impl Backend {
             dlss_aside: None,
             fg: None,
             fg_refused: None,
+            fg_gave_up: Default::default(),
+            fg_gave_up_shown: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_presenter: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -11153,7 +11164,8 @@ impl Backend {
             // the upscaler's viewport before it had its own (made again,
             // memory allowing, once the size holds)
             if !self.external && !self.lost.get() {
-                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, crate::dlss::FG_RESIZED);
+                let why = crate::dlss::FG_RESIZED;
+                self.fg_release_owed = (!crate::dlss::fg_let_go(&self.device, &self.queue, why)).then_some(why);
             }
         }
         self.config.width = width;
@@ -12293,13 +12305,19 @@ impl Backend {
         self.set_presentation(vsync, self.fg_paced);
     }
 
+    /// DLSS frame generation is wanted (`RenderSettings::frame_generation`)
+    /// and was not turned off after failures in a row (`dlss_fg::GaveUp`).
+    fn fg_wanted(&self) -> bool {
+        self.settings.frame_generation() && !self.fg_gave_up.is_off()
+    }
+
     /// DLSS frame generation runs on this frame's window image
-    /// (`RenderSettings::frame_generation`, and a DLSS to draw it with),
+    /// ([`Self::fg_wanted`], and a DLSS to draw it with),
     /// while the main thread allows it (`fg_allowed`: the window in front).
     /// Left running behind another workspace, the window's first images
     /// once it was in front again waited up to 1 s each, for up to 11 s.
     fn fg_on(&self) -> bool {
-        self.fg_allowed && self.settings.frame_generation() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+        self.fg_allowed && self.fg_wanted() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
     }
 
     /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
@@ -12581,21 +12599,20 @@ impl Backend {
                 crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
-                // the ring, which is left to it (`Presenter::end`), and its
-                // swapchain may still hold the window: configured once a
-                // later frame stops it
-                std::mem::forget(self.fg.take());
-                self.fg_presenter_left = Some(presenter);
+                // the ring, which is kept with it (`Presenter::end`), and
+                // its swapchain may still hold the window: the ring let go
+                // and the window configured once a later frame stops it
+                self.fg_presenter_left = Some((presenter, self.fg.take()));
             }
         }
     }
 
     /// Linux: true once no presenter that could not be stopped is left
-    /// (`fg_presenter_left`): tried again here, and the window configured
-    /// when it stops.
+    /// (`fg_presenter_left`): tried again here, its ring let go and the
+    /// window configured when it stops.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn fg_presenter_left_ended(&mut self) -> bool {
-        let Some(presenter) = self.fg_presenter_left.as_mut() else {
+        let Some((presenter, _)) = self.fg_presenter_left.as_mut() else {
             return true;
         };
         if !presenter.end() {
@@ -12718,12 +12735,34 @@ impl Backend {
         }
     }
 
+    /// Frame generation turned off after failures in a row, or no longer,
+    /// said in Preferences: as it turns off (`publish_fg_status`), and at
+    /// the start of the frame that forgets it or tries again, which may
+    /// end early (the render targets short of video memory).
+    fn publish_fg_gave_up(&mut self) {
+        use crate::dlss_fg::{FgShown, FgStatus};
+        let gave_up = self.fg_gave_up.is_off().then(|| self.fg_gave_up.will_retry());
+        if !self.external && self.fg_gave_up_shown != Some(gave_up) {
+            self.fg_gave_up_shown = Some(gave_up);
+            self.fg_meter = None;
+            crate::dlss_fg::set_status(gave_up.map(|retries| FgStatus {
+                shown: FgShown::GaveUp { retries },
+                ..FgStatus::default()
+            }));
+        }
+    }
+
     /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
     /// published once a second while it runs on the window (`on`), and
-    /// taken back once it stops.
+    /// taken back once it stops; turned off after failures in a row, said
+    /// as it turns off (`publish_fg_gave_up`).
     fn publish_fg_status(&mut self, on: bool) {
         use crate::dlss_fg::{FgStatus, Meter};
-        if !on || self.external {
+        self.publish_fg_gave_up();
+        let gave_up = self.fg_gave_up.is_off();
+        // (the frame it turned off on still counts as `on`: a meter made
+        // there would take the status back at the next one)
+        if !on || self.external || gave_up {
             if self.fg_meter.take().is_some() {
                 crate::dlss_fg::set_status(None);
             }
@@ -14300,7 +14339,19 @@ impl Backend {
             // from the last present; the window's alone, not a second
             // camera's or an outside frame's renderer)
             if !self.external {
-                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.settings.frame_generation()));
+                // (before it: failures in a row forgotten, or its one try
+                // again, so that the presenter and Reflex follow; that try
+                // waits for a frame that can run it)
+                let size = (self.config.width, self.config.height);
+                let can_run = self.fg_allowed && !surface.minimised;
+                if self
+                    .fg_gave_up
+                    .frame(self.settings.frame_generation(), size, can_run, Instant::now())
+                {
+                    log::info!("DLSS frame generation: tried once more after its failures");
+                }
+                self.publish_fg_gave_up();
+                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
             }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
             // its frame's token and first markers (Reflex's sleep is the
@@ -14499,6 +14550,8 @@ impl Backend {
         if window_frame && !self.lost.get() {
             let why = if !self.settings.frame_generation() {
                 Some("off")
+            } else if self.fg_gave_up.is_off() {
+                Some("it failed again and again")
             } else if self.oom.targets || self.targets_shrunk {
                 Some("the render targets short of video memory")
             } else if self
@@ -14508,15 +14561,17 @@ impl Backend {
                 Some("its images refused by the video memory")
             } else if crate::dlss::fg_dropped() {
                 Some("the window's DLSS failed")
-            } else if self.fg_resize_owed {
-                Some(crate::dlss::FG_RESIZED)
             } else {
-                None
+                self.fg_release_owed
             };
-            if let Some(why) = why
-                && crate::dlss::fg_let_go(&self.device, &self.queue, why)
-            {
-                self.fg_resize_owed = false;
+            if let Some(why) = why {
+                if crate::dlss::fg_let_go(&self.device, &self.queue, why) {
+                    self.fg_release_owed = None;
+                } else if self.fg_gave_up.is_off() {
+                    // (owed until done: its try again, due at the next frame
+                    // after a long stall, never runs the feature that failed)
+                    self.fg_release_owed = Some(why);
+                }
             }
         }
         // (before the skip: a frame without a surface image, as in a resize,
@@ -14625,14 +14680,14 @@ impl Backend {
         // presents; not where the video memory refused its images)
         let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
         // (not while its feature is held for video memory, nor while it
-        // waits for a reading of it: none is made; nor while a resize's
+        // waits for a reading of it: none is made; nor while a
         // release is owed: the evaluate below is skipped, the frame as
         // drawn)
         if window_frame {
             crate::dlss_fg::set_running(crate::dlss_fg::runs_on_frame(
                 fg_linux,
                 crate::dlss::fg_held_for_memory() || crate::dlss::fg_waiting_for_memory(),
-                self.fg_resize_owed,
+                self.fg_release_owed.is_some(),
             ));
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
@@ -21396,23 +21451,24 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            // (not while the old size's feature is still owed back, its
-            // release having found Streamline busy: this evaluate would
-            // make the new size's on the old viewport, and the release
-            // that follows would give that one back)
-            let evaluated = if self.fg_resize_owed {
+            // (not while the old size's feature, or the one that failed, is
+            // still owed back, its release having found Streamline busy:
+            // this evaluate would make the new size's on the old viewport,
+            // and the release that follows would give that one back)
+            let evaluated = if self.fg_release_owed.is_some() {
                 Ok(None)
             } else {
                 dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
             };
             match evaluated {
                 // (not made for want of video memory, said once by
-                // `dlss::fg_room_for`, or a resize's release owed: the
+                // `dlss::fg_room_for`, or a release owed: the
                 // frame as drawn)
                 Ok(None) => {}
                 Ok(Some((commands, generated))) => {
                     fg_ran = true;
                     fg.ran();
+                    self.fg_gave_up.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -21454,6 +21510,22 @@ impl Backend {
                             "DLSS frame generation failed after {} runs ({n} in a row): {}",
                             fg.runs,
                             failed.error
+                        );
+                    }
+                    // (off from the next frame: `fg_on`)
+                    if self.fg_gave_up.failed() {
+                        // (said here for the crash report: the next frames
+                        // may end before they say it, the render targets
+                        // short of video memory)
+                        crate::dlss_fg::set_running(false);
+                        log::error!(
+                            "DLSS frame generation: turned off after failures in a row ({}): {}",
+                            failed.error,
+                            if self.fg_gave_up.will_retry() {
+                                "tried once more in a few seconds"
+                            } else {
+                                "tried again at another window size, or once its setting is turned off and on"
+                            }
                         );
                     }
                     // (what the evaluate recorded, the feature's creation
