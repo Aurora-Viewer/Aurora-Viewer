@@ -1735,9 +1735,21 @@ mod sl {
         // SAFETY: the library passes a nul-ended message
         let text = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
         let text = text.trim_end();
+        // (NVIDIA's Streamline writes a failure at every frame it repeats;
+        // sl-ngx counts its own)
+        let mut again = String::new();
+        if cfg!(windows) && matches!(kind, LOG_ERROR | LOG_WARN) {
+            static REPEATS: std::sync::Mutex<super::LogRepeats> = std::sync::Mutex::new(super::LogRepeats::new());
+            let mut repeats = REPEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match repeats.seen(text, std::time::Instant::now()) {
+                None => return,
+                Some(1) => {}
+                Some(n) => again = format!(" ({n} times)"),
+            }
+        }
         match kind {
-            LOG_ERROR => log::error!("DLSS (Streamline): {text}"),
-            LOG_WARN => log::warn!("DLSS (Streamline): {text}"),
+            LOG_ERROR => log::error!("DLSS (Streamline): {text}{again}"),
+            LOG_WARN => log::warn!("DLSS (Streamline): {text}{again}"),
             _ => log::info!("DLSS (Streamline): {text}"),
         }
     }
@@ -8643,6 +8655,184 @@ pub(crate) struct FgAllocating;
 impl Drop for FgAllocating {
     fn drop(&mut self) {
         fg_allocated();
+    }
+}
+
+/// Streamline's warnings and errors already logged: the first of each is,
+/// then one in [`LOG_REPEATS_EVERY`], with how many came. Two that come by
+/// turns at each frame are counted apart.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+struct LogRepeats(Vec<LogRepeat>);
+
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+struct LogRepeat {
+    line: String,
+    times: u64,
+    last: std::time::Instant,
+}
+
+/// About ten seconds of frames.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_EVERY: u64 = 600;
+/// A line that stopped for this long is logged again as a first.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_FORGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// Lines followed at once, the one longest unseen forgotten for another.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_KEPT: usize = 32;
+
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+impl LogRepeats {
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// `text` came at `now`: how many times it did in a row, when it is to
+    /// be logged.
+    fn seen(&mut self, text: &str, now: std::time::Instant) -> Option<u64> {
+        let line = log_line_kind(text);
+        if let Some(of) = self.0.iter_mut().find(|of| of.line == line) {
+            let stopped = now.saturating_duration_since(of.last) >= LOG_REPEATS_FORGET;
+            of.times = if stopped { 1 } else { of.times + 1 };
+            of.last = now;
+            return (of.times == 1 || of.times.is_multiple_of(LOG_REPEATS_EVERY)).then_some(of.times);
+        }
+        if self.0.len() >= LOG_REPEATS_KEPT
+            && let Some(oldest) = (0..self.0.len()).min_by_key(|&i| self.0[i].last)
+        {
+            self.0.swap_remove(oldest);
+        }
+        self.0.push(LogRepeat { line, times: 1, last: now });
+        Some(1)
+    }
+}
+
+/// A Streamline log line without what changes each time it comes: its
+/// header's clock, thread and timestamp, sizes, a frame's number, an
+/// address (more than eight hexadecimal digits). A result code (`0x` and up
+/// to eight) stays: another code is another line.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+fn log_line_kind(text: &str) -> String {
+    let mut kind = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        if end == 0 {
+            kind.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let (word, after) = rest.split_at(end);
+        rest = after;
+        let code = word.strip_prefix("0x").or_else(|| word.strip_prefix("0X"));
+        let digits = code.unwrap_or(word);
+        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        if hex && digits.len() > 8 {
+            kind.push('#');
+        } else if hex && code.is_some() {
+            kind.push_str(word);
+        } else {
+            let mut number = false;
+            for c in word.chars() {
+                if !c.is_ascii_digit() {
+                    kind.push(c);
+                } else if !number {
+                    kind.push('#');
+                }
+                number = c.is_ascii_digit();
+            }
+        }
+    }
+    kind
+}
+
+#[cfg(test)]
+mod log_repeats_tests {
+    use super::{LOG_REPEATS_EVERY, LOG_REPEATS_FORGET, LOG_REPEATS_KEPT, LogRepeats, log_line_kind};
+    use std::time::{Duration, Instant};
+
+    /// Streamline's line (its `log.cpp`): the clock, the thread, its own
+    /// timestamp, the file and line, the function, the message.
+    fn line(n: u64, message: &str) -> String {
+        format!(
+            "[14-{:02}-{:02}][streamline][error][tid:{}][{}s:{:03}ms:{:03}us]commonEntry.cpp:301[getConstants] {message}",
+            n / 60 % 60,
+            n % 60,
+            1000 + n % 3,
+            n,
+            n % 1000,
+            n * 7 % 1000
+        )
+    }
+
+    /// The same failure at every frame: the first, then one in 600 with
+    /// their count, whatever its clock, thread, frame and addresses say.
+    #[test]
+    fn a_line_repeated_each_frame_is_logged_once_in_600() {
+        let start = Instant::now();
+        let mut repeats = LogRepeats::new();
+        let logged: Vec<_> = (0..LOG_REPEATS_EVERY * 2)
+            .filter_map(|n| {
+                let text = line(
+                    n,
+                    &format!("no constants for frame {n} at 0x{:016x} (00000{:011X})", n * 64, n * 31),
+                );
+                repeats.seen(&text, start + Duration::from_millis(16) * n as u32)
+            })
+            .collect();
+        assert_eq!(logged, [1, LOG_REPEATS_EVERY, LOG_REPEATS_EVERY * 2]);
+    }
+
+    /// Two failures by turns at each frame are counted apart, and another
+    /// one is logged at once.
+    #[test]
+    fn lines_by_turns_are_counted_apart() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        let mut logged = 0;
+        for n in 0..100 {
+            logged += usize::from(repeats.seen(&line(n, "no depth"), now).is_some());
+            logged += usize::from(repeats.seen(&line(n, "no motion"), now).is_some());
+        }
+        assert_eq!(logged, 2);
+        assert_eq!(repeats.seen(&line(100, "evaluate failed 0xbad00005"), now), Some(1));
+        assert_eq!(repeats.seen(&line(101, "evaluate failed 0xbad00005"), now), None);
+        assert_eq!(repeats.seen(&line(102, "evaluate failed 0xbad00002"), now), Some(1));
+    }
+
+    /// A failure that stopped and comes back later is logged again.
+    #[test]
+    fn a_line_back_after_a_pause_is_logged() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        assert_eq!(repeats.seen("no depth", now), Some(1));
+        let soon = now + LOG_REPEATS_FORGET - Duration::from_millis(1);
+        assert_eq!(repeats.seen("no depth", soon), None);
+        assert_eq!(repeats.seen("no depth", soon + LOG_REPEATS_FORGET), Some(1));
+        assert_eq!(repeats.seen("no depth", soon + LOG_REPEATS_FORGET), None);
+    }
+
+    /// Lines without end, each another: only the newest are followed.
+    #[test]
+    fn the_lines_followed_are_bounded() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        for n in 0..LOG_REPEATS_KEPT + 8 {
+            let text = "x".repeat(n + 1);
+            assert_eq!(repeats.seen(&text, now + Duration::from_millis(n as u64)), Some(1));
+        }
+        assert_eq!(repeats.0.len(), LOG_REPEATS_KEPT);
+        let last = "x".repeat(LOG_REPEATS_KEPT + 8);
+        assert_eq!(repeats.seen(&last, now + Duration::from_secs(1)), None);
+        assert_eq!(repeats.seen("x", now + Duration::from_secs(1)), Some(1));
+    }
+
+    #[test]
+    fn a_line_without_what_changes() {
+        assert_eq!(log_line_kind("[14-02-33][tid:9128] 3840x2160 é"), "[#-#-#][tid:#] #x# é");
+        assert_eq!(log_line_kind("eErrorNGXFailed 0xbad00005"), "eErrorNGXFailed 0xbad00005");
+        assert_eq!(log_line_kind("at 0x7ff6a1b2c3d4, 000001F2A3B4C5D6"), "at #, #");
+        assert_eq!(log_line_kind(""), "");
     }
 }
 
