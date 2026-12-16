@@ -788,10 +788,10 @@ fn trace_path_from_env() -> Option<std::path::PathBuf> {
 /// dump never overwrites an earlier profile. Two dumps in the same
 /// second take a `-2`, `-3`, ... suffix.
 fn default_trace_path_in(dir: &std::path::Path, stamp: &str) -> std::path::PathBuf {
-    let mut path = dir.join(format!("aurora-trace-{stamp}.json"));
+    let mut path = dir.join(format!("aurora-trace-{stamp}.json.gz"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("aurora-trace-{stamp}-{n}.json"));
+        path = dir.join(format!("aurora-trace-{stamp}-{n}.json.gz"));
         n += 1;
     }
     path
@@ -832,7 +832,7 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
         .filter(|name| protect_name.as_ref().is_none_or(|keep_name| keep_name != name))
         .filter(|name| {
             name.to_str()
-                .is_some_and(|name| name.starts_with("aurora-trace-") && name.ends_with(".json"))
+                .is_some_and(|name| name.starts_with("aurora-trace-") && (name.ends_with(".json") || name.ends_with(".json.gz")))
         })
         .collect();
     names.sort_unstable_by(|a, b| b.cmp(a));
@@ -844,6 +844,22 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
         }
     }
     deleted
+}
+
+/// Writes the trace JSON to `tmp`, gzipped at fast compression when
+/// `gzip` (the `.json.gz` names; Perfetto opens them directly).
+fn write_trace_json(tmp: &std::path::Path, json: &str, gzip: bool) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let file = std::fs::File::create(tmp)?;
+    if gzip {
+        let mut z = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        z.write_all(json.as_bytes())?;
+        z.finish()?;
+    } else {
+        let mut file = file;
+        file.write_all(json.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Build the trace JSON and write it to `path` (creating its folder).
@@ -868,7 +884,10 @@ fn write_trace_file(
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
     tmp_name.push(format!(".tmp-{}", std::process::id()));
     let tmp = path.with_file_name(tmp_name);
-    let written = std::fs::write(&tmp, rec.to_json());
+    // a final name ending in .gz is written gzipped (Perfetto opens
+    // .json.gz directly); a plain .json name stays plain JSON: the
+    // default names are .json.gz, an explicit env path is as given
+    let written = write_trace_json(&tmp, &rec.to_json(), path.extension().is_some_and(|e| e == "gz"));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("writing {}: {e}", path.display()));
@@ -2525,10 +2544,10 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("the temp dir");
         let stamp = "2026-12-16_164123";
         let first = default_trace_path_in(&dir, stamp);
-        assert_eq!(first, dir.join("aurora-trace-2026-12-16_164123.json"));
+        assert_eq!(first, dir.join("aurora-trace-2026-12-16_164123.json.gz"));
         std::fs::write(&first, "").expect("the first file");
         let second = default_trace_path_in(&dir, stamp);
-        assert_eq!(second, dir.join("aurora-trace-2026-12-16_164123-2.json"));
+        assert_eq!(second, dir.join("aurora-trace-2026-12-16_164123-2.json.gz"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2540,7 +2559,7 @@ mod tests {
         assert_eq!(path, explicit);
         assert!(!is_default);
         let (path, is_default) = resolve_trace_path(None, &dir, "2026-12-16_164123");
-        assert_eq!(path, dir.join("aurora-trace-2026-12-16_164123.json"));
+        assert_eq!(path, dir.join("aurora-trace-2026-12-16_164123.json.gz"));
         assert!(is_default);
     }
 
@@ -2552,24 +2571,54 @@ mod tests {
         for i in 1..=12 {
             std::fs::write(dir.join(format!("aurora-trace-2026-12-16_0000{i:02}.json")), "").expect("a trace file");
         }
+        std::fs::write(dir.join("aurora-trace-2026-12-16_000013.json.gz"), "").expect("a gz trace file");
+        std::fs::write(dir.join("aurora-trace-2026-12-16_000014.json.gz"), "").expect("a gz trace file");
         std::fs::write(dir.join("aurora-trace.json"), "").expect("the fixed file");
         std::fs::write(dir.join("aurora.log"), "").expect("the log file");
+        // 14 timestamped traces, one protected: 13 candidates, keep
+        // 10, so the three oldest unprotected (.json.gz counted too)
+        // are deleted
         assert_eq!(
             prune_old_traces(&dir, 10, Some(&dir.join("aurora-trace-2026-12-16_000001.json"))),
-            1
+            3
         );
         assert!(
             dir.join("aurora-trace-2026-12-16_000001.json").exists(),
             "the just-written trace is protected even when its name sorts oldest"
         );
         assert!(!dir.join("aurora-trace-2026-12-16_000002.json").exists());
-        assert!(dir.join("aurora-trace-2026-12-16_000003.json").exists());
+        assert!(!dir.join("aurora-trace-2026-12-16_000003.json").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000005.json").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000012.json").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000013.json.gz").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000014.json.gz").exists());
         assert!(
             dir.join("aurora-trace.json").exists(),
             "the fixed env file is not a timestamped trace"
         );
         assert!(dir.join("aurora.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_gzipped_trace_round_trips() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!("aurora-trace-gzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("trace.json.gz");
+        let rec = crate::profile_trace::Recorder::default();
+        write_trace_file(&rec, &path, 0, false).expect("the gzipped write");
+        let bytes = std::fs::read(&path).expect("the trace");
+        assert_eq!(bytes[..2], [0x1f, 0x8b], "gzip magic");
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(&bytes[..])
+            .read_to_string(&mut text)
+            .expect("the round trip");
+        assert_eq!(text, rec.to_json());
+        // a plain .json name stays plain JSON
+        let plain = dir.join("trace.json");
+        write_trace_file(&rec, &plain, 0, false).expect("the plain write");
+        assert_eq!(std::fs::read_to_string(&plain).expect("the plain trace"), rec.to_json());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
