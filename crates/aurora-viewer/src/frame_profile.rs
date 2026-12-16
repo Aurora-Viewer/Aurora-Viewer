@@ -198,12 +198,18 @@ pub enum Part {
     ParamsEnv,
     /// `Scene::find_mirror`: the nearest visible mirror.
     ParamsMirror,
+    /// Water effects: the sea grid and its shore maps, wet avatars,
+    /// floating objects (`Scene::update_water_effects`, `water_ride`).
+    ParamsWater,
     /// Particles: systems set or stopped by object updates.
     ParamsPartSources,
     /// Particles: simulation of every source.
     ParamsPartSim,
     /// Particles: the frame's instances, sorted back to front.
     ParamsPartList,
+    /// After the particles' list: the lightning's bolts, and the list
+    /// cleared when particles are hidden.
+    ParamsParticlesTail,
     /// Local lights nearest to the camera.
     ParamsLights,
     /// Reflection probes (candidate scan, slots, face to capture), then
@@ -257,7 +263,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 45] = [
+    pub const ALL: [Part; 47] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -279,9 +285,11 @@ impl Part {
         Part::ParamsScreen,
         Part::ParamsEnv,
         Part::ParamsMirror,
+        Part::ParamsWater,
         Part::ParamsPartSources,
         Part::ParamsPartSim,
         Part::ParamsPartList,
+        Part::ParamsParticlesTail,
         Part::ParamsLights,
         Part::ParamsProbes,
         Part::ExtrasLoading,
@@ -338,9 +346,11 @@ impl Part {
             Part::ParamsScreen => "screen",
             Part::ParamsEnv => "env",
             Part::ParamsMirror => "mirror",
+            Part::ParamsWater => "water",
             Part::ParamsPartSources => "part_sources",
             Part::ParamsPartSim => "part_sim",
             Part::ParamsPartList => "part_list",
+            Part::ParamsParticlesTail => "part_tail",
             Part::ParamsLights => "lights",
             Part::ParamsProbes => "probes",
             Part::ExtrasLoading => "loading",
@@ -392,9 +402,11 @@ impl Part {
             Part::ParamsScreen => "p_screen",
             Part::ParamsEnv => "p_env",
             Part::ParamsMirror => "p_mirror",
+            Part::ParamsWater => "p_water",
             Part::ParamsPartSources => "p_part_sources",
             Part::ParamsPartSim => "p_part_sim",
             Part::ParamsPartList => "p_part_list",
+            Part::ParamsParticlesTail => "p_part_tail",
             Part::ParamsLights => "p_lights",
             Part::ParamsProbes => "p_probes",
             Part::ExtrasLoading => "e_loading",
@@ -435,9 +447,11 @@ impl Part {
             Part::ParamsScreen
             | Part::ParamsEnv
             | Part::ParamsMirror
+            | Part::ParamsWater
             | Part::ParamsPartSources
             | Part::ParamsPartSim
             | Part::ParamsPartList
+            | Part::ParamsParticlesTail
             | Part::ParamsLights
             | Part::ParamsProbes => Lap::Params,
             Part::ExtrasLoading
@@ -2468,10 +2482,10 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"

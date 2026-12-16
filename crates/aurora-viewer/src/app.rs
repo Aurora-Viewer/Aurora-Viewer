@@ -15040,6 +15040,7 @@ impl App {
                 &held,
             );
         }
+        t_part = self.scene.parts.lap(Part::ParamsWater, t_part);
         // particles
         if in_world {
             let max_particles = self.settings.max_particles as usize;
@@ -15068,6 +15069,9 @@ impl App {
                 &mut scene.parts,
             );
             self.scene.lists.particles = out;
+            // the particles measured their own parts inside `update`;
+            // the app's chain resumes here, over what follows (below)
+            t_part = Instant::now();
             // AURORA_DEMO_PARTICLES=crowd: the aura's particles amid more
             // fountains than the limit allows, every 5 s (#4558)
             if self.demo && self.frame_count.is_multiple_of(300) && std::env::var("AURORA_DEMO_PARTICLES").is_ok_and(|mode| mode == "crowd")
@@ -15093,7 +15097,7 @@ impl App {
                     &mut self.scene.lists.particles,
                 );
             }
-            t_part = Instant::now();
+            t_part = self.scene.parts.lap(Part::ParamsParticlesTail, t_part);
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let placed = self.placed_lights_frame(&mut gfx.renderer);
