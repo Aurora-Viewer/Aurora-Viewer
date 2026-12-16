@@ -3466,3 +3466,79 @@ fn a_refused_shift_drag_copy_names_the_object_when_its_name_is_known() {
     assert_eq!(world.notifications.list.len(), notices + 2);
     assert_eq!(world.chat.len(), chat, "no nearby chat line");
 }
+
+/// The region puts a Create prim where its own raycast lands, which may be
+/// away from the clicked point (a phantom prim, a mesh's physics shape):
+/// with nothing else on its way, the prim of the requested size still takes
+/// the new objects' look, as Firestorm gives it to every created prim.
+#[test]
+fn a_create_prim_the_region_put_elsewhere_still_takes_its_look() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    tool.expect_created(&world);
+    tool.out.clear();
+    arrive_at(&mut world, 99941, scale, point + Vec3::new(6.0, 0.0, 0.0));
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert_eq!(sent_defaults(&tool), (1, 1), "the look is given");
+    assert!(tool.new_asked.is_empty(), "the request answered");
+}
+
+/// The places of the prims asked for move with the world frame: after a
+/// teleport the same local coordinates in another region are not the place
+/// of a request asked in the last one; a logout forgets them all.
+#[test]
+fn a_teleport_moves_the_places_asked_and_a_logout_forgets_them() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
+    asked_ago(&mut tool, 20);
+    let now = std::time::Instant::now();
+    assert!(tool.late_near(scale, point, now), "a late request there");
+    // another region, 2 km east, is now the main one
+    let (x, y) = world.main_origin().expect("main region");
+    world.main_region = Some(aurora_net::origin_to_handle(x + 2048, y));
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(!tool.late_near(scale, point, now), "not this region's place");
+    assert!(
+        tool.late_near(scale, point - Vec3::new(2048.0, 0.0, 0.0), now),
+        "still where it was asked"
+    );
+    world.main_region = None;
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.new_asked.is_empty() && tool.late.is_empty() && tool.late_evicted.is_empty());
+}
+
+/// A confirmed placement the build tools then refuse (beyond the
+/// selection distance) leaves the late requests there in place: the next
+/// click asks again.
+#[test]
+fn a_refused_confirmed_placement_keeps_the_late_requests() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    asked_ago(&mut tool, 80);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let mut limited = settings.clone();
+    limited.limit_select_distance = true;
+    limited.max_select_distance = 0.1;
+    let now = std::time::Instant::now();
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, s: &BuildSettings, at| {
+        imports.send_anchor(tool, world, s, size, point, None, (0.0, 0.0), at)
+    };
+    assert!(!click(&mut imports, &mut tool, &mut world, &limited, now), "asks first");
+    let second = now + std::time::Duration::from_secs(2);
+    assert!(!click(&mut imports, &mut tool, &mut world, &limited, second), "refused: too far");
+    assert!(!tool.late.is_empty(), "the late request is still remembered");
+    let third = second + std::time::Duration::from_secs(1);
+    assert!(!click(&mut imports, &mut tool, &mut world, &settings, third), "asks again");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+}

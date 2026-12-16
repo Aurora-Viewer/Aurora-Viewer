@@ -369,15 +369,19 @@ impl Imports {
                 self.message = unsure.into();
                 return false;
             }
-            build.forget_late_near(scale, point);
         }
-        self.anchor_confirm = None;
+        let confirmed = self.anchor_confirm.take().is_some();
         if self.message == waiting || self.message == unsure {
             self.message.clear();
         }
         log::info!("import: preview anchor placed at {point:?}");
         if !build.place_anchor(world, s, size, Some(point), target, cursor) {
             return false;
+        }
+        // the person said to place it over the late requests there: they no
+        // longer hold this place (only once the anchor really went out)
+        if confirmed {
+            build.forget_late_near(scale, point);
         }
         let known = created_known(world);
         if let Some(rez) = self.local_rez.as_mut() {
@@ -420,6 +424,33 @@ impl Imports {
         escape: bool,
         now: Instant,
     ) -> Option<(Rez, Uuid)> {
+        // the anchors' places follow the world frame across a teleport or a
+        // crossing; a logout ends their wait
+        match crate::build::follow_origin(&mut self.anchor_frame, world.main_origin()) {
+            crate::build::FrameMove::Same => {}
+            crate::build::FrameMove::Moved(shift) => {
+                for dropped in &mut self.anchors_dropped {
+                    dropped.point += shift;
+                }
+                if let Some(point) = self.local_rez.as_mut().and_then(|rez| rez.point.as_mut()) {
+                    *point += shift;
+                }
+                if let Some((_, point)) = self.anchor_confirm.as_mut() {
+                    *point += shift;
+                }
+            }
+            crate::build::FrameMove::Gone => {
+                self.anchors_dropped.clear();
+                self.anchor_confirm = None;
+                if self
+                    .local_rez
+                    .as_ref()
+                    .is_some_and(|rez| matches!(rez.anchor, Some(Anchor::Sent(_))))
+                {
+                    self.local_rez = None;
+                }
+            }
+        }
         // a copy or a rez asked while the anchor was on its way: given up,
         // nothing tells its prim from theirs (`BuildTool::expect_copies`)
         if build.take_anchor_abandoned() {

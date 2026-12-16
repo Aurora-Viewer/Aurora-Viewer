@@ -95,7 +95,63 @@ pub fn styled_face(face: &TextureFace, s: &BuildSettings) -> TextureFace {
     out
 }
 
+/// How the world frame's origin (the main region's corner) changed since
+/// the last frame (`follow_origin`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FrameMove {
+    Same,
+    /// A teleport or a crossing: a place kept in the old frame is that
+    /// place plus this in the new one.
+    Moved(Vec3),
+    /// Logged out: places kept belong to a session that is over.
+    Gone,
+}
+
+/// Follows the world frame's origin (`World::main_origin`) from `frame`,
+/// the origin last seen, to `origin`.
+pub fn follow_origin(frame: &mut Option<(u32, u32)>, origin: Option<(u32, u32)>) -> FrameMove {
+    let was = std::mem::replace(frame, origin);
+    match (was, origin) {
+        (Some((ox, oy)), Some((nx, ny))) if (ox, oy) != (nx, ny) => FrameMove::Moved(Vec3::new(
+            (i64::from(ox) - i64::from(nx)) as f32,
+            (i64::from(oy) - i64::from(ny)) as f32,
+            0.0,
+        )),
+        (Some(_), None) => FrameMove::Gone,
+        _ => FrameMove::Same,
+    }
+}
+
 impl BuildTool {
+    /// The places of the prims asked for are in the world frame, which moves
+    /// with the main region: a teleport or a crossing moves them with it, so
+    /// a request asked in one region never stands on a place of another; a
+    /// logout forgets what was asked, with the session.
+    pub(super) fn follow_frame(&mut self, origin: Option<(u32, u32)>) {
+        match follow_origin(&mut self.frame, origin) {
+            FrameMove::Same => {}
+            FrameMove::Moved(shift) => {
+                for asked in &mut self.new_asked {
+                    if let Some((_, point)) = &mut asked.placed {
+                        *point += shift;
+                    }
+                }
+                for late in &mut self.late {
+                    late.point += shift;
+                }
+            }
+            FrameMove::Gone => {
+                self.new_asked.clear();
+                self.late.clear();
+                self.late_evicted.clear();
+                self.copies_asked.clear();
+                self.copies_known.clear();
+                self.held_until = None;
+                self.anchor_abandoned = false;
+            }
+        }
+    }
+
     /// The Create tool asked the region for one more prim
     /// (LLToolPlacer::addObject, `sObjectAddMsg++`), with the place and
     /// rotation it is put at once it arrives (`exact`: the Aurora window's
@@ -399,12 +455,25 @@ impl BuildTool {
         // copy made elsewhere), the oldest first
         let Some(o) = world.objects.get(idx) else { return false };
         let position = world.region_offset(o.key.region).unwrap_or_default() + o.position;
-        let Some(at) = self.new_asked.iter().position(|asked| {
+        let placed_here = self.new_asked.iter().position(|asked| {
             asked.anchor == anchor
                 && asked
                     .placed
                     .is_none_or(|(scale, point)| created_fits(o.scale, position, scale, Some(point)))
-        }) else {
+        });
+        // the region may put a Create prim away from the clicked point (its
+        // own raycast skips phantom prims and stops on physics shapes): with
+        // no copy, rez or anchor on its way, a created prim of a requested
+        // size can only answer that request, wherever it stands, as
+        // Firestorm's count gives every created prim the look
+        // (LLViewerObjectList::processObjectUpdate, sObjectAddMsg)
+        let alone = !anchor && self.copies_asked.is_empty() && !self.new_asked.iter().any(|asked| asked.anchor);
+        let sized = || {
+            self.new_asked
+                .iter()
+                .position(|asked| !asked.anchor && asked.placed.is_none_or(|(scale, _)| created_fits(o.scale, position, scale, None)))
+        };
+        let Some(at) = placed_here.or_else(|| if alone { sized() } else { None }) else {
             return false;
         };
         let Some(o) = world.objects.get_mut(idx) else { return false };

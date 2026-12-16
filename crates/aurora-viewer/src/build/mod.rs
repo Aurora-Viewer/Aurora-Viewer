@@ -97,7 +97,7 @@ pub mod mesh_physics;
 use material_preview::MaterialTabKey;
 pub mod materials;
 mod new_defaults;
-pub use new_defaults::created_fits;
+pub use new_defaults::{FrameMove, created_fits, follow_origin};
 mod object_snap;
 pub mod particle_editor;
 pub mod place;
@@ -1337,6 +1337,8 @@ pub struct BuildTool {
     /// anchor was given up (`expect_copies`), for the import window to say
     /// so (`take_anchor_abandoned`).
     anchor_abandoned: bool,
+    /// The world frame's origin the places above are in (`follow_frame`).
+    frame: Option<(u32, u32)>,
     /// Copies selected as they come (Ctrl+D) and inventory rezzes still
     /// awaited: they arrive created-selected too (`creating`).
     copies_asked: std::collections::VecDeque<std::time::Instant>,
@@ -1436,6 +1438,7 @@ impl Default for BuildTool {
             late: Default::default(),
             late_evicted: Vec::new(),
             anchor_abandoned: false,
+            frame: None,
             copies_asked: Default::default(),
             copies_known: Default::default(),
             held_until: None,
@@ -2955,6 +2958,7 @@ impl BuildTool {
             .unwrap_or(0.016)
             .clamp(0.001, 0.25);
         self.last_frame = Some(now);
+        self.follow_frame(world.main_origin());
         let rekeys = world.take_rekeyed();
         self.follow_rekeyed(world, &rekeys);
         self.update_replacement(world, now);

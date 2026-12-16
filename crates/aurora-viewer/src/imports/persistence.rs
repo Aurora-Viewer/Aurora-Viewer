@@ -46,9 +46,11 @@ enum Parameters {
         options: mesh::Options,
         lods: [Lod; 4],
         physics: Option<PathBuf>,
-        /// The physics file is My preset's (`Draft::physics_preset`).
+        /// The physics file is My preset's (`Draft::physics_preset`); absent
+        /// from saves made before it was kept, where My preset's file was
+        /// the only one kept under My preset.
         #[serde(default)]
-        physics_preset: bool,
+        physics_preset: Option<bool>,
         view: [bool; 6],
         lod: usize,
         explode: f32,
@@ -110,7 +112,7 @@ impl Asset {
                     }
                 }),
                 physics: draft.physics_path.clone(),
-                physics_preset: draft.physics_preset,
+                physics_preset: Some(draft.physics_preset),
                 view: [
                     draft.preview_physics,
                     draft.show_textures,
@@ -309,7 +311,7 @@ impl Asset {
                         .map_err(|error| error.to_string())?;
                     draft.physics_file = Some(Arc::new(scene));
                     draft.physics_path = Some(path.clone());
-                    draft.physics_preset = *physics_preset;
+                    draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
                 }
                 [
                     draft.preview_physics,
@@ -819,6 +821,36 @@ mod tests {
         };
         assert!(draft.physics_file.is_some());
         assert!(!draft.physics_preset, "File's file, not My preset's");
+    }
+
+    /// A save made before `physics_preset` was kept, under My preset with
+    /// its file: the file is My preset's, so the row can still be priced.
+    #[test]
+    fn an_older_save_under_my_preset_keeps_its_preset_file() {
+        let files = Files::new();
+        let mut entry = files.entry("mesh-demo.dae");
+        let path = files.0.join("mesh-demo.dae");
+        if let Some(Source::Mesh(draft)) = &mut entry.source {
+            draft.physics_file = Some(draft.scene.clone());
+            draft.physics_path = Some(path.clone());
+            draft.options.physics_source = 8;
+            draft.physics_preset = true;
+        }
+        let mut json: serde_json::Value = serde_json::to_value(Asset::capture(&entry)).expect("save");
+        fn strip(value: &mut serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::Object(map) => map.remove("physics_preset").is_some() || map.values_mut().any(strip),
+                serde_json::Value::Array(items) => items.iter_mut().any(strip),
+                _ => false,
+            }
+        }
+        assert!(strip(&mut json), "the field is saved today");
+        let saved: Asset = serde_json::from_value(json).expect("read");
+        let restored = saved.restore(&Preferences::default()).expect("restored");
+        let Some(Source::Mesh(draft)) = &restored.source else {
+            panic!("mesh")
+        };
+        assert!(draft.physics_file.is_some() && draft.physics_preset, "My preset's file");
     }
 
     /// A loose material's own map is saved as the group's; a file chosen

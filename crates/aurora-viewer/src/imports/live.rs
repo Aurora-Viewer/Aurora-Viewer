@@ -82,6 +82,10 @@ pub struct Follow {
 /// How many snapshot revisions `Follow::history` keeps.
 const HISTORY: usize = 8;
 
+/// How long levels naming a revision wait for that revision's snapshot
+/// (`Awaiting`): the row is not asked of Blender again meanwhile.
+const AWAIT_REVISION: Duration = Duration::from_secs(30);
+
 /// Levels waiting for the digest of the revision they were read from.
 #[derive(Clone, Copy, Debug)]
 pub struct Awaiting {
@@ -306,7 +310,7 @@ impl Imports {
                     None => {}
                 }
             }
-            awaiting.session == session && now.saturating_duration_since(awaiting.at) < Duration::from_secs(30)
+            awaiting.session == session && now.saturating_duration_since(awaiting.at) < AWAIT_REVISION
         });
         let ready: Vec<(Uuid, u64)> = self
             .live
@@ -407,11 +411,19 @@ impl Imports {
                 .get(&streamed.id)
                 .is_some_and(|(digest, _)| *digest == streamed.digest)
                 || self.live.unverified.get(&streamed.id) == Some(&streamed.digest);
+            // levels taken, their revision's snapshot not reported yet: not
+            // asked again before it comes (or its 30 s wait ends)
+            let awaited = self
+                .live
+                .awaiting
+                .get(&streamed.id)
+                .is_some_and(|awaiting| now.saturating_duration_since(awaiting.at) < AWAIT_REVISION);
             (row.live_follow
                 && !self.live.applying.contains(&streamed.id)
                 && streamed.digest != row.live_digest
                 && now.duration_since(streamed.since) >= QUIET
                 && !failed
+                && !awaited
                 && !self.live_held(row))
             .then_some(Ask {
                 source: streamed.id,
@@ -761,6 +773,11 @@ mod tests {
         // read from B, revision 8, which comes after the levels
         levels(&mut imports, 8);
         assert_eq!(imports.entries[0].live_digest, 0, "not known yet");
+        // not asked again while its revision is awaited, but once that wait
+        // ends (a snapshot the viewer never took)
+        assert_eq!(imports.next_live_ask(start + QUIET * 4), None, "its revision awaited");
+        assert_eq!(imports.next_live_ask(start + AWAIT_REVISION + QUIET * 4), Some(source.id));
+        imports.live.asking = None;
         stream(&mut imports, b, 8, start + QUIET * 4);
         assert_eq!(imports.entries[0].live_digest, b);
         assert_eq!(imports.live_status(imports.entries[0].id), Some(LiveStatus::UpToDate));

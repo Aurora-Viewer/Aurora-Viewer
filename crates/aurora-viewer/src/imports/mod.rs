@@ -817,6 +817,9 @@ pub struct Imports {
     /// there (`BuildTool::late_unsure_near`): when and where, for the click
     /// that confirms it.
     pub anchor_confirm: Option<(std::time::Instant, glam::Vec3)>,
+    /// The world frame's origin the anchors' places above are in
+    /// (`crate::build::follow_origin`).
+    pub anchor_frame: Option<(u32, u32)>,
     /// The watched files' stamps taken as a reload started, before they are
     /// read: what that reload loaded (a save during the reload is then
     /// still seen as a change).
@@ -898,6 +901,7 @@ impl Default for Imports {
             local_rez: None,
             anchors_dropped: Vec::new(),
             anchor_confirm: None,
+            anchor_frame: None,
             reload_stamps: HashMap::new(),
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),

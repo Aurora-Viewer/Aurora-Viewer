@@ -1123,7 +1123,11 @@ those levels were read from, which the add-on captures in the same tick. The
 viewer records that revision's digest for the row, once the snapshot comes
 if it has not yet; a revision never streamed (a later one replaced it) leaves
 the row unknown, and it asks for the levels again. Peers without the feature
-never receive it, and their replies keep the digest streamed last.
+never receive it. Their replies name no version: the row takes the levels but
+is never marked current. Its LiveMesh card says **Unconfirmed**, with **Try
+again**, and the viewer asks for the levels again only once the object
+changes. One exception: when the object changed after the viewer asked, it
+asks once more at once.
 
 A face contains
 linear RGBA `color`, `vertices` and triangle `indices`; a vertex has `position`,

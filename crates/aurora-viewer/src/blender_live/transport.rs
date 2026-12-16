@@ -6,6 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The add-on's connections in this run, every LiveMesh server included
+/// (`Shared::session`).
+static CONNECTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The add-on's greeting, followed by the session's secret (`token.rs`).
 const MAGIC: &[u8; 8] = b"AURBLD2\n";
 /// The greeting of add-ons that send no secret: refused, with a reply that
@@ -133,7 +137,11 @@ fn serve(
     writeln!(stream, "{hello}")?;
     {
         let mut status = shared.status.lock();
-        shared.session.fetch_add(1, Ordering::AcqRel);
+        // counted for the whole run, not per server: a server started again
+        // must not name a connection the last one already named
+        shared
+            .session
+            .store(CONNECTIONS.fetch_add(1, Ordering::AcqRel) + 1, Ordering::Release);
         status.connected = true;
         status.import_revision = false;
         status.shape_capable = false;
@@ -312,6 +320,32 @@ fn reply(stream: &mut TcpStream, shared: &Shared, mut reply: serde_json::Value) 
 mod tests {
     use super::*;
     use std::io::BufRead;
+
+    /// A LiveMesh server started again never names a connection the last
+    /// one named: levels are bound to the connection they came over.
+    #[test]
+    fn a_server_started_again_names_new_connections() {
+        let session = |shared: &Shared| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                let session = shared.session.load(Ordering::Acquire);
+                if session != 0 || Instant::now() > until {
+                    return session;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let secret = token::generate();
+        let (first, port) = server(&secret);
+        first_line(port, &[MAGIC.as_slice(), secret.as_bytes()].concat());
+        let named = session(&first);
+        first.stop.store(true, Ordering::Release);
+        let (second, port) = server(&secret);
+        first_line(port, &[MAGIC.as_slice(), secret.as_bytes()].concat());
+        let again = session(&second);
+        second.stop.store(true, Ordering::Release);
+        assert!(named != 0 && again > named, "{named} then {again}");
+    }
 
     fn server(secret: &str) -> (Arc<Shared>, u16) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
