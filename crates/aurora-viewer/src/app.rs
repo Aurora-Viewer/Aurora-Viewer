@@ -28660,8 +28660,8 @@ impl ApplicationHandler for App {
             // hidden over the field
             self.last_input = Instant::now();
             let held = self.cursor_hold.held() || self.clicks.scripted();
-            if let Some(graphics) = &mut self.gfx {
-                let events = &mut graphics.egui_state.egui_input_mut().events;
+            if let Some(egui_state) = self.gfx.as_mut().and_then(|g| g.egui_state.as_mut()) {
+                let events = &mut egui_state.egui_input_mut().events;
                 events.push(egui::Event::Text(text));
                 if !held {
                     self.typing_pointer.on_text(&self.egui_ctx, self.cursor_pos, events);

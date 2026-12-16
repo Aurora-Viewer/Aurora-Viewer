@@ -210,26 +210,38 @@ impl McpRouter {
             lease_id
         };
 
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
         let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .tx
-            .send(McpRequestEnvelope {
+        match tokio::time::timeout_at(
+            deadline,
+            self.tx.send(McpRequestEnvelope {
                 lease_id: effective_lease,
                 request,
                 reply_tx,
-            })
-            .await
-            .is_err()
+            }),
+        )
+        .await
         {
-            if is_status_req {
-                return Ok(ViewerResponse::Json(
-                    self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone(),
-                ));
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                if is_status_req {
+                    return Ok(ViewerResponse::Json(
+                        self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                    ));
+                }
+                return Err(McpError::ViewerDisconnected);
             }
-            return Err(McpError::ViewerDisconnected);
+            Err(_) => {
+                if is_status_req {
+                    return Ok(ViewerResponse::Json(
+                        self.status_snapshot.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                    ));
+                }
+                return Err(McpError::Timeout(wait_ms));
+            }
         }
 
-        match tokio::time::timeout(Duration::from_millis(wait_ms), reply_rx).await {
+        match tokio::time::timeout_at(deadline, reply_rx).await {
             Ok(Ok(Ok(ViewerResponse::Json(val)))) => {
                 if is_status_req {
                     *self.status_snapshot.write().unwrap_or_else(|e| e.into_inner()) = val.clone();
@@ -3670,7 +3682,7 @@ impl McpRouter {
                 obj
             }
             "aurora://audit/recent" => {
-                let (entries, last_seq) = self.audit.read(None, None, None, None, 50);
+                let (entries, last_seq) = self.audit.read_recent(50);
                 json!({
                     "count": entries.len(),
                     "last_seq": last_seq,
@@ -5558,7 +5570,7 @@ fn all_tool_definitions_with_hints(destructive_hints: bool) -> Vec<ToolDefinitio
                     "local_id": { "type": "integer" },
                     "action": {
                         "type": "string",
-                        "enum": ["take", "take_copy", "delete", "return", "save_to_object_contents"],
+                        "enum": ["take", "take_copy", "delete", "return", "save_to_object_contents", "save_back"],
                         "default": "take"
                     },
                     "folder_id": { "type": "string" },

@@ -176,6 +176,15 @@ impl AuditLog {
             .collect();
         (matched, st.next_seq)
     }
+
+    /// Return up to `limit` newest audit entries (in ascending sequence order).
+    pub fn read_recent(&self, limit: usize) -> (Vec<AuditEntry>, u64) {
+        let limit = limit.clamp(1, 200);
+        let st = self.state.lock();
+        let skip = st.entries.len().saturating_sub(limit);
+        let entries: Vec<AuditEntry> = st.entries.iter().skip(skip).cloned().collect();
+        (entries, st.next_seq)
+    }
 }
 
 fn write_audit_line(path: &std::path::Path, dir_created: &mut bool, writer: &mut Option<std::io::BufWriter<std::fs::File>>, line: &str) {

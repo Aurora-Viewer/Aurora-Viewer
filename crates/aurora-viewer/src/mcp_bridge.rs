@@ -437,6 +437,10 @@ impl McpBridge {
         !self.pending_captures.is_empty()
     }
 
+    pub(super) fn pending_save_uuids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.pending_saves.iter().map(|s| s.object_uuid)
+    }
+
     fn check_queue_capacity_for(&self, req: &ViewerRequest) -> Result<(), McpError> {
         let queue: Option<(&'static str, usize)> = match req {
             ViewerRequest::ViewportCapture { .. } => Some(("viewport_capture", self.pending_captures.len())),
@@ -1244,16 +1248,36 @@ impl App {
         for save in saves {
             let ready = self.build.props.get(&save.object_uuid).filter(|p| p.full).map(|p| p.from_task_id);
             if let Some(from_task_id) = ready {
+                let current = self
+                    .world
+                    .objects
+                    .index_of_uuid(&save.object_uuid)
+                    .and_then(|i| self.world.objects.get(i))
+                    .map(|o| (o.key.region, o.key.local_id, o.parent_id));
+                let (deselect_handle, deselect_local_id) = current.map(|(h, lid, _)| (h, lid)).unwrap_or((save.handle, save.local_id));
                 if !self
                     .build
                     .selection
                     .iter()
-                    .any(|k| k.region == save.handle && k.local_id == save.local_id)
+                    .any(|k| k.region == deselect_handle && k.local_id == deselect_local_id)
                 {
                     let _ = self.mcp_send(NetCommand::Build(BuildCmd::Deselect {
-                        handle: save.handle,
-                        local_ids: vec![save.local_id],
+                        handle: deselect_handle,
+                        local_ids: vec![deselect_local_id],
                     }));
+                }
+                let Some((current_handle, current_local_id, parent_id)) = current else {
+                    let _ = save.reply_tx.send(Err(McpError::InvalidParams(format!(
+                        "object {} is no longer present in the region",
+                        save.object_uuid
+                    ))));
+                    continue;
+                };
+                if parent_id != 0 {
+                    let _ = save
+                        .reply_tx
+                        .send(Err(McpError::InvalidParams("object is no longer an unattached root prim".into())));
+                    continue;
                 }
                 if from_task_id.is_nil() {
                     let _ = save.reply_tx.send(Err(McpError::InvalidParams(
@@ -1262,8 +1286,8 @@ impl App {
                     continue;
                 }
                 let res = self.mcp_send(NetCommand::Build(BuildCmd::DeRez {
-                    handle: save.handle,
-                    local_ids: vec![save.local_id],
+                    handle: current_handle,
+                    local_ids: vec![current_local_id],
                     destination: aurora_net::build::derez::SAVE_INTO_TASK_INVENTORY,
                     destination_id: from_task_id,
                     group_id: self.world.groups.active,
@@ -1273,7 +1297,7 @@ impl App {
                         self.build.contents_changed(from_task_id);
                         let _ = save.reply_tx.send(Ok(ViewerResponse::Json(json!({
                             "ok": true,
-                            "local_id": save.local_id,
+                            "local_id": current_local_id,
                             "action": "save_to_object_contents",
                             "destination_object_id": from_task_id.to_string(),
                         }))));
