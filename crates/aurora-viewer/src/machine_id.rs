@@ -148,7 +148,7 @@ fn mac_hash(unique: Option<[u8; 6]>) -> String {
 /// LLWMIMethods::getGenericSerialNumber's folding: the UTF-16 units of the
 /// serial, up to the first NUL, added in turn to the six bytes, each sum
 /// kept modulo 256 (the store into an unsigned char).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn fold_serial(units: &[u16]) -> [u8; 6] {
     let mut id = [0u8; 6];
     let mut j = 0;
