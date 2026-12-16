@@ -72,6 +72,11 @@ static PUMPED: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "linux")]
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The session's `START_STACKS`, removed by `watch_window` itself: the
+/// watchdog only sees the window at its next tick, and a viewer ended in
+/// between would leave stacks of a start that went through.
+#[cfg(any(windows, target_os = "linux"))]
+static START_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// What the viewer was doing, noted by the app every few seconds. Only
 /// numbers and names fixed in the code: the report publishes it.
@@ -449,14 +454,20 @@ pub fn watch_window(window: &winit::window::Window) {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(handle) = handle.as_raw()
         {
-            WINDOW.store(handle.hwnd.get() as usize, Ordering::Relaxed);
+            WINDOW.store(handle.hwnd.get() as usize, Ordering::SeqCst);
         }
     }
     #[cfg(target_os = "linux")]
     {
         let _ = window;
         pumped();
-        WINDOW.store(1, Ordering::Relaxed);
+        WINDOW.store(1, Ordering::SeqCst);
+    }
+    // after the window is told (`save_start` asks it after writing): the
+    // start's stacks go whichever of the two comes last
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(path) = START_FILE.get() {
+        let _ = std::fs::remove_file(path);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
@@ -492,6 +503,7 @@ pub fn start(dir: &Path) {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let main = super::native::Thread::current();
+        let _ = START_FILE.set(dir.join(START_STACKS));
         let dir = dir.to_owned();
         if let Err(error) = std::thread::Builder::new()
             .name("aurora-watchdog".into())
@@ -536,7 +548,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
             if started.elapsed() >= start_stacks_after && start_captured.is_none_or(|at| at.elapsed() >= RECAPTURE) {
                 start_captured = Some(Instant::now());
                 let stacks = stacks(&format!("Start: no window after {} s", started.elapsed().as_secs()), main);
-                save_start(dir, stacks, || WINDOW.load(Ordering::Relaxed) != 0);
+                save_start(dir, stacks, || WINDOW.load(Ordering::SeqCst) != 0);
             }
         } else {
             if !shown {
