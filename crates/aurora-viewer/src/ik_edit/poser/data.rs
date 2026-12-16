@@ -401,9 +401,17 @@ impl Session {
     /// Anamnesis's Update baseline, Anamnesis/Actor/Pages/PosePage.xaml.cs):
     /// resets come back to it and no joint counts as edited. Saves keep
     /// every change since the capture. Not an undo step: the pose is the
-    /// same. It holds no pin: a reset takes pins off, whichever it is.
-    pub fn set_starting_point(&mut self) {
-        let mut base = (*self.pose).clone();
+    /// same. It holds no pin: a reset takes pins off, whichever it is. So
+    /// it keeps the channels the pins show (`resolved`), which a slider's
+    /// edit leaves unsolved, and the pose takes them too: the same on
+    /// screen, and no joint edited.
+    pub fn set_starting_point(&mut self, rig: &Rig, model: Mat4) {
+        let shown = self.pose.resolved(rig, model);
+        let pose = Arc::make_mut(&mut self.pose);
+        pose.rotations = shown.rotations;
+        pose.positions = shown.positions;
+
+        let mut base = pose.clone();
         base.locks.clear();
         self.base = Arc::new(base);
     }
