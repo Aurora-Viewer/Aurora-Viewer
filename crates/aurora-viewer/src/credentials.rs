@@ -154,6 +154,7 @@ impl MfaStore for SystemStore {
             grid: grid.to_owned(),
             username: username.to_owned(),
             asked: stamp(),
+            replayed: false,
         });
     }
 }
@@ -229,6 +230,7 @@ pub fn forget(grid: &str, username: &str) {
         grid: grid.to_owned(),
         username: username.to_owned(),
         asked: stamp(),
+        replayed: false,
     });
 }
 
@@ -355,7 +357,8 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
                         "the file was still being written",
                     ))
                 }),
-            Err(_) => save_unsaved(&journal_path(), end),
+            // no synchronous write in its place: it could hold the exit
+            Err(err) => Err(err),
         };
         if let Err(err) = saved {
             log::warn!("credential removals not kept for the next start: {err}");
@@ -404,10 +407,12 @@ fn journal_path() -> std::path::PathBuf {
 
 /// The last time given to a request (`stamp`).
 static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The newest time the file named at the start (`resume`): this session's
-/// requests come after everything it records, even with the computer's
-/// clock set back since.
-static FLOOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The first time given to a request of this session.
+static FIRST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// The newest time the file named at the first start of the login screen
+/// (`resume`): this session's requests come after everything it records,
+/// even with the computer's clock set back since.
+static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 /// The time of a request (Unix ms), later than any earlier one of this
 /// process: two requests of the same millisecond stay in their order.
@@ -424,30 +429,28 @@ fn stamp() -> u64 {
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
         ) {
-            Ok(_) => return next,
+            Ok(_) => {
+                FIRST.get_or_init(|| next);
+                return next;
+            }
             Err(seen) => last = seen,
         }
     }
 }
 
-/// A request's time, after everything the file named at the start: one
-/// asked before the worker read it (the first frames) is moved after.
+/// A request of this session, as the file sees it: every time of the
+/// session moved by the same amount, after the file's newest one at the
+/// start, when the clock was set back since (their order is kept).
 fn rebased(asked: u64) -> u64 {
-    after_floor(asked, FLOOR.load(std::sync::atomic::Ordering::Acquire))
+    shifted(asked, FLOOR.get().copied().unwrap_or(0), FIRST.get().copied().unwrap_or(asked))
 }
 
-fn after_floor(asked: u64, floor: u64) -> u64 {
-    match floor {
-        0 => asked,
-        floor => asked.max(floor.saturating_add(1)),
+fn shifted(asked: u64, floor: u64, first: u64) -> u64 {
+    if floor < first {
+        asked
+    } else {
+        asked.saturating_add(floor - first + 1)
     }
-}
-
-/// The file read at the start names `latest`: the requests of this
-/// session come after it.
-fn raise_clock(latest: u64) {
-    FLOOR.fetch_max(latest, std::sync::atomic::Ordering::AcqRel);
-    CLOCK.fetch_max(latest, std::sync::atomic::Ordering::AcqRel);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -700,11 +703,13 @@ pub fn resume_removals() {
 /// viewer is settling is not taken half done).
 fn resume(path: &std::path::Path) -> Vec<Job> {
     if !path.exists() {
+        FLOOR.get_or_init(|| 0);
         return Vec::new();
     }
     let mut jobs = Vec::new();
     if let Err(err) = change_journal(path, None, |journal| {
-        raise_clock(journal.latest());
+        // once: the file holds this session's own times after that
+        FLOOR.get_or_init(|| journal.latest());
         jobs = resumed(journal, &mut pending());
     }) {
         log::warn!("credential removals file not read: {err}");
@@ -739,6 +744,7 @@ fn resumed(journal: &Journal, removals: &mut Vec<Pending>) -> Vec<Job> {
             grid: removal.grid.clone(),
             username: removal.username.clone(),
             asked: removal.asked,
+            replayed: true,
         });
     }
     jobs
@@ -809,6 +815,8 @@ enum Job {
         grid: String,
         username: String,
         asked: u64,
+        /// From the file: its time is an earlier session's, kept as it is.
+        replayed: bool,
     },
     /// The removals of the file (`resume_removals`).
     Resume,
@@ -847,6 +855,7 @@ fn queue(job: Job) {
         grid,
         username,
         asked,
+        ..
     } = &job
     {
         pending().push(Pending {
@@ -937,6 +946,7 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
             grid,
             username,
             asked,
+            replayed,
         } => remove(
             backend,
             path,
@@ -945,7 +955,7 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
                 service: service.to_owned(),
                 grid,
                 username,
-                asked: rebased(asked),
+                asked: if replayed { asked } else { rebased(asked) },
             },
         ),
         Job::Read { .. } => {
@@ -1444,6 +1454,7 @@ mod tests {
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
             asked: 1,
+            replayed: false,
         };
         assert!(matches!(run(&store, remove, 0), Some(Done::Removed { id: 4, removed: true })));
         assert_eq!(login_read(&store, true, false).password, Some(Read::Missing));
@@ -1457,6 +1468,7 @@ mod tests {
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
             asked: 1,
+            replayed: false,
         };
         let batch = vec![
             read(1, true, true),
@@ -1594,6 +1606,7 @@ mod tests {
             grid: "test-grid".into(),
             username: username.into(),
             asked,
+            replayed: false,
         }
     }
 
@@ -1714,8 +1727,11 @@ mod tests {
         let services: Vec<&str> = jobs
             .iter()
             .map(|job| match job {
-                Job::Remove { service, asked, .. } => {
+                Job::Remove {
+                    service, asked, replayed, ..
+                } => {
                     assert!(*asked == 1 || *asked == 3, "the time asked travels with it");
+                    assert!(*replayed);
                     *service
                 }
                 _ => unreachable!(),
@@ -1725,6 +1741,41 @@ mod tests {
         assert!(removals.iter().all(|pending| pending.saved));
         // the login screen shown again: nothing queued twice
         assert!(resumed(&journal, &mut removals).is_empty());
+    }
+
+    #[test]
+    fn a_replayed_removal_keeps_its_own_time() {
+        let user = "synthetic.journal-replay";
+        let dir = journal_dir("replay");
+        let path = dir.join(REMOVALS_FILE);
+        let (done, answers) = crossbeam_channel::unbounded();
+        let store = MemoryBackend::default();
+        store.set(SERVICE, "test-grid", user, HASH);
+        // left by an earlier session, with another entry's newer time
+        change_journal(&path, None, |journal| {
+            journal.merge(removal(SERVICE, user, 100));
+            journal.kept(SERVICE, &account("test-grid", "synthetic.journal-other"), 300);
+        })
+        .expect("written");
+        for job in resume(&path) {
+            settle(&store, &path, job, &done);
+        }
+        assert_eq!(login_read_of(&store, user), Some(Read::Missing));
+        // done as asked at 100: a save another viewer asked at 200 still
+        // comes after it
+        let journal = read_journal(&path);
+        assert!(journal.removals.is_empty());
+        assert!(!journal.outdates(SERVICE, &account("test-grid", user), 200));
+        let save = Job::Store {
+            id: next_id(),
+            grid: "test-grid".into(),
+            username: user.into(),
+            hash: HASH.into(),
+            asked: 200,
+        };
+        settle(&store, &path, save, &done);
+        assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1789,9 +1840,15 @@ mod tests {
     fn a_session_asks_after_everything_the_file_named_at_its_start() {
         // the computer's clock set back since: the file's newest time is
         // the floor
-        assert_eq!(after_floor(100, 0), 100);
-        assert_eq!(after_floor(100, 500), 501);
-        assert_eq!(after_floor(900, 500), 900);
+        assert_eq!(shifted(100, 0, 100), 100);
+        assert_eq!(shifted(900, 500, 900), 900);
+        // every request of the session moved by the same amount: a save
+        // then a forget asked before the file was read keep their order
+        let (save, forget) = (shifted(100, 500, 100), shifted(101, 500, 100));
+        assert_eq!((save, forget), (501, 502));
+        let mut journal = Journal::default();
+        journal.kept(SERVICE, &account("test-grid", "synthetic.resident"), save);
+        assert!(!journal.cancels(&removal(SERVICE, "synthetic.resident", forget)));
         let journal = Journal {
             removals: vec![removal(SERVICE, "synthetic.resident", 700)],
             last: vec![Last {
