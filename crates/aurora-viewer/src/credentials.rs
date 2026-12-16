@@ -410,16 +410,16 @@ static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 /// The first time given to a request of this session.
 static FIRST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 /// The newest time the file named at the first start of the login screen
-/// (`resume`): this session's requests come after everything it records,
-/// even with the computer's clock set back since.
+/// (`resume`), when it is later than the computer's clock then (the clock
+/// was set back since it was written): this session's requests come after
+/// everything it records. 0 otherwise: the times stay as asked, and a
+/// file another viewer wrote meanwhile cannot move them.
 static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 /// The time of a request (Unix ms), later than any earlier one of this
 /// process: two requests of the same millisecond stay in their order.
 fn stamp() -> u64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX));
+    let now = now_ms();
     let mut last = CLOCK.load(std::sync::atomic::Ordering::Acquire);
     loop {
         let next = now.max(last.saturating_add(1));
@@ -436,6 +436,18 @@ fn stamp() -> u64 {
             Err(seen) => last = seen,
         }
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The floor of this session's times, from the file's newest time and the
+/// clock when it is read: none unless the file is ahead of the clock.
+fn floor_of(latest: u64, now: u64) -> u64 {
+    if latest >= now { latest } else { 0 }
 }
 
 /// A request of this session, as the file sees it: every time of the
@@ -709,7 +721,7 @@ fn resume(path: &std::path::Path) -> Vec<Job> {
     let mut jobs = Vec::new();
     if let Err(err) = change_journal(path, None, |journal| {
         // once: the file holds this session's own times after that
-        FLOOR.get_or_init(|| journal.latest());
+        FLOOR.get_or_init(|| floor_of(journal.latest(), now_ms()));
         jobs = resumed(journal, &mut pending());
     }) {
         log::warn!("credential removals file not read: {err}");
@@ -1849,6 +1861,10 @@ mod tests {
         let mut journal = Journal::default();
         journal.kept(SERVICE, &account("test-grid", "synthetic.resident"), save);
         assert!(!journal.cancels(&removal(SERVICE, "synthetic.resident", forget)));
+        // only a file ahead of the clock moves them: another viewer's
+        // newer time, written while this one started, does not
+        assert_eq!(floor_of(800, 1_000), 0);
+        assert_eq!(floor_of(1_500, 1_000), 1_500);
         let journal = Journal {
             removals: vec![removal(SERVICE, "synthetic.resident", 700)],
             last: vec![Last {
