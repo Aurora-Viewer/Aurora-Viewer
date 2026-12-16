@@ -4768,6 +4768,20 @@ impl RainWet {
         self.origin = None;
     }
 
+    /// The Weather window's buttons. `clean`: the memory starts again,
+    /// every cell new, as dry and bare as the open is now. `fill`: started
+    /// again with the open's snow whole, which every cell takes as new (its
+    /// share of it in the lee). The app sends each with one frame only, so a
+    /// frame whose scene is not drawn applies them too.
+    fn restart(&mut self, clean: bool, fill: bool) {
+        if clean || fill {
+            *self = RainWet::default();
+        }
+        if fill {
+            self.snow = 1.0;
+        }
+    }
+
     /// One frame of a rain of `rain` and a snow of `snow` with the camera at
     /// `at`; `ice`: puddles freeze in the snow.
     fn advance(&mut self, rain: f32, snow: f32, at: Vec2, ice: bool, deep: bool, extent: f32) {
@@ -14692,6 +14706,11 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         stats.window_refused = self.first_configuration.given_up();
+        // (nor the Weather window's buttons, sent with this frame alone: the
+        // window may be outside, in use, while the viewer's takes no frames)
+        if surface_tex.is_none() || self.oom.targets {
+            self.rain_wet.restart(params.rain_look.clean, params.rain_look.fill);
+        }
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
@@ -15151,18 +15170,9 @@ impl Backend {
         // blowing sand gathers in drifts as snow does (its colour the snow's
         // tint, from the viewer), slowly; and stays while it blows
         let snow = snow.max(f.rain_look.sand * 0.35);
-        // cleaned up (the Weather window): the memory starts again, every
-        // cell new, as dry and bare as the open is now (a region's snow so
-        // far, given below, is still the region's)
-        if f.rain_look.clean {
-            self.rain_wet = RainWet::default();
-        }
-        // filled with snow: started again with the open's snow whole, which
-        // every cell takes as new (its share of it in the lee)
-        if f.rain_look.fill {
-            self.rain_wet = RainWet::default();
-            self.rain_wet.snow = 1.0;
-        }
+        // cleaned up or filled with snow (a region's snow so far, given
+        // below, is still the region's)
+        self.rain_wet.restart(f.rain_look.clean, f.rain_look.fill);
         // the memory's square, as far as the weather is drawn, while there
         // is weather to keep (falling, or still on the ground); the
         // smallest while it is empty, which loses nothing. A new size makes
@@ -22847,6 +22857,33 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    /// The Weather window's buttons on a frame that is not drawn: what they
+    /// ask for is there at the next one drawn, every cell new to it.
+    #[test]
+    fn the_weather_buttons_hold_until_the_next_drawn_frame() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        for _ in 0..3 {
+            wet.advance(0.0, 1.0, at, false, false, 128.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wet.snow = 0.5;
+        // neither pressed: the memory goes on
+        wet.restart(false, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert!(wet.step[2] >= 0.0 && wet.snow >= 0.5);
+        // filled on a frame not drawn, then one drawn in clear weather
+        wet.restart(false, true);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow > 0.99);
+        // cleaned up on a frame not drawn, then one drawn while it snows
+        wet.restart(true, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow < 0.01);
     }
 
     /// The 3D drawing paused (`FrameParams::scene_paused`) does not step
