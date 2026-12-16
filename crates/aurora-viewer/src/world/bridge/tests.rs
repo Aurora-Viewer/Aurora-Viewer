@@ -2580,12 +2580,33 @@ fn a_failed_bridge_shows_again() {
 }
 
 #[test]
+fn an_outage_allows_one_explicit_unlock_even_with_a_pending_lock() {
+    for pending in [false, true] {
+        let mut sim = Simulator::new();
+        sim.ready();
+        if pending {
+            sim.bridge.queue_mode(true, true, Motion::default(), sim.now);
+            sim.bridge.commands.clear();
+        }
+        let sequence = sim.bridge.sequence;
+        sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+        assert!(sim.bridge.commands.is_empty());
+        sim.prefs.enabled = false;
+        sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+        sim.bridge.network_interrupted(&sim.prefs, false, sim.now + Duration::from_secs(30));
+        assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
+            if !command.enabled && command.sequence > sequence && command.motion == Motion::default()));
+        assert!(sim.bridge.ready());
+    }
+}
+
+#[test]
 fn general_outage_does_not_trigger_script_reinstallation() {
     let mut sim = Simulator::new();
     sim.ready();
     sim.bridge.watch.silent_since = Some(sim.now);
     sim.bridge.query_watch.silent_since = Some(sim.now);
-    sim.bridge.network_interrupted();
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
     assert!(
         !sim.bridge
             .watch_silence(&mut sim.world, sim.now + SILENCE_LIMIT + Duration::from_secs(45))

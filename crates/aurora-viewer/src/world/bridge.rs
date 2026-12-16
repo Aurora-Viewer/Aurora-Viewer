@@ -201,6 +201,10 @@ impl Default for Preferences {
     }
 }
 impl Preferences {
+    fn bridge_lock(&self) -> bool {
+        self.enabled && self.mode == LockMode::Bridge
+    }
+
     pub fn state(&self) -> &'static str {
         if self.enabled {
             aurora_i18n::tr!("movelock-on")
@@ -341,6 +345,8 @@ pub struct Bridge {
     sequence: u32,
     pending: Option<(Uuid, u32, (bool, bool, Motion))>,
     sent: Option<(bool, bool, Motion)>,
+    // The last command may have reached the script even if its reply was lost.
+    lock_requested: bool,
     pub motion: Motion,
     last_send: Option<Instant>,
     capture_sent: Option<Instant>,
@@ -395,9 +401,14 @@ impl Bridge {
     }
     /// Silence during a general outage is not evidence of a halted script.
     /// Keep the endpoints, releases and sequence numbers intact.
-    pub fn network_interrupted(&mut self) {
+    pub fn network_interrupted(&mut self, prefs: &Preferences, seated: bool, now: Instant) {
         self.watch = Watch::default();
         self.query_watch = Watch::default();
+        // Simulator UDP silence need not affect the script's HTTP endpoint.
+        // Supersede an outstanding lock once, without replaying motion.
+        if self.ready() && self.lock_requested && !prefs.bridge_lock() {
+            self.queue_mode(false, seated, Motion::default(), now);
+        }
     }
     pub fn ready(&self) -> bool {
         self.phase == Phase::Ready && self.endpoint.is_some()
@@ -900,6 +911,7 @@ impl Bridge {
         self.accepted = Some((chat.clone(), now));
         self.accepted_renewal = self.ready();
         self.endpoint = Some(endpoint);
+        self.lock_requested = false;
         self.candidate = None;
         self.sent = None;
         self.pending = None;
@@ -1397,7 +1409,7 @@ impl Bridge {
             return;
         }
         let motion = if self.motion.valid() { self.motion } else { Motion::default() };
-        let enabled = prefs.enabled && prefs.mode == LockMode::Bridge;
+        let enabled = prefs.bridge_lock();
         let mode = (enabled, seated, motion);
         // Release / lock / seat / one-shot action transitions must not sit
         // behind a slow HTTP reply. A higher sequence supersedes the older
@@ -1423,10 +1435,15 @@ impl Bridge {
         {
             return;
         }
+        self.queue_mode(enabled, seated, motion, now);
+    }
+
+    fn queue_mode(&mut self, enabled: bool, seated: bool, motion: Motion, now: Instant) {
         let Some(endpoint) = self.endpoint.clone() else { return };
         self.sequence = self.sequence.saturating_add(1);
+        self.lock_requested = enabled;
         let request = Uuid::new_v4();
-        self.pending = Some((request, self.sequence, mode));
+        self.pending = Some((request, self.sequence, (enabled, seated, motion)));
         self.last_send = Some(now);
         self.commands.push(NetCommand::Bridge {
             request,
