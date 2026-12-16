@@ -358,6 +358,14 @@ pub enum JobResult {
     Done,
 }
 
+/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
+/// below normal priority, and off the cores kept for the frame
+/// (sys_probe/cores.rs).
+fn background_pool_thread() {
+    below_normal_priority();
+    crate::sys_probe::cores::register_background_thread();
+}
+
 /// Background jobs give way to the frame: while decodes keep every core
 /// busy (arrival in a region), the main thread, the workers that help it
 /// (frame_par.rs) and the encoder threads would otherwise wait for a core
@@ -452,6 +460,9 @@ pub struct Jobs {
     /// (the parallel loops of frame_par.rs): a frame never waits behind a
     /// JPEG 2000 decode or a disk read.
     pool: Arc<rayon::ThreadPool>,
+    /// Free slots for queued and running picking hierarchies. Shared by
+    /// support and hover rays, including every clone of this pool.
+    pub(super) pick_slots: Arc<AtomicUsize>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
     /// Every job queued or running, any kind, a batch's dispatcher included:
@@ -574,13 +585,13 @@ impl Jobs {
         let fallback = mesh_pool.clone();
         // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
         // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
+        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                below_normal_priority();
+                background_pool_thread();
                 aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
                 MESH_POOL.set(Some(mesh_pool.clone()));
             })
@@ -603,6 +614,9 @@ impl Jobs {
             Jobs {
                 tx,
                 in_flight,
+                // Leave at least half the workers available for assets on
+                // a burst of new faces. Even a one-worker pool can progress.
+                pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
                 pool,
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),

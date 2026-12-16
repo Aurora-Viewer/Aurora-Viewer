@@ -2864,6 +2864,26 @@ impl TextureStreamer {
     }
 
     /// Decoded UI copy, once available (taken by the caller).
+    /// The pixels of an interface image already shown, asked again for a
+    /// window that makes a picture of its own from them (About Land's
+    /// blurred band): they come through `take_ui_image`, the image's own
+    /// texture untouched.
+    pub fn request_ui_pixels(&mut self, id: Uuid, jobs: &Jobs) {
+        if id.is_nil() || self.ui_ready.contains_key(&id) {
+            return;
+        }
+        if let Some(rgba) = reserved_preview(&id) {
+            self.ui_ready.insert(id, (1, 1, rgba.to_vec()));
+            return;
+        }
+        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
+            self.ui_ready.insert(id, (w, h, px));
+            return;
+        }
+        let source = self.preview_source(&id);
+        self.ui_previews.request(id, source, self.ui_side(&id), jobs);
+    }
+
     pub fn take_ui_image(&mut self, id: &Uuid) -> Option<(u32, u32, Vec<u8>)> {
         self.ui_previews.poll(&mut self.ui_ready, &self.ui_wanted);
         self.ui_ready.remove(id)

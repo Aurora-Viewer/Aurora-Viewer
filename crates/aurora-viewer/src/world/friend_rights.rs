@@ -316,7 +316,7 @@ mod tests {
         use aurora_net::{NetCommand, NetEvent};
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let f = id(9);
-        w.social.friends = vec![Friend {
+        *w.social.friends = vec![Friend {
             id: f,
             online: true,
             rights_given: 3,

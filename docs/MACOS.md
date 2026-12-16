@@ -79,6 +79,24 @@ Game Mode belongs to the installed application: running a bare
 `aurora-viewer` executable from a terminal has no application bundle, so
 macOS cannot offer it there.
 
+## Low Power Mode and heat
+
+Aurora Viewer follows two things macOS tells it:
+
+- **Low Power Mode** (System Settings › Battery on a MacBook): while it
+  is on, the viewer draws 30 frames per second at most.
+- **Heat** (experimental, off by default): when macOS reports that the Mac
+  is running hot, the viewer draws 30 frames per second at most so that
+  the Mac can cool down before macOS slows it, and 15 at most if the heat
+  becomes critical. The limit stays for two more minutes while the Mac is
+  still warm, so that the frame rate does not swing up and down.
+
+Only the frame rate changes: the picture keeps the quality you chose. A
+notification says so the first time each happens, and **Preferences ›
+Graphics › Smoothness** has a switch and a rate for each ("Limit in Low
+Power Mode", on by default, and "Limit when the computer runs hot", which
+you turn on yourself). The line under them says when a limit is in force.
+
 ## Keyboard
 
 Keyboard shortcuts follow the Legacy Viewer. **Command and Control both
