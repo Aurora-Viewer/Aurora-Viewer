@@ -287,7 +287,7 @@ impl Account {
     }
 
     /// Another grid than Second Life's (and the demo's).
-    fn is_custom(&self) -> bool {
+    pub fn is_custom(&self) -> bool {
         self.grid.starts_with("custom_")
     }
 
@@ -345,17 +345,18 @@ fn folder_label(name: &str) -> String {
 /// per-account folder names (`<first_last>.<label>`): the grid's
 /// `gridname`, which Firestorm reads from the grid's `get_grid_info`
 /// (LLGridManager::gridInfoResponderCB, newview/fsgridhandler.cpp) as
-/// Aurora does (`grids::parse_info`), and the grid's id, its login address
-/// without the scheme nor the final `/` (LLGridManager::addGrid), which
-/// Firestorm uses when the grid gives no name. `name` is the grid's name in
-/// Aurora's grid list, if it is there; `login_uri` the address logged in
-/// to. Alchemy and the Second Life viewer add no label: their files on
+/// Aurora does (`grids::parse_info`), and the grid's id, which Firestorm
+/// uses when the grid gives no name: its login address without the scheme,
+/// the final `/` nor a Hypergrid region (LLGridManager::addGrid and
+/// trimHypergrid), taken here as the address's `host[:port]` (`address`,
+/// `grids::authority`), which a folder name can hold. `name` is the grid's
+/// name in Aurora's grid list: without it the grid's `gridname` is not
+/// known, and no label is given rather than one that would miss the
+/// folder. Alchemy and the Second Life viewer add no label: their files on
 /// another grid share the Second Life folder, never taken for another grid.
-pub fn legacy_labels(name: Option<&str>, login_uri: &str) -> Vec<String> {
-    let uri = login_uri.trim().to_lowercase();
-    let id = uri.split_once("://").map_or(uri.as_str(), |(_, rest)| rest).trim_end_matches('/');
+pub fn legacy_labels(name: &str, address: Option<&str>) -> Vec<String> {
     let mut labels = Vec::new();
-    for label in name.into_iter().chain([id]).map(folder_label) {
+    for label in [Some(name), address].into_iter().flatten().map(folder_label) {
         if !label.is_empty() && !is_beta_label(&label) && !labels.contains(&label) {
             labels.push(label);
         }
@@ -480,22 +481,20 @@ mod tests {
 
     #[test]
     fn another_grids_labels_as_firestorm_writes_them() {
-        // the grid's name, then its login address without scheme nor final /
-        assert_eq!(
-            legacy_labels(Some("OSGrid"), "http://login.osgrid.org/"),
-            ["osgrid", "login.osgrid.org"]
-        );
-        assert_eq!(
-            legacy_labels(Some("My Grid"), "https://Grid.Example:8002"),
-            ["my_grid", "grid.example:8002"]
-        );
+        let address = |uri: &str| crate::grids::authority(uri);
+        // the grid's name, then its login address's host and port
+        let osgrid = address("http://login.osgrid.org/");
+        assert_eq!(legacy_labels("OSGrid", osgrid.as_deref()), ["osgrid", "login.osgrid.org"]);
+        let mine = address("https://Grid.Example:8002/");
+        assert_eq!(legacy_labels("My Grid", mine.as_deref()), ["my_grid", "grid.example:8002"]);
         // a grid that gives no name: Aurora names it by its address too
-        assert_eq!(legacy_labels(Some("127.0.0.1:9000"), "http://127.0.0.1:9000/"), ["127.0.0.1:9000"]);
-        assert_eq!(legacy_labels(None, "localhost:9000"), ["localhost:9000"]);
+        let local = address("http://127.0.0.1:9000/");
+        assert_eq!(legacy_labels("127.0.0.1:9000", local.as_deref()), ["127.0.0.1:9000"]);
         // never Second Life's main grid (no label) nor its beta grid's
-        assert_eq!(legacy_labels(Some("Second Life"), "http://grid.example/"), ["grid.example"]);
-        assert_eq!(legacy_labels(Some("Second Life Beta"), "http://grid.example/"), ["grid.example"]);
-        assert!(legacy_labels(None, " ").is_empty());
+        let other = address("http://grid.example/");
+        assert_eq!(legacy_labels("Second Life", other.as_deref()), ["grid.example"]);
+        assert_eq!(legacy_labels("Second Life Beta", other.as_deref()), ["grid.example"]);
+        assert!(legacy_labels(" ", None).is_empty());
     }
 
     #[test]
@@ -504,7 +503,7 @@ mod tests {
         // without its labels: any other grid's folder, for the user to choose
         assert!(!osgrid.grid_known());
         assert!(osgrid.listed("jane_doe.osgrid") && osgrid.listed("jane_doe.metropolis"));
-        osgrid.labels = legacy_labels(Some("OSGrid"), "http://login.osgrid.org/");
+        osgrid.labels = legacy_labels("OSGrid", Some("login.osgrid.org"));
         assert!(osgrid.grid_known());
         assert!(osgrid.listed("jane_doe.osgrid"));
         assert!(osgrid.listed("Jane_Doe.OSGrid"));

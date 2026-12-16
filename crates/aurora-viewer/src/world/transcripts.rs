@@ -1130,8 +1130,15 @@ mod tests {
     fn the_login_import_runs_on_another_grid_once_its_label_is_known() {
         use crate::world::chat_log::import::Account;
         let root = temp();
+        let app = temp();
+        for (folder, peer) in [("jane_doe.osgrid", "Bob"), ("jane_doe.metropolis", "Carol"), ("jane_doe", "Dave")] {
+            std::fs::create_dir_all(app.join(folder)).unwrap();
+            let line = format!("[2026/10/01 12:00]  {peer}: hello\n");
+            std::fs::write(app.join(folder).join(format!("{peer}.txt")), line).unwrap();
+        }
         let mut w = world(&root, Uuid::from_u128(1));
-        w.chat_log.set_legacy_apps(Vec::new());
+        w.chat_log.set_legacy_apps(vec![app.clone()]);
+        w.chat_log.cfg.log_im = true;
         let mut account = Account {
             first: "Jane".into(),
             last: "Doe".into(),
@@ -1142,7 +1149,9 @@ mod tests {
         assert!(!w.chat_log.import_found(account.clone()));
         account.labels = vec!["osgrid".into()];
         assert!(w.chat_log.import_found(account));
-        imported(&mut w);
+        // that grid's folder only
+        assert_eq!(imported(&mut w).added, 1);
+        std::fs::remove_dir_all(app).unwrap();
         clean(&w, &root);
     }
 

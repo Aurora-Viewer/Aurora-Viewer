@@ -122,8 +122,13 @@ pub fn grid_labels(settings: &crate::settings::Settings, demo: bool) -> Vec<Stri
     if demo || settings.grid != crate::settings::GridChoice::Custom {
         return Vec::new();
     }
-    let name = crate::grids::active(settings).map(|grid| grid.name.as_str());
-    crate::legacy_profile::legacy_labels(name, &settings.custom_login_uri)
+    // a grid logged in to by an address the list does not hold: its name
+    // is not known
+    let Some(grid) = crate::grids::active(settings) else {
+        return Vec::new();
+    };
+    let address = crate::grids::authority(&settings.custom_login_uri);
+    crate::legacy_profile::legacy_labels(&grid.name, address.as_deref())
 }
 
 /// The account in the Legacy layout: the names come from the server, so what
