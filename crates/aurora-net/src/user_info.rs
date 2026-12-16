@@ -41,7 +41,7 @@ pub struct UserInfo {
 }
 
 impl UserInfo {
-    /// "Only friends and groups know I'm online" ticked.
+    /// "Only friends and groups know I am online" ticked.
     pub fn hide_online(&self) -> bool {
         self.directory_visibility != VISIBILITY_DEFAULT
     }

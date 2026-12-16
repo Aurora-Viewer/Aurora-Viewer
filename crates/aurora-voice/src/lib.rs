@@ -31,6 +31,7 @@
 //! `indra/llwebrtc/llwebrtc.cpp`, Copyright (C) Linden Research, Inc. and
 //! The Phoenix Firestorm Project, licensed under the GNU originally LGPL 2.1.
 
+mod ice_report;
 mod link_stats;
 pub mod protocol;
 mod receive_gain;
@@ -339,8 +340,10 @@ impl VoiceSession {
     }
 
     /// Updates the spatial coordinates (global metres; rotations in the
-    /// region frame). `avatar_pos` is the avatar's position (1 m is added for
-    /// head height, as Firestorm does); `listener_*` is the "ear": the camera,
+    /// region frame). `avatar_pos` is the avatar's head: its position raised
+    /// by 1 m, which the caller adds (LLWebRTCVoiceClient::updatePosition
+    /// adds it once, and its "avatar" ear starts from that raised position);
+    /// `listener_*` is the "ear": the camera,
     /// the avatar, or a mix, according to the user's ear-location setting.
     /// Updates are sent at most every 100 ms and only when they changed
     /// (moves > 10 cm, avatar turns > 4 degrees; listener turns have no angle

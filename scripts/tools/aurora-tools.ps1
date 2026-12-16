@@ -148,7 +148,7 @@ function Show-Main {
     while ($true) {
         if (-not $checks) {
             Show-Logo 'Tools'
-            Write-Color '  Checking the environment (GitHub, Firestorm, Rust)…' muted_dim
+            Write-Color '  Checking the environment (GitHub, reference viewers, Rust)…' muted_dim
             $checks = Get-Checks $Paths
         }
         $problems = Get-Problems $checks
