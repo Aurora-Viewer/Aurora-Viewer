@@ -494,8 +494,9 @@ Windows.
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
   behind, or DLSS goes. The frame rate limit stays in effect and counts
-  the frames shown: the viewer draws half of it, a third or a quarter with
-  `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+  the frames shown: the viewer draws half of it with one generated
+  frame, a third with two, a quarter with three (the multiplier
+  choice below, or `AURORA_DLSS_FG_FRAMES`).
 - **Vsync off presents under `Immediate`** whenever Streamline is loaded
   (the window, the windows outside, the VR mirror), not under `Mailbox` as
   without it: its frame generation plugin makes every swapchain itself once
@@ -506,10 +507,43 @@ Windows.
   Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
-  RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
-  asks for `n` generated frames per frame drawn for a test (1 for 2x, 3
-  for 4x), at most what the card says, read before the first ask: one
-  less than the log's `up to <n>x here`.
+  RTX 50 makes up to three generated frames per frame drawn (4x), RTX 40
+  one (2x), unless the unlock below is in (debug setting only).
+  Preferences › Graphics ›
+  Image › NVIDIA DLSS › **Frame generation multiplier** (while frame
+  generation is on) chooses how many frames are generated per frame
+  drawn, 2x (one) to 6x (five); choices above what the card is asked for
+  are greyed, with the reason on hover. `AURORA_DLSS_FG_FRAMES=<n>`
+  asks for `n` generated frames for one launch whatever the choice, at
+  most what the card says, read before the first ask: one less than the
+  log's `up to <n>x here`.
+- **The unlock on other cards (experimental, debug opt-in).** Only with
+  the `dlss_fg_unlock` debug setting on (toggled in the Debug Settings
+  window; the same settings store as Preferences, but no row there)
+  and frame generation wanted at the start, the
+  viewer loads both libraries and patches them in memory before
+  Streamline initialises, because the plugin caches the card's most
+  when it starts (with the cache raised from the start, a multiplier
+  raised in Preferences later applies as it stands, with no restart):
+  the frame generation provider's count gate (`nvngx_dlssg.dll`) and
+  the Streamline plugin's frame clamp (`sl.dlss_g.dll`), following
+  MFG-Unlocker by Michael Robles (MIT; NOTICE.md). It does so only
+  where both libraries are the exact builds the setup pins (provider
+  310.9.16, plugin 2.14.16) and each patch site matches exactly once,
+  both sites validated before either is written and a failed second
+  patch rolling the first back, with the page-protection restore and
+  instruction-cache flush checked; otherwise the log says why not and
+  the frames NVIDIA reports are asked. The files on disk are
+  untouched, and closing the viewer undoes it. Such a card has no
+  hardware flip metering, so pacing may be less even and latency
+  higher than native multi-frame generation on an RTX 50 card; if it
+  does not run, frame generation turns off at that window size (resize
+  the window to try again); choosing 2x does not restart it.
+  Preferences says the unlock is in, under the multiplier choice, and
+  says when it was refused, offering only the most NVIDIA reports.
+  This unlock is only for libraries the user installed themselves: a
+  build that ever ships NVIDIA's files with permission must remove it
+  first, before redistributing them.
 - **The log.** `DLSS: frame generation supported here` (or why not) at the
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
@@ -669,8 +703,10 @@ more than K does.
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
   (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
-  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
-  generated frames per frame drawn (1 by default).
+  those generations, to see it turned off after failures in a row. On
+  Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n` generated frames per
+  frame drawn whatever the multiplier choice (the choice's count by
+  default), at most what the card says or the unlock allows.
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows

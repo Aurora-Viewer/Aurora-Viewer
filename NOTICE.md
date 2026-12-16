@@ -244,6 +244,7 @@ thanked here.
 | AMD FidelityFX Super Resolution 3.1, the upscaler (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/fsr3upscaler/` and the RCAS of `gpu/fsr1/ffx_fsr1.h`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/shaders/fsr/`, `crates/aurora-render/src/fsr.rs` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
 | AMD FidelityFX Frame Interpolation 1.1.3 and Optical Flow 1.1.2 (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/frameinterpolation/`, `gpu/opticalflow/`, `sdk/src/components/frameinterpolation/` and `opticalflow/`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/frame_gen.rs`, `crates/aurora-render/src/shaders/frame_gen.wgsl`, `crates/aurora-render/src/shaders/frame_gen_flow.wgsl` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
 | Spherical caps' intersection and cone specular occlusion of Google's Filament (`sphericalCapsIntersection`, `specularAO_Cones`, google/filament) — Copyright © 2018 The Android Open Source Project, rewritten in WGSL | `crates/aurora-render/src/shaders/common.wgsl` (`spherical_caps_intersection`, `cone_specular_occlusion`) | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation |
+| DLSS multi-frame generation unlock (the in-memory patches of NVIDIA's frame generation library and Streamline plugin, and their patterns) following MFG-Unlocker (dashdogy/MFG-Unlocker) — Copyright © 2026 Michael Robles | `crates/aurora-render/src/dlss_unlock.rs` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MFG-Unlocker by Michael Robles" below; notice also at the top of `dlss_unlock.rs`) |
 | "Ambiance Heavy Rain Loop" by DWOBoyle (https://freesound.org/people/DWOBoyle/sounds/136971/); changed: levelled, converted to 48 kHz stereo Ogg Vorbis (built into the executable; the changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-heavy.ogg` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 | "Light Rain" by Jeffreys2 (https://freesound.org/people/Jeffreys2/sounds/137022/) and "Rain Indoor Cabin (loop)" by PhilllChabbb (https://freesound.org/people/PhilllChabbb/sounds/232731/), cut, levelled and looped (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-light.ogg`, `assets/rain/rain-roof.ogg` | CC0 1.0 |
 | "Three mighty thunders in row" by Nimlos (https://freesound.org/people/Nimlos/sounds/522025/), cut into five clips and cleaned (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/thunder-*.ogg` | CC0 1.0 |
@@ -580,6 +581,39 @@ the DLSS feature, the Vulkan helpers):
 is in this program: the user installs them (docs/DLSS.md).
 
 Copyright (c) 2022-2024 NVIDIA CORPORATION. All rights reserved
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## MFG-Unlocker by Michael Robles
+
+The multi-frame generation unlock (`crates/aurora-render/src/dlss_unlock.rs`,
+Windows, built only with the `dlss` feature) follows
+[MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker) by Michael Robles:
+its approach and both of its in-memory patches (the frame generation
+provider's count gate and the Streamline plugin's frame clamp) are
+reimplemented in Rust there, gated on the exact builds of NVIDIA's
+libraries this viewer pins. MFG-Unlocker's own text, as it stands in its
+`LICENSE`:
+
+MIT License
+
+Copyright (c) 2026 Michael Robles
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

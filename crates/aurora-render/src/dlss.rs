@@ -2207,18 +2207,219 @@ mod imp {
         }
     }
 
+    /// `AURORA_DLSS_FG_FRAMES` for a test: frames generated per frame drawn
+    /// whatever the setting; unset or empty, None. Any number is taken:
+    /// the card's most caps it later.
+    fn fg_frames_forced() -> Option<u32> {
+        static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+        *N.get_or_init(|| std::env::var("AURORA_DLSS_FG_FRAMES").ok().and_then(|v| fg_frames_parse(v.trim())))
+    }
+
+    /// A frames-per-drawn-frame count as written in `AURORA_DLSS_FG_FRAMES`:
+    /// a number of 1 or more.
+    fn fg_frames_parse(v: &str) -> Option<u32> {
+        v.parse().ok().filter(|n: &u32| *n >= 1)
+    }
+
+    /// Frames generated per frame drawn chosen
+    /// (`RenderSettings::dlss_fg_frames`, within the setting's range),
+    /// unless `AURORA_DLSS_FG_FRAMES` says otherwise; before the card's
+    /// most caps it. Preferences shows what runs.
+    pub(crate) fn fg_frames_wanted(setting: u32) -> u32 {
+        fg_frames_forced().unwrap_or_else(|| setting.clamp(1, 5))
+    }
+
+    /// Windows: the frames per frame drawn the renderer asks for
+    /// ([`set_fg_frames`]).
+    #[cfg(windows)]
+    static FG_FRAMES_WANTED: AtomicU32 = AtomicU32::new(1);
+
+    /// Frames generated per frame drawn for the window's next frames: the
+    /// setting's (`RenderSettings::dlss_fg_frames`, given each frame by the
+    /// renderer).
+    pub(crate) fn set_fg_frames(frames: u32) {
+        #[cfg(windows)]
+        FG_FRAMES_WANTED.store(frames.clamp(1, 5), Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = frames;
+    }
+
     /// Windows: frames generated per frame drawn, `AURORA_DLSS_FG_FRAMES`
-    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else 1.
+    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else the
+    /// setting's.
     #[cfg(windows)]
     fn fg_frames() -> u32 {
-        static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-        *N.get_or_init(|| {
-            std::env::var("AURORA_DLSS_FG_FRAMES")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .filter(|n| *n >= 1)
-                .unwrap_or(1)
-        })
+        fg_frames_forced().unwrap_or_else(|| FG_FRAMES_WANTED.load(Ordering::Relaxed))
+    }
+
+    /// The multi-frame unlock is opted into, given each frame by the
+    /// renderer from the viewer's `dlss_fg_unlock` debug setting.
+    static FG_UNLOCK_WANTED: AtomicBool = AtomicBool::new(false);
+
+    /// That opt-in as it stood at this process's first Streamline start
+    /// ([`SNAPPED`](FG_UNLOCK_SNAPPED) once): the late unlock ask at the
+    /// present ([`crate::dlss_unlock::ensure`]) is gated on it, so
+    /// turning the opt-in on mid-session never patches a running
+    /// Streamline — the restart note ([`fg_frames_restart`]) is its,
+    /// as the prepared patch is the start's.
+    static FG_UNLOCK_AT_START: AtomicBool = AtomicBool::new(false);
+
+    /// [`FG_UNLOCK_AT_START`] was taken already.
+    static FG_UNLOCK_SNAPPED: AtomicBool = AtomicBool::new(false);
+
+    /// The debug setting's opt-in for this launch (see [`FG_UNLOCK_WANTED`]).
+    pub(crate) fn set_fg_unlock(on: bool) {
+        #[cfg(windows)]
+        FG_UNLOCK_WANTED.store(on, Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
+    /// The multi-frame unlock is opted into for this launch: only by the
+    /// `dlss_fg_unlock` debug setting (toggled in the Debug Settings
+    /// window, never shown in Preferences), so ordinary frame generation
+    /// never loads or patches NVIDIA's libraries. Only then are they
+    /// patched at the start (`dlss_unlock::prepare` in `ensure_init`).
+    pub(crate) fn fg_unlock_current() -> bool {
+        #[cfg(windows)]
+        {
+            FG_UNLOCK_WANTED.load(Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// The most frames Streamline reported for this GPU
+    /// (`numFramesToGenerateMax`, read in `fg_present` and `fg_end`); 0
+    /// before it was read.
+    static FG_MAX: AtomicU32 = AtomicU32::new(0);
+    /// The multi-frame unlock's patches are in: the card makes more frames
+    /// than Streamline reports (`crate::dlss_unlock`).
+    static FG_UNLOCKED: AtomicBool = AtomicBool::new(false);
+    /// The unlock's patches went in before this start's `slInit`
+    /// (`crate::dlss_unlock::prepare` in `ensure_init`): what a restart
+    /// with more frames chosen would redo, and did not have to.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "the multi-frame unlock is Windows only"))]
+    static FG_PREPARED: AtomicBool = AtomicBool::new(false);
+
+    /// Frames generated per frame drawn the card can be asked for here:
+    /// Streamline's most, or the unlock's 3 where it is in and Streamline
+    /// reports 1.
+    fn fg_limit(reported: u32, unlocked: bool) -> u32 {
+        if unlocked && reported == 1 { 3 } else { reported }
+    }
+
+    /// [`fg_limit`] for the start in effect, for Preferences.
+    pub(crate) fn fg_max() -> u32 {
+        fg_limit(FG_MAX.load(Ordering::Relaxed), FG_UNLOCKED.load(Ordering::Relaxed))
+    }
+
+    /// The most Preferences offers out of [`fg_max`]: the unlock's 3
+    /// where Streamline reports 1, the debug opt-in is on
+    /// ([`fg_unlock_current`]), its libraries are the tested builds
+    /// (`crate::dlss_unlock::would_apply`) and no refusal settled this
+    /// start; otherwise the reported most. Where the patches are already
+    /// in, [`fg_max`] is 3 and the choice stands (they cannot be taken
+    /// out again in this process).
+    #[cfg_attr(not(windows), allow(dead_code, reason = "the multi-frame unlock is Windows only"))]
+    fn fg_offered(max: u32, opted: bool, versions_ok: bool, refused: bool) -> u32 {
+        if max == 1 && opted && versions_ok && !refused { 3 } else { max }
+    }
+
+    /// [`fg_offered`] for the start in effect, for Preferences.
+    pub(crate) fn fg_limit_offered() -> u32 {
+        #[cfg(windows)]
+        {
+            fg_offered(
+                fg_max(),
+                fg_unlock_current(),
+                crate::dlss_unlock::would_apply(),
+                crate::dlss_unlock::refused(),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            fg_max()
+        }
+    }
+
+    /// The multi-frame unlock's patches are in (`crate::dlss_unlock`):
+    /// Preferences says so under the multiplier.
+    pub(crate) fn fg_unlocked() -> bool {
+        #[cfg(windows)]
+        {
+            // (the unlock's own record too: a device switch forgets
+            // `FG_UNLOCKED` while the libraries stay patched)
+            FG_UNLOCKED.load(Ordering::Relaxed) || crate::dlss_unlock::applied()
+        }
+        #[cfg(not(windows))]
+        {
+            FG_UNLOCKED.load(Ordering::Relaxed)
+        }
+    }
+
+    /// Windows: the unlock is opted into by the debug variable but was
+    /// not prepared before this `slInit`, is not in and would apply: a
+    /// restart with it opted in patches the libraries before the plugin
+    /// caches the card's most. Preferences says a restart applies the
+    /// unlock, under the multiplier. A settled refusal
+    /// (`crate::dlss_unlock::refused`) is no reason to restart.
+    pub(crate) fn fg_unlock_restart() -> bool {
+        #[cfg(windows)]
+        {
+            INITED.load(Ordering::Relaxed)
+                && FG_LOADED.load(Ordering::Relaxed)
+                && !FG_PREPARED.load(Ordering::Relaxed)
+                && fg_unlock_current()
+                && !crate::dlss_unlock::applied()
+                && !crate::dlss_unlock::refused()
+                && crate::dlss_unlock::would_apply()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// The unlock settled refused this start (`crate::dlss_unlock`):
+    /// Preferences says so instead of prescribing a restart.
+    pub(crate) fn fg_unlock_refused() -> bool {
+        #[cfg(windows)]
+        {
+            crate::dlss_unlock::refused()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Windows: more frames are chosen than this start's Streamline was
+    /// patched for, and a restart would patch it: frame generation is
+    /// loaded, the unlock was not prepared before this `slInit` (the
+    /// count was raised since, in Preferences or not at all then), it
+    /// would apply, and the count is past the reported most.
+    /// Preferences says a restart applies the change, as it does for
+    /// frame generation itself.
+    pub(crate) fn fg_frames_restart() -> bool {
+        let prepared = FG_PREPARED.load(Ordering::Relaxed);
+        #[cfg(windows)]
+        {
+            INITED.load(Ordering::Relaxed)
+                && FG_LOADED.load(Ordering::Relaxed)
+                && !prepared
+                && fg_unlock_current()
+                && fg_frames() > 1
+                && fg_max() < fg_frames()
+                && crate::dlss_unlock::would_apply()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = prepared;
+            false
+        }
     }
 
     /// `AURORA_DLSS_FG` for a test: `1` turns frame generation on whatever
@@ -2913,6 +3114,10 @@ mod imp {
             FG_LOADED.store(fg, Ordering::Relaxed);
             FG_EVER_LOADED.fetch_or(fg, Ordering::Relaxed);
             REFLEX_LOADED.store(reflex, Ordering::Relaxed);
+            // the unlock opt-in at the first start, for the late ask
+            if !FG_UNLOCK_SNAPPED.swap(true, Ordering::Relaxed) {
+                FG_UNLOCK_AT_START.store(fg_unlock_current(), Ordering::Relaxed);
+            }
             (fg, reflex)
         };
         #[cfg(not(windows))]
@@ -2936,6 +3141,30 @@ mod imp {
         p.num_features_to_load = features.len() as u32;
         p.engine_version = version.as_ptr();
         p.project_id = PROJECT_ID.as_ptr();
+        // Windows: where the debug opt-in is on
+        // ([`fg_unlock_current`]), the multi-frame unlock's patches go in
+        // before the plugins start (their startup caches the card's
+        // most), loading both libraries first so the same patched
+        // images are the ones Streamline and NGX then load. Whenever
+        // frame generation is wanted and the opt-in is on, not only past
+        // two shown: with the cache raised from the start, a multiplier
+        // raised in Preferences later applies as it stands, with no
+        // restart. Without the opt-in nothing is loaded or patched.
+        #[cfg(windows)]
+        if fg && fg_unlock_current() {
+            if crate::dlss_unlock::prepare(&lib.dir.to_string_lossy()) {
+                FG_PREPARED.store(true, Ordering::Relaxed);
+                // (the patches are in: Preferences' unlocked note and the
+                // raised limit follow it even where the plugin now
+                // reports the raised most itself, so the lazy ask below
+                // never runs)
+                FG_UNLOCKED.store(true, Ordering::Relaxed);
+            } else if crate::dlss_unlock::start_blocked() {
+                // a library is half-patched and could not be put back:
+                // Streamline must not start on it in this process
+                return Err("DLSS multi frame generation unlock left NVIDIA's libraries half-patched".into());
+            }
+        }
         // SAFETY: as sl.h declares it; every pointer in `p` lives through
         // the call, and the library copies what it keeps
         sl::check(unsafe { (lib.init)(&p, sl::SDK_VERSION) }).map_err(|e| format!("slInit: {e}"))?;
@@ -2958,6 +3187,12 @@ mod imp {
             if let Err(e) = sl::check(unsafe { (lib.shutdown)() }) {
                 log::warn!("DLSS: slShutdown: {e}");
             }
+            // the start this `slShutdown` ended is gone: the next start
+            // prepares again ([`ensure_init`]), until then nothing is
+            // prepared or unlocked for it. (A `Streamline` left started
+            // above keeps both.)
+            FG_PREPARED.store(false, Ordering::Relaxed);
+            FG_UNLOCKED.store(false, Ordering::Relaxed);
         }
     }
 
@@ -3259,6 +3494,10 @@ mod imp {
         RR_REFUSED.store(false, Ordering::Relaxed);
         FG_SUPPORTED.store(false, Ordering::Relaxed);
         FG_REFUSED.store(sl::OK, Ordering::Relaxed);
+        FG_MAX.store(0, Ordering::Relaxed);
+        // `FG_PREPARED`/`FG_UNLOCKED` are not cleared here: they record
+        // this start's prepared patches, which a device switch does not
+        // undo (Streamline stays started, [`shut_down`] clears them).
         #[cfg(windows)]
         REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
         SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
@@ -5881,6 +6120,9 @@ mod imp {
         /// pink)
         size: Option<(u32, u32)>,
         bad: Option<(u32, u32)>,
+        /// the frame count asked when `bad` was set: another count
+        /// asked at this size gives it its try again ([`Dlss::fg_present`])
+        bad_frames: u32,
         /// presents in a row read with a status other than OK
         bad_run: u32,
         /// when `bad` was set, and whether that size was already tried
@@ -7209,12 +7451,39 @@ mod imp {
                 self.fg_win.state_read = true;
                 if let Some(state) = self.fg_state() {
                     (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+                    FG_MAX.store(state.num_frames_to_generate_max, Ordering::Relaxed);
                     log::info!(
                         "DLSS frame generation: up to {}x here, windows from {} pixels a side",
                         state.num_frames_to_generate_max + 1,
                         state.min_width_or_height
                     );
                 }
+            }
+            let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
+            // (the count this present would ask, before a bad size holds
+            // frame generation off: the multi-frame unlock's late ask
+            // (`crate::dlss_unlock::ensure`: more frames asked than
+            // Streamline reports, the opt-in on at this start
+            // ([`FG_UNLOCK_AT_START`]), attempted before the ask so the
+            // present that follows already runs unlocked) runs here, so
+            // a count changed since a size went bad is tried at that
+            // size again below, not held off by it; refused or not
+            // opted into, the card's most is asked, as before)
+            let ahead = hudless.is_some() && self.fg_win.inputs.is_some() && !small;
+            if ahead
+                && self.fg_win.max == 1
+                && fg_frames() > 1
+                && fg_unlock_current()
+                && FG_UNLOCK_AT_START.load(Ordering::Relaxed)
+                && crate::dlss_unlock::ensure()
+            {
+                FG_UNLOCKED.store(true, Ordering::Relaxed);
+            }
+            let ahead_limit = fg_limit(self.fg_win.max, FG_UNLOCKED.load(Ordering::Relaxed));
+            let ahead_frames = if ahead_limit == 0 { 1 } else { fg_frames().min(ahead_limit) };
+            if self.fg_win.bad.is_some() && ahead_frames != self.fg_win.bad_frames {
+                (self.fg_win.bad, self.fg_win.retried) = (None, false);
+                log::info!("DLSS frame generation: tried again at this window size, the frame count changed");
             }
             if let (Some(bad), Some(size)) = (self.fg_win.bad, size)
                 && bad != size
@@ -7228,7 +7497,6 @@ mod imp {
                 (self.fg_win.bad, self.fg_win.retried) = (None, true);
                 log::info!("DLSS frame generation: tried again at this window size");
             }
-            let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
             self.fg_win.small = small;
             let hudless = hudless.filter(|_| !small && self.fg_win.bad.is_none());
             let mut tagged = match (hudless, &self.fg_win.inputs) {
@@ -7262,10 +7530,20 @@ mod imp {
                 );
             }
             let on = tagged.is_some();
-            let frames = match self.fg_win.max {
+            let asked_frames = fg_frames();
+            let limit = fg_limit(self.fg_win.max, FG_UNLOCKED.load(Ordering::Relaxed));
+            let frames = match limit {
                 0 => 1,
-                max => fg_frames().min(max),
+                max => asked_frames.min(max),
             };
+            if on && frames != asked_frames && self.fg_win.asked != frames {
+                log::warn!(
+                    "DLSS frame generation: {} generated frame(s) asked here, this card makes {}: asking {}",
+                    asked_frames,
+                    limit,
+                    frames
+                );
+            }
             let apart = on && ui_tagged.is_some();
             let mut options = sl::DlssgOptions::new(
                 if on { sl::dlssg_mode::ON } else { sl::dlssg_mode::OFF },
@@ -7538,6 +7816,7 @@ mod imp {
                 return;
             };
             (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+            FG_MAX.store(state.num_frames_to_generate_max, Ordering::Relaxed);
             self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
             self.fg_win.drawn_total += 1;
             let n = self.fg_win.presents;
@@ -7575,7 +7854,7 @@ mod imp {
                         super::FG_RETRY.as_secs()
                     );
                 }
-                (self.fg_win.bad, self.fg_win.bad_run) = (self.fg_win.size, 0);
+                (self.fg_win.bad, self.fg_win.bad_run, self.fg_win.bad_frames) = (self.fg_win.size, 0, self.fg_win.asked);
                 self.fg_win.bad_since = Some(std::time::Instant::now());
             }
         }
@@ -7996,8 +8275,38 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        use super::shape;
+        use super::{fg_frames_parse, fg_limit, fg_offered, shape};
         use crate::{DlssModel, DlssRrModel};
+
+        #[test]
+        fn frames_written_for_a_test_are_a_count_of_one_or_more() {
+            assert_eq!(fg_frames_parse("1"), Some(1));
+            assert_eq!(fg_frames_parse("3"), Some(3));
+            assert_eq!(fg_frames_parse("0"), None);
+            assert_eq!(fg_frames_parse(""), None);
+            assert_eq!(fg_frames_parse("3x"), None);
+        }
+
+        #[test]
+        fn the_offered_most_needs_the_opt_in_and_no_settled_refusal() {
+            // (offered at most, opted in, tested builds, refused settled)
+            assert_eq!(fg_offered(1, true, true, false), 3);
+            assert_eq!(fg_offered(1, false, true, false), 1);
+            assert_eq!(fg_offered(1, true, false, false), 1);
+            assert_eq!(fg_offered(1, true, true, true), 1);
+            // a patches-in most (already 3) stands, opted in or not
+            assert_eq!(fg_offered(3, false, false, false), 3);
+            assert_eq!(fg_offered(0, true, true, false), 0);
+        }
+
+        #[test]
+        fn the_unlock_raises_only_a_reported_one() {
+            assert_eq!(fg_limit(1, false), 1);
+            assert_eq!(fg_limit(1, true), 3);
+            assert_eq!(fg_limit(3, true), 3);
+            assert_eq!(fg_limit(5, true), 5);
+            assert_eq!(fg_limit(0, true), 0);
+        }
 
         #[test]
         fn a_ray_reconstruction_model_leaves_super_resolution_as_it_is() {
@@ -8070,6 +8379,42 @@ mod imp {
     }
 
     pub(crate) fn set_reflex(_: crate::DlssReflex) {}
+
+    pub(crate) fn fg_frames_wanted(setting: u32) -> u32 {
+        setting.clamp(1, 5)
+    }
+
+    pub(crate) fn set_fg_frames(_: u32) {}
+
+    pub(crate) fn set_fg_unlock(_: bool) {}
+
+    pub(crate) fn fg_max() -> u32 {
+        0
+    }
+
+    pub(crate) fn fg_limit_offered() -> u32 {
+        0
+    }
+
+    pub(crate) fn fg_unlocked() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_unlock_current() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_unlock_restart() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_unlock_refused() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_frames_restart() -> bool {
+        false
+    }
 
     pub(crate) fn set_reflex_at_start(_: crate::DlssReflex) {}
 
@@ -8656,11 +9001,12 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 }
 
 pub(crate) use imp::{
-    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
+    Dlss, closing, fg_dropped, fg_frames_restart, fg_frames_wanted, fg_held_for_memory, fg_let_go, fg_limit_offered, fg_max, fg_ready,
+    fg_restart, fg_unavailable, fg_unlock_current, fg_unlock_refused, fg_unlock_restart, fg_unlocked, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here,
-    snapshot_rr_targets_refused, support, support_on, wanted,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_frames, set_fg_unlock, set_reflex, set_reflex_at_start, snapshot_rr_refused,
+    snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};

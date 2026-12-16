@@ -349,6 +349,26 @@ pub(super) fn effects_drawn(
     out
 }
 
+/// The DLSS generated-frame count the crash report carries in
+/// `State::dlss_fg_frames`, as its own field rather than a word in
+/// [`options`]: the word lists are fixed per build, and an older
+/// build recovering this session would drop the whole options row
+/// over a word it does not know, while an unknown field is ignored.
+/// The count as it runs: the launch override over the setting,
+/// capped at the card's maximum (`dlss_fg_max`; 0, not read yet, the
+/// wanted count stands), only while frame generation runs at more
+/// than 2x.
+fn fg_frames_reported(s: &crate::settings::Settings) -> Option<u32> {
+    let dlss = s.antialiasing == 7 && s.dlss;
+    if !dlss || !aurora_render::dlss_fg_wanted(s.dlss_fg) {
+        return None;
+    }
+    let wanted = aurora_render::dlss_fg_frames_wanted(u32::from(s.dlss_fg_frames));
+    let max = aurora_render::dlss_fg_max();
+    let capped = if max > 0 { wanted.min(max) } else { wanted };
+    (capped > 1).then_some(capped)
+}
+
 /// Every option of Preferences › Graphics as the report's fixed words
 /// (`OPTION_WORDS` in crash/watchdog.rs), grouped by the page's sections: a
 /// switch's word when it is on, a level or an amount with its number (a
@@ -584,7 +604,11 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(dlss, "dlss-model", Some(u32::from(s.dlss_model)));
     word(dlss && s.dlss_rr, "dlss-rr", None);
     word(dlss && s.dlss_rr, "dlss-rr-model", Some(u32::from(s.dlss_rr_model)));
-    word(dlss && s.dlss_fg, "dlss-fg", None);
+    // (frame generation as it runs, launch override included; its
+    // count rides `State::dlss_fg_frames`, not a word here: an older
+    // build's word list would drop the whole row over a word it does
+    // not know, see [`fg_frames_reported`])
+    word(dlss && aurora_render::dlss_fg_wanted(s.dlss_fg), "dlss-fg", None);
     word(dlss, "reflex", Some(u32::from(s.dlss_reflex)));
     // FSR's sharpening replaces the one below; its frame generation needs
     // TAA or FSR (`aa5`, `aa7`), is hidden under DLSS and on macOS
@@ -808,6 +832,7 @@ impl App {
         let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
         state.effects = effects_drawn(&self.settings, drawn, renderer.vr_engaged(), renderer.dlss_drawing());
         state.options = options(&self.settings, renderer.gpu_culling());
+        state.dlss_fg_frames = fg_frames_reported(&self.settings);
         live.apply(&mut state);
         state.window_state = if window.is_minimized().unwrap_or(false) {
             "minimized"
@@ -1001,6 +1026,7 @@ mod tests {
             dlss_rr: true,
             dlss_rr_model: 3,
             dlss_fg: true,
+            dlss_fg_frames: 3,
             dlss_reflex: 2,
             fsr_fg: true,
             hdr_emissive: true,
@@ -1104,15 +1130,30 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS; DLSS frame
+        // generation is never wanted without the `dlss` feature, or
+        // where `AURORA_DLSS_FG` turns it off for the launch)
         for word in OPTION_WORDS {
             if cfg!(target_os = "macos") && *word == "fsr-fg" {
+                continue;
+            }
+            if *word == "dlss-fg" && !aurora_render::dlss_fg_wanted(true) {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
         }
         // what the testers of #2968 changed, said as such
         assert!(has(&longest, "water-ripples"), "{longest}");
+        // the count rides its own field, not a word in the row: the
+        // expectation is derived from the launch override and the
+        // card's maximum, as `fg_frames_reported` derives it (the
+        // override is cached once read, so it cannot be cleared here)
+        assert!(!named(&longest, "dlss-fg-frames"), "{longest}");
+        let wanted = aurora_render::dlss_fg_frames_wanted(3);
+        let card_max = aurora_render::dlss_fg_max();
+        let capped = if card_max > 0 { wanted.min(card_max) } else { wanted };
+        let expected = (aurora_render::dlss_fg_wanted(all.dlss_fg) && capped > 1).then_some(capped);
+        assert_eq!(fg_frames_reported(&every_option_on()), expected);
         assert!(has(&longest, "cull-cpu"), "{longest}");
         assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
         // a switch off hides what sits under it
