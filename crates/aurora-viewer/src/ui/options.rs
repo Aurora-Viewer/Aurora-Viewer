@@ -1808,7 +1808,7 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
     }
     let table: std::sync::Arc<SettingLabels> =
         std::sync::Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
-    let keep = current && aurora_i18n::changes() == changes;
+    let keep = current && aurora_i18n::changes() == changes && LabelsKey::now() == key;
     if keep {
         let mut tables = link_tables();
         tables.built.push((key, table.clone()));
@@ -1820,7 +1820,8 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
 /// The link table a frame reads: the one of `key` once it is kept; until
 /// then the last one kept, while a background thread builds it (labels of
 /// the language or money just left, for the 30 to 60 ms of the build), and
-/// false. `None` before any table is kept.
+/// false. `None` before any table is kept. The last one only shows: a link
+/// to open waits for the table of its language ([`setting_links_exact`]).
 fn frame_setting_labels(key: LabelsKey) -> Option<(std::sync::Arc<SettingLabels>, bool)> {
     let mut tables = link_tables();
     if let Some((_, table)) = tables.built.iter().find(|(built, _)| *built == key) {
@@ -1858,6 +1859,13 @@ impl LabelsKey {
             currency: aurora_i18n::currency(),
         }
     }
+}
+
+/// Whether the link table of the catalogue and money in use is kept: until
+/// then the rows are matched with the last table kept, whose labels may be
+/// another language's, so a link to open waits for it (`count`).
+fn setting_links_exact() -> bool {
+    cfg!(test) || kept_setting_labels(LabelsKey::now()).is_some()
 }
 
 /// Builds the link table of the interface's catalogue and money on a
@@ -1958,7 +1966,11 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
-    let refused = busy || st.pending_setting.take().is_some();
+    // no row took the link while the table of a new language or money is
+    // built: it stays, and the pages are counted again for it next frame
+    // (`counting`) until that table is kept
+    let waiting = st.pending_setting.is_some() && !setting_links_exact();
+    let refused = busy || (!waiting && st.pending_setting.take().is_some());
     if refused {
         r.setting_unavailable = true;
         // (a refused link leaves the game-control editor on its mode; an

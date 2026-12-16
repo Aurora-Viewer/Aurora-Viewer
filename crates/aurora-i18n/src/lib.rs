@@ -383,17 +383,20 @@ pub fn select_with(preference: &str, user: bool, process_override: Option<&str>)
         };
         index(code).unwrap_or_else(english)
     };
-    let changed = CURRENT.swap(next, Ordering::AcqRel) != next;
-    if changed {
+    // counted before it shows: a reader that sees the new catalog sees the
+    // new count too (`changes`)
+    if CURRENT.load(Ordering::Acquire) != next {
         CHANGES.fetch_add(1, Ordering::AcqRel);
     }
-    changed
+    CURRENT.swap(next, Ordering::AcqRel) != next
 }
 
 /// Counts the changes of the catalog in use and of the money symbol: text
 /// written from the catalog before a change may read otherwise after it. A
 /// reader that built something from many messages compares the count
-/// before and after, to know that one catalog and one symbol wrote it.
+/// before and after, to know that one catalog and one symbol wrote it: a
+/// change is counted before it shows, so a reader that met a new catalog or
+/// symbol on its way also finds a new count at its end.
 pub fn changes() -> u64 {
     CHANGES.load(Ordering::Acquire)
 }
@@ -547,9 +550,10 @@ pub fn set_currency(symbol: &str) {
             }
         }
     };
+    // counted before it shows (`changes`)
+    CHANGES.fetch_add(1, Ordering::AcqRel);
     *CURRENCY.write().unwrap_or_else(|e| e.into_inner()) = interned;
     CUSTOM.store(interned != LINDEN, Ordering::Release);
-    CHANGES.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Tea::getCurrency: the symbol in use, "L$" unless a grid names its own.
