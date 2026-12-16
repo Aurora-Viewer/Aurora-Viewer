@@ -1109,7 +1109,7 @@ pub(super) mod tests {
             pills(&inv, it, &facts).into_iter().map(|(text, _)| text).collect::<Vec<_>>()
         };
         // LLObjectBridge::getLabelSuffix: the point, whatever the width
-        assert_eq!(pill(object), [at_chest.clone()]);
+        assert_eq!(pill(object), std::slice::from_ref(&at_chest));
         assert_eq!(worn_text(&inv, Uuid::from_u128(object), &facts).as_deref(), Some(at_chest.as_str()));
         // a link says where its original is worn
         assert_eq!(pill(link), [at_chest.clone(), aurora_i18n::tr!("inventory-pill-link").to_owned()]);
