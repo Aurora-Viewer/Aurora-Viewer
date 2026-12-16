@@ -16,6 +16,14 @@
 //! keychain, the Secret Service on Linux, each protected by the user's
 //! session) instead of the Legacy Viewer's bin_conf.dat file. With no store
 //! at hand nothing is kept: there is no fallback file.
+//!
+//! The login screen never calls the store itself: a locked Secret Service
+//! collection (Linux) opens the desktop's unlock dialog, and the read waits
+//! for its answer with no time limit. The reads, writes and removals of the
+//! login therefore run in order on one thread of their own (`Worker`), and
+//! the app collects their results each frame (`poll`). Aurora's own: the
+//! Second Life viewer, Firestorm and Alchemy read bin_conf.dat, which has no
+//! lock to wait for.
 
 const SERVICE: &str = "Aurora Viewer";
 const MFA_SERVICE: &str = "Aurora Viewer MFA";
@@ -62,10 +70,6 @@ pub fn store_entries(grid: &str, username: &str) -> [(&'static str, String); 2] 
     [(SERVICE, account.clone()), (MFA_SERVICE, account)]
 }
 
-fn entry(grid: &str, username: &str) -> Option<keyring::Entry> {
-    service_entry(SERVICE, grid, username)
-}
-
 fn service_entry(service: &str, grid: &str, username: &str) -> Option<keyring::Entry> {
     if aurora_updater::test_environment().is_some() {
         return None;
@@ -76,10 +80,6 @@ fn service_entry(service: &str, grid: &str, username: &str) -> Option<keyring::E
     keyring::Entry::new(service, &account(grid, username))
         .map_err(|e| log::warn!("credential store unavailable: {e}"))
         .ok()
-}
-
-pub fn load_mfa(grid: &str, username: &str) -> Option<MfaAuthorization> {
-    load_mfa_at(&SystemStore, (grid, username), now())
 }
 
 pub fn store_mfa(grid: &str, username: &str, authorization: &MfaAuthorization) {
@@ -102,6 +102,7 @@ pub fn complete_mfa(
 }
 
 trait MfaStore {
+    #[cfg(test)]
     fn read(&self, grid: &str, username: &str) -> Option<String>;
     fn write(&self, grid: &str, username: &str, value: &str);
     fn remove(&self, grid: &str, username: &str);
@@ -109,44 +110,48 @@ trait MfaStore {
 
 struct SystemStore;
 
+/// The system store, seen from the app: its writes and removals are queued
+/// for the worker (a locked store would hold the frame); the app's reads go
+/// through `request_read`.
 impl MfaStore for SystemStore {
+    #[cfg(test)]
     fn read(&self, grid: &str, username: &str) -> Option<String> {
-        let entry = service_entry(MFA_SERVICE, grid, username)?;
-        match entry.get_password() {
-            Ok(value) => Some(value),
-            Err(keyring::Error::NoEntry) => None,
-            Err(_) => {
-                log::warn!("remembered MFA authorization unreadable");
-                None
-            }
+        match KeyringBackend.get(MFA_SERVICE, grid, username) {
+            Read::Found(value) => Some(value),
+            Read::Missing | Read::Refused => None,
         }
     }
 
     fn write(&self, grid: &str, username: &str, value: &str) {
-        if let Some(entry) = service_entry(MFA_SERVICE, grid, username)
-            && entry.set_password(value).is_err()
-        {
-            log::warn!("MFA authorization not remembered");
-        }
+        queue(Job::Write {
+            service: MFA_SERVICE,
+            grid: grid.to_owned(),
+            username: username.to_owned(),
+            value: value.to_owned(),
+        });
     }
 
     fn remove(&self, grid: &str, username: &str) {
-        if let Some(entry) = service_entry(MFA_SERVICE, grid, username) {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(_) => log::warn!("MFA authorization not removed"),
-            }
-        }
+        queue(Job::Remove {
+            service: MFA_SERVICE,
+            grid: grid.to_owned(),
+            username: username.to_owned(),
+        });
     }
 }
 
-fn load_mfa_at(store: &impl MfaStore, (grid, username): (&str, &str), now: u64) -> Option<MfaAuthorization> {
-    let value = store.read(grid, username)?;
+/// A kept authorization, when it is one and still valid.
+fn parse_mfa(value: &str, now: u64) -> Option<MfaAuthorization> {
     if value.len() > 32 * 1024 {
         return None;
     }
-    let authorization = serde_json::from_str::<MfaAuthorization>(&value).ok()?;
+    let authorization = serde_json::from_str::<MfaAuthorization>(value).ok()?;
     authorization.valid_at(now).then_some(authorization)
+}
+
+#[cfg(test)]
+fn load_mfa_at(store: &impl MfaStore, (grid, username): (&str, &str), now: u64) -> Option<MfaAuthorization> {
+    parse_mfa(&store.read(grid, username)?, now)
 }
 
 fn save_mfa_at(store: &impl MfaStore, (grid, username): (&str, &str), authorization: &MfaAuthorization, now: u64) {
@@ -182,51 +187,275 @@ fn is_hash(s: &str) -> bool {
     s.len() == 35 && s.starts_with("$1$") && s[3..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The remembered login hash of this user on this grid.
-pub fn load(grid: &str, username: &str) -> Option<String> {
-    let e = entry(grid, username)?;
-    match e.get_password() {
-        Ok(h) if is_hash(&h) => Some(h),
-        Ok(_) => None,
-        Err(keyring::Error::NoEntry) => None,
-        Err(err) => {
-            log::warn!("remembered password unreadable: {err}");
+/// Keep `hash` for this user on this grid, on the worker: its answer comes
+/// back from `poll` as `Done::Stored` with the returned id (false when it was
+/// not kept: Linux without a running Secret Service, a refused write, a
+/// locked store whose unlock was dismissed).
+pub fn store(grid: &str, username: &str, hash: &str) -> u64 {
+    let id = next_id();
+    queue(Job::Store {
+        id,
+        grid: grid.to_owned(),
+        username: username.to_owned(),
+        hash: hash.to_owned(),
+    });
+    id
+}
+
+/// Removes the remembered hash, on the worker.
+pub fn forget(grid: &str, username: &str) {
+    queue(Job::Remove {
+        service: SERVICE,
+        grid: grid.to_owned(),
+        username: username.to_owned(),
+    });
+}
+
+/// What one read of the store gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read<T> {
+    Found(T),
+    /// Nothing kept for this account (or something that is not ours).
+    Missing,
+    /// The store did not answer: a locked collection whose unlock was
+    /// dismissed, a refused access, no store running.
+    Refused,
+}
+
+impl<T> Read<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> Option<U>) -> Read<U> {
+        match self {
+            Read::Found(value) => f(value).map_or(Read::Missing, Read::Found),
+            Read::Missing => Read::Missing,
+            Read::Refused => Read::Refused,
+        }
+    }
+}
+
+/// The reads of one login screen account, as `request_read` asked for them.
+#[derive(Debug)]
+pub struct LoginRead {
+    pub id: u64,
+    /// The remembered hash, when it was asked for.
+    pub password: Option<Read<String>>,
+    /// The second-factor authorization, when it was asked for and the store
+    /// did not refuse the password just before (`None` then: a dismissed
+    /// unlock dialog is not followed by a second one).
+    pub mfa: Option<Read<MfaAuthorization>>,
+}
+
+/// A result of the worker, collected by the app each frame.
+#[derive(Debug)]
+pub enum Done {
+    Read(LoginRead),
+    Stored { id: u64, kept: bool },
+}
+
+/// Reads the remembered hash (when `password`) and the second-factor
+/// authorization (when `mfa`) of this account, on the worker; the answer
+/// comes back from `poll` as `Done::Read` with the returned id. A newer
+/// request supersedes the ones still waiting: only the last runs.
+pub fn request_read(grid: &str, username: &str, password: bool, mfa: bool) -> u64 {
+    let id = next_id();
+    queue(Job::Read {
+        id,
+        grid: grid.to_owned(),
+        username: username.to_owned(),
+        password,
+        mfa,
+    });
+    id
+}
+
+/// The worker's results since the last call.
+pub fn poll() -> Vec<Done> {
+    WORKER.get().map(|worker| worker.done.try_iter().collect()).unwrap_or_default()
+}
+
+/// Waits (at most `limit`) for the queued writes and removals before the
+/// process ends, so that a password the user asked to forget is not left
+/// in the store. A store waiting on its unlock dialog is not waited for.
+pub fn finish_for_exit(limit: std::time::Duration) -> bool {
+    let Some(worker) = WORKER.get() else {
+        return true;
+    };
+    let end = std::time::Instant::now() + limit;
+    while worker.queued.load(std::sync::atomic::Ordering::Acquire) > 0 {
+        if std::time::Instant::now() >= end {
+            log::warn!("credential store still busy at exit");
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
+enum Job {
+    Read {
+        id: u64,
+        grid: String,
+        username: String,
+        password: bool,
+        mfa: bool,
+    },
+    Store {
+        id: u64,
+        grid: String,
+        username: String,
+        hash: String,
+    },
+    Write {
+        service: &'static str,
+        grid: String,
+        username: String,
+        value: String,
+    },
+    Remove {
+        service: &'static str,
+        grid: String,
+        username: String,
+    },
+}
+
+struct Worker {
+    jobs: crossbeam_channel::Sender<Job>,
+    done: crossbeam_channel::Receiver<Done>,
+    /// Jobs sent and not finished yet (`finish_for_exit`).
+    queued: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+static WORKER: std::sync::OnceLock<Worker> = std::sync::OnceLock::new();
+
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn queue(job: Job) {
+    let worker = WORKER.get_or_init(|| {
+        let (jobs, job_rx) = crossbeam_channel::unbounded::<Job>();
+        let (done_tx, done) = crossbeam_channel::unbounded();
+        let queued = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = queued.clone();
+        let spawned = std::thread::Builder::new().name("credential-store".into()).spawn(move || {
+            while let Ok(first) = job_rx.recv() {
+                let mut batch = vec![first];
+                batch.extend(job_rx.try_iter());
+                let total = batch.len();
+                for job in coalesce(batch) {
+                    if let Some(done) = run(&KeyringBackend, job, now()) {
+                        let _ = done_tx.send(done);
+                    }
+                }
+                count.fetch_sub(total, std::sync::atomic::Ordering::AcqRel);
+            }
+        });
+        if let Err(err) = spawned {
+            log::warn!("credential store thread not started: {err}");
+        }
+        Worker { jobs, done, queued }
+    });
+    worker.queued.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if worker.jobs.send(job).is_err() {
+        worker.queued.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// The jobs of one batch in their order, without the reads a later read of
+/// the same batch supersedes (the app only waits for its last request):
+/// account names typed while a locked store waits do not each open an
+/// unlock dialog. Writes and removals all stay, in order.
+fn coalesce(batch: Vec<Job>) -> Vec<Job> {
+    let last_read = batch.iter().rposition(|job| matches!(job, Job::Read { .. }));
+    batch
+        .into_iter()
+        .enumerate()
+        .filter(|(index, job)| !matches!(job, Job::Read { .. }) || Some(*index) == last_read)
+        .map(|(_, job)| job)
+        .collect()
+}
+
+/// The store as the worker uses it (`KeyringBackend`; a memory one in the
+/// tests).
+trait Backend {
+    fn get(&self, service: &str, grid: &str, username: &str) -> Read<String>;
+    fn set(&self, service: &str, grid: &str, username: &str, value: &str) -> bool;
+    fn delete(&self, service: &str, grid: &str, username: &str);
+}
+
+struct KeyringBackend;
+
+impl Backend for KeyringBackend {
+    fn get(&self, service: &str, grid: &str, username: &str) -> Read<String> {
+        let Some(entry) = service_entry(service, grid, username) else {
+            return Read::Missing;
+        };
+        match entry.get_password() {
+            Ok(value) => Read::Found(value),
+            Err(keyring::Error::NoEntry) => Read::Missing,
+            Err(err) => {
+                log::warn!("{service}: remembered credential unreadable: {err}");
+                Read::Refused
+            }
+        }
+    }
+
+    fn set(&self, service: &str, grid: &str, username: &str, value: &str) -> bool {
+        let Some(entry) = service_entry(service, grid, username) else {
+            return false;
+        };
+        match entry.set_password(value) {
+            Ok(()) => true,
+            Err(err) => {
+                log::warn!("{service}: credential not remembered: {err}");
+                false
+            }
+        }
+    }
+
+    fn delete(&self, service: &str, grid: &str, username: &str) {
+        if let Some(entry) = service_entry(service, grid, username) {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(err) => log::warn!("{service}: remembered credential not removed: {err}"),
+            }
+        }
+    }
+}
+
+/// One job on `backend`. The password is read before the authorization,
+/// and a refused password read skips the authorization's: the user who
+/// dismissed the unlock dialog is not asked a second time.
+fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
+    match job {
+        Job::Read {
+            id,
+            grid,
+            username,
+            password,
+            mfa,
+        } => {
+            let password = password.then(|| backend.get(SERVICE, &grid, &username).map(|hash| is_hash(&hash).then_some(hash)));
+            let mfa = (mfa && password != Some(Read::Refused))
+                .then(|| backend.get(MFA_SERVICE, &grid, &username).map(|value| parse_mfa(&value, now)));
+            Some(Done::Read(LoginRead { id, password, mfa }))
+        }
+        Job::Store { id, grid, username, hash } => Some(Done::Stored {
+            id,
+            kept: is_hash(&hash) && backend.set(SERVICE, &grid, &username, &hash),
+        }),
+        Job::Write {
+            service,
+            grid,
+            username,
+            value,
+        } => {
+            backend.set(service, &grid, &username, &value);
             None
         }
-    }
-}
-
-/// Keep `hash` for this user on this grid; false when it was not kept (Linux
-/// without a running Secret Service, a refused write).
-#[must_use]
-pub fn store(grid: &str, username: &str, hash: &str) -> bool {
-    if !is_hash(hash) {
-        return false;
-    }
-    let Some(e) = entry(grid, username) else {
-        return false;
-    };
-    match e.set_password(hash) {
-        Ok(()) => true,
-        Err(err) => {
-            log::warn!("password not remembered: {err}");
-            false
-        }
-    }
-}
-
-/// Whether "Remember password" stays on after a login: a password that was
-/// typed must have reached the store, or the account would claim a password
-/// it does not have; the one read back from the store is already there.
-pub fn stays_remembered(typed: bool, stored: impl FnOnce() -> bool) -> bool {
-    !typed || stored()
-}
-
-pub fn forget(grid: &str, username: &str) {
-    if let Some(e) = entry(grid, username) {
-        match e.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(err) => log::warn!("remembered password not removed: {err}"),
+        Job::Remove { service, grid, username } => {
+            backend.delete(service, &grid, &username);
+            None
         }
     }
 }
@@ -384,24 +613,164 @@ mod tests {
         assert_eq!(account(" Second Life ", " Prenom.Nom "), "Second Life|prenom.nom");
     }
 
+    /// A store whose every call is counted; `refuse` answers like a locked
+    /// collection whose unlock dialog was dismissed.
+    #[derive(Default)]
+    struct MemoryBackend {
+        kept: std::cell::RefCell<std::collections::HashMap<(String, String), String>>,
+        calls: std::cell::RefCell<Vec<String>>,
+        refuse: bool,
+    }
+
+    impl Backend for MemoryBackend {
+        fn get(&self, service: &str, grid: &str, username: &str) -> Read<String> {
+            self.calls.borrow_mut().push(format!("get {service}"));
+            if self.refuse {
+                return Read::Refused;
+            }
+            self.kept
+                .borrow()
+                .get(&(service.to_owned(), account(grid, username)))
+                .cloned()
+                .map_or(Read::Missing, Read::Found)
+        }
+        fn set(&self, service: &str, grid: &str, username: &str, value: &str) -> bool {
+            self.calls.borrow_mut().push(format!("set {service}"));
+            if self.refuse {
+                return false;
+            }
+            self.kept
+                .borrow_mut()
+                .insert((service.to_owned(), account(grid, username)), value.to_owned());
+            true
+        }
+        fn delete(&self, service: &str, grid: &str, username: &str) {
+            self.calls.borrow_mut().push(format!("delete {service}"));
+            self.kept.borrow_mut().remove(&(service.to_owned(), account(grid, username)));
+        }
+    }
+
+    const HASH: &str = "$1$098f6bcd4621d373cade4e832627b4f6";
+
+    fn read(id: u64, password: bool, mfa: bool) -> Job {
+        Job::Read {
+            id,
+            grid: "test-grid".into(),
+            username: "synthetic.resident".into(),
+            password,
+            mfa,
+        }
+    }
+
+    fn login_read(backend: &MemoryBackend, password: bool, mfa: bool) -> LoginRead {
+        match run(backend, read(7, password, mfa), 1_000_000) {
+            Some(Done::Read(read)) => read,
+            other => panic!("not a read: {other:?}"),
+        }
+    }
+
     #[test]
-    fn a_failed_save_turns_remember_password_off() {
-        assert!(stays_remembered(true, || true));
-        assert!(!stays_remembered(true, || false));
-        // Logging in with the stored hash saves nothing, and cannot fail.
-        assert!(stays_remembered(false, || panic!("nothing to save")));
+    fn a_refused_password_read_does_not_ask_for_the_authorization_too() {
+        let locked = MemoryBackend {
+            refuse: true,
+            ..MemoryBackend::default()
+        };
+        let read = login_read(&locked, true, true);
+        assert_eq!(read.id, 7);
+        assert_eq!(read.password, Some(Read::Refused));
+        assert!(read.mfa.is_none());
+        // one unlock dialog, not two
+        assert_eq!(*locked.calls.borrow(), ["get Aurora Viewer"]);
+        // the authorization alone (Remember password off) still asks once
+        let read = login_read(&locked, false, true);
+        assert_eq!((read.password, read.mfa), (None, Some(Read::Refused)));
+    }
+
+    #[test]
+    fn the_password_is_read_before_the_authorization() {
+        let store = MemoryBackend::default();
+        let authorization = MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000_000);
+        store.set(
+            MFA_SERVICE,
+            "test-grid",
+            "synthetic.resident",
+            &serde_json::to_string(&authorization).expect("json"),
+        );
+        store.calls.borrow_mut().clear();
+        let read = login_read(&store, true, true);
+        assert_eq!(*store.calls.borrow(), ["get Aurora Viewer", "get Aurora Viewer MFA"]);
+        assert_eq!(read.password, Some(Read::Missing));
+        assert!(matches!(read.mfa, Some(Read::Found(ref found)) if found.hash == "synthetic-mfa"));
+        // something kept that is not a login hash is not used
+        store.set(SERVICE, "test-grid", "synthetic.resident", "not-a-hash");
+        assert_eq!(login_read(&store, true, false).password, Some(Read::Missing));
+        store.set(SERVICE, "test-grid", "synthetic.resident", HASH);
+        let read = login_read(&store, true, false);
+        assert_eq!(read.password, Some(Read::Found(HASH.to_owned())));
+        assert!(read.mfa.is_none());
+    }
+
+    #[test]
+    fn a_store_answers_whether_the_hash_was_kept() {
+        let store = MemoryBackend::default();
+        let job = |hash: &str| Job::Store {
+            id: 3,
+            grid: "test-grid".into(),
+            username: "synthetic.resident".into(),
+            hash: hash.into(),
+        };
+        assert!(matches!(run(&store, job(HASH), 0), Some(Done::Stored { id: 3, kept: true })));
+        assert!(matches!(run(&store, job("hunter2"), 0), Some(Done::Stored { kept: false, .. })));
+        let locked = MemoryBackend {
+            refuse: true,
+            ..MemoryBackend::default()
+        };
+        assert!(matches!(run(&locked, job(HASH), 0), Some(Done::Stored { kept: false, .. })));
+        let remove = Job::Remove {
+            service: SERVICE,
+            grid: "test-grid".into(),
+            username: "synthetic.resident".into(),
+        };
+        assert!(run(&store, remove, 0).is_none());
+        assert_eq!(login_read(&store, true, false).password, Some(Read::Missing));
+    }
+
+    #[test]
+    fn only_the_last_waiting_read_runs_and_every_write_stays_in_order() {
+        let remove = |service| Job::Remove {
+            service,
+            grid: "test-grid".into(),
+            username: "synthetic.resident".into(),
+        };
+        let batch = vec![
+            read(1, true, true),
+            remove(SERVICE),
+            read(2, true, true),
+            remove(MFA_SERVICE),
+            read(3, false, true),
+        ];
+        let kept: Vec<String> = coalesce(batch)
+            .into_iter()
+            .map(|job| match job {
+                Job::Read { id, .. } => format!("read {id}"),
+                Job::Remove { service, .. } => format!("remove {service}"),
+                Job::Store { .. } | Job::Write { .. } => unreachable!(),
+            })
+            .collect();
+        assert_eq!(kept, ["remove Aurora Viewer", "remove Aurora Viewer MFA", "read 3"]);
+        assert!(coalesce(Vec::new()).is_empty());
     }
 
     /// Real round trip through the system store (run by hand:
-    /// `cargo test -p aurora-viewer credentials -- --ignored`).
+    /// `cargo test --workspace credentials -- --ignored`).
     #[test]
     #[ignore]
     fn store_round_trip() {
         let (grid, user) = ("test-grid", "aurora-selftest");
         let h = "$1$00000000000000000000000000000000";
-        assert!(store(grid, user, h));
-        assert_eq!(load(grid, user).as_deref(), Some(h));
-        forget(grid, user);
-        assert_eq!(load(grid, user), None);
+        assert!(KeyringBackend.set(SERVICE, grid, user, h));
+        assert_eq!(KeyringBackend.get(SERVICE, grid, user), Read::Found(h.to_owned()));
+        KeyringBackend.delete(SERVICE, grid, user);
+        assert_eq!(KeyringBackend.get(SERVICE, grid, user), Read::Missing);
     }
 }

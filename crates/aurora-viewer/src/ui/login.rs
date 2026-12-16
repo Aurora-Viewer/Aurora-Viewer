@@ -43,6 +43,18 @@ pub mod vr_start_notice;
 
 const REMEMBERED_PASSWORD_MASK: &str = "••••••••••••••••";
 
+/// One read of the credential store for the login screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreRead {
+    pub id: u64,
+    /// The grid and user name it reads.
+    pub key: (String, String),
+    /// Whether it reads the remembered password (and not only the
+    /// second-factor authorization).
+    pub password: bool,
+    pub mfa: bool,
+}
+
 #[derive(Default)]
 pub struct LoginForm {
     pub accounts: Vec<crate::login_accounts::Account>,
@@ -117,6 +129,19 @@ pub struct LoginForm {
     pub stored: Option<String>,
     /// Grid and user name `stored` was read for.
     pub stored_for: Option<(String, String)>,
+    /// The credential store's read in flight for the shown account
+    /// (`credentials::request_read`, off the frame: a locked store waits on
+    /// its unlock dialog).
+    pub store_read: Option<StoreRead>,
+    /// The store did not give the remembered password (locked and its
+    /// unlock dismissed, access refused, no store running): the form says
+    /// so, and the account keeps Remember password.
+    pub store_refused: bool,
+    /// "Try again" was pressed under that message.
+    pub store_retry: bool,
+    /// The save of the password typed for the last login, until the store
+    /// answers (`credentials::store`): its id and the account.
+    pub store_save: Option<(u64, (String, String))>,
     /// A place given from outside (command line, a link of a web page):
     /// where the next login starts, whatever the account's choice, shown in
     /// the start menus (FSPanelLogin::onUpdateStartSLURL). Not saved.
@@ -390,6 +415,27 @@ fn field(
 }
 
 /// Where "Remember password" keeps the login hash on this system.
+impl LoginForm {
+    /// The remembered password of the shown account is still being read.
+    pub fn store_waiting(&self) -> bool {
+        self.store_read.as_ref().is_some_and(|read| read.password)
+    }
+}
+
+/// What the form says about the credential store, under the password: the
+/// read still waiting (the store may be showing its unlock dialog), or the
+/// store that did not give the remembered password, with Try again.
+fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm) {
+    if form.store_waiting() {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-waiting")).size(12.0).color(p.muted));
+    } else if form.store_refused {
+        ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-refused")).size(12.0).color(p.warn));
+        if widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry")).clicked() {
+            form.store_retry = true;
+        }
+    }
+}
+
 fn remember_password_hint() -> &'static str {
     if cfg!(windows) {
         aurora_i18n::tr!("ui-login-stored-in-windows-credential-manager-as-the-hash-sent")
@@ -1015,6 +1061,9 @@ pub fn show(
                         &mut form.password,
                         Some(&mut form.show_password),
                     );
+                    if form.password.is_empty() {
+                        store_notice(ui, p, form);
+                    }
                     let mut mfa = None;
                     if form.show_mfa {
                         ui.add_space(4.0);

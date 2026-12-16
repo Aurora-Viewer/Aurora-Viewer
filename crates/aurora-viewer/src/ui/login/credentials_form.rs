@@ -128,6 +128,9 @@ pub fn content(
                     aurora_i18n::tr!("ui-login-remember-password"),
                 )
                 .on_hover_text(super::remember_password_hint());
+                if form.password.is_empty() {
+                    super::store_notice(ui, p, form);
+                }
                 Some(response)
             } else {
                 None

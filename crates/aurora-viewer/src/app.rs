@@ -5347,21 +5347,16 @@ impl App {
                 let (uri, user) = (self.settings.login_uri(), self.settings.username.clone());
                 if self.settings.remember_password {
                     let typed = !self.login_form.password.is_empty();
-                    let refused = self.demo && std::env::var_os("AURORA_DEMO_REMEMBER_REFUSED").is_some();
-                    let kept = !refused
-                        && crate::credentials::stays_remembered(typed, || {
-                            crate::credentials::store(&uri, &user, &aurora_net::login::login_hash(&uri, &self.login_form.password))
-                        });
-                    if !kept {
-                        // Aurora's own: the Legacy Viewer's bin_conf.dat file has no store to miss.
-                        self.settings.remember_password = false;
-                        self.world.system_notice(
-                            aurora_i18n::tr!("app-password-not-remembered"),
-                            crate::world::notice_topics::Topic::Warning,
-                        );
-                        if !self.demo {
-                            self.settings.save();
+                    if self.demo {
+                        // the demo never reaches the system store
+                        if std::env::var_os("AURORA_DEMO_REMEMBER_REFUSED").is_some() {
+                            self.password_not_remembered();
                         }
+                    } else if typed {
+                        // the store answers on its own thread (`poll_credentials`)
+                        let hash = aurora_net::login::login_hash(&uri, &self.login_form.password);
+                        let id = crate::credentials::store(&uri, &user, &hash);
+                        self.login_form.store_save = Some((id, (uri.clone(), user.trim().to_lowercase())));
                     }
                 } else {
                     crate::credentials::forget(&uri, &user);
@@ -12256,6 +12251,7 @@ impl App {
             return;
         }
         self.update_notice();
+        self.poll_credentials();
         self.update_render_info();
         // Aurora's media plugins: downloaded once, when none are found (the
         // web pages of the profiles need them even with media disabled), and
@@ -20100,7 +20096,6 @@ impl App {
                 );
             }
         }
-        self.sync_remembered_mfa(&key);
         // Derez snapshots retain texture IDs until the transition completes.
         if self.login_form.transition.is_none() {
             self.login_form.places.poll(&self.egui_ctx, &mut self.login_form.accounts);
@@ -20119,6 +20114,13 @@ impl App {
         }
         let was_checked = self.login_form.remember_checked;
         let changed = self.login_form.stored_for.as_ref() != Some(&key);
+        let retry = std::mem::take(&mut self.login_form.store_retry);
+        if changed || retry {
+            self.login_form.store_refused = false;
+        }
+        if retry {
+            self.login_form.mfa_for = None;
+        }
         if changed {
             if self.login_form.stored_for.is_some() {
                 self.login_form.password.clear();
@@ -20135,6 +20137,7 @@ impl App {
         }
         self.login_form.remember_checked = self.settings.remember_password;
         if !self.settings.remember_password {
+            self.login_form.store_refused = false;
             if self.login_form.stored.take().is_some() {
                 crate::credentials::forget(&key.0, &key.1);
                 if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
@@ -20142,21 +20145,121 @@ impl App {
                     crate::login_accounts::save(&mut self.login_form.accounts, account);
                 }
             }
-            return;
         }
-        if changed || !was_checked {
-            self.login_form.stored = crate::credentials::load(&key.0, &key.1);
-            self.login_form.stored_for = Some(key);
+        let password = self.settings.remember_password && (changed || !was_checked || retry);
+        self.request_store_read(&key, password);
+        if self.login_form.store_read.is_some() {
+            // the answer comes from another thread: look again soon
+            self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 
-    fn sync_remembered_mfa(&mut self, key: &(String, String)) {
-        if self.demo || self.login_form.mfa_for.as_ref() == Some(key) {
+    /// Asks the credential store's thread for what the shown account still
+    /// lacks: its remembered password (`password`) and its second-factor
+    /// authorization (until `mfa_for` names it). A read already waiting for
+    /// this account and covering both is left to finish; otherwise a new one
+    /// takes its place, and the old answer is dropped (`apply_store_read`).
+    fn request_store_read(&mut self, key: &(String, String), password: bool) {
+        let mfa = self.login_form.mfa_for.as_ref() != Some(key);
+        let waiting = self.login_form.store_read.as_ref().filter(|read| read.key == *key);
+        let (password, mfa) = match waiting {
+            Some(read) if (read.password || !password) && (read.mfa || !mfa) => return,
+            Some(read) => (password || read.password, mfa || read.mfa),
+            None if !password && !mfa => {
+                self.login_form.store_read = None;
+                return;
+            }
+            None => (password, mfa),
+        };
+        let id = crate::credentials::request_read(&key.0, &key.1, password, mfa);
+        self.login_form.stored_for = Some(key.clone());
+        self.login_form.store_read = Some(ui::login::StoreRead {
+            id,
+            key: key.clone(),
+            password,
+            mfa,
+        });
+    }
+
+    /// The store did not keep the password typed for the login: Remember
+    /// password goes off, and the nearby chat says so. Aurora's own: the
+    /// Legacy Viewer's bin_conf.dat file has no store to miss.
+    fn password_not_remembered(&mut self) {
+        self.settings.remember_password = false;
+        self.world.system_notice(
+            aurora_i18n::tr!("app-password-not-remembered"),
+            crate::world::notice_topics::Topic::Warning,
+        );
+        if !self.demo {
+            self.settings.save();
+        }
+    }
+
+    /// The credential store's answers: a read for the login screen (dropped
+    /// when the account or the request changed since), and the save of the
+    /// password typed for the last login.
+    fn poll_credentials(&mut self) {
+        for done in crate::credentials::poll() {
+            match done {
+                crate::credentials::Done::Read(read) => self.apply_store_read(read),
+                crate::credentials::Done::Stored { id, kept } => {
+                    let Some((_, key)) = self.login_form.store_save.take_if(|(save, _)| *save == id) else {
+                        continue;
+                    };
+                    if !kept {
+                        self.password_not_remembered();
+                        // the account was saved with the login: it no longer claims the password
+                        if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+                            account.remember_password = false;
+                            crate::login_accounts::save(&mut self.login_form.accounts, account);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_store_read(&mut self, read: crate::credentials::LoginRead) {
+        let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        let Some(request) = self.login_form.store_read.take_if(|request| request.id == read.id) else {
+            return;
+        };
+        if request.key != key {
             return;
         }
-        self.login_form.mfa_authorization = crate::credentials::load_mfa(&key.0, &key.1);
+        use crate::credentials::Read;
+        if let Some(password) = read.password
+            && self.settings.remember_password
+        {
+            self.login_form.store_refused = password == Read::Refused;
+            self.login_form.stored = match password {
+                Read::Found(hash) => Some(hash),
+                Read::Missing | Read::Refused => None,
+            };
+        }
+        if request.mfa {
+            let (authorization, answered) = match read.mfa {
+                Some(Read::Found(authorization)) => (Some(authorization), true),
+                Some(Read::Missing) => (None, true),
+                // refused, or not asked after a refused password
+                Some(Read::Refused) | None => (None, false),
+            };
+            self.apply_remembered_mfa(&key, authorization, answered);
+        }
+    }
+
+    /// The account's second-factor authorization as the store gave it (none
+    /// when the store did not answer: `answered` false, and the old global
+    /// value waits for a store that answers).
+    fn apply_remembered_mfa(
+        &mut self,
+        key: &(String, String),
+        authorization: Option<crate::credentials::MfaAuthorization>,
+        answered: bool,
+    ) {
+        self.login_form.mfa_authorization = authorization;
         // Migrate the old global value only for the user/grid it was saved with.
-        if !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
+        if answered && !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
             if self.login_form.mfa_authorization.is_none() {
                 let authorization = crate::credentials::MfaAuthorization::renewed(
                     std::mem::take(&mut self.settings.mfa_hash),
@@ -28225,6 +28328,9 @@ impl ApplicationHandler for App {
     /// the browsers' private profiles were cleaned up).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.hide_windows_for_exit();
+        // a password the user asked to forget leaves the store before the
+        // process ends (a store waiting on its unlock dialog is not waited for)
+        crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
         // The background jobs end before the process does: a texture decode
