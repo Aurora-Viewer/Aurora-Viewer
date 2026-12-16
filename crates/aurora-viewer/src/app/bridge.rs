@@ -129,10 +129,10 @@ impl App {
         for command in std::mem::take(&mut self.bridge_runtime.commands) {
             self.send(command);
         }
+        let endpoint = self.sync_bridge_queries();
         if interrupted {
             return;
         }
-        let endpoint = self.sync_bridge_queries();
         let (command, message) = self.bridge_services.update(endpoint.as_ref(), Instant::now());
         if let Some(command) = command {
             self.send(command);
@@ -160,18 +160,15 @@ impl App {
         }
     }
     pub(super) fn sync_bridge_queries(&mut self) -> Option<aurora_net::bridge::Endpoint> {
-        if self.net.stats.connectivity.interrupted() {
-            return None;
-        }
-        let endpoint = if self.in_world() && !self.world.teleporting {
+        let endpoint = if self.in_world() {
             self.bridge_runtime.query_endpoint()
         } else {
             None
         };
-        if let Some(message) = self
+        let (endpoint, message) = self
             .bridge_services
-            .sync(self.world.agent_id, self.world.main_region, endpoint.as_ref())
-        {
+            .sync_world(&self.world, endpoint, self.net.stats.connectivity.interrupted());
+        if let Some(message) = message {
             self.world.system_message(message);
         }
         endpoint

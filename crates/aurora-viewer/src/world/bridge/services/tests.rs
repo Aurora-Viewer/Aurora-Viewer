@@ -281,6 +281,33 @@ fn radar_world() -> (crate::world::World, RegionHandle, aurora_net::objects::Obj
     world.objects.refresh_labelled();
     (world, region, avatar)
 }
+
+#[test]
+fn teleport_during_an_outage_discards_an_in_flight_inspection() {
+    let (mut world, _, _) = radar_world();
+    let mut services = Services::default();
+    let now = Instant::now();
+    let object = id(42);
+    let (target, _) = services.sync_world(&world, Some(endpoint()), false);
+    assert!(services.inspect_object(object, now, &HashMap::new()));
+    let request = command_request(services.update(target.as_ref(), now).0);
+
+    // Simulator silence alone pauses new queries without invalidating the session.
+    let (target, message) = services.sync_world(&world, Some(endpoint()), true);
+    assert!(target.is_none() && message.is_none());
+    assert!(services.owns(request));
+
+    // The local teleport begins before the HTTP reply and before any region change.
+    world.begin_teleport(true);
+    let (target, message) = services.sync_world(&world, Some(endpoint()), true);
+    assert!(target.is_none());
+    assert!(!services.owns(request));
+    assert_eq!(message.as_deref(), Some(aurora_i18n::tr!("bridge-query-interrupted")));
+    let reply = Ok(Reply::ObjectInfo(object_info(object)));
+    assert!(services.reply(request, reply, now + Duration::from_secs(2)).is_none());
+    assert!(services.sync_world(&world, Some(endpoint()), true).1.is_none());
+}
+
 fn high_coarse(world: &mut crate::world::World, region: RegionHandle) {
     let _ = world.apply(NetEvent::CoarseLocations {
         handle: region,

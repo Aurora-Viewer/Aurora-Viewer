@@ -66,9 +66,22 @@ pub struct Services {
 }
 
 impl Services {
+    /// Keep tracking the actual session even when outbound traffic is paused.
+    /// A teleport invalidates in-flight replies, simulator silence alone does not.
+    pub fn sync_world(
+        &mut self,
+        world: &crate::world::World,
+        endpoint: Option<Endpoint>,
+        interrupted: bool,
+    ) -> (Option<Endpoint>, Option<String>) {
+        let endpoint = endpoint.filter(|_| !world.teleporting);
+        let message = self.sync(world.agent_id, world.main_region, endpoint.as_ref());
+        (endpoint.filter(|_| !interrupted), message)
+    }
+
     /// Reject late replies after teleport, relog, repair or endpoint rotation.
     /// A queued inspection survives initial provisioning, not a region change.
-    pub fn sync(&mut self, agent: Uuid, region: Option<RegionHandle>, endpoint: Option<&Endpoint>) -> Option<String> {
+    fn sync(&mut self, agent: Uuid, region: Option<RegionHandle>, endpoint: Option<&Endpoint>) -> Option<String> {
         let session = endpoint.map(|e| e.token);
         let place_changed = self.agent != agent || self.region != region;
         let changed = place_changed || self.session != session;
