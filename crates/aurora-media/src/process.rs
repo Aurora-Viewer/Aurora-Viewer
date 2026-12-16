@@ -118,6 +118,31 @@ fn is_web_page_plugin(plugin_file: &Path) -> bool {
         .is_some_and(|stem| stem.to_string_lossy().trim_start_matches("lib") == "media_plugin_cef")
 }
 
+/// Chromium's switch that states the computer's class for its on-device AI
+/// model instead of measuring it, at 8, `kGpuBlocked`: the value Chromium
+/// gives Chrome for Testing, outside the classes a model runs on (3 to 6).
+const ON_DEVICE_MODEL_CLASS: &str = "--optimization-guide-performance-class=8";
+
+/// What SLPlugin is started with after the port.
+///
+/// Three minutes after its start, the Chromium of a web page plugin starts a
+/// service (OnDeviceModelService) that makes a device on the graphics card,
+/// only to rate it for an AI model the viewer does not use (#4098). With the
+/// class stated, Chromium has nothing to measure and does not start it
+/// (`PerformanceClassifier`, Chromium 152).
+///
+/// Windows only: there SLPlugin reads the port at the start of its command
+/// line and leaves the rest, which CEF reads from the process. On Linux and
+/// macOS Dullahan hands CEF an empty command line, so the switch would go
+/// nowhere.
+fn launcher_switches(plugin_file: &Path, windows: bool) -> &'static [&'static str] {
+    if windows && is_web_page_plugin(plugin_file) {
+        &[ON_DEVICE_MODEL_CLASS]
+    } else {
+        &[]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcState {
     /// Listening, process launched, waiting for its connection.
@@ -166,14 +191,16 @@ impl PluginProcess {
     }
 
     /// Bind the listening socket and launch `launcher` (SLPlugin) with the
-    /// port as its only argument, in `plugin_dir`, with `env` added to its
-    /// environment.
+    /// port as its argument (then `launcher_switches`), in `plugin_dir`, with
+    /// `env` added to its environment.
     pub fn launch(launcher: &Path, plugin_dir: &Path, plugin_file: &Path, env: &[(String, String)]) -> std::io::Result<PluginProcess> {
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let mut cmd = Command::new(launcher);
-        cmd.arg(port.to_string()).current_dir(plugin_dir);
+        cmd.arg(port.to_string())
+            .args(launcher_switches(plugin_file, cfg!(windows)))
+            .current_dir(plugin_dir);
         cmd.envs(env.iter().map(|(name, value)| (name, value)));
         #[cfg(windows)]
         {
@@ -954,6 +981,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(!listed(id), "no longer counted once it has quit");
+    }
+
+    #[test]
+    fn only_a_web_page_on_windows_gets_the_chromium_switch() {
+        let web = Path::new("media_plugin_cef.dll");
+        assert_eq!(launcher_switches(web, true), ["--optimization-guide-performance-class=8"]);
+        assert!(launcher_switches(Path::new("media_plugin_libvlc.dll"), true).is_empty());
+        assert!(launcher_switches(Path::new("libmedia_plugin_cef.so"), false).is_empty());
+        assert!(launcher_switches(Path::new("media_plugin_cef.dylib"), false).is_empty());
     }
 
     #[test]
