@@ -479,7 +479,10 @@ impl Recorder {
     /// triangles and thread scalars ride on its last phase, its
     /// video-memory work on counters every fourth packet. Each frame
     /// also carries frame_ms, work_ms and fps counters (fps is
-    /// 1000/frame_ms). Named steps ride
+    /// 1000/frame_ms, clamped at 1000 so a near-empty startup frame
+    /// does not read as a thousand frames a second; a `pace_ms` that
+    /// never moved and worker groups that never woke are omitted).
+    /// Named steps ride
     /// their own lane. Sub-parts nest
     /// inside their
     /// lap, laid in order from the lap's start: their durations are
@@ -641,12 +644,14 @@ impl Recorder {
                     frame.start_us,
                     &format!("{:.3}", work_us as f64 / 1000.0),
                 );
+                // clamped: a startup frame of a few hundred microseconds
+                // would otherwise read as over a thousand frames a second
                 counter(
                     &mut out,
                     &mut first,
                     "fps",
                     frame.start_us,
-                    &format!("{:.1}", 1_000_000.0 / total_us as f64),
+                    &format!("{:.1}", (1_000_000.0 / total_us as f64).min(1000.0)),
                 );
                 counter(
                     &mut out,
@@ -717,6 +722,10 @@ impl Recorder {
             steps_end = step_cursor;
         }
         let gpu_totals: HashMap<u64, f32> = self.gpus.iter().map(|g| (g.index, g.spans.iter().map(|s| s.2).sum())).collect();
+        // pace_ms counts only the wait of the GPU frame pacing (and a
+        // Linux DLSS present pace): on a plain run it never moves, and
+        // a flat zero track says nothing pacing_ms does not
+        let pace_live = self.renders.iter().any(|r| r.pace_ms > 0.0);
         let mut render_end = 0u64;
         for sample in &self.renders {
             // the packet's counts ride on its last phase (poll, when it
@@ -805,6 +814,9 @@ impl Recorder {
                     ("pace_ms", sample.pace_ms),
                     ("input_ms", sample.input_ms),
                 ] {
+                    if name == "pace_ms" && !pace_live {
+                        continue;
+                    }
                     counter(&mut out, &mut first, name, sample.start_us, &format!("{:.3}", value.max(0.0)));
                 }
             }
@@ -831,8 +843,21 @@ impl Recorder {
                 gpu_end = ts + dur;
             }
         }
+        // groups that never woke in the whole window leave no track:
+        // dozens of flat zero lines only bury the ones that ran (a
+        // group that ran and went idle still falls to zero, above)
+        let live_groups: std::collections::HashSet<&str> = self
+            .workers
+            .iter()
+            .flat_map(|w| w.groups.iter())
+            .filter(|(_, pct, busiest, _)| *pct > 0.0 || *busiest > 0.0)
+            .map(|(group, _, _, _)| group.as_str())
+            .collect();
         for sample in &self.workers {
             for (group, pct, busiest, threads) in &sample.groups {
+                if !live_groups.contains(group.as_str()) {
+                    continue;
+                }
                 let esc = json_escape(group);
                 counter(&mut out, &mut first, &esc, sample.at_us, &format!("{pct:.1}"));
                 counter(
@@ -1187,6 +1212,60 @@ mod tests {
         assert!(json.contains("\"memory private\":56.7"), "{json}");
         assert!(json.contains("\"memory peak\":200.0"), "{json}");
         assert!(json.contains("\"page faults/s\":12.5"), "{json}");
+    }
+
+    #[test]
+    fn fps_is_clamped_so_a_tiny_startup_frame_is_no_thousand_fps() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(0.001, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(json.contains("\"fps\":1000.0"), "{json}");
+        assert!(!json.contains("1000000"), "{json}");
+    }
+
+    #[test]
+    fn pace_counter_is_omitted_when_it_never_moved() {
+        let t0 = Instant::now();
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        let still = |rec: &mut Recorder, pace_ms: f32| {
+            for index in [4, 5] {
+                let stats = RenderStats {
+                    frame_index: index,
+                    render_started: Some(t0 + Duration::from_millis(index)),
+                    cpu_phases: phases,
+                    pace_ms,
+                    ..Default::default()
+                };
+                rec.record_render(&stats);
+            }
+        };
+        let mut rec = Recorder::default();
+        still(&mut rec, 0.0);
+        let json = rec.to_json();
+        assert!(!json.contains("\"name\":\"pace_ms\",\"ph\":\"C\""), "{json}");
+        let mut rec = Recorder::default();
+        still(&mut rec, 2.5);
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"pace_ms\",\"ph\":\"C\""), "{json}");
+    }
+
+    #[test]
+    fn worker_groups_that_never_woke_leave_no_track() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.workers.push_back(WorkerSample {
+            at_us: 500,
+            groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1), ("aurora-jobs".to_string(), 10.0, 5.0, 2)],
+            memory_mb: None,
+        });
+        let json = rec.to_json();
+        assert!(!json.contains("aurora-never"), "{json}");
+        assert!(json.contains("\"aurora-jobs\":10.0"), "{json}");
     }
 
     #[test]
