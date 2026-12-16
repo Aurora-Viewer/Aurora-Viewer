@@ -576,7 +576,7 @@ impl App {
             self.camera.position,
             self.camera.forward(),
             self.camera.view_up(),
-            self.camera.fov_y,
+            self.camera.steady_fov(),
         )
     }
 

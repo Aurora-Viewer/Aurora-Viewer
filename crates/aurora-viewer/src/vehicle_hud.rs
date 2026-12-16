@@ -226,7 +226,7 @@ const JUMP: f64 = 400.0;
 /// simulator's physics, steady between its updates), else the one of
 /// where we are drawn: a seat moved by its script without keyframed
 /// motion reports none of its own.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Motion {
     last: Option<(Instant, DVec3)>,
     pub velocity: Vec3,
