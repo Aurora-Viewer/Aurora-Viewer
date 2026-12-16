@@ -526,10 +526,11 @@ impl Journal {
             .is_some_and(|last| !last.removed && last.at >= removal.asked)
     }
 
-    /// A removal of the entry asked after the save `at` was done: the save
-    /// is not written (it would bring back what the user forgot after).
-    fn outdates(&self, service: &str, written: &str, at: u64) -> bool {
-        self.last_of(service, written).is_some_and(|last| last.removed && last.at > at)
+    /// A save or a removal of the entry asked after the save `at` was
+    /// done: the save is not written (it would bring back what the user
+    /// forgot after, or put an older password over a newer one).
+    fn newer_than(&self, service: &str, written: &str, at: u64) -> Option<&Last> {
+        self.last_of(service, written).filter(|last| last.at > at)
     }
 
     /// The newest time the file names, the floor of this session's
@@ -1022,10 +1023,11 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
                 Job::Read { .. } | Job::Remove { .. } | Job::Resume => return,
             };
             let _order = store_order(path);
-            // a removal asked after it was done meanwhile, by any viewer
-            if read_journal(path).outdates(written.service, &written.account, written.at) {
+            // a newer save or removal was done meanwhile, by any viewer:
+            // kept, as far as the user is concerned, only after a save
+            if let Some(last) = read_journal(path).newer_than(written.service, &written.account, written.at) {
                 if let Job::Store { id, .. } = job {
-                    let _ = done.send(Done::Stored { id, kept: false });
+                    let _ = done.send(Done::Stored { id, kept: !last.removed });
                 }
                 return;
             }
@@ -1565,7 +1567,11 @@ mod tests {
         change_journal(&path, None, |journal| journal.removed(&mfa)).expect("written");
         let journal = read_journal(&path);
         assert!(journal.removals.is_empty());
-        assert!(journal.outdates(MFA_SERVICE, &account("test-grid", "synthetic.resident"), 10));
+        assert!(
+            journal
+                .newer_than(MFA_SERVICE, &account("test-grid", "synthetic.resident"), 10)
+                .is_some_and(|last| last.removed)
+        );
         std::fs::remove_file(&path).expect("removed");
         // an unreadable file gives nothing, and a new removal replaces it whole
         std::fs::write(&path, b"not json").expect("write");
@@ -1625,9 +1631,13 @@ mod tests {
             // a later removal done: a save asked before it, late, is not
             // written; one asked after it is
             journal.removed(&removal(service, "synthetic.resident", 5));
-            assert!(journal.outdates(service, &written, 4));
-            assert!(!journal.outdates(service, &written, 5), "a tie goes to the save");
-            assert!(!journal.outdates(other, &written, 4));
+            assert!(journal.newer_than(service, &written, 4).is_some_and(|last| last.removed));
+            assert!(journal.newer_than(service, &written, 5).is_none(), "a tie goes to the save");
+            assert!(journal.newer_than(other, &written, 4).is_none());
+            // a save asked before another viewer's newer one is not written
+            // over it either
+            journal.kept(service, &written, 8);
+            assert!(journal.newer_than(service, &written, 6).is_some_and(|last| !last.removed));
             assert_eq!(journal.latest(), 5);
         }
     }
@@ -1723,6 +1733,17 @@ mod tests {
         settle(&store, &path, late(400), &done);
         assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
         assert_eq!(login_read_of(&store, user), Some(Read::Found(HASH.to_owned())));
+        // an older save that comes late does not write over the newer one
+        let older = Job::Store {
+            id: next_id(),
+            grid: "test-grid".into(),
+            username: user.into(),
+            hash: "$1$00000000000000000000000000000000".into(),
+            asked: 350,
+        };
+        settle(&store, &path, older, &done);
+        assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
+        assert_eq!(login_read_of(&store, user), Some(Read::Found(HASH.to_owned())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1798,7 +1819,7 @@ mod tests {
         // comes after it
         let journal = read_journal(&path);
         assert!(journal.removals.is_empty());
-        assert!(!journal.outdates(SERVICE, &account("test-grid", user), 200));
+        assert!(journal.newer_than(SERVICE, &account("test-grid", user), 200).is_none());
         let save = Job::Store {
             id: next_id(),
             grid: "test-grid".into(),
