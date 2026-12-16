@@ -129,7 +129,7 @@ struct Frame {
     screen: vec4<f32>,          // width, height, 1/w, 1/h
     misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored)
     clip_plane: vec4<f32>,      // reflection passes: keep dot(n, p) + w >= 0
-    cam_right: vec4<f32>,       // camera right axis, w unused
+    cam_right: vec4<f32>,       // camera right axis, w 1 when the distant rain is drawn (env.wgsl `rain_far_drawn`)
     cam_up: vec4<f32>,          // camera up axis, camera-local macro waterline
     water_fog: vec4<f32>,       // linear fog color, w density (kd)
     water_params: vec4<f32>,    // x ks, y fresnel scale, z fresnel offset, w blur multiplier
@@ -351,6 +351,8 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// No water or snow marked in any of this frame's joint palettes.
+const FOLD_AVATAR_DRY: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;
@@ -697,7 +699,11 @@ struct SkinBind {
 @group(1) @binding(4) var<storage, read> prev_models: array<mat4x4<f32>>;
 // The avatars' wet memory (types.rs AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS;
 // object.wgsl avatar_wet_memory).
-@group(1) @binding(5) var<storage, read> avatar_wet: array<vec4<u32>>;
+struct AvatarData {
+    wet: array<vec4<u32>, 8192>,
+    products: array<mat4x4<f32>>,
+};
+@group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)
@@ -2070,14 +2076,14 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
     if (frame_water_air().y >= 0.5) { return false; }
     if (camera_underwater()) { return true; }
     // (with the wind's waves, under the surface drawn here:
-    // water_fx_under_waves)
+    // water_fx_under_waves_noinline)
     // (a reflection has no water drawn to ask, and what is under the still
     // water is cut away from it: the waves worked out again there, four
     // times a pixel, cost more than the rest of the reflection)
     if (water_fx_on(1u) && !in_reflection_pass()) {
         let drawn = water_drawn_over(world_pos);
         if (drawn >= 0) { return drawn == 1; }
-        return water_fx_under_waves(world_pos);
+        return water_fx_under_waves_noinline(world_pos);
     }
     // (past the connected regions, the void water's own level: far terrain)
     return world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy));
@@ -4387,6 +4393,54 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
     }
     return o;
 }
+// The spectrum's displacement at `p` as the water's mesh can show it where
+// its cells are `cell` m (scene/water.rs `lod_mesh`, env.wgsl
+// `water_lod_morph`): per cascade from the copy of its map whose texels
+// match the cells (water_fft.rs `displacement_mips`, from row 1600: halved
+// up to five times), so the waves shorter than about two cells are averaged
+// away instead of read at each vertex. (Read at full detail, a mesh of 2 to
+// 16 m cells caught a storm's short waves at its vertices, a new pick each
+// frame as they ran: the far sea vibrated, and near crests stood up in
+// spikes, 2026-12-11.) The surface's light keeps every wave
+// (water_fx_ocean, per pixel).
+fn water_fx_ocean_shape(p: vec2<f32>, cell: f32, at: WaterSeaAt) -> vec3<f32> {
+    var offset=vec3<f32>(0.0);
+    if(water_fx.sea.shore.w<=0.0){return offset;}
+    let shares=water_ocean_weights(at.chop);
+    for(var c=0;c<3;c++){
+        let w=select(shares.x,shares.y,c==2);
+        if(w<=0.0 || (c==2 && water_fx.sea.lake.x<=0.0)){continue;}
+        let tile=select(select(water_fx.sea.shore.y,water_fx.sea.shore.z,c==1),water_fx.sea.lake.x,c==2);
+        // (texels half again the cells: a copy's box and its bilinear
+        // reading still let some of the waves near two cells through)
+        let wanted=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
+        // (past the smallest copy, four texels a side, the cascade fades
+        // to its mean, nothing: kept, its waves aliased on that copy)
+        let kept=w*(1.0-smoothstep(5.0,6.0,wanted));
+        if(kept<=0.0){continue;}
+        let lod=min(wanted,5.0);
+        let l0=floor(lod);let t=lod-l0;
+        var d=water_fx_ocean_level(p,tile,c,i32(l0));
+        if(t>0.0){d=mix(d,water_fx_ocean_level(p,tile,c,min(i32(l0)+1,5)),t);}
+        offset+=d*kept;
+    }
+    return offset;
+}
+// One cascade's displacement at `p` from its map (`level` 0) or its copy
+// halved `level` times (water_fx_ocean_shape), bilinear and wrapping over
+// its tile. A copy's texel is the mean of 2^level of the map's, centred on
+// their middle: read half a map's texel less half a copy's one further on.
+fn water_fx_ocean_level(p: vec2<f32>, tile: f32, c: i32, level: i32) -> vec3<f32> {
+    let n=128>>u32(level);
+    let pos=fract((p-water_fx.sea.home.xy)/tile)*f32(n)-0.5+0.5/f32(1<<u32(level));
+    let base=floor(pos);let f=pos-base;
+    let i=(vec2<i32>(base)%vec2<i32>(n)+vec2<i32>(n))%vec2<i32>(n);let j=(i+vec2<i32>(1))%vec2<i32>(n);
+    let x0=select(128-2*n,0,level==0);
+    let row=select(1600+c*64,320+c*384,level==0);
+    let d00=textureLoad(water_ground,vec2<i32>(x0+i.x,row+i.y),0).xyz;let d10=textureLoad(water_ground,vec2<i32>(x0+j.x,row+i.y),0).xyz;
+    let d01=textureLoad(water_ground,vec2<i32>(x0+i.x,row+j.y),0).xyz;let d11=textureLoad(water_ground,vec2<i32>(x0+j.x,row+j.y),0).xyz;
+    return mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
+}
 // The cubic B-spline's weights at `t` (0..1) for the texels at -1, 0, 1
 // and 2 from the one under it.
 fn water_bspline(t: f32) -> vec4<f32> {
@@ -4443,7 +4497,7 @@ fn water_fx_ocean_tap(q:vec2<f32>,row:i32)->vec4<f32> {
 // written before the scene): 1 behind the water, 0 in front of it, -1 not
 // known here (a reflection, no water drawn at that pixel, a pixel the
 // water is kept out of, off the screen). The surface itself decides, to the
-// pixel: by the waves' shape worked out again here (water_fx_under_waves),
+// pixel: by the waves' shape worked out again here (water_fx_under_waves_noinline),
 // the shore just above a trough's waterline took the water's fog, dark
 // and without the weather's, and the bed just under it the weather's, a
 // pale band through the water, at every shore in a high sea (the human,
@@ -4488,14 +4542,18 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // trough left the shore and the rocks above it tinted as if still under
 // the water (the human, 2026-11-29). The waves' reach above and below the
 // still water decides it away from them; within it, the surface as the
-// water's mesh draws it (vs_water's water_fx_wave at the place the waves
-// moved here from, three steps back as the CPU's Sea::surface), and a
-// little under it before it is under the water, more the farther off: the
-// mesh is straight between its vertices, its cells metres across far off.
+// water's mesh draws it (water_fx_wave at the place the waves moved here
+// from, three steps back as the CPU's Sea::surface; the mesh itself,
+// water_fx_wave_mesh, leaves out the short waves its cells cannot show,
+// within the margin here), and a little under it before it is under the
+// water, more the farther off: the mesh is straight between its vertices,
+// its cells metres across far off.
 // (By water_surface_z, damped in the shallows where the mesh is not, one
 // step back, or with no margin, a band or a seam of shore between the two
 // kept the water's fog and none of the weather's.)
-fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
+// (`_noinline`: our naga keeps it a call on Metal. Apple's shader compiler
+// crashed on some of the scene's fragments with this code in them.)
+fn water_fx_under_waves_noinline(world_pos: vec3<f32>) -> bool {
     let still = water_fx_bed(world_pos.xy).y;
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
@@ -4512,8 +4570,8 @@ fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
     return world_pos.z < still + wave.z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
-// (as vs_water draws it: the waves at the place they moved here from, one
-// step back by their sway; flat away from the region's water, as
+// (as vs_water draws it, every wave: the waves at the place they moved here
+// from, one step back by their sway; flat away from the region's water, as
 // particle_water_level). For what is cut at the surface itself.
 fn water_surface_z(p:vec2<f32>,level:f32)->f32 {
     if(!water_fx_on(1u)){return level;}
@@ -4776,6 +4834,8 @@ fn water_fx_foam(p:vec2<f32>)->f32 {
         textureSampleLevel(water_field,lin_clamp,water_atlas_uv(b),0.0).z,g1.x),g1.y);
 }
 // Long wavelengths are resolved by the shared mesh; micro-waves stay in normals.
+// (water_fx_wave_mesh is the same for the mesh, its short waves as its cells
+// can show them: what changes here changes there.)
 fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     var offset=vec3<f32>(0.0);
     var held=1.0;
@@ -4791,6 +4851,41 @@ fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     if(water_fx_on(1u) && reach>0.0) {
         let at=water_fx_sea_at(p);
         offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,water_fx_ocean(p,0.0,false,at),0.0).offset*reach;
+        held=at.cap;
+    }
+    // (the wake's ripples stay under a floor at the water too)
+    offset.z+=clamp(water_wake_sample(p+offset.xy,level).z,-0.16,0.16)*held;
+    return offset;
+}
+// water_fx_wave for the water's mesh, whose cells are `cell` m where it
+// stands (env.wgsl `water_lod_morph`; 0: at full detail): the spectrum's
+// displacement as the cells can show it (water_fx_ocean_shape). The mesh
+// alone reads it; what is cut at the surface (water_fx_under_waves,
+// water_surface_z) and the CPU's samplers keep the full detail, which
+// differs from it only by the short waves its cells cannot show, far from
+// the camera.
+fn water_fx_wave_mesh(p: vec2<f32>, level: f32, cell: f32) -> vec3<f32> {
+    var offset=vec3<f32>(0.0);
+    var held=1.0;
+    // (flattened past the waves' reach, as water_fx_wave)
+    let top=select(1000.0,500.0,water_fx.counts.w==0u);
+    let reach=1.0-smoothstep(0.86*top,top,distance(vec3<f32>(p,level),frame.camera_pos.xyz));
+    if(water_fx_on(1u) && reach>0.0) {
+        let at=water_fx_sea_at(p);
+        var ocean=water_fx_ocean(p,0.0,false,at);
+        if(cell>0.0){
+            ocean.offset=water_fx_ocean_shape(p,cell,at);
+            // (the sway's limit, against the surface folding over itself
+            // (water_chop_sway), goes by the waves the cells keep: by every
+            // short wave's fold, it cut the far smooth sway by another
+            // factor each frame as they ran, and the far sea jittered
+            // sideways. The mesh reads the Jacobian for the sway alone.)
+            // (the shorter tile of the short chop and the lakes' chop)
+            let tile=select(water_fx.sea.shore.z,min(water_fx.sea.shore.z,water_fx.sea.lake.x),water_fx.sea.lake.x>0.0);
+            let short=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
+            ocean.jacobian*=1.0-smoothstep(0.5,1.5,short);
+        }
+        offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,ocean,0.0).offset*reach;
         held=at.cap;
     }
     // (the wake's ripples stay under a floor at the water too)
