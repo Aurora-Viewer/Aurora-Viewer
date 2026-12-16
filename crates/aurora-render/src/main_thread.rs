@@ -449,6 +449,8 @@ pub struct Renderer {
     anim_clock: crate::tex_anim::AnimClock,
     /// Inverse view-projection of the last frame built (cursor rays).
     last_inv_vp: Mat4,
+    /// The planet's bend of the last frame built (cursor rays).
+    last_curvature: crate::curvature::Curvature,
     last_view: Mat4,
     /// Pixel to read the depth of in the next frame, and the last answer.
     hover_request: Option<(u32, u32)>,
@@ -1167,6 +1169,7 @@ impl Renderer {
             output_format,
             anim_clock,
             last_inv_vp: Mat4::IDENTITY,
+            last_curvature: crate::curvature::Curvature::FLAT,
             last_view: Mat4::IDENTITY,
             hover_request: None,
             hover_latest: None,
@@ -2318,6 +2321,7 @@ impl Renderer {
             },
         };
         self.last_inv_vp = (params.proj * params.view).inverse();
+        self.last_curvature = crate::curvature::Curvature::new(params.camera_pos, params.curvature);
         self.last_view = params.view;
         let rt_camera = params.camera_pos;
         let rt_far = params.shadow_distance;
@@ -2866,9 +2870,13 @@ impl Renderer {
     }
 
     /// World ray under a pixel of the last frame: origin on the near plane,
-    /// unit direction.
+    /// unit direction. On a bent planet (curvature.rs) the ray meets the
+    /// world as drawn, lowered by the drop: it is lifted by the drop where
+    /// the hover pick last met the scene, so that it meets the flat region's
+    /// objects there, as the depth picks give them back.
     pub fn cursor_ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
-        crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y)
+        let lift = self.hover_latest.map_or(0.0, |p| self.last_curvature.drop_at(p.truncate()));
+        crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y).map(|(o, d)| (o + Vec3::Z * lift, d))
     }
 
     /// Camera/axes of the submitted frame, matching particle_vs billboards.

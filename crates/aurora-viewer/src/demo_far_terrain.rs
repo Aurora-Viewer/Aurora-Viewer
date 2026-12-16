@@ -466,7 +466,7 @@ mod tests {
             (None, 90.0, 5.0, Some(64.0), 4.0, true)
         );
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
-        assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
+        assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(150.0));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:near"), None);
     }

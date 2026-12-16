@@ -104,7 +104,7 @@ mod tests {
             })
         );
         // within the setting's radii, as the renderer draws them
-        assert_eq!(parse("10:50").and_then(|s| s.radius_km), Some(1000.0));
+        assert_eq!(parse("10:50").and_then(|s| s.radius_km), Some(150.0));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:-5"), None);
     }

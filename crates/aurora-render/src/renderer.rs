@@ -17490,11 +17490,18 @@ impl Backend {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
             cull.clear();
+            // (each sphere grown by its drop on a bent planet, as in
+            // cull.wgsl `bend_pad`: drawn lower than its flat bounds, an
+            // object is never taken for hidden)
+            let bend = Curvature::new(f.camera_pos, f.curvature);
             for (l, kind) in main_lists {
-                cull.extend(l.iter().map(|c| CullDraw {
-                    sphere: c.bounds,
-                    kind,
-                    _pad: [0; 3],
+                cull.extend(l.iter().map(|c| {
+                    let [x, y, z, r] = c.bounds;
+                    CullDraw {
+                        sphere: [x, y, z, r + bend.drop_at(glam::Vec2::new(x, y))],
+                        kind,
+                        _pad: [0; 3],
+                    }
                 }));
             }
             debug_assert_eq!(cull.len(), main_count);
@@ -17548,6 +17555,9 @@ impl Backend {
                 frame.shadow_cone = planes;
                 frame.shadow_reach = limits;
             }
+            // (the planet's bend, by which the main view's spheres grow:
+            // cull.wgsl `bend_pad`)
+            frame.edge[2] = Curvature::new(f.camera_pos, f.curvature).inv_2r;
             if let Some(c) = &capture {
                 frame.probe_eye = c.origin.extend(c.reach).to_array();
             }
@@ -22459,6 +22469,7 @@ impl Backend {
                         to_last: Mat4::from_cols_array_2d(&main.motion_reproj),
                         frame: self.frame_index,
                         cut: label_cut,
+                        curvature: self.last_curvature,
                     },
                 );
             } else {
