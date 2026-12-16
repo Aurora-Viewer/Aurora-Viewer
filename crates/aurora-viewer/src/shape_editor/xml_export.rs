@@ -67,6 +67,28 @@ pub fn document(name: &str, kind: u8, weights: &BTreeMap<i32, f32>, lad: &ShapeP
             param.group
         );
     }
+    if kind == crate::physics_editor::KIND {
+        for (sp, xml_name) in [
+            (&crate::physics_editor::AURORA_SOFT_PARAMS[0], "Aurora_Breasts_Cushion"),
+            (&crate::physics_editor::AURORA_SOFT_PARAMS[1], "Aurora_Belly_Cushion"),
+            (&crate::physics_editor::AURORA_SOFT_PARAMS[2], "Aurora_Butt_Cushion"),
+            (&crate::physics_editor::AURORA_SOFT_PARAMS[3], "Aurora_Rim_Bulge"),
+        ] {
+            if let Some(&raw) = weights.get(&sp.id)
+                && raw.is_finite()
+            {
+                let value = raw.clamp(sp.min, sp.max);
+                let _ = writeln!(
+                    out,
+                    "\t\t<param id=\"{}\" name=\"{xml_name}\" display=\"{}\" value=\"{value:.3}\" u8=\"{}\" \
+                     type=\"param_driver\" wearable=\"{wearable}\" group=\"0\"/>",
+                    sp.id,
+                    escape(sp.label()),
+                    to_u8(value, sp.min, sp.max),
+                );
+            }
+        }
+    }
     out.push_str("\t</archetype>\n</linden_genepool>\n");
     out
 }

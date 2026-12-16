@@ -118,6 +118,7 @@ pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
+mod cloth_solve;
 mod fog;
 mod frame_gen;
 mod frame_gen_present;
@@ -128,6 +129,8 @@ pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_outside;
 mod gtao;
+pub use cloth_solve::ClothStep;
+mod hair_pose;
 mod helpers;
 mod histogram;
 pub mod hud;
@@ -424,12 +427,21 @@ pub(crate) fn water_spectrum_wgsl() -> &'static str {
     WATER_SPECTRUM_WGSL
 }
 
-/// common.wgsl + water_spectrum.wgsl together, as the scene module
+/// Shared scene, water and accessory shaders together, as the scene module
 /// takes them: built once from the two copies above, so the binary
-/// holds each file once and only this text (280 KB) exists twice, in
+/// holds each file once and only this text exists twice, in
 /// memory.
-static COMMON_SHADER: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| format!("{}\n{}", crate::common_wgsl(), crate::water_spectrum_wgsl()));
+static COMMON_SHADER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let mut source = format!("{}\n{}\n", common_wgsl(), water_spectrum_wgsl());
+    append_worn_shaders(&mut source);
+    source
+});
+
+fn append_worn_shaders(source: &mut String) {
+    source.push_str(include_str!("shaders/jewelry.wgsl"));
+    source.push('\n');
+    source.push_str(include_str!("shaders/cloth.wgsl"));
+}
 
 /// The combined common shader, built once (see [`COMMON_SHADER`]).
 #[inline(never)]
@@ -473,11 +485,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
+/// Shared shader sources as they are, the tests of the
 /// optional shader paths in (shader_paths.rs): the scene's pipelines take
 /// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], crate::common_shader())
+    let common = water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], crate::common_shader());
+    match common {
+        std::borrow::Cow::Borrowed(_) => common,
+        std::borrow::Cow::Owned(mut source) => {
+            append_worn_shaders(&mut source);
+            source.into()
+        }
+    }
 }
 
 /// The common shader of the modules that compile every optional path
@@ -496,6 +515,11 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
 /// takes it from here (#3751).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    let source = if features.contains(rt_shadows::FEATURES) {
+        hair_pose::with_lookup(&source).into()
+    } else {
+        source
+    };
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -570,6 +594,19 @@ mod shader_tests {
     #[test]
     fn dlss_fg_ui_shader_is_valid() {
         validate(include_str!("shaders/dlss_fg_ui.wgsl"));
+    }
+
+    #[test]
+    fn shared_hair_pose_shader_is_valid() {
+        let features = crate::rt_shadows::FEATURES;
+        let src = crate::hair_pose::source(features);
+        assert!(src.contains("let row = hair_row(in.instance, in.vertex);"));
+        validate(&src);
+    }
+
+    #[test]
+    fn clothing_optimizer_shader_is_valid() {
+        validate(&crate::cloth_solve::source());
     }
 
     #[test]

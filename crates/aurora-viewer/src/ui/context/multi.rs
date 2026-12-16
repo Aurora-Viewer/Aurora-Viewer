@@ -132,6 +132,22 @@ pub fn avatars_menu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid])
             }
         },
     );
+    menu::submenu(
+        ui,
+        p,
+        "sparkles-filled",
+        aurora_i18n::tr!("ui-options-avatar-physics"),
+        true,
+        |ui| {
+            for (mode, icon, label) in super::physics_choices() {
+                if menu::item(ui, p, icon, label) {
+                    for id in ids {
+                        act(CtxAction::SetPhysics(*id, mode));
+                    }
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]

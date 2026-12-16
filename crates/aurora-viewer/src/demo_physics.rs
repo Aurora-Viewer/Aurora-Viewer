@@ -35,6 +35,9 @@ pub enum Mode {
     Still,
     Off,
     Classic,
+    Enhanced,
+    Legacy,
+    Spin,
 }
 
 pub fn mode() -> Option<Mode> {
@@ -45,6 +48,9 @@ pub fn mode() -> Option<Mode> {
             "still" => Mode::Still,
             "off" => Mode::Off,
             "classic" => Mode::Classic,
+            "enhanced" => Mode::Enhanced,
+            "legacy" => Mode::Legacy,
+            "spin" => Mode::Spin,
             _ => Mode::Hop,
         })
     })
@@ -97,6 +103,57 @@ pub const LAYER: [(i32, f32); 33] = [
 /// turn, its side to the camera behind the avatar. `Still`: the same turn
 /// only.
 pub fn animation(mode: Mode) -> Animation {
+    if mode == Mode::Spin {
+        let turns = [
+            (0.0, 0.0),
+            (0.4, std::f32::consts::PI),
+            (0.8, std::f32::consts::TAU),
+            (1.2, std::f32::consts::PI),
+            (1.6, 0.0),
+            (2.0, 0.0),
+        ];
+        return Animation {
+            base_priority: 4,
+            duration: 2.0,
+            emote_name: String::new(),
+            loop_in: 0.0,
+            loop_out: 2.0,
+            looping: true,
+            ends_after: None,
+            ease_in: 0.2,
+            ease_out: 0.2,
+            hand_pose: 0,
+            joints: vec![
+                JointMotion {
+                    joint_name: "mPelvis".into(),
+                    priority: 4,
+                    rot_keys: turns
+                        .into_iter()
+                        .map(|(time, yaw)| RotKey {
+                            time,
+                            rotation: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 + yaw * 0.5),
+                        })
+                        .collect(),
+                    pos_keys: Vec::new(),
+                },
+                JointMotion {
+                    joint_name: "mChest".into(),
+                    priority: 4,
+                    rot_keys: [
+                        (0.0, Quat::IDENTITY),
+                        (0.5, Quat::from_rotation_z(0.55)),
+                        (1.0, Quat::from_rotation_y(0.65)),
+                        (1.5, Quat::from_rotation_z(-0.55)),
+                        (2.0, Quat::IDENTITY),
+                    ]
+                    .into_iter()
+                    .map(|(time, rotation)| RotKey { time, rotation })
+                    .collect(),
+                    pos_keys: Vec::new(),
+                },
+            ],
+        };
+    }
     let amplitude = if mode == Mode::Still { 0.0 } else { 1.0 };
     let hop = [
         (0.0, 0.0),

@@ -175,6 +175,7 @@ impl Scene {
                     ..
                 }) = self.geoms.remove(&key)
                 {
+                    self.skin_binds.release_hair_cards(&key);
                     for face in geometry.faces.iter().flatten() {
                         renderer.free_mesh(*face);
                     }

@@ -198,7 +198,7 @@ pub fn unpack_terrain_frame(frame: SkinVertex) -> (Vec3, Vec3) {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SkinBind {
     pub inverse_bind: [[f32; 4]; 4],
-    /// x: palette joint index.
+    /// x is the palette joint. For animation-only copies y is the original joint for weather and picking.
     pub joint: [u32; 4],
 }
 
@@ -352,8 +352,37 @@ pub const AVATAR_WET_JOINTS: usize = 256;
 /// as snow, the identity's 1.0 whitened rigged meshes and animesh (cars)
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
-/// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = AVATAR_WATER + 1;
+/// First palette matrix of an avatar's GPU soft-tissue contact deformer
+/// (3 anatomical zone/axis matrices + 1 skin-weight mask + 6 indenter slots + 1 cheek frame).
+pub const AVATAR_SOFT_DEFORM: u32 = AVATAR_WATER + 1;
+/// Matrices reserved per skeleton for GPU soft-tissue contact deformation.
+pub const AVATAR_SOFT_MATRICES: u32 = 11;
+/// Sentinel written into `palettes[base + AVATAR_SOFT_DEFORM][3][3]` when
+/// a contact or an independent cheek spring is active on that skeleton.
+pub const AVATAR_SOFT_MARK: f32 = -3.0;
+/// First palette matrix of an avatar's GPU hair weight-transfer & multi-strand
+/// physics field (header + head frames + 8 body un-skin matrices + 2 joint-group
+/// bitfields + 6x2 strand splines + 7 GPU body/world collision guard matrices).
+pub const AVATAR_HAIR_PHYSICS: u32 = AVATAR_SOFT_DEFORM + AVATAR_SOFT_MATRICES;
+/// Matrices reserved per skeleton for GPU hair physics deformation.
+pub const AVATAR_HAIR_MATRICES: u32 = 65;
+/// Sentinel written into `palettes[base + AVATAR_HAIR_PHYSICS][3][3]` when
+/// hair physics is active on that skeleton.
+pub const AVATAR_HAIR_MARK: f32 = -4.0;
+/// Authored Bento ear, tail and fitted volume transforms for pelvic accessories.
+/// Separate from the 206 body/attachment joints and their identity entry.
+pub const AVATAR_PELVIC_POSE: u32 = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
+pub const AVATAR_PELVIC_MATRICES: u32 = 15;
+/// Two ears, neckline and two wrists. Matrices carry pivot, axis and motion.
+pub const AVATAR_JEWELRY: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
+pub const AVATAR_JEWELRY_MATRICES: u32 = 5;
+pub const AVATAR_JEWELRY_MARK: f32 = -5.0;
+/// One frame per wearer. Only wearers with cloth allocate the simulation grid.
+pub const AVATAR_CLOTH: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
+pub const AVATAR_CLOTH_MARK: f32 = -6.0;
+pub const CLOTH_TAG: u32 = 5;
+/// Palette entries per skeleton.
+pub const PALETTE_STRIDE: u32 = AVATAR_CLOTH + 1;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -417,6 +446,14 @@ pub struct DrawRecord {
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
+    /// Hair kind, one-based card-response block, first vertex and accessory tag.
+    /// Low nibble 1 keeps the authored pelvic pose, 2..=4 are earrings,
+    /// necklaces and bracelets. Jewelry bits 4 and 5 fix a known left or right side.
+    /// Tag 5 selects a skirt or dress, independently of its mesh asset.
+    /// Earrings use y and z for the fitted left and right pins instead of hair cards.
+    /// Necklaces use y for the hinge distance forward (mm) and z for the resting incline (mrad).
+    /// Bits 8..15 and 16..23 of w hold left and right hoop lengths in mm (0 for flexible drops).
+    pub hair: [u32; 4],
 }
 
 /// The identity of a face for the order-independent transparency
@@ -476,6 +513,7 @@ impl Default for DrawRecord {
             legacy: [0.0; 4],
             spec_color: [1.0, 1.0, 1.0, 0.0],
             identity: [0; 4],
+            hair: [0; 4],
             anim: [0; 4],
             anim_xf: [0.0; 4],
             rez: [0; 4],
@@ -3850,12 +3888,13 @@ mod tests {
     /// matrix, then one 16-byte vector per field).
     #[test]
     fn draw_record_layout_matches_wgsl() {
-        assert_eq!(std::mem::size_of::<DrawRecord>(), 64 + 15 * 16);
+        assert_eq!(std::mem::size_of::<DrawRecord>(), 64 + 16 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, anim), 64 + 10 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, anim_xf), 64 + 11 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, rez), 64 + 12 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, portal_clip), 64 + 13 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, identity), 64 + 14 * 16);
+        assert_eq!(std::mem::offset_of!(DrawRecord, hair), 64 + 15 * 16);
         let wgsl = crate::common_wgsl();
         let start = wgsl.find("struct DrawRecord {").expect("DrawRecord in common.wgsl");
         let body = &wgsl[start..start + wgsl[start..].find("};").expect("end of DrawRecord")];
@@ -3883,7 +3922,8 @@ mod tests {
                 "anim_xf",
                 "rez",
                 "portal_clip",
-                "identity"
+                "identity",
+                "hair"
             ]
         );
     }
@@ -3999,6 +4039,25 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        let jewelry = include_str!("shaders/jewelry.wgsl");
+        assert!(jewelry.contains(&format!("const AVATAR_JEWELRY: u32 = {AVATAR_JEWELRY}u;")));
+        assert!(jewelry.contains(&format!("const JEWELRY_MARK: f32 = {AVATAR_JEWELRY_MARK:.1};")));
+        assert!(crate::common_shader().contains(jewelry));
+        let cloth = include_str!("shaders/cloth.wgsl");
+        assert!(cloth.contains(&format!("const AVATAR_CLOTH: u32 = {AVATAR_CLOTH}u;")));
+        assert!(cloth.contains(&format!("const AVATAR_CLOTH_MARK: f32 = {AVATAR_CLOTH_MARK:.1};")));
+        assert!(cloth.contains(&format!("const CLOTH_TAG: u32 = {CLOTH_TAG}u;")));
+        assert!(crate::common_shader().contains(cloth));
+        assert!(wgsl.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
+        assert!(wgsl.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_HAIR_MARK: f32 = {AVATAR_HAIR_MARK:.1};")));
+        let rt_common = include_str!("shaders/rt_common.wgsl");
+        assert!(rt_common.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
+        assert!(rt_common.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
+        assert!(rt_common.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));
+        assert!(rt_common.contains(&format!("const AVATAR_HAIR_MARK: f32 = {AVATAR_HAIR_MARK:.1};")));
+        assert!(rt_common.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
         let mut skinned = DrawRecord {
             flags: [flags::SKINNED, 208, 7, 0],
             ..Default::default()

@@ -206,7 +206,18 @@ pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option
 /// then drawn in the Legacy Viewer's triangle order like a mesh asset;
 /// `outer_first`: listed from the outside in. `long`: down to the waist,
 /// some centimetres off the back of the shells of AURORA_DEMO_SHEER.
-fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first: bool, long: bool) -> super::jobs::FaceGeom {
+fn demo_hair_cards(head: Vec3, joint: usize, demo: crate::demo::HairDemo) -> super::jobs::FaceGeom {
+    let crate::demo::HairDemo {
+        cards: n,
+        layered,
+        outer_first,
+        long,
+        physical_cards,
+        ..
+    } = demo;
+    // Leave the transparency fixture at two rows. The physics fixture
+    // needs bends between root and tip. 400 * 40 * 4 still fits u16.
+    let rows: u16 = if physical_cards { 40 } else { 2 };
     let mut face = super::jobs::FaceGeom {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -244,7 +255,9 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
         };
         for facing in [1.0f32, -1.0] {
             let base = face.vertices.len() as u16;
-            for (dz, v) in [(top, 0.0), (bottom, 1.0)] {
+            for row in 0..rows {
+                let v = f32::from(row) / f32::from(rows - 1);
+                let dz = top * (1.0 - v) + bottom * v;
                 for (dx, u) in [(-half_width, u0), (half_width, u0 + 0.25)] {
                     let p = center + side * dx + Vec3::Z * dz;
                     face.vertices
@@ -258,7 +271,9 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
                 }
             }
             let quad = if facing > 0.0 { [0, 2, 3, 0, 3, 1] } else { [0, 3, 2, 0, 1, 3] };
-            face.indices.extend(quad.map(|k| base + k));
+            for row in 0..rows - 1 {
+                face.indices.extend(quad.map(|k| base + row * 2 + k));
+            }
         }
     }
     if layered && super::jobs::legacy_triangle_order() {
@@ -724,14 +739,7 @@ impl super::Scene {
         {
             meshes.push((
                 crate::demo::HAIR_CARDS_MESH,
-                vec![Some(demo_hair_cards(
-                    rest[j].w_axis.truncate(),
-                    j,
-                    demo.cards,
-                    demo.layered,
-                    demo.outer_first,
-                    demo.long,
-                ))],
+                vec![Some(demo_hair_cards(rest[j].w_axis.truncate(), j, demo))],
             ));
         }
         if demo.lashes {

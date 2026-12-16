@@ -938,6 +938,24 @@ mod tests {
             "the length doubles from 2 to `N`, 256",
         ),
         (
+            "shaders/cloth_nedo.wgsl",
+            "for (var i = lane; i < count(); i += 128u)",
+            1,
+            "ClothStep checks 17 or 25 rows of 32 nodes. Adding 128 reaches the end in at most seven passes.",
+        ),
+        (
+            "shaders/cloth_nedo.wgsl",
+            "for (var stride=64u; stride>0u; stride/=2u)",
+            1,
+            "Integer division halves 64 to zero in seven passes.",
+        ),
+        (
+            "shaders/hair_pose.wgsl",
+            "while (lo < hi)",
+            1,
+            "At most 4096 jobs. The rounded-up midpoint exceeds lo, so either lo rises or hi drops.",
+        ),
+        (
             "shaders/rt_pose.wgsl",
             "while (hi - lo > 1u)",
             1,

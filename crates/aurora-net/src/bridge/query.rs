@@ -36,7 +36,20 @@ use std::{collections::HashSet, time::Duration};
 use uuid::Uuid;
 
 pub const MAX_AVATARS: usize = 16;
+pub const PHYSICS_HEX_LEN: usize = 66;
+pub const PHYSICS_SOFT_HEX_LEN: usize = 74;
 const MAX_REPLY: usize = 4096;
+
+/// In-world Aurora Enhanced physics whisper-sync command (`#1786`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhysicsSync {
+    /// Ask nearby Aurora bridges in the region to whisper their active Enhanced profile.
+    Ask,
+    /// Clear our broadcast Enhanced profile (fall back to server `AvatarAppearance`).
+    Clear,
+    /// Broadcast our quantized Enhanced slider bytes (`66` or `74` lowercase hex chars).
+    Set(String),
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Query {
@@ -50,6 +63,7 @@ pub enum Query {
     Altitudes(Vec<Uuid>),
     ScriptInfo(Uuid),
     ObjectInfo(Uuid),
+    PhysicsSync(PhysicsSync),
 }
 
 /// The local chat channel on which a posed resident types `stop` to end
@@ -191,6 +205,7 @@ pub enum Reply {
     Altitudes(Vec<Altitude>),
     ScriptInfo(ScriptInfo),
     ObjectInfo(Box<ObjectInfo>),
+    PhysicsSync,
 }
 
 impl Query {
@@ -209,6 +224,13 @@ impl Query {
                     && ids.iter().collect::<HashSet<_>>().len() == ids.len()
             }
             Self::ScriptInfo(id) | Self::ObjectInfo(id) => !id.is_nil(),
+            Self::PhysicsSync(sync) => match sync {
+                PhysicsSync::Ask | PhysicsSync::Clear => true,
+                PhysicsSync::Set(hex) => {
+                    (hex.len() == PHYSICS_HEX_LEN || hex.len() == PHYSICS_SOFT_HEX_LEN)
+                        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                }
+            },
         }
     }
     fn body(&self, token: Uuid) -> String {
@@ -223,6 +245,9 @@ impl Query {
             ),
             Self::ScriptInfo(id) => format!("query|{token}|scripts|{id}"),
             Self::ObjectInfo(id) => format!("query|{token}|object|{id}"),
+            Self::PhysicsSync(PhysicsSync::Ask) => format!("query|{token}|physics|ask"),
+            Self::PhysicsSync(PhysicsSync::Clear) => format!("query|{token}|physics|clear"),
+            Self::PhysicsSync(PhysicsSync::Set(hex)) => format!("query|{token}|physics|set,{hex}"),
         }
     }
     pub fn decode(&self, bytes: &[u8]) -> Option<Reply> {
@@ -233,6 +258,7 @@ impl Query {
         let values = value.as_array()?;
         match self {
             Self::Pose { .. } => values.is_empty().then_some(Reply::Pose),
+            Self::PhysicsSync(_) => values.is_empty().then_some(Reply::PhysicsSync),
             Self::Altitudes(requested) => {
                 if values.len() > requested.len() * 2 || values.len() % 2 != 0 {
                     return None;

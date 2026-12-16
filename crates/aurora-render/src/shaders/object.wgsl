@@ -345,6 +345,12 @@ fn tangent_space_transform(t: vec3<f32>, w: f32, n: vec3<f32>, scale: vec2<f32>,
 
 // Skinning matrix of one mesh joint: owner joint world matrix times the
 // mesh's inverse bind matrix (LLSkinningUtil::initSkinningMatrixPalette).
+// Weather and pose tools are indexed by the original skeleton joint,
+// even when a worn mesh uses a copy of its authored transform.
+fn source_joint(joint: vec4<u32>) -> u32 {
+    return select(joint.x, joint.y, joint.x >= SKELETON_ANCHOR);
+}
+
 fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
     let b = skin_binds[rec.flags.z + j];
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
@@ -454,12 +460,1598 @@ fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
     return from_eye(model, eye);
 }
 
+// Soft-tissue contact mesh deformation (enhanced_physics.rs `write_soft_deform`):
+// evaluates plush, strain-bounded surface cushioning and subtle volume-preserving
+// rim swell in skeleton space (`feet ≈ 0`, Euclidean metres) for breasts, belly
+// and butt, strictly gated to trunk skinning joints (excluding arms, hands,
+// shoulders, head and legs) and smoothly capped to prevent flattening or collapse.
+fn soft_palette(idx: u32, use_prev: bool) -> mat4x4<f32> {
+    if (use_prev) {
+        return prev_palettes[idx];
+    }
+    return palettes[idx];
+}
+
+fn trunk_joint_allowed(m3: mat4x4<f32>, j: u32) -> bool {
+    if (j >= 208u) {
+        return false;
+    }
+    let bucket = j / 24u;
+    let lane = bucket & 3u;
+    var v = m3[0];
+    if (bucket >= 8u) {
+        v = m3[2];
+    } else if (bucket >= 4u) {
+        v = m3[1];
+    }
+    let word_f = select(select(v.x, v.y, lane == 1u), select(v.z, v.w, lane == 3u), lane >= 2u);
+    let bits = u32(word_f);
+    return ((bits >> (j % 24u)) & 1u) != 0u;
+}
+
+// Trunk and proximal-thigh eligibility are separate. Only the cheek field
+// may cross the pelvis/leg weight transition at the gluteal fold.
+fn soft_skin_factors(bind_base: u32, mask: mat4x4<f32>, joints: vec4<u32>, weights: vec4<f32>) -> vec2<f32> {
+    var eligible = vec2<f32>(0.0);
+    let ws = max(dot(weights, vec4<f32>(1.0)), 1e-4);
+    for (var i = 0u; i < 4u; i++) {
+        if (weights[i] > 0.0) {
+            let joint = skin_binds[bind_base + joints[i]].joint.x;
+            let trunk = trunk_joint_allowed(mask, joint);
+            let hip = any(mask[3] == vec4<f32>(f32(joint)));
+            eligible += weights[i] * vec2<f32>(select(0.0, 1.0, trunk), select(0.0, 1.0, trunk || hip));
+        }
+    }
+    return smoothstep(vec2<f32>(0.35), vec2<f32>(0.85), eligible / ws);
+}
+
+// Pelvis-local lobes follow the posed hips, including in a seated pose.
+// A smooth midline blend joins the two spring offsets without a mesh seam.
+fn cheek_weights(frame: mat4x4<f32>, pos: vec3<f32>, skin: f32) -> vec2<f32> {
+    let d = (pos - frame[2].xyz) / max(frame[0].w, 1e-4);
+    let y = dot(d, frame[0].xyz);
+    let z = dot(d, frame[1].xyz);
+    let x = dot(d, cross(frame[0].xyz, frame[1].xyz));
+    let lobe = vec3<f32>(1.55 * x, 1.26 * (sqrt(y*y + 0.025*0.025) - 0.34), 1.16 * z);
+    let weight = skin * (1.0 - smoothstep(0.32, 1.0, length(lobe))) * (1.0 - smoothstep(0.24, 0.56, x));
+    let left = smoothstep(-0.24, 0.24, y);
+    return weight * vec2<f32>(left, 1.0 - left);
+}
+
+fn cheek_displacement(frame: mat4x4<f32>, lobes: vec2<f32>) -> vec3<f32> {
+    let yz = frame[3].xy * lobes.x + frame[3].zw * lobes.y;
+    return frame[0].xyz * yz.x + frame[1].xyz * yz.y;
+}
+
+fn soft_ramp(u: f32, eps: f32) -> f32 {
+    if (u <= -eps) {
+        return 0.0;
+    }
+    if (u < eps) {
+        let t = u + eps;
+        return (t * t) / (4.0 * eps);
+    }
+    return u;
+}
+
+fn soft_max(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
+
+fn soft_cap_disp(v: vec3<f32>, max_len: f32) -> vec3<f32> {
+    let len = length(v);
+    if (len <= 1e-6 || max_len <= 1e-6) {
+        return vec3<f32>(0.0);
+    }
+    let capped = min(len, max_len);
+    return v * (capped / len);
+}
+
+fn soft_rim_envelope(s: f32) -> f32 {
+    if (s <= 0.0 || s >= 4.0) {
+        return 0.0;
+    }
+    return s * s * exp(2.0 * (1.0 - s)) * (1.0 - smoothstep(2.6, 4.0, s));
+}
+
+fn soft_dome(q: f32, inv_r: f32) -> f32 {
+    if (inv_r <= 0.0 || q >= 1.0) {
+        return 0.0;
+    }
+    return 1.0 - smoothstep(0.15, 1.0, q);
+}
+
+fn avatar_soft_compliance(
+    m0: mat4x4<f32>,
+    m1: mat4x4<f32>,
+    m2: mat4x4<f32>,
+    p_skel: vec3<f32>,
+    trunk_factor: f32,
+) -> vec4<f32> {
+    let q0 = length(p_skel - m0[0].xyz) * m0[0].w;
+    let q1 = length(p_skel - m0[1].xyz) * m0[1].w;
+    let q2 = length(p_skel - m0[2].xyz) * m0[2].w;
+    let q3 = length(p_skel - m0[3].xyz) * m1[3].x;
+
+    let w0 = soft_dome(q0, m0[0].w);
+    let w1 = soft_dome(q1, m0[1].w);
+    let w2 = soft_dome(q2, m0[2].w);
+    let w3 = soft_dome(q3, m1[3].x);
+
+    let g_chest = smoothstep(m2[0].w, m2[0].w + 0.080, dot(p_skel - m1[0].xyz, m2[0].xyz));
+    let g_torso = smoothstep(m2[1].w, m2[1].w + 0.080, dot(p_skel - m1[1].xyz, m2[1].xyz));
+    let g_butt = smoothstep(m2[2].w, m2[2].w + 0.090, dot(p_skel - m1[2].xyz, m2[2].xyz));
+
+    return vec4<f32>(w0 * g_chest, w1 * g_chest, w2 * g_torso, w3 * g_butt) * (m1[3].z * trunk_factor);
+}
+
+// For a loaded broad surface, reduce variation in depth across the contact
+// patch. Spread displaced tissue in the tangent plane with a rounded shoulder.
+fn breast_press_offset(delta: vec3<f32>, normal: vec3<f32>, gap: f32, width: f32,
+                       limit: f32, load: f32, rim: f32) -> vec3<f32> {
+    let tangent = (delta - normal * dot(delta, normal)) / width;
+    let edge = tangent * exp(0.5 * (1.0 - dot(tangent, tangent)));
+    let band = exp(-pow(max(gap, 0.0) / 0.065, 2.0));
+    let flatten = 0.70 * soft_ramp(-gap, 0.016) + min(0.34 * load, 0.54 * limit) * band;
+    let knee = 0.36 * limit;
+    let lift = min(flatten, limit) + knee * tanh(max(flatten - limit, 0.0) / max(knee, 1e-5));
+    let spread = min(0.60 * limit, 0.18 * load + 1.15 * rim) * band;
+    return normal * lift + edge * spread;
+}
+
+fn avatar_soft_offset(
+    rec: DrawRecord,
+    base: u32,
+    joints: vec4<u32>,
+    weights: vec4<f32>,
+    p_skel: vec3<f32>,
+    use_prev: bool,
+) -> vec3<f32> {
+    let idx = base + AVATAR_SOFT_DEFORM;
+    let m0 = soft_palette(idx, use_prev);
+    if (m0[3][3] != AVATAR_SOFT_MARK) {
+        return vec3<f32>(0.0);
+    }
+    let m3 = soft_palette(idx + 3u, use_prev);
+    let factors = soft_skin_factors(rec.flags.z, m3, joints, weights);
+    if (factors.y <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    let m1 = soft_palette(idx + 1u, use_prev);
+    let frame = soft_palette(idx + 10u, use_prev);
+    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
+    let stride = cheek_displacement(frame, lobes);
+    if (m1[3].y == 0.0) {
+        return stride;
+    }
+    let m2 = soft_palette(idx + 2u, use_prev);
+    let part_gain = vec4<f32>(1.0) - m3[2].yyzw;
+    var comp = avatar_soft_compliance(m0, m1, m2, p_skel, factors.x) * part_gain;
+    comp.w = max(comp.w, (lobes.x + lobes.y) * m1[3].z * part_gain.w * select(0.0, 1.0, m1[3].x > 0.0));
+    let c_peak = max(max(comp.x, comp.y), max(comp.z, comp.w));
+    if (c_peak <= 1e-4) {
+        return stride;
+    }
+    let max_d_region = max(
+        max(comp.x * m1[0].w, comp.y * m1[0].w),
+        max(comp.z * m1[1].w, comp.w * m1[2].w),
+    );
+    let count = min(u32(m1[3].y), 6u);
+    var total = vec3<f32>(0.0);
+    var support = 0.0;
+    var firm_room = 0.0;
+    for (var k = 0u; k < count; k++) {
+        let mc = soft_palette(idx + 4u + k, use_prev);
+        let masked = clamp(comp * mc[2], vec4<f32>(0.0), vec4<f32>(1.0));
+        let om = vec4<f32>(1.0) - masked;
+        let c = 1.0 - om.x * om.y * om.z * om.w;
+        if (c <= 1e-4) {
+            continue;
+        }
+        let bulge_amp = mc[3].x;
+        let inv_rim = min(mc[3].y, 24.0);
+        let eps = 0.018;
+        let mass = max(dot(masked, vec4<f32>(1.0)), 1e-6);
+        let slider = dot(masked, m2[3]) / mass;
+        // Strain-safe direct surface gain keeps the deformation Jacobian strictly
+        // diffeomorphic (zero polygon folding/crunching even on 90-degree side presses).
+        let surface_gain = 0.42 * slider / (0.65 + 0.45 * slider);
+        let load = mc[3].w * slider;
+        let limit = dot(masked, vec4<f32>(m1[0].w, m1[0].w, m1[1].w, m1[2].w)) / mass;
+        let body_out = normalize(
+            (m2[0].xyz * (masked.x + masked.y) + m2[1].xyz * masked.z + m2[2].xyz * masked.w) / mass
+            + vec3<f32>(1e-6, 0.0, 0.0)
+        );
+        var raw_offset = vec3<f32>(0.0);
+        var w_k = 0.0;
+        var surface_n = vec3<f32>(0.0);
+        var surface_gap = 0.0;
+        var firm = mc[3].z * min(slider, 1.0);
+        if (mc[1].w < 1.5) {
+            let p0 = mc[0].xyz;
+            let patch_r = mc[0].w;
+            let n_c = mc[1].xyz;
+            let rel = p_skel - p0;
+            let z_n = dot(rel, n_c);
+            let depth_w = smoothstep(-0.26, -0.13, z_n);
+            let tan_v = rel - n_c * z_n;
+            let r_tan2 = dot(tan_v, tan_v);
+            let r_tan = sqrt(r_tan2);
+            let r_over = max(r_tan - patch_r, 0.0);
+            let patch_w = exp(-(r_over * r_over) / (0.068 * 0.068));
+            if (patch_w <= 1e-3) {
+                continue;
+            }
+            let gap = max(z_n, 0.0) / 0.072;
+            let carried = load * exp(-gap * gap);
+            let direct = surface_gain * min(soft_ramp(-z_n, max(eps, 0.032)), 0.055);
+            let pressure = soft_max(carried, direct, 0.010) * depth_w * patch_w;
+            let pen = limit * tanh(pressure / max(limit, 1e-5));
+            let t_smooth = tan_v * inverseSqrt(r_tan2 + 0.038 * 0.038);
+            let push_p = normalize(n_c * 0.78 - body_out * 0.28);
+            let spread = 0.09 * pen;
+            var rim = vec3<f32>(0.0);
+            if (z_n > 0.0 && bulge_amp > 0.0) {
+                let env = soft_rim_envelope(z_n * inv_rim) * patch_w;
+                rim = (t_smooth * 0.55 + body_out * 0.25) * (bulge_amp * env);
+            }
+            w_k = c * patch_w * smoothstep(-0.28, -0.15, z_n) * (1.0 - smoothstep(0.030, 0.18, z_n));
+            raw_offset = push_p * pen + t_smooth * spread + rim;
+            if (masked.x + masked.y > 0.0) {
+                raw_offset -= n_c * min(dot(raw_offset, n_c), 0.0);
+            }
+            surface_n = n_c;
+            surface_gap = z_n;
+        } else {
+            let seg_a = mc[0].xyz;
+            let r_col = mc[0].w;
+            let breast_sphere = mc[1].w == 3.0;
+            let seg_b = select(mc[1].xyz, seg_a, breast_sphere);
+            let ab = seg_b - seg_a;
+            let ab_len2 = dot(ab, ab);
+            let t_seg = select(0.0, clamp(dot(p_skel - seg_a, ab) / max(ab_len2, 1e-8), 0.0, 1.0), ab_len2 > 1e-8);
+            let c_pt = seg_a + ab * t_seg;
+            let diff = p_skel - c_pt;
+            let dist = length(diff);
+            let signed_d = dist - r_col;
+
+            // A grazing external sphere loads the tissue along its contact normal.
+            // The ordinary anterior contact and limb dimple retain their axes.
+            var out_axis = body_out;
+            if (breast_sphere) {
+                let surface_out = -mc[1].xyz;
+                out_axis = normalize(mix(surface_out, body_out, smoothstep(0.10, 0.85, dot(surface_out, body_out))));
+            }
+            let z_b = dot(diff, out_axis);
+            let tan_v = diff - out_axis * z_b;
+            let r_tan2 = dot(tan_v, tan_v);
+
+            // Smooth blend from narrow Bento fingers (< 1 cm, fine = 1) to broad limbs & spheres (> 3.2 cm, fine = 0).
+            let fine = 1.0 - smoothstep(0.010, 0.032, r_col);
+            let core_r = clamp(0.45 * r_col + 0.024, 0.026, 0.055);
+            let t_smooth = tan_v * inverseSqrt(r_tan2 + core_r * core_r);
+            let broad_dir = normalize(-out_axis * 0.82 + t_smooth * 0.42);
+            let fine_dir = normalize(-out_axis + t_smooth * 0.15);
+            let push_dir = normalize(mix(broad_dir, fine_dir, fine));
+
+            // Broad pillow cushion (C-infinity, deep overlap safe, zero tangential pile-up).
+            let broad_eps = max(eps, 0.032);
+            let depth_w_broad = smoothstep(-0.28, -0.16, signed_d);
+            let gap_broad = max(signed_d, 0.0) / 0.072;
+            let carried_broad = load * exp(-gap_broad * gap_broad);
+            let direct_broad = surface_gain * min(soft_ramp(-signed_d, broad_eps), 0.055);
+            let press_broad = soft_max(carried_broad, direct_broad, 0.010) * depth_w_broad;
+
+            // Smooth Gaussian adipose dimple for narrow finger pokes: uniform-depth axial slab keeps
+            // layered clothing in lockstep with skin while spanning 4–5 polygon rings smoothly.
+            let dimple_sigma = clamp(1.80 * r_col + 0.016, 0.028, 0.050);
+            let bell_r = exp(-r_tan2 / (dimple_sigma * dimple_sigma));
+            let z_pen = soft_ramp(z_b + r_col, 0.028);
+            let z_gate_fine = smoothstep(-r_col - 0.065, -r_col - 0.005, z_b)
+                * (1.0 - smoothstep(0.028, 0.095, z_b));
+            let fine_gain = 0.36 * slider / (0.65 + 0.45 * slider);
+            let press_fine = min(soft_max(load * 0.92, fine_gain * z_pen, 0.008), 0.022)
+                * bell_r * z_gate_fine;
+
+            let pressure = mix(press_broad, press_fine, fine);
+            let fine_cap = clamp(0.80 * r_col + 0.008, 0.014, 0.035);
+            let local_limit = mix(limit, min(limit, fine_cap), fine);
+            let pen = local_limit * tanh(pressure / max(local_limit, 1e-5));
+
+            var rim = vec3<f32>(0.0);
+            let r_over_col = max(sqrt(r_tan2) - r_col, 0.0);
+            let rim_dist = mix(signed_d, r_over_col, fine);
+            if (rim_dist > 0.0 && bulge_amp > 0.0) {
+                let z_rim_gate = mix(1.0, 1.0 - smoothstep(0.028, 0.085, abs(z_b)), fine);
+                let env = soft_rim_envelope(rim_dist * min(inv_rim, 18.0)) * z_rim_gate;
+                let rim_dir = normalize(0.70 * out_axis + 0.45 * t_smooth);
+                rim = rim_dir * (bulge_amp * env);
+            }
+            let cov_hi = clamp(3.2 * r_col + 0.065, 0.085, 0.18);
+            let cov_lo = 0.20 * cov_hi;
+            let cov_d = mix(signed_d, r_over_col, fine);
+            w_k = c * smoothstep(-0.28, -0.16, signed_d) * (1.0 - smoothstep(cov_lo, cov_hi, cov_d));
+            raw_offset = push_dir * pen + rim;
+            if (breast_sphere) {
+                let radial = diff / max(dist, 1e-5);
+                raw_offset -= radial * min(dot(raw_offset, radial), 0.0) * smoothstep(0.30 * r_col, 0.75 * r_col, dist);
+            }
+            if (firm > 0.0) {
+                surface_n = diff / max(dist, 1e-5);
+                surface_gap = signed_d;
+                // At the center of a sphere its radial direction is undefined.
+                firm *= smoothstep(0.25 * r_col, 0.75 * r_col, dist);
+            }
+        }
+        // Smooth partition-of-unity blend (`denom >= 1.0`): a single indenter fades
+        // smoothly with zero `1/0.04` fringe cliff, while overlapping indenters average cleanly.
+        if (firm > 0.0) {
+            let breast = select(m0[1], m0[0], mc[2].x > mc[2].y);
+            let width = clamp(0.42 / max(breast.w, 1e-4), 0.055, 0.10);
+            let cushion = breast_press_offset(p_skel - breast.xyz, surface_n, surface_gap, width, limit, load, bulge_amp);
+            raw_offset = mix(raw_offset, cushion, firm);
+            firm_room = max(firm_room, 0.36 * limit * firm * w_k);
+        }
+        total += raw_offset * w_k;
+        support += w_k;
+    }
+    total /= soft_max(support, 1.0, 0.25);
+    return stride + soft_cap_disp(total, max_d_region + firm_room);
+}
+
+fn has_soft_deform(rec: DrawRecord) -> bool {
+    return rec.hair.w != 1u && (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+        && palettes[rec.flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK;
+}
+
+// GPU hair weight-transfer & multi-strand colliding physics (hair_physics.rs `write_hair_deform`):
+// transfers hair vertices smoothly away from rigid body weights into a 6-strand x 4-link
+// colliding guide cage + 10 live tapered body capsules & world obstacles in skeleton space.
+fn hair_skel_base(rec: DrawRecord) -> u32 {
+    if (rec.hair.x == 1u) {
+        return rec.flags.y;
+    }
+    return rec.flags.y - rec.flags.y % PALETTE_STRIDE;
+}
+
+fn has_hair_physics(rec: DrawRecord, use_prev: bool) -> bool {
+    let mode = rec.hair.x;
+    if (mode == 0u || (rec.flags.x & FLAG_ANCHORED) == 0u) {
+        return false;
+    }
+    if (mode == 1u && (rec.flags.x & FLAG_SKINNED) == 0u) {
+        return false;
+    }
+    let idx = hair_skel_base(rec) + AVATAR_HAIR_PHYSICS;
+    let m0 = soft_palette(idx, use_prev);
+    // Rigged hair can still need its saved joint pose with the guides off.
+    return m0[3][3] == AVATAR_HAIR_MARK || (mode == 1u && m0[3].y > 0.0);
+}
+
+fn hair_joint_group(h_base: u32, j: u32, use_prev: bool) -> u32 {
+    if (j >= 192u) {
+        return 9u;
+    }
+    let word_idx = j / 6u;
+    let lane = j - word_idx * 6u;
+    let m = soft_palette(h_base + 11u + (word_idx >> 4u), use_prev);
+    let col = (word_idx >> 2u) & 3u;
+    let row = word_idx & 3u;
+    let v = m[col];
+    let word_f = select(select(v.x, v.y, row == 1u), select(v.z, v.w, row == 3u), row >= 2u);
+    return (u32(word_f) >> (lane * 4u)) & 15u;
+}
+
+fn hair_rodrigues(v: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+    let ang = length(r);
+    if (ang <= 1e-5) {
+        return v;
+    }
+    let k = r / ang;
+    let c = cos(ang);
+    let s = sin(ang);
+    return v * c + cross(k, v) * s + k * (dot(k, v) * (1.0 - c));
+}
+
+fn hair_smootherstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp((x - e0) / max(e1 - e0, 1e-5), 0.0, 1.0);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+fn hair_soft_max0(a: f32, b: f32, k: f32) -> f32 {
+    let m = max(a, b);
+    let mn = min(a, b);
+    if (mn <= 1e-6) {
+        return m;
+    }
+    let h = max(k - (m - mn), 0.0) / k;
+    let fade = smoothstep(0.0, k, mn);
+    return m + h * h * k * 0.25 * fade;
+}
+
+fn hair_soft_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return max(min(a, b) - h * h * k * 0.25, 0.0);
+}
+
+fn hair_hermite(p0: vec3<f32>, p1: vec3<f32>, m0: vec3<f32>, m1: vec3<f32>, t: f32) -> vec3<f32> {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+        + (t3 - 2.0 * t2 + t) * m0
+        + (-2.0 * t3 + 3.0 * t2) * p1
+        + (t3 - t2) * m1;
+}
+
+fn hair_eval_spline(s_disp: mat4x4<f32>, u: f32) -> vec3<f32> {
+    let d0 = max(s_disp[0].w, 1e-4);
+    let d1 = max(s_disp[1].w, d0 + 1e-4);
+    let d2 = max(s_disp[2].w, d1 + 1e-4);
+    let d3 = max(s_disp[3].w, d2 + 1e-4);
+    let v0 = s_disp[0].xyz;
+    let v1 = s_disp[1].xyz;
+    let v2 = s_disp[2].xyz;
+    let v3 = s_disp[3].xyz;
+    let w0 = d0;
+    let w1 = d1 - d0;
+    let w2 = d2 - d1;
+    let w3 = d3 - d2;
+    let s0 = v0 / w0;
+    let s1 = (v1 - v0) / w1;
+    let s2 = (v2 - v1) / w2;
+    let s3 = (v3 - v2) / w3;
+    let g0 = vec3<f32>(0.0);
+    let g1 = 0.5 * (s0 + s1);
+    let g2 = 0.5 * (s1 + s2);
+    let g3 = 0.5 * (s2 + s3);
+    let g4 = s3;
+    if (u <= d0) {
+        let t = clamp(u / w0, 0.0, 1.0);
+        return hair_hermite(vec3<f32>(0.0), v0, g0 * w0, g1 * w0, t);
+    } else if (u <= d1) {
+        let t = clamp((u - d0) / w1, 0.0, 1.0);
+        return hair_hermite(v0, v1, g1 * w1, g2 * w1, t);
+    } else if (u <= d2) {
+        let t = clamp((u - d1) / w2, 0.0, 1.0);
+        return hair_hermite(v1, v2, g2 * w2, g3 * w2, t);
+    } else if (u <= d3) {
+        let t = clamp((u - d2) / w3, 0.0, 1.0);
+        return hair_hermite(v2, v3, g3 * w3, g4 * w3, t);
+    }
+    let extra = clamp((u - d3) / max(w3, 0.04), 0.0, 0.75);
+    return v3 + (v3 - v2) * extra;
+}
+
+// Constant across a connected card. Welded hair also gets a continuous
+// response field in head-rest space, so a UV or material seam cannot split it.
+fn hair_card_response(ident: vec4<u32>, vertex: u32, rel: vec3<f32>) -> vec4<f32> {
+    let spatial = 0.50 + 0.35 * sin(41.0 * rel.y + 17.0 * rel.x) + 0.15 * sin(37.0 * rel.x - 9.0 * rel.y);
+    if (ident.y == 0u || vertex < ident.z) {
+        return vec4<f32>(spatial, 0.0, 0.0, 0.0);
+    }
+    let i = vertex - ident.z;
+    let block = ident.y - 1u + i / 48u;
+    let word = (i % 48u) / 3u;
+    let packed = u32(skin_binds[block].inverse_bind[word / 4u][word % 4u]);
+    let response = f32((packed >> (8u * (i % 3u))) & 255u) / 255.0;
+    let anchors = skin_binds[block].joint.x;
+    if (ident.x == 1u && anchors != 0u) {
+        let idx = anchors + i / 16u;
+        let row = (i / 4u) % 4u;
+        let code = u32(skin_binds[idx].inverse_bind[row][i % 4u]);
+        if (code != 0u) {
+            let high = skin_binds[idx].joint[row] >> ((i % 4u) * 8u);
+            let delta = (vec2<f32>(f32(code & 1023u), f32((code >> 10u) & 1023u)) - vec2<f32>(512.0)) / 4000.0;
+            let width = (code >> 20u) | ((high & 255u) << 4u);
+            return vec4<f32>(response, delta, f32(width));
+        }
+    }
+    return vec4<f32>(mix(response, spatial, 0.15), 0.0, 0.0, 0.0);
+}
+
+// Signed blend from the center guide to one independently colliding side.
+fn hair_contact_weight(lane: vec4<f32>, rel: vec3<f32>, u: f32, length_m: f32) -> f32 {
+    let along = clamp(u / length_m, 0.0, 1.0);
+    let reach = smoothstep(0.16, 0.62, along);
+    let side = dot(lane.xyz, rel) / max(lane.w * (0.70 + 0.30 * along * along), 1e-4);
+    return sign(side) * smoothstep(0.0, 1.0, abs(side)) * reach;
+}
+
+fn hair_cap_push(p: vec3<f32>, a: vec3<f32>, ra: f32, b: vec3<f32>, rb: f32) -> vec3<f32> {
+    if (ra <= 1e-4 && rb <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    let ab = b - a;
+    let ab2 = dot(ab, ab);
+    let t = select(0.0, clamp(dot(p - a, ab) / ab2, 0.0, 1.0), ab2 > 1e-8);
+    let q = a + ab * t;
+    let r = mix(ra, rb, t);
+    let diff = p - q;
+    let d = length(diff);
+    let pen = soft_ramp(r - d, 0.006);
+    if (pen > 1e-5) {
+        let center_fade = smoothstep(0.06 * r, 0.62 * r, d);
+        return (diff / max(d, 1e-4)) * (pen * center_fade);
+    }
+    return vec3<f32>(0.0);
+}
+
+// A surface can compress the bundle without projecting every layer onto one plane.
+fn hair_support_clearance(rest_gap: f32, load: f32, thickness: f32) -> f32 {
+    return load * clamp(0.24 * (rest_gap + 0.065), 0.002, thickness);
+}
+
+// Blend from a common escape direction deep inside the body to the
+// local contact normal near the surface or the outside of the shoulder.
+fn hair_core_weight(anchor: f32, offset: f32, transverse: f32, radius: f32, depth: f32) -> f32 {
+    return smoothstep(0.15, 0.58, abs(anchor))
+        * (1.0 - smoothstep(0.30, 0.95, sign(anchor) * offset / radius))
+        * (1.0 - smoothstep(0.38, 0.95, transverse / radius))
+        * smoothstep(0.0, 0.014, depth);
+}
+
+fn hair_torso_cap_push(
+    p: vec3<f32>,
+    a: vec3<f32>,
+    ra: f32,
+    b: vec3<f32>,
+    rb: f32,
+    chest_fwd: vec3<f32>,
+    escape_dir: vec3<f32>,
+    anti_tunnel: f32,
+    front_lock: f32,
+    back_lock: f32,
+    before: vec3<f32>,
+    rest_pose: vec4<f32>,
+) -> vec3<f32> {
+    if (ra <= 1e-4 && rb <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    let ab = b - a;
+    let ab2 = dot(ab, ab);
+    let t = select(0.0, clamp(dot(p - a, ab) / ab2, 0.0, 1.0), ab2 > 1e-8);
+    let q = a + ab * t;
+    let r = mix(ra, rb, t);
+    let diff = p - q;
+    let d = length(diff);
+    let n_rad = diff / max(d, 1e-4);
+    // Leave room for hair between the underside of the body and its support.
+    let load = rest_pose.w * smoothstep(-0.25, 0.45, dot(n_rad, rest_pose.xyz));
+    let clearance = hair_support_clearance(length(before - q) - r, load, 0.011);
+    let pen = soft_ramp(r + clearance - d, 0.008);
+    if (pen <= 1e-5) {
+        return vec3<f32>(0.0);
+    }
+    let center_fade = smoothstep(0.06 * r, 0.62 * r, d);
+    let eff_fade = center_fade + (1.0 - center_fade) * (0.85 * max(front_lock, back_lock));
+    let push = pen * eff_fade;
+    let fwd_n = dot(n_rad, chest_fwd);
+    var direction: vec3<f32>;
+    if (front_lock > 1e-4 && fwd_n < 0.0) {
+        let biased = n_rad + chest_fwd * (-fwd_n * 1.80 * front_lock);
+        direction = select(chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+    } else if (back_lock > 1e-4 && fwd_n > 0.0) {
+        let biased = n_rad - chest_fwd * (fwd_n * 1.65 * back_lock) + escape_dir * (0.45 * back_lock * fwd_n);
+        direction = select(-chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+    } else {
+        let tilt = anti_tunnel * hair_smootherstep(-0.10, 0.65, fwd_n);
+        let slide = escape_dir - n_rad * dot(escape_dir, n_rad);
+        direction = n_rad + slide * (0.72 * tilt);
+    }
+    let anchor = front_lock - back_lock;
+    let dx = dot(diff, chest_fwd);
+    let transverse2 = max(d * d - dx * dx, 0.0);
+    let core = hair_core_weight(anchor, dx, sqrt(transverse2), max(r, 1e-4), r + clearance - d);
+    let sag = 0.5 * transverse2 / max(r, 0.04);
+    let signed_depth = r + clearance - sag - sign(anchor) * dx;
+    return mix(direction * push, chest_fwd * (sign(anchor) * max(signed_depth, 0.0)), core);
+}
+
+struct HairMapSpline {
+    weight: vec4<f32>,
+    slope: vec4<f32>,
+};
+
+fn hair_body_map_spline(t: f32) -> HairMapSpline {
+    let v = 1.0 - t;
+    let t2 = t * t;
+    let v2 = v * v;
+    let weight = vec4<f32>(v2 * v, 4.0 - 6.0 * t2 + 3.0 * t2 * t, 4.0 - 6.0 * v2 + 3.0 * v2 * v, t2 * t) / 6.0;
+    let slope = 0.5 * vec4<f32>(-v2, -4.0 * t + 3.0 * t2, 4.0 * v - 3.0 * v2, t2);
+    return HairMapSpline(weight, slope);
+}
+
+// Four adjacent azimuth samples span two or three packed words.
+fn hair_body_map_row(bind_idx: u32, first: u32) -> vec4<f32> {
+    let values = skin_binds[bind_idx].inverse_bind;
+    let a = first >> 1u;
+    let b = (a + 1u) & 15u;
+    let odd = (first & 1u) != 0u;
+    let c = select(b, (a + 2u) & 15u, odd);
+    let wa = u32(values[a >> 2u][a & 3u]);
+    let wb = u32(values[b >> 2u][b & 3u]);
+    let wc = u32(values[c >> 2u][c & 3u]);
+    let even_r = vec4<u32>(wa & 4095u, wa >> 12u, wb & 4095u, wb >> 12u);
+    let odd_r = vec4<u32>(wa >> 12u, wb & 4095u, wb >> 12u, wc & 4095u);
+    return vec4<f32>(select(even_r, odd_r, odd)) * 0.00015;
+}
+
+// Continuous contact radius and normals from the worn-body surface map.
+// The guide solver uses the same basis in BodySurfaceMap::push.
+fn hair_body_map_push(
+    map_base: u32,
+    m25: mat4x4<f32>,
+    m26: mat4x4<f32>,
+    m27: mat4x4<f32>,
+    p: vec3<f32>,
+    before: vec3<f32>,
+    chest_fwd: vec3<f32>,
+    escape_dir: vec3<f32>,
+    anti_tunnel: f32,
+    front_lock: f32,
+    back_lock: f32,
+    rest_pose: vec4<f32>,
+) -> vec3<f32> {
+    let p0 = m25[0].xyz;
+    let p1 = m25[1].xyz;
+    let p2 = m25[2].xyz;
+    let p3 = m25[3].xyz;
+    let p4 = vec3<f32>(m26[0].w, m26[1].w, m26[2].w);
+    let u1 = m25[1].w;
+    let u2 = m25[2].w;
+    let u3 = m25[3].w;
+    let max_r_body = m26[3].w;
+
+    let ab0 = p1 - p0;
+    let ab0_2 = max(dot(ab0, ab0), 1e-8);
+    let tr0 = dot(p - p0, ab0) / ab0_2;
+    let t0 = clamp(tr0, 0.0, 1.0);
+    let c0 = p0 + ab0 * t0;
+    let d0 = length(p - c0);
+    let s_bot = tr0 * sqrt(ab0_2);
+
+    let ab1 = p2 - p1;
+    let ab1_2 = max(dot(ab1, ab1), 1e-8);
+    let t1 = clamp(dot(p - p1, ab1) / ab1_2, 0.0, 1.0);
+    let c1 = p1 + ab1 * t1;
+    let d1 = length(p - c1);
+
+    let ab2 = p3 - p2;
+    let ab2_2 = max(dot(ab2, ab2), 1e-8);
+    let t2 = clamp(dot(p - p2, ab2) / ab2_2, 0.0, 1.0);
+    let c2 = p2 + ab2 * t2;
+    let d2 = length(p - c2);
+
+    let ab3 = p4 - p3;
+    let ab3_2 = max(dot(ab3, ab3), 1e-8);
+    let tr3 = dot(p - p3, ab3) / ab3_2;
+    let t3 = clamp(tr3, 0.0, 1.0);
+    let c3 = p3 + ab3 * t3;
+    let d3 = length(p - c3);
+    let s_top = (tr3 - 1.0) * sqrt(ab3_2);
+
+    let d_min = min(min(d0, d1), min(d2, d3));
+    if (d_min > max_r_body + 0.09) {
+        return vec3<f32>(0.0);
+    }
+    let w0 = exp(-(d0 - d_min) / 0.022);
+    let w1 = exp(-(d1 - d_min) / 0.022);
+    let w2 = exp(-(d2 - d_min) / 0.022);
+    let w3 = exp(-(d3 - d_min) / 0.022);
+    let inv_w = 1.0 / max(w0 + w1 + w2 + w3, 1e-6);
+
+    let end_bot = (w0 * inv_w) * max(-s_bot, 0.0);
+    let end_top = (w3 * inv_w) * max(s_top, 0.0);
+    if (end_top > 0.032 || end_bot > 0.048) {
+        return vec3<f32>(0.0);
+    }
+    let end_w = (1.0 - smoothstep(0.0, 0.028, end_top)) * (1.0 - smoothstep(0.0, 0.045, end_bot));
+    if (end_w <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+
+    let origin = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) * inv_w;
+    let u = clamp(((u1 * t0) * w0 + mix(u1, u2, t1) * w1 + mix(u2, u3, t2) * w2 + mix(u3, 1.0, t3) * w3) * inv_w, 0.0, 1.0);
+    let fwd_acc = (mix(m26[0].xyz, m26[1].xyz, t0) * w0
+        + mix(m26[1].xyz, m26[2].xyz, t1) * w1
+        + mix(m26[2].xyz, m26[3].xyz, t2) * w2
+        + m26[3].xyz * w3) * inv_w;
+    let left_acc = (mix(m27[0].xyz, m27[1].xyz, t0) * w0
+        + mix(m27[1].xyz, m27[2].xyz, t1) * w1
+        + mix(m27[2].xyz, m27[3].xyz, t2) * w2
+        + m27[3].xyz * w3) * inv_w;
+    let fwd = select(vec3<f32>(1.0, 0.0, 0.0), normalize(fwd_acc), dot(fwd_acc, fwd_acc) > 1e-6);
+    let left_o = left_acc - fwd * dot(left_acc, fwd);
+    let left = select(vec3<f32>(0.0, 1.0, 0.0), normalize(left_o), dot(left_o, left_o) > 1e-6);
+    let up = cross(fwd, left);
+
+    let fz = clamp(u * 31.0, 0.0, 31.0);
+    let iz0 = min(u32(floor(fz)), 30u);
+    let slices = vec4<u32>(max(iz0, 1u) - 1u, iz0, iz0 + 1u, min(iz0 + 2u, 31u)) + vec4<u32>(map_base);
+    let height = hair_body_map_spline(clamp(fz - f32(iz0), 0.0, 1.0));
+    let j0 = bitcast<vec4<f32>>(skin_binds[slices.x].joint);
+    let j1 = bitcast<vec4<f32>>(skin_binds[slices.y].joint);
+    let j2 = bitcast<vec4<f32>>(skin_binds[slices.z].joint);
+    let j3 = bitcast<vec4<f32>>(skin_binds[slices.w].joint);
+    let cx = dot(vec4<f32>(j0.x, j1.x, j2.x, j3.x), height.weight);
+    let cy = dot(vec4<f32>(j0.y, j1.y, j2.y, j3.y), height.weight);
+    let r_max_local = dot(vec4<f32>(j0.z, j1.z, j2.z, j3.z), height.weight);
+
+    let center_p = origin + fwd * cx + left * cy;
+    let rel = p - center_p;
+    let dx = dot(rel, fwd);
+    let dy = dot(rel, left);
+    let r_cur = length(vec2<f32>(dx, dy));
+    let skin_margin = 0.002;
+    if (r_cur > r_max_local + skin_margin + 0.024) {
+        return vec3<f32>(0.0);
+    }
+
+    let theta = atan2(dy, select(dx, 1.0, r_cur < 1e-7));
+    let tf = (theta + 3.14159265359) * 5.09295817894 - 0.5;
+    let tf_floor = floor(tf);
+    let first = u32((i32(tf_floor) + 31) & 31);
+    let angle = hair_body_map_spline(tf - tf_floor);
+    let rows = transpose(mat4x4<f32>(
+        hair_body_map_row(slices.x, first),
+        hair_body_map_row(slices.y, first),
+        hair_body_map_row(slices.z, first),
+        hair_body_map_row(slices.w, first),
+    ));
+    let radii = rows * angle.weight;
+    let r_surf = dot(radii, height.weight);
+    if (r_surf <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+
+    let fl = front_lock * (1.0 - smoothstep(u3 - 0.05, u3 + 0.02, u));
+    let fallback_er = select(chest_fwd, -chest_fwd, back_lock > fl);
+    let e_r = select(fallback_er, (fwd * dx + left * dy) / max(r_cur, 1e-4), r_cur > 1e-4);
+    let e_t_raw = cross(up, e_r);
+    let e_t = select(left, normalize(e_t_raw), dot(e_t_raw, e_t_raw) > 1e-6);
+    let dr_dtheta = dot(rows * angle.slope, height.weight) * 5.09295817894;
+    let slope_t = clamp(dr_dtheta / max(r_surf, 0.04), -0.85, 0.85);
+    // The guide already travels along the 3D slope. Correct individual
+    // rows within a cross-section so opposite slopes cannot stack them.
+    let n_raw = e_r - e_t * slope_t;
+    let n_surf = select(e_r, normalize(n_raw), dot(n_raw, n_raw) > 1e-6);
+
+    let load = rest_pose.w * smoothstep(-0.25, 0.45, dot(n_surf, rest_pose.xyz));
+    let rest_gap = dot(before - center_p, e_r) - r_surf;
+    let clearance = skin_margin + hair_support_clearance(rest_gap, load, 0.011);
+    let depth = r_surf + clearance - r_cur;
+    let rear_recovery = back_lock * smoothstep(0.15, 0.35, back_lock) * max(dx, 0.0);
+    let front_recovery = fl * smoothstep(0.15, 0.35, fl) * max(-dx, 0.0);
+    let recovery = 1.35 * max(rear_recovery, front_recovery);
+    let pen_rad = depth + smoothstep(0.0, 0.018, depth) * max(recovery - depth, 0.0);
+    let pen_perp = pen_rad * max(dot(n_surf, e_r), 0.45);
+    let pen = soft_ramp(pen_perp, 0.003) * end_w;
+    if (pen <= 1e-5) {
+        return vec3<f32>(0.0);
+    }
+
+    // Deep intrusions recover along the measured front or back, so nearby
+    // vertices do not fan out around the singularity at the spine.
+    let anchor = front_lock - back_lock;
+    let side = sign(anchor);
+    let core = hair_core_weight(anchor, dx, abs(dy), r_surf, depth);
+    var plane_push = vec3<f32>(0.0);
+    if (core > 0.0) {
+        let packed = vec4<u32>(vec4<f32>(j0.w, j1.w, j2.w, j3.w));
+        let shift = select(0u, 12u, anchor > 0.0);
+        let axial = (packed >> vec4<u32>(shift)) & vec4<u32>(4095u);
+        let radius = dot(vec4<f32>(axial), height.weight) * 0.00015;
+        let sag = 0.5 * dy * dy / max(r_max_local, 0.04);
+        let signed_depth = radius + clearance - sag - side * dx;
+        plane_push = fwd * (side * max(signed_depth, 0.0) * end_w);
+    }
+    let center_fade = smoothstep(0.05 * r_surf, 0.45 * r_surf, r_cur);
+    let eff_fade = center_fade + (1.0 - center_fade) * (0.85 * max(fl, back_lock));
+    let push_mag = pen * eff_fade;
+    let fwd_n = dot(n_surf, chest_fwd);
+    var direction: vec3<f32>;
+    if (fl > 1e-4 && fwd_n < 0.0) {
+        let biased = n_surf + chest_fwd * (-fwd_n * 1.80 * fl);
+        direction = select(chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+    } else if (back_lock > 1e-4 && fwd_n > 0.0) {
+        let biased = n_surf - chest_fwd * (fwd_n * 1.65 * back_lock) + escape_dir * (0.45 * back_lock * fwd_n);
+        direction = select(-chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+    } else {
+        let tilt = anti_tunnel * hair_smootherstep(-0.10, 0.65, fwd_n);
+        let slide = escape_dir - n_surf * dot(escape_dir, n_surf);
+        direction = n_surf + slide * (0.72 * tilt);
+    }
+    return mix(direction * push_mag, plane_push, core);
+}
+
+// Once a lock is in front of the chest, resolve it smoothly over the fitted anterior
+// chest wall and separate left/right breast domes with zero feather holes or equator cliffs.
+fn hair_chest_front_lock(
+    before: vec3<f32>, rest: vec3<f32>, head_front: f32, forward: vec3<f32>, origin: vec3<f32>, enabled: f32,
+) -> f32 {
+    let depth = dot(before - origin, forward);
+    let rest_depth = dot(rest - origin, forward);
+    let front_rest = max(rest_depth, -0.05 + 0.105 * clamp(head_front, 0.0, 1.0));
+    let front_anchor = smoothstep(0.012, 0.053, front_rest);
+    let recovery = 0.080 * smoothstep(0.025, 0.095, front_rest);
+    return enabled * front_anchor * smoothstep(-0.065, -0.015, depth + recovery);
+}
+
+fn hair_chest_side(
+    point: vec3<f32>, before: vec3<f32>, rest: vec3<f32>, head_front: f32,
+    forward: vec3<f32>, origin: vec3<f32>, enabled: f32,
+) -> f32 {
+    let depth = max(dot(point - origin, forward), dot(before - origin, forward));
+    let rest_depth = dot(rest - origin, forward);
+    let front_rest = max(rest_depth, -0.06 + 0.115 * clamp(head_front, 0.0, 1.0));
+    let front_anchor = smoothstep(0.012, 0.053, front_rest);
+    let recovery = 0.085 * smoothstep(0.020, 0.095, front_rest);
+    let front_gate = front_anchor * smoothstep(-0.075, -0.025, depth + recovery);
+    let stray_front = smoothstep(0.105, 0.155, depth);
+    return enabled * max(front_gate, stray_front);
+}
+
+// The inner edge of each front lock, measured in head-rest space.
+// Two sides and two heights per word. Zero means no mesh samples.
+fn hair_layer_row(profile: vec3<u32>, row: u32, side: f32) -> vec2<f32> {
+    let pair = profile[row / 2u] >> (12u * (row & 1u));
+    let q = vec2<f32>(f32(pair & 63u), f32((pair >> 6u) & 63u));
+    let w = vec2<f32>(1.0 - side, side) * min(q, vec2<f32>(1.0));
+    return vec2<f32>(dot(q, w), w.x + w.y);
+}
+
+fn hair_layer_depth(radii: mat4x4<f32>, rel: vec3<f32>, hs: f32) -> f32 {
+    let profile = vec3<u32>(vec3<f32>(radii[0].w, radii[1].w, radii[2].w));
+    let v = clamp(-10.0 * rel.z / hs - 1.5, 0.0, 5.0);
+    let i = min(u32(v), 4u);
+    let side = smoothstep(-0.05 * hs, 0.05 * hs, rel.y);
+    let hit = mix(hair_layer_row(profile, i, side), hair_layer_row(profile, i + 1u, side), v - f32(i));
+    // Compress the stack from the inside. The innermost layer still
+    // touches the body. Only the outer sheets need separation.
+    let depth = max(rel.x / hs - 0.004 * hit.x / max(hit.y, 1e-5) - 0.002, 0.0);
+    let ratio = depth / 0.048;
+    return hit.y * hs * 0.56 * depth * inverseSqrt(1.0 + ratio * ratio);
+}
+
+// Local wearer only. Each packed sample holds two 12-bit ray hits
+// from the current skinned torso triangles (hair_live.rs).
+fn hair_live_read(base: u32, index: u32, shift: u32) -> vec2<f32> {
+    let block = base + index / 16u;
+    let word = (index / 4u) % 4u;
+    let packed = skin_binds[block].inverse_bind[word][index % 4u];
+    let q = (u32(packed) >> shift) & 4095u;
+    let fade = (skin_binds[block].joint[word] >> ((index % 4u) * 8u + shift / 3u)) & 15u;
+    let coverage = select(1.0 - f32(fade) / 15.0, 0.0, q == 0u);
+    return vec2<f32>(f32(q) * coverage, coverage);
+}
+
+fn hair_live_depth(slot: u32, point: vec3<f32>, forward: vec3<f32>, left: vec3<f32>, front: bool, lock: f32) -> vec2<f32> {
+    if (slot == 0u || slot + 191u > arrayLength(&skin_binds) || lock <= 0.25) {
+        return vec2<f32>(0.0);
+    }
+    let yz = vec2<f32>(dot(point, left), dot(point, cross(forward, left)));
+    let uv = yz * 100.0 + vec2<f32>(23.5, 37.0);
+    let border = min(uv, vec2<f32>(47.0, 63.0) - uv);
+    if (min(border.x, border.y) <= 0.0) { return vec2<f32>(0.0); }
+    let i = u32(uv.y) * 48u + u32(uv.x);
+    let t = fract(uv);
+    let w = vec4<f32>(1.0 - t.x, t.x, 1.0 - t.x, t.x) * vec4<f32>(1.0 - t.y, 1.0 - t.y, t.y, t.y);
+    let shift = select(0u, 12u, front);
+    let base = slot - 1u;
+    let hit = w.x * hair_live_read(base, i, shift) + w.y * hair_live_read(base, i + 1u, shift)
+            + w.z * hair_live_read(base, i + 48u, shift) + w.w * hair_live_read(base, i + 49u, shift);
+    let depth = 0.00015 * hit.x / max(hit.y, 1e-5);
+    let coverage = smoothstep(0.0, 1.0, hit.y) * smoothstep(0.0, 4.0, min(border.x, border.y));
+    let weight = coverage * smoothstep(0.25, 0.9, lock) * smoothstep(0.15, 0.55, depth / (abs(yz.x) + 0.001));
+    return vec2<f32>(depth, weight);
+}
+
+fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
+    if (hit.y <= 0.0) { return fallback; }
+    let travel = min(soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
+    let tangent = fallback - normal * dot(fallback, normal);
+    let slide = tangent * min(1.0, 0.24 * travel / max(length(tangent), 1e-5));
+    return mix(fallback, normal * travel + slide, hit.y);
+}
+
+fn hair_chest_push(
+    point: vec3<f32>, forward: vec3<f32>, centers: mat4x4<f32>, radii: mat4x4<f32>,
+    side: f32, weight: f32,
+) -> vec3<f32> {
+    if (side <= 1e-4 || weight <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    let left = centers[3].xyz;
+    let up = cross(forward, left);
+    var best = 0.0;
+    var tangent = vec3<f32>(0.0);
+    var tangent_weight = 0.0;
+    // Limit deep front recovery at the back of the torso as a whole.
+    let behind = max(-dot(point - radii[3].xyz, forward) - max(radii[0].x, 0.10), 0.0);
+    for (var i = 0u; i < 3u; i++) {
+        let r = radii[i].xyz;
+        if (min(r.x, min(r.y, r.z)) <= 1e-4) {
+            continue;
+        }
+        let delta = point - centers[i].xyz;
+        let dx = dot(delta, forward);
+        let y = dot(delta, left) / r.y;
+        let z = dot(delta, up) / r.z;
+        // Finite-slope continuation of the actual ellipse. Its tangent
+        // stays outside the rim and fades continuously onto the rib cage.
+        // Match ChestSurface::contact_push and preserve the inner valley.
+        let t = length(vec2<f32>(y, z));
+        let k = 1.25 * min(r.y, r.z);
+        let span = length(vec2<f32>(r.x, k));
+        let height = select(r.x * sqrt(max(1.0 - t * t, 0.0)), span - k * t, t * span > k);
+        let hit = soft_ramp(height + 0.002 - dx - behind, 0.006);
+        best = hair_soft_max0(best, hit, 0.007);
+        let slope = left * (y / max(height / r.x, 0.55));
+        let w = hit * hit;
+        tangent += (slope / max(1.0, length(slope))) * w;
+        tangent_weight += w;
+    }
+    if (best <= 1e-5) {
+        return vec3<f32>(0.0);
+    }
+    let glide = tangent * (min(0.075 * best, 0.0025) / max(tangent_weight, 1e-7));
+    return (forward * min(best, 0.28) + glide) * (side * weight);
+}
+
+fn hair_front_cap_push(
+    p: vec3<f32>, a: vec3<f32>, ra: f32, b: vec3<f32>, rb: f32,
+    forward: vec3<f32>, before: vec3<f32>, allow_front: f32,
+) -> vec3<f32> {
+    let radial = hair_cap_push(p, a, ra, b, rb);
+    if (rb <= 1e-4) {
+        return radial;
+    }
+    let front_weight = smoothstep(0.015, 0.060, dot(before - a, forward)) * allow_front;
+    if (front_weight <= 1e-4) {
+        return radial;
+    }
+    let delta = p - b;
+    let depth = dot(delta, forward);
+    let side = length(delta - forward * depth) / rb;
+    let patch_weight = 1.0 - smoothstep(0.68, 0.95, side);
+    let surface = rb * sqrt(max(1.0 - side * side, 0.0));
+    let outward = min(soft_ramp(surface - depth, 0.007), 0.095);
+    return mix(radial, forward * outward, patch_weight * front_weight);
+}
+
+
+fn hair_obs_push(p: vec3<f32>, pt: vec3<f32>, sr: f32, n: vec3<f32>, ext: f32, before: vec3<f32>, rest_pose: vec4<f32>) -> vec3<f32> {
+    if (ext <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+    if (sr > 1e-4) {
+        let c = pt - n * sr;
+        let diff = p - c;
+        let d = length(diff);
+        let outward = diff / max(d, 1e-4);
+        let load = rest_pose.w * smoothstep(0.55, 0.90, dot(outward, rest_pose.xyz));
+        let clearance = hair_support_clearance(length(before - c) - sr, load, 0.017);
+        let pen = soft_ramp(sr + 0.003 + clearance - d, 0.006);
+        if (pen > 1e-5) {
+            return (diff / max(d, 1e-4)) * pen;
+        }
+        return vec3<f32>(0.0);
+    }
+    let delta = p - pt;
+    let sd = dot(delta, n);
+    let load = rest_pose.w * smoothstep(0.55, 0.90, dot(n, rest_pose.xyz));
+    let back = mix(-0.045, -0.090, load);
+    if (sd > back) {
+        let tang = delta - n * sd;
+        let lim = ext + 0.05;
+        if (ext >= 90.0 || dot(tang, tang) <= lim * lim) {
+            let depth_w = smoothstep(back, back + 0.017, sd);
+            let edge_w = select(1.0 - smoothstep(lim - 0.020, lim, length(tang)), 1.0, ext >= 90.0);
+            let clearance = hair_support_clearance(dot(before - pt, n), load, 0.017);
+            let pen = min(soft_ramp(0.003 + clearance - sd, 0.006), 0.055) * depth_w * edge_w;
+            if (pen > 1e-5) {
+                return n * pen;
+            }
+        }
+    }
+    return vec3<f32>(0.0);
+}
+
+fn hair_inv_ortho(anchor: mat4x4<f32>, p_world: vec3<f32>) -> vec3<f32> {
+    let d = p_world - anchor[3].xyz;
+    let a0 = anchor[0].xyz;
+    let a1 = anchor[1].xyz;
+    let a2 = anchor[2].xyz;
+    return vec3<f32>(
+        dot(d, a0) / max(dot(a0, a0), 1e-6),
+        dot(d, a1) / max(dot(a1, a1), 1e-6),
+        dot(d, a2) / max(dot(a2, a2), 1e-6),
+    );
+}
+
+struct HairEval {
+    pos: vec3<f32>,
+    rot: vec3<f32>,
+};
+
+var<private> cached_hair_rot: vec3<f32>;
+var<private> cached_soft_skin: mat4x4<f32>;
+var<private> cached_soft_p_skel: vec3<f32>;
+var<private> cached_soft_d0: vec3<f32>;
+
+// Solve excess reach in the tangent plane. Moving directly toward the
+// guide root here would undo the contact that kept the hair out of the body.
+fn hair_slide(point: vec3<f32>, normal: vec3<f32>, tether: vec4<f32>, axis: vec3<f32>, long_w: f32) -> vec3<f32> {
+    let v = point - tether.xyz;
+    let reach = 1.035 * tether.w;
+    let excess = dot(v, v) - reach * reach;
+    if (long_w <= 0.0 || tether.w <= 0.05 || excess <= 0.0) {
+        return point;
+    }
+    // Prefer travel down the guide over shrinking the card across its width.
+    let radial = v - normal * dot(v, normal);
+    let along = axis - normal * dot(axis, normal);
+    let tangent = mix(radial, along * dot(along, radial), 0.80);
+    let factor = 0.5 * excess / max(dot(tangent, radial), 0.10 * reach * reach);
+    return point - tangent * (min(factor, 0.15) * long_w * hair_smootherstep(0.05, 0.15, tether.w));
+}
+
+fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f32>, use_prev: bool, need_rot: bool) -> HairEval {
+    let skel_base = hair_skel_base(rec);
+    let h_base = skel_base + AVATAR_HAIR_PHYSICS;
+    let h0 = soft_palette(h_base, use_prev);
+    let h_posed = soft_palette(h_base + 1u, use_prev);
+    let h_inv = soft_palette(h_base + 2u, use_prev);
+
+    var p_orig = vec3<f32>(0.0);
+    var p_head_rest = vec3<f32>(0.0);
+    if (rec.hair.x == 1u) {
+        let simulated = h0[3].w == AVATAR_HAIR_MARK;
+        let binding = vec2<u32>(h0[3].xy);
+        var ws = 0.0;
+        for (var i = 0u; i < 4u; i++) {
+            let wi = in.weights[i];
+            if (wi > 0.0) {
+                let b = skin_binds[rec.flags.z + in.joints[i]];
+                // Sample BUTT before the bounce. Use the original joint to undo
+                // the pelvis pose, including for partially weighted hair tips.
+                let pose_joint = select(b.joint.x, binding.y, b.joint.x == binding.x);
+                let jm = soft_palette(skel_base + pose_joint, use_prev) * b.inverse_bind;
+                let qi = (jm * vp).xyz;
+                p_orig += qi * wi;
+                ws += wi;
+                if (!simulated) { continue; }
+                let grp = hair_joint_group(h_base, b.joint.x, use_prev);
+                var ph_i: vec3<f32>;
+                if (grp == 0u || grp > 8u) {
+                    ph_i = (h_inv * vec4<f32>(qi, 1.0)).xyz;
+                } else {
+                    ph_i = (soft_palette(h_base + 2u + grp, use_prev) * vec4<f32>(qi, 1.0)).xyz;
+                }
+                p_head_rest += ph_i * wi;
+            }
+        }
+        let inv_w = 1.0 / max(ws, 1e-4);
+        p_orig *= inv_w;
+        if (!simulated) { return HairEval(p_orig, vec3<f32>(0.0)); }
+        p_head_rest *= inv_w;
+    } else {
+        let att_pal = soft_palette(rec.flags.y, use_prev);
+        let p_world = (att_pal * rec_model * vp).xyz;
+        let skel_anchor = soft_palette(skel_base + SKELETON_ANCHOR, use_prev);
+        p_orig = hair_inv_ortho(skel_anchor, p_world);
+        p_head_rest = (h_inv * vec4<f32>(p_orig, 1.0)).xyz;
+    }
+
+    let skull_c = h0[0].xyz;
+    let skull_r = max(vec3<f32>(h0[0].w, h0[1].x, h0[1].y), vec3<f32>(0.05));
+    let hs = clamp(skull_r.x / 0.118, 0.65, 1.65);
+    let rel = p_head_rest - skull_c;
+    // Close-hugging C2 asymmetric cranium dome: smoothly blends upper cap into compact base
+    // with ZERO discontinuous step at rel.z = 0, then joins the anatomical hairline drop via
+    // a C1 fillet (`hair_soft_max0`) so weighted-to-physics falloff is silky with zero kinks!
+    let rz_t = hair_smootherstep(-0.055 * hs, 0.065 * hs, rel.z);
+    let rz = mix(skull_r.z * 0.56, skull_r.z, rz_t);
+    let r_eff = vec3<f32>(skull_r.x, skull_r.y, rz);
+    let r_avg = (r_eff.x + r_eff.y + r_eff.z) * 0.33333334;
+    let d_scalp = max(length(rel / r_eff) - 1.0, 0.0) * r_avg;
+    let front_t = hair_smootherstep(-0.065 * hs, 0.055 * hs, rel.x);
+    let z_line = mix(-0.032, 0.026, front_t) * hs;
+    let d_drop = max(z_line - p_head_rest.z, 0.0);
+    let base_away = hair_soft_max0(d_scalp, d_drop, 0.032 * hs);
+    let front_side = hair_smootherstep(-0.005 * hs, 0.060 * hs, rel.x + 0.50 * abs(rel.y));
+    let detached = hair_smootherstep(0.006 * hs, 0.031 * hs, d_scalp);
+    let fall = max(0.060 * hs - rel.z, 0.0);
+    let fringe = min(1.35 * fall + d_scalp, 0.22 * hs);
+    let s_away = base_away + front_side * detached * max(fringe - base_away, 0.0);
+    let rel_start = h0[1].z; // ~0.008 m: starts feather-soft right near the skull!
+    let rel_end = h0[1].w;   // ~0.195 m: wide silky C2 flex transition into free physics!
+    let strength = h0[2].x;
+    // Strip rigid body weights (`mNeck`/`mChest`/`mTorso`) close to the skull (`0.5..7.0 cm`)
+    // so upper hair NEVER gets tugged toward an un-turned chest and snapped back to physics,
+    // while `flex_w` feathers smoothly across the full ~19 cm in one clean monotonic C2 curve!
+    let release_w = hair_smootherstep(rel_start * 0.6, rel_start + 0.062, s_away) * strength;
+    let flex_w = hair_smootherstep(rel_start, rel_end, s_away) * strength;
+
+    let p_head_rigid = (h_posed * vec4<f32>(p_head_rest, 1.0)).xyz;
+    var p_skel = mix(p_orig, p_head_rigid, release_w);
+    let hair_rest = p_skel;
+    // Share the guide and the shoulder route across a hanging strip.
+    // Retain the original point for its width, curls and surface clearance.
+    let card = hair_card_response(rec.hair, in.vertex, rel);
+    let follow = smoothstep(0.025 * hs, 0.135 * hs, s_away);
+    let guide_delta = vec3<f32>(card.yz * (0.96 * follow), 0.0);
+    let guide_rel = rel + guide_delta;
+    // Keep face-length fringe loose for hand contact. Use guide length
+    // to tighten longer locks without changing reach partway down a lock.
+    let rear_guide = 1.0 - hair_smootherstep(-0.065 * hs, 0.0, guide_rel.x);
+    var long_w = 0.0;
+    var tether = vec4<f32>(0.0);
+    var hair_axis = vec3<f32>(0.0);
+    var rot_vec = vec3<f32>(0.0);
+
+    if (flex_w > 1e-4) {
+        // Horizontal + downward azimuth direction avoids top-crown singularity and smoothly
+        // blends front bangs, side locks, and back ponytail without sharp zone seams.
+        let dir_h = normalize(vec3<f32>(guide_rel.xy, min(rel.z, -0.02)) + vec3<f32>(0.0, 0.0, -1e-4));
+        let response = card.x;
+        let u_away = max(s_away - rel_start * 0.40, 0.0);
+        let twist_axis_raw = (h_posed * vec4<f32>(0.0, 0.0, -1.0, 0.0)).xyz;
+        let twist_axis = select(vec3<f32>(0.0, 0.0, -1.0), normalize(twist_axis_raw), dot(twist_axis_raw, twist_axis_raw) > 1e-6);
+        var disp_acc = vec3<f32>(0.0);
+        var root_acc = vec3<f32>(0.0);
+        var spine_acc = vec3<f32>(0.0);
+        var bend_acc = vec3<f32>(0.0);
+        var zone_acc = vec3<f32>(0.0);
+        var rot_acc = vec3<f32>(0.0);
+        var independent_acc = 0.0;
+        var length_acc = 0.0;
+        var twist_acc = 0.0;
+        var w_acc = 0.0;
+        for (var si = 0u; si < 6u; si++) {
+            let s_disp = soft_palette(h_base + 13u + 2u * si, use_prev);
+            let s_meta = soft_palette(h_base + 14u + 2u * si, use_prev);
+            let act = s_meta[3].w;
+            if (act <= 1e-4) {
+                continue;
+            }
+            let cos_a = max(dot(dir_h, s_meta[0].xyz), 0.0);
+            let w_s = act * pow(cos_a + 0.08, s_meta[0].w);
+            let root_h = s_meta[1].xyz;
+            let total_len = max(s_meta[1].w, 0.08);
+            length_acc += w_s * total_len;
+            let u = hair_soft_min(length(p_head_rest + guide_delta - root_h), u_away * 1.55, 0.050);
+            var curve = s_disp + soft_palette(h_base + 34u + si, use_prev) * response;
+            let lane = soft_palette(h_base + 61u + si / 4u, use_prev)[si % 4u];
+            var lane_cross = 0.0;
+            var lane_side = 0u;
+            if (lane.w > 0.0) {
+                lane_cross = hair_contact_weight(lane, p_head_rest + guide_delta - root_h, u, total_len);
+                lane_side = select(0u, 1u, lane_cross > 0.0);
+                curve += soft_palette(h_base + 43u + 2u * si + lane_side, use_prev) * abs(lane_cross);
+                independent_acc += abs(lane_cross) * w_s;
+            }
+            disp_acc += hair_eval_spline(curve, u) * w_s;
+            root_acc += root_h * w_s;
+            let tip_s = (h_posed * vec4<f32>(root_h + vec3<f32>(0.0, 0.0, -total_len), 1.0)).xyz + s_disp[3].xyz;
+            let root_s = (h_posed * vec4<f32>(root_h, 1.0)).xyz;
+            let sp_v = tip_s - root_s;
+            let sp_dir = select(vec3<f32>(0.0, 0.0, -1.0), normalize(sp_v), dot(sp_v, sp_v) > 1e-6);
+            spine_acc += sp_dir * w_s;
+            let u_norm = clamp(u / total_len, 0.0, 1.0);
+            let bend_rot = mix(s_meta[2].xyz * min(2.0 * u_norm, 1.0), s_meta[3].xyz, clamp(2.0 * u_norm - 1.0, 0.0, 1.0));
+            bend_acc += bend_rot * w_s;
+            if (need_rot) {
+                let turns = palettes[h_base + 40u + si / 2u];
+                var mid = s_meta[2].xyz + turns[2u * (si % 2u)].xyz * response;
+                var tip = s_meta[3].xyz + turns[2u * (si % 2u) + 1u].xyz * response;
+                if (lane.w > 0.0) {
+                    let edge_turns = palettes[h_base + 55u + si];
+                    mid += edge_turns[2u * lane_side].xyz * abs(lane_cross);
+                    tip += edge_turns[2u * lane_side + 1u].xyz * abs(lane_cross);
+                }
+                let n_bend = mix(mid * min(2.0 * u_norm, 1.0), tip, clamp(2.0 * u_norm - 1.0, 0.0, 1.0));
+                rot_acc += (n_bend + twist_axis * (s_meta[2].w * u_norm)) * w_s;
+            }
+            zone_acc += s_meta[0].xyz * w_s;
+            twist_acc += (s_meta[2].w * u_norm) * w_s;
+            w_acc += w_s;
+        }
+        if (w_acc > 1e-4) {
+            let inv_w = 1.0 / w_acc;
+            if (need_rot) {
+                rot_vec = (rot_acc * inv_w) * flex_w;
+            }
+            let disp = (disp_acc * inv_w) * flex_w;
+            let root_posed = (h_posed * vec4<f32>(root_acc * inv_w, 1.0)).xyz;
+            let v_rest = p_skel - root_posed;
+            let r_rest = length(v_rest);
+            let p_moved = p_skel + disp;
+            let v_new = p_moved - root_posed;
+            let r_new = length(v_new);
+            // Arc-length-preserving rotational transport: prevents linear chord shrinking during
+            // large 60-90 deg head turns & shoulder sweeps while leaving rest pose exact.
+            let arc_w = flex_w * (1.0 - clamp(independent_acc * inv_w, 0.0, 1.0))
+                * hair_smootherstep(0.05, 0.14, r_rest)
+                * (1.0 - smoothstep(0.96, 1.01, r_new / max(r_rest, 1e-4)));
+            // A guide can fold close to its root. Bound the gain of length
+            // recovery there so tiny angular differences cannot stretch a card.
+            let shortfall = max(r_rest - r_new, 0.0);
+            let restore = 0.70 * arc_w * shortfall / max(r_new + 0.80 * shortfall, 1e-4);
+            p_skel = root_posed + v_new * (1.0 + restore);
+
+            // Cosserat ribbon cross-section alignment: un-tilts the hair ribbon width axis (`t_w`,
+            // tangent to the head circumference and strictly zero along the radial spine) out of
+            // the tilted head frame into the live gravity-draped strand frame (C2 smooth, Lipschitz = 1.0).
+            let cross_ramp = hair_smootherstep(0.05, 0.15, r_rest);
+            let bend_rad = (bend_acc * inv_w) * (flex_w * cross_ramp);
+            if (dot(bend_rad, bend_rad) > 1e-6) {
+                let t_h_raw = vec3<f32>(-zone_acc.y, zone_acc.x, 0.0);
+                let t_h = select(vec3<f32>(0.0, 1.0, 0.0), normalize(t_h_raw), dot(t_h_raw, t_h_raw) > 1e-6);
+                let t_w_raw = (h_posed * vec4<f32>(t_h, 0.0)).xyz;
+                let t_w = select(vec3<f32>(0.0, 1.0, 0.0), normalize(t_w_raw), dot(t_w_raw, t_w_raw) > 1e-6);
+                let cross_off = clamp(dot(v_rest, t_w), -0.075, 0.075);
+                if (abs(cross_off) > 1e-4) {
+                    let r_scaled = t_w * cross_off;
+                    p_skel += hair_rodrigues(r_scaled, bend_rad) - r_scaled;
+                }
+            }
+
+            // 3D Cosserat axial ribbon twist: gently rolls & untwists hair cross-sections around
+            // the strand spine (bounded isometric rotation, Lipschitz = 1.0, zero card stretching).
+            let twist_rad = (twist_acc * inv_w) * (flex_w * cross_ramp);
+            if (abs(twist_rad) > 1e-4 && dot(spine_acc, spine_acc) > 1e-6) {
+                let spine_axis = normalize(spine_acc);
+                let v_cur = p_skel - root_posed;
+                let along = dot(v_cur, spine_axis);
+                let r_lat = v_cur - spine_axis * along;
+                let lat_len = length(r_lat);
+                if (lat_len > 1e-4) {
+                    let lat_scale = min(1.0, 0.115 / lat_len);
+                    let r_rot = hair_rodrigues(r_lat, spine_axis * (twist_rad * lat_scale));
+                    p_skel = root_posed + spine_axis * along + r_rot;
+                }
+            }
+            // Include ribbon alignment in the reach constraint. The small
+            // allowance leaves ordinary bending and short fringe alone.
+            let reach_w = mix(smoothstep(0.32 * hs, 0.43 * hs, length_acc * inv_w), 1.0, rear_guide);
+            long_w = reach_w * hair_smootherstep(0.065 * hs, 0.28 * hs, -rel.z);
+            tether = vec4<f32>(root_posed, r_rest);
+            hair_axis = spine_acc * inv_w;
+            let v = p_skel - root_posed;
+            let len = length(v);
+            let excess = soft_ramp(len - mix(1.18, 1.035, reach_w) * r_rest, max(0.015 * r_rest, 1e-4));
+            p_skel -= v * (excess * mix(0.65 * flex_w, 1.0, reach_w) * cross_ramp / max(len, 1e-4));
+        }
+    }
+
+    // 3-pass smooth-union anatomical body & world collision projection (14 shaped body
+    // capsules covering neck, trapezius/shoulders, wide ribcage/back, live shaped breasts,
+    // upper arms, forearms/hands, pelvis, and cranium + 3 world obstacles + floor!), with
+    // early-out for free-air vertices and Lipschitz-safe neck/shoulder glide when leaning/prone.
+    let push_w = hair_smootherstep(rel_start + 0.006, rel_end * 0.78, s_away) * strength;
+    let col_w = hair_smootherstep(rel_start + 0.006, rel_end * 0.68, s_away) * smoothstep(0.0, 0.12, strength);
+    if (col_w > 1e-4) {
+        let p_before_col = p_skel;
+        let support = soft_palette(h_base + 62u, use_prev);
+        let rest_pose = support[2];
+        let body_map_1 = u32(max(support[3].w, 0.0) + 0.5);
+        let use_body_map = body_map_1 > 0u && (body_map_1 + 31u) <= arrayLength(&skin_binds);
+        let m25 = soft_palette(h_base + 25u, use_prev);
+        let m26 = soft_palette(h_base + 26u, use_prev);
+        let m27 = soft_palette(h_base + 27u, use_prev);
+        let m32 = soft_palette(h_base + 32u, use_prev);
+        let m33 = soft_palette(h_base + 33u, use_prev);
+        let prone_w = length(m33[1].xyz);
+        let chest_fwd = select(vec3<f32>(1.0, 0.0, 0.0), support[3].xyz, dot(support[3].xyz, support[3].xyz) > 0.5);
+        let front_centers = soft_palette(h_base + 63u, use_prev);
+        let front_radii = soft_palette(h_base + 64u, use_prev);
+        let rear_rest = 1.0 - hair_smootherstep(-0.025 * hs, 0.025 * hs, guide_rel.x);
+        let head_front = hair_smootherstep(0.003 * hs, 0.045 * hs, guide_rel.x);
+        let has_front = front_centers[3].w > 0.5;
+        let fallback_chest_origin = select(m25[3].xyz, m25[2].xyz, use_body_map);
+        let chest_origin = select(fallback_chest_origin, front_radii[3].xyz, has_front);
+        let front_rest_raw = select(
+            hair_rest,
+            p_orig,
+            dot(p_orig - chest_origin, chest_fwd) > dot(hair_rest - chest_origin, chest_fwd),
+        );
+        let front_rest = mix(front_rest_raw, chest_origin - chest_fwd * 0.15, rear_rest);
+        let front_guard = hair_chest_front_lock(p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
+        let front_lock = select(front_guard, head_front, use_body_map && !has_front);
+        let front_side_pre = hair_chest_side(p_before_col, p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
+        let sh_diff = m26[1].xyz - m26[3].xyz;
+        let chest_left_cap = select(
+            vec3<f32>(0.0, 1.0, 0.0),
+            normalize(sh_diff),
+            m26[1].w > 1e-4 && m26[3].w > 1e-4 && dot(sh_diff, sh_diff) > 1e-4,
+        );
+        let chest_left_raw = select(chest_left_cap, m27[2].xyz, use_body_map);
+        let chest_left_orth = chest_left_raw - chest_fwd * dot(chest_left_raw, chest_fwd);
+        let chest_left = select(vec3<f32>(0.0, 1.0, 0.0), normalize(chest_left_orth), dot(chest_left_orth, chest_left_orth) > 1e-4);
+        let lat_w = select(clamp(rel.y / (0.045 * hs), -1.0, 1.0), clamp(h0[2].w, -1.0, 1.0), abs(h0[2].w) > 0.05);
+        let esc_raw = chest_left * (0.82 * lat_w) - chest_fwd * (0.58 + 0.42 * (1.0 - abs(lat_w)));
+        let escape_dir = select(-chest_fwd, normalize(esc_raw), dot(esc_raw, esc_raw) > 1e-6);
+        let torso_front = dot(p_before_col - chest_origin, chest_fwd);
+        var rear_hold = 0.0;
+        var back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
+        let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
+        let anti_tunnel = prone_w * rear_rest * rear_pose;
+        // Reduce movement through the midline while the lock is over the
+        // torso. The fitted surface still handles final clearance and glide.
+        if (has_front) {
+            let chest_rel = p_before_col - chest_origin;
+            let half_width = max(front_radii[0].y, 0.08);
+            let along = dot(chest_rel, cross(chest_fwd, chest_left)) / max(front_radii[0].z, 0.12);
+            let over = 1.0 - smoothstep(0.44, 1.36, abs(dot(chest_rel, chest_left)) / half_width);
+            let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
+            // A deep inward swing can put neighboring rows on opposite
+            // sides of the spine. Use the starting side over the torso,
+            // fading this guard out around the shoulders and sides.
+            rear_hold = rear_guide * smoothstep(0.0, 0.050, dot(chest_origin - hair_rest, chest_fwd)) * over * vertical;
+            back_lock = mix(back_lock, rear_rest, rear_hold);
+            // A hard inward swing can take the uncorrected position
+            // past the front lock's recovery range. Keep the original
+            // side over the torso, releasing it around the shoulders.
+            let held_front = head_front * smoothstep(0.015, 0.075, dot(hair_rest - chest_origin, chest_fwd));
+            let side = max(front_lock, held_front) - back_lock;
+            let block = smoothstep(0.40, 0.90, abs(side)) * over * vertical * col_w * long_w;
+            let into = soft_ramp(0.045 - sign(side) * torso_front, 0.045);
+            let rest = select(hair_rest, front_rest_raw, side > 0.0);
+            let inward = sign(side) * dot(rest - p_before_col, chest_fwd);
+            p_skel += chest_fwd * (sign(side) * block * min(into, max(inward, 0.0)));
+        }
+        let cap_scale = max(push_w, col_w);
+        let ci_start = select(0u, 3u, use_body_map);
+        let live_slot = u32(max(front_radii[3].w, 0.0) + 0.5);
+        // Query contact at the inside of a compressed card. Its outside
+        // edge then keeps part of the authored width even when edge-on.
+        let layers = u32(card.w);
+        let rear_pad = f32(layers & 63u) * (0.00025 * follow * back_lock);
+        var front_pad = f32(layers >> 6u) * (0.00025 * follow);
+        if (has_front && head_front > 0.0) {
+            front_pad = max(front_pad, hair_layer_depth(front_radii, rel, hs) * long_w * head_front);
+        }
+        var live_back = vec2<f32>(0.0);
+        var live_front = 0.0;
+        if (use_body_map && live_slot != 0u && head_front > 0.0 && front_side_pre > 0.25) {
+            live_front = head_front * hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side_pre).y;
+        }
+        if (live_slot != 0u && back_lock > 0.25) {
+            live_back = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, false, back_lock);
+        }
+        for (var iter = 0u; iter < 3u; iter++) {
+            var push = vec3<f32>(0.0);
+            var max_pen = 0.0;
+            if (use_body_map) {
+                var bm = hair_body_map_push(
+                    body_map_1 - 1u, m25, m26, m27, p_skel + chest_fwd * rear_pad, p_before_col,
+                    chest_fwd, escape_dir, anti_tunnel, front_lock, back_lock, rest_pose,
+                );
+                if (live_back.y > 0.0) {
+                    bm = hair_live_push(live_back, p_skel - chest_origin + chest_fwd * rear_pad, -chest_fwd, bm, 1.0);
+                }
+                // The chest is resolved along its forward axis below.
+                // Do not first spread the same strip radially around the
+                // spine. Match its normal clearance along that axis.
+                // Only the live surface below should resolve the front
+                // where covered. A wider cached torso would leave a gap
+                // that a later, one-sided correction can never close.
+                bm *= 1.0 - live_front;
+                let axial = dot(bm, chest_fwd);
+                let amount = axial / max(length(bm), 1e-5);
+                bm = mix(bm, chest_fwd * (axial / max(amount * amount, 0.45)),
+                         0.58 * front_side_pre * smoothstep(0.15, 1.0, amount));
+                push += bm;
+                max_pen = max(max_pen, length(bm));
+            }
+            for (var ci = ci_start; ci < 7u; ci++) {
+                let m = soft_palette(h_base + 25u + ci, use_prev);
+                var c0: vec3<f32>;
+                if (ci <= 2u || ci == 6u) {
+                    let fl0 = select(front_lock, 0.0, ci == 0u);
+                    c0 = hair_torso_cap_push(p_skel, m[0].xyz, m[0].w, m[1].xyz, m[1].w, chest_fwd, escape_dir, anti_tunnel, fl0, back_lock, p_before_col, rest_pose);
+                } else if (ci == 3u) {
+                    c0 = hair_front_cap_push(p_skel, m[0].xyz, m[0].w, m[1].xyz, m[1].w, chest_fwd, p_before_col, 1.0 - back_lock) * (1.0 - front_side_pre);
+                } else {
+                    c0 = hair_cap_push(p_skel, m[0].xyz, m[0].w, m[1].xyz, m[1].w);
+                }
+                push += c0;
+                max_pen = max(max_pen, length(c0));
+                var c1: vec3<f32>;
+                if (ci <= 2u) {
+                    c1 = hair_torso_cap_push(p_skel, m[2].xyz, m[2].w, m[3].xyz, m[3].w, chest_fwd, escape_dir, anti_tunnel, front_lock, back_lock, p_before_col, rest_pose);
+                } else if (ci == 3u) {
+                    c1 = hair_front_cap_push(p_skel, m[2].xyz, m[2].w, m[3].xyz, m[3].w, chest_fwd, p_before_col, 1.0 - back_lock) * (1.0 - front_side_pre);
+                } else {
+                    c1 = hair_cap_push(p_skel, m[2].xyz, m[2].w, m[3].xyz, m[3].w);
+                }
+                push += c1;
+                max_pen = max(max_pen, length(c1));
+            }
+            let o0 = hair_obs_push(p_skel, m32[0].xyz, m32[0].w, m32[1].xyz, m32[1].w, p_before_col, rest_pose);
+            push += o0;
+            max_pen = max(max_pen, length(o0));
+            let o1 = hair_obs_push(p_skel, m32[2].xyz, m32[2].w, m32[3].xyz, m32[3].w, p_before_col, rest_pose);
+            push += o1;
+            max_pen = max(max_pen, length(o1));
+            let o2 = hair_obs_push(p_skel, m33[2].xyz, m33[2].w, m33[3].xyz, m33[3].w, p_before_col, rest_pose);
+            push += o2;
+            max_pen = max(max_pen, length(o2));
+            if (m33[1].w > 0.5) {
+                let fn_v = m33[0].xyz;
+                let rest_gap = dot(p_before_col, fn_v) - m33[0].w;
+                let clearance = hair_support_clearance(rest_gap, rest_pose.w, 0.017);
+                let fp = fn_v * soft_ramp(m33[0].w + clearance - dot(p_skel, fn_v), 0.006);
+                push += fp;
+                max_pen = max(max_pen, length(fp));
+            }
+            let sum_len = length(push);
+            if (sum_len <= 1e-5) {
+                break;
+            }
+            let target_len = min(sum_len, max_pen * 1.15);
+            p_skel += soft_cap_disp(push * ((target_len / sum_len) * 0.85), 0.16 * cap_scale);
+            p_skel = hair_slide(p_skel, push / sum_len, tether, hair_axis, long_w);
+        }
+        p_skel = p_before_col + soft_cap_disp(p_skel - p_before_col, 0.24 * cap_scale);
+        // Do not let the pre-contact point pull a corrected back row through the chest again.
+        let before_front = mix(p_before_col, p_skel, rear_hold);
+        let front_side = hair_chest_side(p_skel, before_front, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
+        var correction = hair_chest_push(p_skel - chest_fwd * front_pad, chest_fwd, front_centers, front_radii, front_side, col_w);
+        if (live_slot != 0u && front_side > 0.25) {
+            let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);
+            correction = hair_live_push(hit, p_skel - chest_origin - chest_fwd * front_pad, chest_fwd, correction, front_side * col_w);
+        }
+        p_skel += correction;
+        if (dot(correction, correction) > 1e-8) {
+            // Most of the length constraint was already paid at the
+            // guide and torso. Ease the remaining slide across the rim.
+            let slid = hair_slide(p_skel, chest_fwd, tether, hair_axis, long_w * 0.38);
+            let travel = slid - p_skel;
+            if (dot(travel, travel) > 1e-8) {
+                var residual = hair_chest_push(slid - chest_fwd * front_pad, chest_fwd, front_centers, front_radii, front_side, col_w);
+                if (live_slot != 0u && front_side > 0.25) {
+                    let hit = hair_live_depth(live_slot, slid - chest_origin, chest_fwd, chest_left, true, front_side);
+                    residual = hair_live_push(hit, slid - chest_origin - chest_fwd * front_pad, chest_fwd, residual, front_side * col_w);
+                }
+                p_skel = slid + chest_fwd * clamp(dot(residual, chest_fwd) - 0.0015, 0.0, 1.30 * length(travel));
+            }
+        }
+    }
+    return HairEval(p_skel, rot_vec);
+}
+
+// Apply the same correction after placement for weighted meshes and
+// ordinary prims. Keep current rotation for shading through the motion pass.
+var<private> cached_jewelry_rot: vec3<f32>;
+
+var<private> cached_cloth: ClothPose;
+
+fn has_cloth(rec: DrawRecord) -> bool {
+    return rec.hair.w == CLOTH_TAG && (rec.flags.x & FLAG_ANCHORED) != 0u;
+}
+
+fn cloth_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>, p: vec4<f32>, model: mat4x4<f32>,
+                eye: vec3<f32>, use_prev: bool, lighting: bool) -> ClothPose {
+    let pose = soft_palette(cloth_slot(rec.flags), use_prev);
+    return cloth_pose(rec.flags, vp, p, model, in.joints, in.weights, pose, eye, lighting);
+}
+
+fn has_jewelry(rec: DrawRecord) -> bool {
+    return rec.hair.w >= 2u && rec.hair.w != CLOTH_TAG && (rec.flags.x & FLAG_ANCHORED) != 0u;
+}
+
+fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool) -> JewelryPose {
+    let i = jewelry_first(rec.hair.w, rec.flags.y);
+    return jewelry_pose(rec.hair, p, eye, soft_palette(i, use_prev), soft_palette(i + 1u, use_prev));
+}
+
+fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f32>) -> vec4<f32> {
+    let p = attached_eye_vertex(rec, in, model, vp);
+    if (has_cloth(rec)) {
+        cached_cloth = cloth_vertex(rec, in, vp, p, rec.model, frame.eye.xyz, false, true);
+        return cached_cloth.pos;
+    }
+    if (has_jewelry(rec)) {
+        let pose = jewelry_vertex(rec, p, frame.eye.xyz, false);
+        cached_jewelry_rot = pose.rotation;
+        return pose.pos;
+    }
+    return p;
+}
+
+// Only share the current evaluation. The motion pass needs the previous
+// palette against today's live surface and card bindings, just as before.
+fn current_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, need_rot: bool) -> HairEval {
+    // HAIR_POSE_LOOKUP
+    return eval_hair_skel(rec, in, vp, rec.model, false, need_rot);
+}
+
+fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, vp: vec4<f32>) -> vec4<f32> {
+    if (has_hair_physics(rec, false)) {
+        let skel_base = hair_skel_base(rec);
+        let he = current_hair_skel(rec, in, vp, true);
+        cached_hair_rot = he.rot;
+        return from_eye(palettes[skel_base + SKELETON_ANCHOR], frame.eye.xyz) * vec4<f32>(he.pos, 1.0);
+    }
+    if (has_soft_deform(rec)) {
+        let base = rec.flags.y;
+        let skin = skin_matrix(rec, in.joints, in.weights, true);
+        let p_skel = skin * vp;
+        let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, false);
+        cached_soft_skin = skin;
+        cached_soft_p_skel = p_skel.xyz;
+        cached_soft_d0 = d_skel;
+        return from_eye(palettes[base + SKELETON_ANCHOR], frame.eye.xyz) * (p_skel + vec4<f32>(d_skel * p_skel.w, 0.0));
+    }
+    return model * vp;
+}
+
+fn prev_eye_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>) -> vec4<f32> {
+    let p = attached_prev_eye_vertex(rec, in, vp);
+    if (has_cloth(rec)) {
+        return cloth_vertex(rec, in, vp, p, prev_models[in.instance], frame.eye.xyz, true, false).pos;
+    }
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, frame.eye.xyz, true).pos;
+    }
+    return p;
+}
+
+fn attached_prev_eye_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>) -> vec4<f32> {
+    if (has_hair_physics(rec, true)) {
+        let skel_base = hair_skel_base(rec);
+        let p_skel = eval_hair_skel(rec, in, vp, prev_models[in.instance], true, false).pos;
+        return from_eye(prev_palettes[skel_base + SKELETON_ANCHOR], frame.eye.xyz) * vec4<f32>(p_skel, 1.0);
+    }
+    if ((rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)) {
+        let base = rec.flags.y;
+        if (rec.hair.w != 1u && prev_palettes[base + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
+            let skin = prev_skin_matrix(rec, in.joints, in.weights);
+            let p_skel = skin * vp;
+            let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, true);
+            return from_eye(prev_palettes[base + SKELETON_ANCHOR], frame.eye.xyz) * (p_skel + vec4<f32>(d_skel * p_skel.w, 0.0));
+        }
+    }
+    return prev_placed_model(rec, in, frame.eye.xyz) * vp;
+}
+
+fn world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
+    let vp = vec4<f32>(vertex_position(rec, in), 1.0);
+    let p = attached_world_vertex(rec, in, vp);
+    if (has_cloth(rec)) {
+        return cloth_vertex(rec, in, vp, p, rec.model, vec3<f32>(0.0), false, false).pos;
+    }
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, vec3<f32>(0.0), false).pos;
+    }
+    return p;
+}
+
+fn attached_world_vertex(rec: DrawRecord, in: VsIn, vp: vec4<f32>) -> vec4<f32> {
+    if (has_hair_physics(rec, false)) {
+        let skel_base = hair_skel_base(rec);
+        let p_skel = current_hair_skel(rec, in, vp, false).pos;
+        return palettes[skel_base + SKELETON_ANCHOR] * vec4<f32>(p_skel, 1.0);
+    }
+    if (has_soft_deform(rec)) {
+        let base = rec.flags.y;
+        let skin = skin_matrix(rec, in.joints, in.weights, false);
+        let p_skel = skin * vp;
+        let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, false);
+        return palettes[base + SKELETON_ANCHOR] * (p_skel + vec4<f32>(d_skel * p_skel.w, 0.0));
+    }
+    return skinned_model(rec, in) * vp;
+}
+
 // The clip positions of a vertex for its motion, without the TAA jitter:
 // this frame's (`ep`, placed relative to the eye) and the last frame's,
 // placed as it was then. Its live morphs (lip_delta) count as they are now:
 // their motion is left out.
 fn motion_clips(rec: DrawRecord, in: VsIn, rest: vec4<f32>, ep: vec4<f32>) -> mat2x4<f32> {
-    let prev = prev_placed_model(rec, in, frame.eye.xyz) * rest;
+    let prev = prev_eye_vertex(rec, in, rest);
     // both on this frame's curved planet: its centre moves with the camera,
     // which changes the drop by dÂ·Î”/R (a camera moving a metre a frame: a
     // fifth of a millimetre at 1 km on the Earth), no motion to show
@@ -540,6 +2132,86 @@ fn cofactor(m: mat4x4<f32>) -> mat3x3<f32> {
     let b = m[1].xyz;
     let c = m[2].xyz;
     return mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));
+}
+
+fn hair_eye_normal(n_local: vec3<f32>, model: mat4x4<f32>, anchor: mat4x4<f32>, rot_vec: vec3<f32>) -> vec3<f32> {
+    let n_world = cofactor(model) * n_local;
+    let n_skel = vec3<f32>(
+        dot(n_world, anchor[0].xyz),
+        dot(n_world, anchor[1].xyz),
+        dot(n_world, anchor[2].xyz),
+    );
+    let n_rot = hair_rodrigues(n_skel, rot_vec);
+    return cofactor(anchor) * n_rot;
+}
+
+// Reuses the hair bend rotation and soft-deform skin/offset cached by
+// `eye_vertex` in the same vertex invocation so neither hair nor soft-tissue
+// avatars evaluate twice per vertex.
+fn eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: vec3<f32>) -> vec3<f32> {
+    let n = attached_eye_normal(rec, in, model, n_local);
+    if (has_cloth(rec) && cached_cloth.weight > 0.0) {
+        let m = cached_cloth.linear;
+        let normal = mat3x3<f32>(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+        let draped = cloth_unit(normal * n_local, n);
+        return mix(cloth_unit(n, draped), draped, cached_cloth.weight);
+    }
+    if (has_jewelry(rec)) {
+        return jewelry_rotate(cached_jewelry_rot, n);
+    }
+    return n;
+}
+
+fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, n_local: vec3<f32>) -> vec3<f32> {
+    if (has_hair_physics(rec, false)) {
+        let anchor = palettes[hair_skel_base(rec) + SKELETON_ANCHOR];
+        return hair_eye_normal(n_local, model, anchor, cached_hair_rot);
+    }
+    if (has_soft_deform(rec)) {
+        let base = rec.flags.y;
+        let idx = base + AVATAR_SOFT_DEFORM;
+        let m1 = palettes[idx + 1u];
+        if (m1[3].y > 0.0 || m1[3].w > 1e-4) {
+            let m3 = palettes[idx + 3u];
+            let factors = soft_skin_factors(rec.flags.z, m3, in.joints, in.weights);
+            if (factors.y > 1e-4) {
+                let p_skel = cached_soft_p_skel;
+                var deform_on = false;
+                if (m1[3].y > 0.0) {
+                    let comp = avatar_soft_compliance(palettes[idx], m1, palettes[idx + 2u], p_skel, factors.x);
+                    deform_on = max(max(comp.x, comp.y), max(comp.z, comp.w)) > 1e-4;
+                }
+                if (!deform_on && m1[3].w > 1e-4) {
+                    let lobes = cheek_weights(palettes[idx + 10u], p_skel, factors.y) * m1[3].w;
+                    deform_on = lobes.x + lobes.y > 1e-4;
+                }
+                if (deform_on) {
+                    let n_raw = cofactor(cached_soft_skin) * n_local;
+                    let n_len2 = dot(n_raw, n_raw);
+                    if (n_len2 > 1e-20) {
+                        let n0 = n_raw * inverseSqrt(n_len2);
+                        let s = select(-1.0, 1.0, n0.z >= 0.0);
+                        let a = -1.0 / (s + n0.z);
+                        let b = n0.x * n0.y * a;
+                        let b1 = vec3<f32>(1.0 + s * n0.x * n0.x * a, s * b, -s * n0.x);
+                        let b2 = vec3<f32>(b, s + n0.y * n0.y * a, -n0.y);
+                        let eps = 0.012;
+                        let d0 = cached_soft_d0;
+                        let d1 = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel + b1 * eps, false);
+                        let d2 = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel + b2 * eps, false);
+                        let t1 = b1 * eps + (d1 - d0);
+                        let t2 = b2 * eps + (d2 - d0);
+                        let surface_n = cross(t1, t2);
+                        let tangent_n = surface_n - n0 * dot(surface_n, n0);
+                        let n_jac = normalize(n0 + tangent_n / max(dot(surface_n, n0), eps * eps * 0.65));
+                        let n_def = normalize(mix(n0, n_jac, 0.58));
+                        return cofactor(palettes[base + SKELETON_ANCHOR]) * n_def;
+                    }
+                }
+            }
+        }
+    }
+    return cofactor(model) * n_local;
 }
 
 // Planar texgen (planarProjection, indra/newview/llface.cpp): the scaled
@@ -791,13 +2463,13 @@ fn vs_main(in: VsIn) -> VsOut {
     // Share one sparse morph walk with the normal, wet memory and snow.
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     // (lighting, shadows and fog keep region coordinates)
     let wp = vec4<f32>(ep.xyz + frame.eye.xyz, ep.w);
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = wp.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
     // enhanced water on avatars: the water line around it and its wet
     // memory (avatar_water: the entry after the snow's block)
     let water = avatar_water(rec);
@@ -887,6 +2559,19 @@ fn vs_main(in: VsIn) -> VsOut {
         if ((rec.flags.x & FLAG_SKINNED) != 0u) {
             t = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz) * vt.xyz;
         }
+        if (has_jewelry(rec)) {
+            t = jewelry_rotate(cached_jewelry_rot, t);
+        }
+        if (has_cloth(rec) && cached_cloth.weight > 0.0) {
+            let draped = cloth_unit(cached_cloth.linear * vt.xyz, t);
+            t = mix(cloth_unit(t, draped), draped, cached_cloth.weight);
+        }
+        if ((rec.flags.x & FLAG_SKINNED) != 0u) {
+            if (has_soft_deform(rec) && dot(out.normal, out.normal) > 1e-20) {
+                let nn = normalize(out.normal);
+                t = t - nn * dot(t, nn);
+            }
+        }
         var tw = vec4<f32>(t, vt.w);
         if (pbr) {
             tw = tangent_space_transform(t, vt.w, normalize(out.normal), rec.mat_uv.xy, rec.legacy.x);
@@ -940,7 +2625,7 @@ fn vs_depth(in: VsIn) -> DepthOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: DepthOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
@@ -1010,10 +2695,10 @@ fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: DepthNormalOut;
     out.clip = eye_clip(rec, ep);
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
     out.motion_prev = motion[1];
@@ -1045,11 +2730,11 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: DepthMaskOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
@@ -1192,7 +2877,7 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
@@ -1212,11 +2897,11 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
     let rest = vec4<f32>(in.pos + morph[0], 1.0);
-    let ep = model * rest;
+    let ep = eye_vertex(rec, in, model, rest);
     var out: DepthMaskOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = eye_normal(rec, in, model, vertex_normal(rec, in, morph[1]));
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
@@ -1582,7 +3267,7 @@ fn avatar_wet_memory(rec: DrawRecord, in: VsIn, pos: vec4<f32>, block: u32) -> f
             let p = palettes[rec.flags.y + b.joint.x];
             let linear = mat3x3<f32>(p[0].xyz, p[1].xyz, p[2].xyz);
             let local = (b.inverse_bind * pos).xyz;
-            wet += avatar_wet_joint(block, b.joint.x, linear * local, linear) * w;
+            wet += avatar_wet_joint(block, source_joint(b.joint), linear * local, linear) * w;
             sum += w;
         }
         return wet / max(sum, 1e-4);
@@ -2133,7 +3818,7 @@ fn avatar_snow(rec: DrawRecord, in: VsIn, world_n: vec3<f32>) -> f32 {
     for (var k = 0u; k < 4u; k++) {
         let w = in.weights[k];
         if (w > 0.0) {
-            sum += w * snow_on_joint(base, skin_binds[rec.flags.z + in.joints[k]].joint.x, n_skel);
+            sum += w * snow_on_joint(base, source_joint(skin_binds[rec.flags.z + in.joints[k]].joint), n_skel);
             weight += w;
         }
     }
@@ -4909,7 +6594,7 @@ fn vs_part_mask(in: VsIn) -> PoserPartOut {
         let w = in.weights;
         var share = 0.0;
         for (var k = 0u; k < 4u; k++) {
-            if (w[k] > 0.0 && in_poser_part(skin_binds[rec.flags.z + in.joints[k]].joint.x)) {
+            if (w[k] > 0.0 && in_poser_part(source_joint(skin_binds[rec.flags.z + in.joints[k]].joint))) {
                 share += w[k];
             }
         }
@@ -4978,7 +6663,7 @@ fn vs_part_pick(in: VsIn) -> PoserPickOut {
     if ((rec.flags.x & FLAG_SKINNED) != 0u && total > 1e-4) {
         for (var k = 0u; k < 4u; k++) {
             if (in.weights[k] <= 0.0) { continue; }
-            let part_id = poser_pick_class(skin_binds[rec.flags.z + in.joints[k]].joint.x);
+            let part_id = poser_pick_class(source_joint(skin_binds[rec.flags.z + in.joints[k]].joint));
             let part = select(0u, part_id, part_id <= 6u);
             let weight = in.weights[k] / total;
             // FXC cannot address a dynamic component of an output struct's
@@ -5042,7 +6727,7 @@ struct PickOut {
 fn vs_pick(in: VsIn) -> PickOut {
     let rec = records[in.instance];
     let model = eye_model(rec, in);
-    let ep = model * vec4<f32>(vertex_position(rec, in), 1.0);
+    let ep = eye_vertex(rec, in, model, vec4<f32>(vertex_position(rec, in), 1.0));
     var out: PickOut;
     out.clip = eye_clip(rec, ep);
     let st = face_st(in, rec);
@@ -5154,7 +6839,7 @@ struct ShadowParams {
 @vertex
 fn vs_shadow(in: VsIn) -> ShadowOut {
     let rec = records[in.instance];
-    let wp = skinned_model(rec, in) * vec4<f32>(vertex_position(rec, in), 1.0);
+    let wp = world_vertex(rec, in);
     var out: ShadowOut;
     out.clip = shadow_params.vp * wp;
     out.uv = diffuse_uv(face_st(in, rec), rec, shadow_params.anim_clock.zw);

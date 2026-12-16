@@ -21,12 +21,14 @@ fn shader() -> String {
     let mut source = format!(
         r#"
 const FLAG_SKINNED:u32={skinned}u;
+const SKELETON_ANCHOR:u32={anchor}u;
 const FLAG_ALPHA_MASK:u32={mask}u;
 const FLAG_ALPHA_BLEND:u32={blend}u;
 const FLAG_DOUBLE_SIDED:u32={sided}u;
 {record}
 struct SkinBind {{joint:vec4<u32>}};
-const skin_binds=array<SkinBind,2>(SkinBind(vec4<u32>(0u)),SkinBind(vec4<u32>(1u,0u,0u,0u)));
+const skin_binds=array<SkinBind,3>(SkinBind(vec4<u32>(0u)),SkinBind(vec4<u32>(1u,0u,0u,0u)),
+    SkinBind(vec4<u32>({pose}u,1u,0u,0u)));
 struct Frame {{eye:vec4<f32>,part_joints:array<vec4<u32>,2>,part_classes:array<vec4<u32>,8>}};
 // Joint 0 belongs to Body (1), joint 1 to the left hand (3).
 const frame=Frame(vec4<f32>(0.0),array<vec4<u32>,2>(vec4<u32>(2u,0u,0u,0u),vec4<u32>(0u)),
@@ -49,10 +51,13 @@ fn input(vertex:u32,instance:u32)->VsIn {{
     var joint=select(1u,0u,physical==0u);
     if(r.tex.z==1u) {{joint=0u;}}
     if(r.tex.z==2u) {{joint=1u;}}
+    if(r.tex.z==3u) {{joint=2u;}}
     return VsIn(vec3<f32>(positions[physical],r.params.x),vec4<f32>(1.0,0.0,0.0,0.0),vec4<u32>(joint,0u,0u,0u),instance);
 }}
 "#,
         skinned = flags::SKINNED,
+        anchor = crate::types::SKELETON_ANCHOR,
+        pose = crate::types::AVATAR_PELVIC_POSE,
         mask = flags::ALPHA_MASK,
         blend = flags::ALPHA_BLEND,
         sided = flags::DOUBLE_SIDED,
@@ -69,6 +74,7 @@ fn input(vertex:u32,instance:u32)->VsIn {{
     );
     for name in [
         "poser_part_texel_shown",
+        "source_joint",
         "in_poser_part",
         "vs_part_mask",
         "fs_part_mask",
@@ -232,6 +238,12 @@ fn check_part_rasterization(instance: wgpu::Instance) {
     let cases = [
         ("mixed weights", vec![mixed], 3, [255, 255]),
         ("cyclic indices", vec![face(skin, 0.6, 1, false, 0, 1.0)], 3, [255, 255]),
+        (
+            "original joint of an animation-only binding",
+            vec![face(skin, 0.6, 0, false, 3, 1.0)],
+            3,
+            [255, 255],
+        ),
         ("invisible back", vec![face(skin, 0.6, 0, true, 2, 1.0)], 0, [0, 0]),
         (
             "double-sided back",

@@ -182,6 +182,13 @@ pub struct Object {
     pub te: Option<Arc<TextureEntry>>,
     pub extra: ExtraParams,
     pub name_values: String,
+    /// Name from the latest object properties, reduced to the hair-physics opt-in.
+    pub named_hair: Option<bool>,
+    /// Worn root whose links reuse Bento joints for their own animation.
+    pub named_pelvic: bool,
+    /// Classification of the worn linkset's root from ObjectProperties.
+    pub(crate) jewelry: JewelryKind,
+    pub(crate) named_skirt: bool,
     pub text: String,
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
@@ -206,6 +213,170 @@ pub struct Object {
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
+}
+
+/// DrawRecord.hair.w also reserves 1 for animation-only accessories.
+/// Only explicit product names opt in. A hand or ear slot on its own
+/// tells us very little about what is actually worn.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[repr(u32)]
+pub(crate) enum JewelryKind {
+    #[default]
+    None = 0,
+    Earrings = 2,
+    Necklace = 3,
+    Bracelet = 4,
+}
+
+impl JewelryKind {
+    pub(crate) fn from_name(name: &str) -> Self {
+        let mut previous = "";
+        let mut kind = Self::None;
+        for part in name.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+            if part.eq_ignore_ascii_case("hud") {
+                return Self::None;
+            }
+            let word = |tag: &str| part.eq_ignore_ascii_case(tag);
+            let pair = |a: &str, b: &str| previous.eq_ignore_ascii_case(a) && word(b);
+            let next = if ["earring", "earrings", "eardrop", "eardrops"].into_iter().any(word)
+                || pair("ear", "ring")
+                || pair("ear", "rings")
+                || pair("ear", "hoops")
+            {
+                Self::Earrings
+            } else if ["necklace", "necklaces", "pendant", "pendants", "choker", "chokers"]
+                .into_iter()
+                .any(word)
+                || pair("neck", "chain")
+                || pair("neck", "chains")
+            {
+                Self::Necklace
+            } else if ["bracelet", "bracelets", "bangle", "bangles", "wristband", "wristbands"]
+                .into_iter()
+                .any(word)
+                || pair("wrist", "cuff")
+                || pair("wrist", "cuffs")
+                || pair("wrist", "band")
+            {
+                Self::Bracelet
+            } else {
+                previous = part;
+                continue;
+            };
+            // A combined set has no reliable per-piece identity.
+            if kind != Self::None && kind != next {
+                return Self::None;
+            }
+            kind = next;
+            previous = part;
+        }
+        kind
+    }
+}
+
+/// Worn root name only. Avoid substring matches like "headdress",
+/// "dresser" or "skirting" and exclude accessories sold separately.
+pub(crate) fn is_skirt_name(name: &str) -> bool {
+    let mut matched = false;
+    for word in name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()) {
+        let is = |tag: &str| word.eq_ignore_ascii_case(tag);
+        if [
+            "hud",
+            "applier",
+            "alpha",
+            "belt",
+            "shoes",
+            "boots",
+            "stockings",
+            "tights",
+            "panties",
+            "shorts",
+            "pants",
+            "trousers",
+            "hair",
+        ]
+        .into_iter()
+        .any(is)
+        {
+            return false;
+        }
+        matched |= [
+            "skirt",
+            "skirts",
+            "miniskirt",
+            "microskirt",
+            "midiskirt",
+            "maxiskirt",
+            "overskirt",
+            "petticoat",
+            "dress",
+            "dresses",
+            "minidress",
+            "mididress",
+            "maxidress",
+            "sundress",
+            "gown",
+            "gowns",
+            "ballgown",
+            "jupe",
+            "robe",
+            "スカート",
+            "ワンピース",
+            "ドレス",
+        ]
+        .into_iter()
+        .any(is);
+    }
+    matched
+}
+
+/// A few products reuse the ear rig across several separately named
+/// links. Match the specific root name, never a creator or an avatar.
+pub(crate) fn is_pelvic_attachment_name(name: &str) -> bool {
+    let mut previous = ["", ""];
+    for word in name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
+        if word.eq_ignore_ascii_case("bits") && previous[1].eq_ignore_ascii_case("dragon") && previous[0].eq_ignore_ascii_case("obsidian") {
+            return true;
+        }
+        previous = [previous[1], word];
+    }
+    false
+}
+
+pub(crate) fn is_hair_attachment_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    const SUBSTRING_TAGS: &[&[u8]] = &[
+        b"hair",
+        b"truth",
+        b"stealthic",
+        b"doux",
+        b"wings-",
+        b"wings_",
+        b"magika",
+        b"wasabi",
+        b"sintiklia",
+        b"elikatira",
+        b"ponytail",
+        b"pigtail",
+        b"twintail",
+    ];
+    if SUBSTRING_TAGS
+        .iter()
+        .any(|tag| bytes.windows(tag.len()).any(|word| word.eq_ignore_ascii_case(tag)))
+    {
+        return true;
+    }
+    const TOKEN_TAGS: &[&[u8]] = &[b"kuni", b"monso", b"dura", b"exile", b"faga", b"bangs", b"wig"];
+    TOKEN_TAGS.iter().any(|tag| {
+        bytes.windows(tag.len()).enumerate().any(|(i, word)| {
+            if !word.eq_ignore_ascii_case(tag) {
+                return false;
+            }
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphabetic();
+            let right_ok = i + tag.len() == bytes.len() || !bytes[i + tag.len()].is_ascii_alphabetic();
+            left_ok && right_ok
+        })
+    })
 }
 
 impl Object {
@@ -339,6 +510,10 @@ impl Object {
             te: u.texture_entry,
             extra: u.extra,
             name_values: u.name_values,
+            named_hair: None,
+            named_pelvic: false,
+            jewelry: JewelryKind::None,
+            named_skirt: false,
             text: u.text,
             text_color: u.text_color,
             tex_anim: u.texture_anim,
@@ -402,6 +577,11 @@ impl Object {
             u.extra.flexible = self.extra.flexible;
         }
         if !u.full_id.is_nil() && self.full_id != u.full_id {
+            self.named_hair = None;
+            self.named_pelvic = false;
+            self.jewelry = JewelryKind::None;
+            self.named_skirt = false;
+            self.name_values.clear();
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;

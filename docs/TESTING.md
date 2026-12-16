@@ -4396,7 +4396,8 @@ To check with these scenarios:
 | `AURORA_DEMO_SHAPE_MORPH=1` | The Wolf and the crowd change shape every 200 frames, gliding over 0.65 s (see Details) |
 | `AURORA_DEMO_DEFORM=1`, `reset`, `reset-anim`, `self`, `self-reset` or `legs` | An avatar deformed by a finished pose, and "Reset skeleton"; `legs`: the body measured on animated legs |
 | `AURORA_DEMO_EMOTE=<expression>[,<hand pose>][,signal][,self]` | A facial expression and a hand pose from an animation (system body) |
-| `AURORA_DEMO_PHYSICS=1\|still\|off\|classic` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop |
+| `AURORA_DEMO_PHYSICS=1\|enhanced\|legacy\|spin\|still\|off\|classic` | Avatar body physics: balls on the breasts, belly and butt bounce as the avatars hop or spin |
+| `AURORA_AVATAR_PHYSICS_MODE=legacy\|enhanced` | Session override for the avatar physics solver (#1786) |
 | `AURORA_DEMO_DERENDER=menu\|inspect\|avatar\|hat` | A resident's Inspect, Derender and the Asset blacklist window |
 | `AURORA_DEMO_FRIENDS_ONLY=1\|friend` | Show Friends Only: the other avatar leaves at frame 700 and comes back at 900 |
 | `AURORA_DEMO_SEAT_KILL=1` | A seat deleted under the resident sitting on it |
@@ -6236,6 +6237,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
 | `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
+| `AURORA_HAIR_CACHE=0` | Compare enhanced hair with inline deformation in every draw |
+| `AURORA_DEMO_HAIR_CARDS=<n>,physics` | Add bends to hair cards for Enhanced physics. Can be combined with `layered`, `outer` and `long`. |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
 | `AURORA_DEMO_GLASS_PATCH=<percent>[,<alpha>]` | One translucent pane covering that part of the view (10 % by default), the rest holding no blended face: what the stochastic transparency spends outside the transparency |
@@ -6473,6 +6476,15 @@ both open states and the selection count. Capture at frame 620.
   made for the Legacy Viewer (`AURORA_RIGGED_BLEND`); the strands are 90 %
   opaque at the roots and 36 % at the tips: with `AURORA_RIGGED_BLEND=depth05`
   the outer layers look see-through (#935).
+- **`AURORA_HAIR_CACHE=0`** keeps the inline solver for one launch. Compare
+  with the same scene without this override. On frames that rebuild ray-traced
+  shadows the renderer shares nearby indexed hair positions with raster draws.
+  Use `AURORA_DEMO_PHYSICS=enhanced` and
+  `AURORA_DEMO_HAIR_CARDS=400,layered,long,physics` for 64,000 vertices.
+  The `physics` option gives the demo attachment a hair name and 40 rows
+  per card so it can bend. Check the pose during the hops, the shadows
+  and the tips. `RUST_LOG=aurora_render::hair_pose=debug` reports the
+  vertex count when the cache starts or grows.
 - **`AURORA_DEMO_HAIR_CARDS=<n>`** (1 to 400; with or without
   `AURORA_DEMO_HAIR`): our avatar also wears one rigged mesh whose single
   face holds `n` strand cards hanging around the back of the head, at
@@ -7273,6 +7285,22 @@ both open states and the selection count. Capture at frame 620.
   Legacy `min(N.L, shadow)`): the faint ones are then in the shadows' view
   only. With `AURORA_PROFILE=1` and `AURORA_FPS_LIMIT=0`, the `rt lights:`
   line's `reuse` is the pass that sends the further rays.
+- **`AURORA_DEMO_CLOTH=short`**, **`long`** or **`split`** with
+  `AURORA_DEMO_PHYSICS=enhanced` puts a rigged, pleated skirt on the
+  local avatar. Capture after frame 240 to include the hop animation.
+  With `aurora_render::cloth_solve=debug` the log should show a clothing
+  solve with 544 or 800 nodes. Compare with `AURORA_CLOTH_NEDO=0` and
+  the same camera and graphics. Check that the waist stays attached,
+  open panels remain separate and the hem settles after a movement.
+  The solver approximates self-contact using nearby triangles on a
+  proxy mesh. Check actual outfits separately for layering and clipping.
+  Optionally set `AURORA_DEMO_CLOTH_BODY` to a private local Collada file
+  with one skinned mesh, a pelvis and weighted legs, in metres. The offline
+  demo fits the test panel to horizontal slices of the model and adds thigh
+  weights. The file is loaded in memory only. Keep it outside the repository.
+  With `aurora_viewer::scene::cloth=debug`, check the triangle and joint counts
+  and look for `local fitting mesh supplied live cloth contacts`. A missing or
+  unsupported model falls back to the standard demo with a warning.
 - **`AURORA_DEMO_SKIRT=1`** (`demo_skirt.rs`): two long skirts on a pale
   floor either side of our avatar, for the traced indirect light on the
   ground under a hem (`AURORA_RT_GI=1`). Each is a black tube that stops
