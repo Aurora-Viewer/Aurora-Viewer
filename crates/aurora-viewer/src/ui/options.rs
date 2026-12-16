@@ -1754,43 +1754,88 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
     (out, rows)
 }
 
-/// The link table of `language`, built once per language and kept for the
-/// session. Its two Collect passes of every page take 30 to 50 ms: they run
-/// on a background thread at start ([`prepare_setting_links`]), so that the
-/// first opening of Preferences only reads the table (it was built on that
-/// frame: 48 ms at KB on 2026-12-14). A build in progress ends first: a
-/// frame that needs the table then waits for it instead of building it a
-/// second time.
-fn setting_labels(key: LabelsKey) -> std::sync::Arc<SettingLabels> {
-    use std::sync::{Arc, Mutex, PoisonError};
-    static BUILT: Mutex<Vec<(LabelsKey, Arc<SettingLabels>)>> = Mutex::new(Vec::new());
-    static BUILDING: Mutex<()> = Mutex::new(());
-    let built = || {
-        BUILT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(built, _)| *built == key)
-            .map(|(_, table)| table.clone())
-    };
-    if let Some(table) = built() {
-        return table;
+/// The link tables built, by what their labels are written with
+/// ([`LabelsKey`]), kept for the session.
+struct LinkTables {
+    built: Vec<(LabelsKey, std::sync::Arc<SettingLabels>)>,
+    /// The last table kept: what a frame reads while the table of a new
+    /// language or money is being built.
+    latest: Option<std::sync::Arc<SettingLabels>>,
+    /// The table a background thread was started for.
+    pending: Option<LabelsKey>,
+}
+
+fn link_tables() -> std::sync::MutexGuard<'static, LinkTables> {
+    static TABLES: std::sync::Mutex<LinkTables> = std::sync::Mutex::new(LinkTables {
+        built: Vec::new(),
+        latest: None,
+        pending: None,
+    });
+    TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn kept_setting_labels(key: LabelsKey) -> Option<std::sync::Arc<SettingLabels>> {
+    link_tables()
+        .built
+        .iter()
+        .find(|(built, _)| *built == key)
+        .map(|(_, table)| table.clone())
+}
+
+/// The link table of `key`, built on this thread unless it is kept; true
+/// when it is kept. Its two Collect passes of every page take 30 to 60 ms:
+/// a frame never runs them (`frame_setting_labels`), a background thread
+/// does ([`prepare_setting_links`]), so that the first opening of
+/// Preferences only reads the table (it was built on that frame: 48 ms at
+/// KB on 2026-12-14). One build at a time: a second one for the same table
+/// waits for the first and reads it. Kept only when built for the catalogue
+/// and money in use and neither changed during the build
+/// (`aurora_i18n::changes`), else its labels could mix two of them.
+fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool) {
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(table) = kept_setting_labels(key) {
+        return (table, true);
     }
-    let _one = BUILDING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(table) = built() {
-        return table;
+    let _one = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(table) = kept_setting_labels(key) {
+        return (table, true);
     }
+    let changes = aurora_i18n::changes();
+    let current = LabelsKey::now() == key;
     let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
     for (id, label, sole) in collect_links() {
         rows.entry(id).or_default().push((label, sole));
     }
-    let table: Arc<SettingLabels> = Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
-    // (another catalogue or money chosen during the build mixed its
-    // labels: not kept)
-    if LabelsKey::now() == key {
-        BUILT.lock().unwrap_or_else(PoisonError::into_inner).push((key, table.clone()));
+    let table: std::sync::Arc<SettingLabels> =
+        std::sync::Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
+    let keep = current && aurora_i18n::changes() == changes;
+    if keep {
+        let mut tables = link_tables();
+        tables.built.push((key, table.clone()));
+        tables.latest = Some(table.clone());
     }
-    table
+    (table, keep)
+}
+
+/// The link table a frame reads: the one of `key` once it is kept; until
+/// then the last one kept, while a background thread builds it (labels of
+/// the language or money just left, for the 30 to 60 ms of the build), and
+/// false. `None` before any table is kept.
+fn frame_setting_labels(key: LabelsKey) -> Option<(std::sync::Arc<SettingLabels>, bool)> {
+    let mut tables = link_tables();
+    if let Some((_, table)) = tables.built.iter().find(|(built, _)| *built == key) {
+        return Some((table.clone(), true));
+    }
+    let latest = tables.latest.clone()?;
+    let start = tables.pending != Some(key);
+    if start {
+        tables.pending = Some(key);
+    }
+    drop(tables);
+    if start {
+        spawn_setting_links(key);
+    }
+    Some((latest, false))
 }
 
 /// What the link table's labels are written with: the interface's
@@ -1817,22 +1862,54 @@ impl LabelsKey {
 
 /// Builds the link table of the interface's catalogue and money on a
 /// background thread, ahead of the first Preferences opening or chat link
-/// that reads it ([`setting_labels`]). Called once the settings chose the
-/// language, and when a grid's money changes the symbol.
+/// that reads it ([`build_setting_labels`]). Called once the settings chose
+/// the language, and when a grid's money changes the symbol.
 pub fn prepare_setting_links() {
     let key = LabelsKey::now();
+    {
+        let mut tables = link_tables();
+        if tables.pending == Some(key) || tables.built.iter().any(|(built, _)| *built == key) {
+            return;
+        }
+        tables.pending = Some(key);
+    }
+    spawn_setting_links(key);
+}
+
+fn spawn_setting_links(key: LabelsKey) {
     let spawned = std::thread::Builder::new().name("aurora-setting-links".into()).spawn(move || {
-        let started = std::time::Instant::now();
-        let links = setting_labels(key).len();
-        log::info!(
-            "setting links ready: {links} for {} ({}) in {:.1} ms",
-            key.language,
-            key.currency,
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        // (a newer language or money asked for its own table meanwhile)
+        if LabelsKey::now() == key {
+            let started = std::time::Instant::now();
+            let (table, kept) = build_setting_labels(key);
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            if kept {
+                log::info!(
+                    "setting links ready: {} for {} ({}) in {ms:.1} ms",
+                    table.len(),
+                    key.language,
+                    key.currency
+                );
+            } else {
+                log::info!(
+                    "setting links for {} ({}) not kept: the language or money changed during the build",
+                    key.language,
+                    key.currency
+                );
+            }
+        }
+        // a table not kept is asked for again by the next frame that reads it
+        let mut tables = link_tables();
+        if tables.pending == Some(key) {
+            tables.pending = None;
+        }
     });
     if let Err(e) = spawned {
         log::warn!("setting links: no thread ({e}), built when first read");
+        let mut tables = link_tables();
+        if tables.pending == Some(key) {
+            tables.pending = None;
+        }
     }
 }
 
@@ -1842,13 +1919,25 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
             const { std::cell::RefCell::new(None) };
     }
     let key = LabelsKey::now();
-    LABELS.with_borrow_mut(|cached| {
-        if cached.as_ref().is_some_and(|(built, _)| *built != key) {
-            *cached = None;
+    let labels = LABELS.with_borrow_mut(|cached| {
+        if let Some((built, labels)) = cached.as_ref()
+            && *built == key
+        {
+            return labels.clone();
         }
-        let (_, labels) = cached.get_or_insert_with(|| (key, setting_labels(key)));
-        read(labels)
-    })
+        // built here only before any table is kept, and in the tests,
+        // which read the table of their own language
+        let (labels, kept) = if cfg!(test) {
+            build_setting_labels(key)
+        } else {
+            frame_setting_labels(key).unwrap_or_else(|| build_setting_labels(key))
+        };
+        if kept {
+            *cached = Some((key, labels.clone()));
+        }
+        labels
+    });
+    read(&labels)
 }
 
 pub(super) fn setting_link_label(path: &str) -> String {
