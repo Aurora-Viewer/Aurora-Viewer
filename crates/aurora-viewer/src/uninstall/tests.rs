@@ -524,6 +524,21 @@ fn a_dlss_folder_other_than_the_default_is_never_listed() {
     let beside = root.join("data/other");
     std::fs::create_dir_all(&beside).unwrap();
     assert_eq!(dlss_listed(Some(beside), Some(default.clone())), None);
+    // a link to it, and Windows' verbatim spelling: the same folder, and
+    // the default path is what is listed
+    #[cfg(unix)]
+    {
+        let link = root.join("dlss-link");
+        std::os::unix::fs::symlink(&default, &link).unwrap();
+        assert_eq!(dlss_listed(Some(link), Some(default.clone())), Some(default.clone()));
+    }
+    #[cfg(windows)]
+    {
+        // (a verbatim path takes no `/`: the components joined again)
+        let plain: PathBuf = default.components().collect();
+        let verbatim = PathBuf::from(format!(r"\\?\{}", plain.display()));
+        assert_eq!(dlss_listed(Some(verbatim), Some(default.clone())), Some(default.clone()));
+    }
     // a build without DLSS
     assert_eq!(dlss_listed(None, None), None);
     // and the custom folder cannot swallow the other entries
@@ -608,9 +623,9 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| default.clone());
-    if let Some(default) = default.as_ref().filter(|default| dlss_build && in_use.as_ref() == Some(*default)) {
-        assert_eq!(dlss, [default]);
-    } else {
-        assert!(dlss.is_empty(), "{dlss:?}");
+    // the same folder however AURORA_DLSS_DIR spells it (`dlss_listed`)
+    match dlss_listed(in_use, default).filter(|_| dlss_build) {
+        Some(default) => assert_eq!(dlss, [&default]),
+        None => assert!(dlss.is_empty(), "{dlss:?}"),
     }
 }
