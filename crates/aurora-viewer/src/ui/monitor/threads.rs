@@ -11,6 +11,8 @@ use crate::ui::widgets;
 use aurora_i18n::tr;
 use egui::{Rect, Sense, pos2, vec2};
 
+const CORE_CHART_HEIGHT: f32 = 54.0;
+
 /// What a group of threads does.
 fn role(group: &str) -> &'static str {
     match group {
@@ -86,7 +88,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
                 if let Some(cpu) = cpu {
                     cores(ui, p, &cpu.per_core);
                 } else {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CORE_CHART_HEIGHT), Sense::hover());
                     ui.painter().rect_filled(rect, widgets::inner_radius(ui.visuals()), p.field);
                     ui.painter().text(
                         rect.center(),
@@ -132,7 +134,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         ui.spacing_mut().item_spacing.y = 0.0;
         draw::header(ui, p, &cols);
         let Some(cpu) = cpu else {
-            let message = if cfg!(any(windows, target_os = "linux")) {
+            let message = if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
                 tr!("monitor-threads-awaiting-sample")
             } else {
                 tr!("monitor-no-system-counters")
@@ -178,7 +180,7 @@ fn cores(ui: &mut egui::Ui, p: &Palette, per_core: &[f32]) {
         draw::text(ui, tr!("monitor-no-core-counters"), draw::SMALL, p.muted_dim);
         return;
     }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CORE_CHART_HEIGHT), Sense::hover());
     let n = per_core.len() as f32;
     let gap = if n > 32.0 { 1.0 } else { 4.0 };
     let w = ((rect.width() - gap * (n - 1.0)) / n).max(1.0);
@@ -293,7 +295,7 @@ mod tests {
             assert!(pending.iter().any(|text| text == label), "{label} is missing while waiting");
             assert!(fresh.iter().any(|text| text == label), "{label} is missing after sampling");
         }
-        let message = if cfg!(any(windows, target_os = "linux")) {
+        let message = if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             tr!("monitor-threads-awaiting-sample")
         } else {
             tr!("monitor-no-system-counters")

@@ -2,7 +2,7 @@
 //! type in and out, the kinds of object updates, and the HTTP requests by
 //! kind of asset and by host. Off by default: each counting point first
 //! reads one flag ([`enabled`]). While on, each UDP message updates its own
-//! counter under a short lock without allocating. The viewer turns it on
+//! counter without allocating or locking. The viewer turns it on
 //! and writes what [`take_messages`], [`take_objects`] and
 //! [`take_http`] return as its `msg summary` and `http summary` lines, every
 //! 10 s (deep_profile.rs; docs/TESTING.md#profiling lists the fields).
@@ -171,22 +171,27 @@ fn id_of(slot: usize) -> MsgId {
     }
 }
 
+// Each slot holds a count in the upper 24 bits and bytes in the lower 40.
+// Per sampling window that allows 16,777,215 packets and just under 1 TiB
+// per message type and direction, beyond the throughput of a viewer circuit.
+const MESSAGE_BYTE_BITS: u32 = 40;
+const MESSAGE_COUNT_UNIT: u64 = 1 << MESSAGE_BYTE_BITS;
+const MESSAGE_BYTE_MASK: u64 = MESSAGE_COUNT_UNIT - 1;
+
 struct MsgTable {
-    slots: [[Mutex<(u64, u64)>; SLOTS]; 2],
+    slots: [[AtomicU64; SLOTS]; 2],
 }
 
 impl MsgTable {
     const fn new() -> Self {
         Self {
-            slots: [const { [const { Mutex::new((0, 0)) }; SLOTS] }; 2],
+            slots: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
         }
     }
 
     fn record(&self, dir: usize, id: MsgId, bytes: usize) {
         if let Some(s) = slot(id) {
-            let mut totals = self.slots[dir][s].lock();
-            totals.0 += 1;
-            totals.1 += bytes as u64;
+            self.slots[dir][s].fetch_add(MESSAGE_COUNT_UNIT | bytes as u64, Relaxed);
         }
     }
 }
@@ -232,7 +237,9 @@ impl MsgTable {
             let mut out: Vec<MessageCount> = (0..SLOTS)
                 .filter_map(|s| {
                     // Drain both fields together so a packet stays in one sample.
-                    let (count, bytes) = std::mem::take(&mut *self.slots[dir][s].lock());
+                    let packed = self.slots[dir][s].swap(0, Relaxed);
+                    let count = packed >> MESSAGE_BYTE_BITS;
+                    let bytes = packed & MESSAGE_BYTE_MASK;
                     (count != 0).then(|| MessageCount {
                         name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
                         count,
@@ -763,6 +770,21 @@ mod tests {
             assert_eq!(id_of(s), id);
         }
         assert_eq!(slot(MsgId::Low(5000)), None);
+    }
+
+    #[test]
+    fn udp_sample_preserves_the_largest_representable_totals() {
+        let id = MsgId::High(1);
+        let table = MsgTable::new();
+        let max_count = u64::MAX >> MESSAGE_BYTE_BITS;
+        let slot = &table.slots[0][slot(id).unwrap()];
+        slot.store(((max_count - 1) << MESSAGE_BYTE_BITS) | (MESSAGE_BYTE_MASK - 128), Relaxed);
+        table.record(0, id, 128);
+        let [incoming, outgoing] = table.take();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!((incoming[0].count, incoming[0].bytes), (max_count, MESSAGE_BYTE_MASK));
+        assert!(outgoing.is_empty());
+        assert!(table.take().iter().all(Vec::is_empty));
     }
 
     #[test]

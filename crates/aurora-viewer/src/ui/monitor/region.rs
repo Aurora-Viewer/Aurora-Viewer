@@ -9,24 +9,17 @@ use crate::theme::Palette;
 use aurora_i18n::tr;
 use egui::vec2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Health {
-    Smooth,
-    Slowed,
-    Struggling,
-}
-
-/// A low measurement can establish a slowdown on its own. Calling the
-/// region smooth requires both time dilation and spare time.
-fn health(r: &RegionHealth) -> Option<Health> {
-    let dilation = r.dilation.filter(|v| v.is_finite());
-    let spare = r.spare_ms.filter(|v| v.is_finite());
-    if dilation.is_some_and(|v| v < 0.75) {
-        Some(Health::Struggling)
-    } else if dilation.is_some_and(|v| v < 0.95) || spare.is_some_and(|v| v <= 0.5) {
-        Some(Health::Slowed)
+/// Smooth, slowed or struggling, as the Region window says it
+/// (`ui/region/overview.rs`): by the time dilation and the spare time.
+fn state(p: &Palette, r: &RegionHealth) -> (egui::Color32, &'static str) {
+    let dilation = r.dilation.unwrap_or(1.0);
+    let spare = r.spare_ms.unwrap_or(1.0);
+    if dilation < 0.75 {
+        (p.danger, tr!("monitor-sim-struggling"))
+    } else if dilation < 0.95 || spare <= 0.5 {
+        (p.warn, tr!("monitor-sim-slowed"))
     } else {
-        dilation.zip(spare).map(|_| Health::Smooth)
+        (p.success, tr!("monitor-sim-smooth"))
     }
 }
 
@@ -36,21 +29,13 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
         draw::text(ui, tr!("monitor-no-region-stats"), draw::BODY, p.muted);
         return;
     };
+    let (dot, label) = state(p, r);
     let sub = if r.name.is_empty() {
         tr!("monitor-region-sub").to_owned()
     } else {
         tr!("monitor-region-sub-named", name = r.name.clone())
     };
-    super::heading(ui, p, tr!("monitor-tab-region"), &sub, |ui| {
-        if let Some(state) = health(r) {
-            let (dot, label) = match state {
-                Health::Smooth => (p.success, tr!("monitor-sim-smooth")),
-                Health::Slowed => (p.warn, tr!("monitor-sim-slowed")),
-                Health::Struggling => (p.danger, tr!("monitor-sim-struggling")),
-            };
-            draw::pill(ui, p, dot, label);
-        }
-    });
+    super::heading(ui, p, tr!("monitor-tab-region"), &sub, |ui| draw::pill(ui, p, dot, label));
     let num = |v: Option<f32>, d: usize| v.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), d));
     let count = |v: Option<f32>| v.map_or("–".into(), |v| fmt::count(v.max(0.0) as usize));
     let ms = |v: Option<f32>| v.map_or("–".into(), |v| fmt::ms(f64::from(v)));
@@ -133,11 +118,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot
         });
 }
 
+fn network_and_agents_ms(r: &RegionHealth) -> Option<f64> {
+    [r.net_ms, r.agent_ms, r.images_ms, r.other_ms]
+        .into_iter()
+        .try_fold(0.0, |sum, time| time.map(|ms| sum + f64::from(ms.max(0.0))))
+}
+
 fn frame_card(ui: &mut egui::Ui, p: &Palette, r: &RegionHealth, out: &mut Vec<Action>) {
     let colors = draw::part_colors(p);
-    let net = [r.net_ms, r.agent_ms, r.images_ms, r.other_ms]
-        .into_iter()
-        .try_fold(0.0, |sum, time| time.map(|ms| sum + f64::from(ms.max(0.0))));
+    let net = network_and_agents_ms(r);
     let parts = [
         (colors[0], tr!("monitor-sim-physics"), r.physics_ms.map(f64::from)),
         (colors[1], tr!("monitor-sim-scripts"), r.script_ms.map(f64::from)),
@@ -187,17 +176,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_region_metrics_cannot_establish_smooth_health() {
-        let region = |dilation, spare_ms| RegionHealth {
-            dilation,
-            spare_ms,
+    fn network_and_agents_requires_all_four_timings() {
+        let report = |[net_ms, agent_ms, images_ms, other_ms]: [Option<f32>; 4]| RegionHealth {
+            net_ms,
+            agent_ms,
+            images_ms,
+            other_ms,
             ..RegionHealth::default()
         };
-        assert_eq!(health(&region(None, None)), None);
-        assert_eq!(health(&region(Some(1.0), None)), None);
-        assert_eq!(health(&region(Some(f32::NAN), Some(9.0))), None);
-        assert_eq!(health(&region(None, Some(0.4))), Some(Health::Slowed));
-        assert_eq!(health(&region(Some(0.7), None)), Some(Health::Struggling));
-        assert_eq!(health(&region(Some(1.0), Some(9.0))), Some(Health::Smooth));
+        assert_eq!(network_and_agents_ms(&report([None; 4])), None);
+        for missing in 0..4 {
+            let mut fields = [Some(1.0); 4];
+            fields[missing] = None;
+            assert_eq!(network_and_agents_ms(&report(fields)), None);
+        }
+        let zero = network_and_agents_ms(&report([Some(0.0); 4])).unwrap();
+        assert_eq!(zero.to_bits(), 0.0f64.to_bits());
+        assert_eq!(
+            network_and_agents_ms(&report([Some(1.0), Some(2.0), Some(3.0), Some(4.0)])),
+            Some(10.0)
+        );
     }
 }
