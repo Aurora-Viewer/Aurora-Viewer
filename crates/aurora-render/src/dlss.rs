@@ -4631,6 +4631,15 @@ mod imp {
     #[cfg(windows)]
     static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
 
+    /// Windows: the last Reflex sleep's length, and the longest since
+    /// the last frame generation status line reported them
+    /// ([`Dlss::fg_after_present`]): the sleep is where Reflex's pacing
+    /// shows, and a long one is frame time no GPU work filled.
+    #[cfg(windows)]
+    static WIN_SLEEP_LAST_US: AtomicU64 = AtomicU64::new(0);
+    #[cfg(windows)]
+    static WIN_SLEEP_MAX_US: AtomicU64 = AtomicU64::new(0);
+
     /// Windows: what failed in the main thread's sleep, for the next
     /// [`Dlss::fg_begin`], where frame generation then reports it.
     #[cfg(windows)]
@@ -4670,7 +4679,15 @@ mod imp {
         // the calls, the token is the library's own
         let r = sl::check(unsafe { (fns.token_of)(&mut token, &frame) })
             .map_err(|e| format!("slGetNewFrameToken: {e}"))
-            .and_then(|()| sl::check(unsafe { (fns.sleep)(token) }).map_err(|e| format!("slReflexSleep: {e}")))
+            .and_then(|()| {
+                let started = std::time::Instant::now();
+                // SAFETY: as above
+                let r = sl::check(unsafe { (fns.sleep)(token) }).map_err(|e| format!("slReflexSleep: {e}"));
+                let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                WIN_SLEEP_LAST_US.store(us, Ordering::Relaxed);
+                WIN_SLEEP_MAX_US.fetch_max(us, Ordering::Relaxed);
+                r
+            })
             .and_then(|()| {
                 if start {
                     // SAFETY: as above
@@ -6083,6 +6100,9 @@ mod imp {
         /// presents with frame generation asked, and the state's last
         /// status, for the log
         presents: u64,
+        /// the last status line's presents and instant: the drawn rate
+        /// since it, for that line
+        report: Option<(u64, std::time::Instant)>,
         /// the feature (viewport) presented once with frame generation
         /// asked: Streamline makes frame generation's at that present
         /// ([`Dlss::fg_presenting`])
@@ -7829,13 +7849,38 @@ mod imp {
             let n = self.fg_win.presents;
             if n == 1 || n.is_multiple_of(600) || self.fg_win.status != Some(state.status) {
                 let level = if state.status == 0 { log::Level::Info } else { log::Level::Warn };
+                // (the frame generation overhead split, for the report:
+                // Reflex's sleep beside the presents it paced, and the
+                // sizes of the depth and motion copies made for them)
+                let sleep_last = WIN_SLEEP_LAST_US.load(Ordering::Relaxed);
+                let sleep_max = WIN_SLEEP_MAX_US.swap(0, Ordering::Relaxed);
+                let copies = match &self.fg_win.inputs {
+                    Some([depth, _]) => {
+                        let s = depth.texture().size();
+                        format!("{}x{}", s.width, s.height)
+                    }
+                    None => "none".to_string(),
+                };
+                let rate = match self.fg_win.report {
+                    Some((prev_n, at)) if n > prev_n && at.elapsed().as_secs_f64() > 0.0 => {
+                        format!(
+                            "{:.1} drawn/s since the last report, ",
+                            (n - prev_n) as f64 / at.elapsed().as_secs_f64()
+                        )
+                    }
+                    _ => String::new(),
+                };
+                self.fg_win.report = Some((n, std::time::Instant::now()));
                 log::log!(
                     level,
-                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {})",
+                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {}), {rate}reflex sleep last {:.2} ms (longest {:.2} ms since the last report), depth and motion copies at {}",
                     sl::dlssg_status(state.status),
                     state.num_frames_actually_presented,
                     state.num_frames_to_generate_max + 1,
                     state.min_width_or_height,
+                    f64::from(u32::try_from(sleep_last / 1000).unwrap_or(u32::MAX)) / 1000.0,
+                    f64::from(u32::try_from(sleep_max / 1000).unwrap_or(u32::MAX)) / 1000.0,
+                    copies,
                 );
             }
             self.fg_win.status = Some(state.status);
