@@ -32,8 +32,6 @@ const ACTIVITY_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// New residents and tab changes have a short crash-recovery window.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
-/// The longest wait for the worker's end on the thread that ends the session.
-const INLINE_WAIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Saved {
@@ -97,7 +95,8 @@ struct Storage {
     loaded: Receiver<io::Result<Saved>>,
     writer: Option<Sender<State>>,
     discard: Receiver<State>,
-    done: Receiver<()>,
+    /// Hands the worker the place of its end among the saves of the file.
+    end: Sender<crate::saves::Ticket>,
 }
 
 impl Storage {
@@ -116,29 +115,20 @@ impl Storage {
 }
 
 impl Drop for Storage {
-    /// The worker writes the last state it was given, then ends. Its end is
-    /// queued as a save of the file, so that the waits of saves.rs cover it:
+    /// The worker writes the last state it was given, then ends. Its end
+    /// takes its place among the saves of the file (a saves.rs ticket, which
+    /// the worker drops as it ends), so that the waits of saves.rs cover it:
     /// the exit's, bounded (a stuck disk must not hold the viewer open), and
-    /// the next session's read of the same file ([`run`]). The 500 ms waited
-    /// here before, then a cancelled write, lost the last changes on a disk
-    /// that takes 100 to 400 ms per flushed file.
+    /// the next session's read of the same file ([`run`]). Nothing waits for
+    /// it here: the 500 ms waited before, then a cancelled write, lost the
+    /// last changes on a disk that takes 100 to 400 ms per flushed file, and
+    /// a wait run by a save thread fell back to the caller, bounded, and
+    /// stopped counting, when no thread could be started.
     fn drop(&mut self) {
+        // handed over before the writer closes, which ends the worker; a
+        // worker already ended drops it at once
+        let _ = self.end.try_send(crate::saves::ticket(&self.file));
         self.writer.take();
-        crate::saves::change(&self.file, worker_end(self.done.clone()));
-    }
-}
-
-/// The wait for the worker's end, run by a save thread. Without a thread to
-/// spare saves.rs runs it on the thread that ends the session: a short wait
-/// there, never one a stuck disk could make endless.
-fn worker_end(done: Receiver<()>) -> impl FnOnce() + Send + 'static {
-    let caller = std::thread::current().id();
-    move || {
-        if std::thread::current().id() == caller {
-            let _ = done.recv_timeout(INLINE_WAIT);
-        } else {
-            let _ = done.recv();
-        }
     }
 }
 
@@ -327,7 +317,7 @@ impl History {
         let (loaded_tx, loaded) = crossbeam_channel::bounded(1);
         let (writer, writes) = crossbeam_channel::bounded(1);
         let discard = writes.clone();
-        let (finished, done) = crossbeam_channel::bounded(1);
+        let (end, end_rx) = crossbeam_channel::bounded::<crate::saves::Ticket>(1);
         let file = path(accounts, agent, grid);
         let worker_file = file.clone();
         // Queued here, not by the worker: a session dropped before its worker
@@ -337,7 +327,9 @@ impl History {
         let legacy = (grid == "agni").then(|| accounts.join(agent.to_string()).join(super::open_ims::FILE));
         match std::thread::Builder::new().name("aurora-social-history".into()).spawn(move || {
             run(loaded_tx, writes, previous, worker_file, legacy, log_recent, write);
-            let _ = finished.send(());
+            // the session's end, there once its writer closed: dropped, the
+            // saves of the file after it go on (saves.rs)
+            drop(end_rx.try_recv());
         }) {
             Ok(_) => Self {
                 storage: Some(Storage {
@@ -345,7 +337,7 @@ impl History {
                     loaded,
                     writer: Some(writer),
                     discard,
-                    done,
+                    end,
                 }),
                 loading: true,
                 log_recent,
@@ -1010,18 +1002,33 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// Run by a save thread, the wait lasts until the worker ends; on the
-    /// thread that ends the session it gives up.
+    /// The end of a session holds neither the thread that ends it nor, past
+    /// the 500 ms it once waited, the count of the saves under way: the
+    /// exit and the next read still wait for a disk slower than that.
     #[test]
-    fn social_history_worker_end_never_holds_the_caller() {
-        let (finished, done) = crossbeam_channel::bounded::<()>(1);
-        worker_end(done.clone())();
-        let wait = worker_end(done);
-        let saved = std::thread::spawn(wait);
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(!saved.is_finished(), "the worker has not ended");
-        finished.send(()).unwrap();
-        saved.join().unwrap();
+    fn social_history_end_is_counted_until_written_on_a_disk_slower_than_500_ms() {
+        let root = root();
+        let (me, peer) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let file = path(&root, me, "agni");
+        let (release, gate) = crossbeam_channel::bounded::<()>(0);
+        let mut w = world();
+        w.agent_id = me;
+        w.social_history = History::load_with(&root, me, "agni", true, move |path, saved| {
+            let _ = gate.recv();
+            write(path, saved)
+        });
+        loaded(&mut w);
+        w.recent.add(me, peer, false, "", SystemTime::UNIX_EPOCH);
+        w.social.session_mut(peer);
+        let people = w.recent.list().to_vec();
+        w.reset();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(read(&file).unwrap().is_none(), "the disk still holds the write");
+        assert!(!crate::saves::wait_for(&file, Duration::from_millis(20)), "no longer counted");
+        drop(release);
+        written(&file);
+        assert_eq!(read(&file).unwrap().unwrap().recent, people);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A session dropped before its worker runs ends all the same, and the
