@@ -31,6 +31,17 @@
 use super::App;
 use aurora_net::{NetCommand, NetEvent};
 
+/// The app's side of a cancel: where it stands, and whether the network side
+/// runs a session that a logout would end.
+#[derive(Default)]
+pub(super) struct Tracker {
+    pub(super) state: LoginCancel,
+    /// From the login's answer to the session's end (LoggedOut, Disconnected,
+    /// or a LoginFailed after the answer, a UDP socket refused): only such a
+    /// session answers a logout.
+    live: bool,
+}
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LoginCancel {
     #[default]
@@ -76,7 +87,7 @@ impl App {
             self.cancel_login_wait();
             return;
         }
-        if !self.login_form.busy || self.login_cancel != LoginCancel::None {
+        if !self.login_form.busy || self.login_cancel.state != LoginCancel::None {
             return;
         }
         log::info!("login cancelled by the user");
@@ -86,7 +97,7 @@ impl App {
             self.end_login_cancel();
             return;
         }
-        self.login_cancel = LoginCancel::Asked;
+        self.login_cancel.state = LoginCancel::Asked;
         self.login_form.cancelling = true;
         self.net.cancel_login();
     }
@@ -98,11 +109,12 @@ impl App {
         self.net.send(NetCommand::Logout);
         let canceled = aurora_i18n::tr!("app-login-canceled").into();
         self.back_to_login(Some(canceled));
-        if self.demo {
-            // the demo's session ends with the logout
+        if self.demo || !self.login_cancel.live {
+            // the demo's session ends with the logout; a session that already
+            // ended (its setup failed after the answer) answers nothing
             return;
         }
-        self.login_cancel = LoginCancel::LoggingOut;
+        self.login_cancel.state = LoginCancel::LoggingOut;
         self.login_form.busy = true;
         self.login_form.cancelling = true;
         self.login_progress = Some((aurora_i18n::tr!("app-logging-out").into(), 0.5));
@@ -110,12 +122,19 @@ impl App {
 
     /// Before an event is handled: true when the cancel took it.
     pub(super) fn login_cancel_event(&mut self, ev: &NetEvent) -> bool {
-        match step(self.login_cancel, ev) {
+        match ev {
+            NetEvent::LoggedIn(_) => self.login_cancel.live = true,
+            NetEvent::LoggedOut | NetEvent::Disconnected { .. } | NetEvent::LoginFailed { .. } | NetEvent::LoginCanceled => {
+                self.login_cancel.live = false;
+            }
+            _ => {}
+        }
+        match step(self.login_cancel.state, ev) {
             // (no cancel under way: a LoginCanceled cannot come, nothing to do)
             Step::Pass => matches!(ev, NetEvent::LoginCanceled),
             Step::Finish => {
                 log::info!("login cancel confirmed");
-                if matches!(self.login_cancel, LoginCancel::LoggingOut) || matches!(ev, NetEvent::LoggedOut) {
+                if matches!(self.login_cancel.state, LoginCancel::LoggingOut) || matches!(ev, NetEvent::LoggedOut) {
                     self.session_ended();
                 }
                 self.end_login_cancel();
@@ -123,7 +142,7 @@ impl App {
             }
             Step::LogOut => {
                 log::info!("login answered before its cancel: logging out");
-                self.login_cancel = LoginCancel::None;
+                self.login_cancel.state = LoginCancel::None;
                 self.login_form.cancelling = false;
                 false
             }
@@ -131,8 +150,8 @@ impl App {
     }
 
     fn end_login_cancel(&mut self) {
-        let was_logging_out = matches!(self.login_cancel, LoginCancel::LoggingOut);
-        self.login_cancel = LoginCancel::None;
+        let was_logging_out = matches!(self.login_cancel.state, LoginCancel::LoggingOut);
+        self.login_cancel.state = LoginCancel::None;
         let canceled = aurora_i18n::tr!("app-login-canceled").into();
         if was_logging_out {
             self.back_to_login(Some(canceled));
@@ -149,7 +168,7 @@ impl App {
 
     /// Whether this event is the login answer that crossed a cancel.
     pub(super) fn login_answer_crossed_cancel(&self, ev: &NetEvent) -> bool {
-        step(self.login_cancel, ev) == Step::LogOut
+        step(self.login_cancel.state, ev) == Step::LogOut
     }
 }
 

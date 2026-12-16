@@ -734,7 +734,7 @@ pub struct App {
     /// The wait for a previous session still on the grid (#956).
     relogin: relogin::Relogin,
     /// A login cancelled by hand, until the session is over (#5035).
-    login_cancel: login_cancel::LoginCancel,
+    login_cancel: login_cancel::Tracker,
     /// The viewer's part of Linden Lab's viewer statistics (app/viewer_stats.rs).
     viewer_stats: viewer_stats::Tracker,
     /// The avatar render info and the complexity notice (app/render_info.rs).
