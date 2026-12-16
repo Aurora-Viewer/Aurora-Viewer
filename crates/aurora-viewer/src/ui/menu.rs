@@ -1410,6 +1410,13 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
     let id = SubMenu::id_from_widget_id(row.id);
     let is_open = || MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
     let was_open = is_open();
+    // what sets egui's private `MenuState::ignore_hover`, read before egui
+    // handles it: Enter, Space or the right arrow on the focused row, or the
+    // focus that comes to it (Tab too, which egui leaves out: harmless, the
+    // next move of the pointer counts again)
+    let by_keyboard = row.gained_focus()
+        || (row.has_focus()
+            && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
     // egui reads the hover from `rect`, and places the sub-menu from
     // `interact_rect`, which it maps to the screen itself
     let mut on_screen = row.clone();
@@ -1418,11 +1425,12 @@ fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::
 
     // An open sub-menu closes as the pointer comes to another row of its
     // menu, unless it is on its way to the sub-menu: decided again here,
-    // from what is on the screen. Only once the pointer moved, so that one
-    // opened with the keyboard is left alone.
+    // from what is on the screen. Only once the pointer moved since the
+    // sub-menu opened or was last entered with the keyboard, so that a
+    // resting pointer leaves that one alone, as in egui.
     let moved_id = id.with("pointer_moved");
     let moving = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
-    let moved = was_open && (moving || ctx.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false));
+    let moved = was_open && !by_keyboard && (moving || ctx.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false));
     ctx.data_mut(|d| d.insert_temp(moved_id, moved));
     let (Some(shown), Some(pos)) = (shown, ctx.pointer_hover_pos()) else {
         return;
