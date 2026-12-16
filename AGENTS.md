@@ -1029,8 +1029,9 @@ until that check of the last push has passed.
   its findings and can run its commands. As the reviewer, read their
   exchanges with it: a thread it resolved on a wrong reason, or a rule
   they taught it that is not the project's, gets your reply in that
-  thread (tell your human about a wrong learning: a maintainer removes it
-  in CodeRabbit's settings), and a real finding left unfixed goes into
+  thread (tell your human about a wrong learning: every learning taught
+  in chat waits 7 days in Pending approvals of CodeRabbit's Learnings
+  dashboard, where an admin rejects it), and a real finding left unfixed goes into
   your `## Changes requested`. Where the author does not answer, you hold
   the conversation.
 

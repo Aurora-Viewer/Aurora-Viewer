@@ -183,10 +183,12 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   resume`. Outside
   contributors talk with it on their own PRs too (answers in its threads,
   commands); the reviewer reads those exchanges, answers where the author
-  does not, and has a wrong learning removed in CodeRabbit's settings.
-  What anyone writes in its threads teaches it
-  for the next PRs, and so does what you write there ("not here,
-  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  does not, and tells you about a wrong learning. What anyone writes in
+  its threads teaches it for the next PRs, what you write there too ("not
+  here, because…"), but each learning taught in chat first waits 7 days
+  in **Pending approvals** of CodeRabbit's Learnings dashboard (it names
+  who taught it and on which PR): a CodeRabbit admin rejects the wrong
+  ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
   brings them back. It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.

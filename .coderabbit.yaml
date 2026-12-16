@@ -287,6 +287,10 @@ reviews:
 knowledge_base:
   learnings:
     scope: local
+    # A learning taught in chat (by anyone, outside contributors included)
+    # waits a week in the Learnings dashboard's Pending approvals, where a
+    # CodeRabbit admin approves or rejects it; unrejected, it applies then.
+    approval_delay: 7
   code_guidelines:
     enabled: true
     filePatterns:
