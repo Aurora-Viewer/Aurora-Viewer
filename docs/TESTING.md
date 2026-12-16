@@ -16613,6 +16613,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FOOT_IK_SCOPE=<mode>` | Offline foot-placement benchmark override (all or visible10) |
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
 | `AURORA_PROFILE_TRACE=<path>\|1` | Profile timeline file for Perfetto (see [Profiling](#profiling)) |
+| `AURORA_PROFILE_TRACE_SECONDS=<n>` | Profile timeline ring length in seconds (default 20; see [Profiling](#profiling)) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
@@ -20908,22 +20909,60 @@ parts, against the scene without weather. `--scenes` picks some,
 ### Timeline file
 
 `AURORA_PROFILE_TRACE=<path>` (or `1` for `aurora-trace.json` in the logs
-folder) records the last 20 seconds frame by frame and writes Chrome
-trace JSON when the viewer goes out; the Dev Toolbox's P7 switch records
-on demand and writes the file when switched off, on a worker thread so
-the toggle frame does not pay for it (the log says `profile trace:
-wrote <n> frames to <path>`). Recording turns measuring on
-without the log lines. Open the file in Perfetto (ui.perfetto.dev,
-"Open trace file" or drag and drop): one lane per thread — `main` (the
-frame's laps, with their sub-parts nested inside: `s_*` streaming and
-sync, `p_*` frame parameters, `e_*` extras, `u_*` interface groups;
-each event's arguments give the frame number and, for laps and render
-phases, the time spent off the processor), `aurora-render` (its phases
-in order), and `GPU` (the spans `gpu_elements` sums, placed from the
-frame's submit step). Search a slice name in Perfetto to sum it over a
+folder) records the last 20 seconds frame by frame from launch; the Dev
+Toolbox's P7 switch records on demand. Either way the file is written
+when recording stops — P7 switched off or the viewer going out,
+whichever comes first (the log says `profile trace: wrote <n> frames to
+<path>`). The JSON is built and written on a worker thread in both
+cases (joined at exit, so the process cannot go out mid-write). With P7
+alone the path is `aurora-trace-<date>_<time>.json` (local time) in the
+logs folder beside the log file, never overwritten (a second dump in
+the same second takes a `-2` suffix); once that manual write finishes
+the file is revealed, selected, in the file manager, the viewer shows
+`Profile trace: wrote <n> frames to <path>` (a failed write shows its
+error instead), and only the ten newest timestamped traces are kept
+(older ones deleted). An env path is exact (with `1`, the fixed
+`aurora-trace.json`) and never reveals or prunes; the exit dump only
+logs the path (a default-path one still prunes). Recording turns
+measuring on without
+the log lines. Open the file in Perfetto (ui.perfetto.dev,
+"Open trace file" or drag and drop): one lane per thread — `main` (a
+`frame` strip over each frame's laps carrying its scene counts —
+objects, visible, synced, jobs in flight, geometry pending, sync
+backlog — then the laps, with their sub-parts nested inside: `s_*`
+streaming and sync, `p_*` frame parameters, `e_*` extras, `u_*`
+interface groups; each event's arguments give the frame number and,
+for laps and render phases, the time spent off the processor),
+`aurora-render` (its phases in order, the packet's draws, shadow draws,
+triangles and particles on its last phase), and `GPU` (the spans
+`gpu_elements` sums, placed from the frame's submit step). Worker
+threads the frame never measures (the jobs pool, the network runtime,
+the media threads…) appear as counter tracks, one per thread group,
+sampled four times a second by a probe thread while recording: CPU
+time as a share of one core, the main thread left out (its laps count
+it). The probe sample also carries the process's memory (working set
+and private bytes, in MB) as two more counter tracks. Scene counts
+(objects, visible, synced, jobs in flight, geometry pending, sync
+backlog) and packet counts (draws, shadow draws, triangles, particles)
+ride counter tracks every fourth frame; every frame also carries
+`frame_ms` and `work_ms` (without its limiter and between laps)
+counters. A frame over twice the window's median (and over 16 ms)
+gets a `slow frame` instant marker naming its slowest lap. The
+packet's thread scalars (packet, wait_render, thread, idle, pace,
+input) ride its last phase beside its draws, and its video-memory
+work (staged, moved, new and freed bytes, MB) rides `vram …` counters
+every fourth packet. The ring holds the last 20 seconds, or
+`AURORA_PROFILE_TRACE_SECONDS` seconds (1 to 3600) when set. Named steps (`inventory::show` and the like, over
+0.1 ms) ride their own `main steps` lane, laid in order from the
+frame's start: their durations are exact; which lap each ran in is not
+recorded. Search a slice name in Perfetto to sum it over a
 selection. Within a lane the placement is exact; between lanes it is
 approximate: parts are laid in running order inside their lap (their
-durations are the measured ones), and on Apple GPUs the GPU lane is
+durations clamped to the lap), a frame or packet whose measured work
+overruns the next start is laid queued behind it, and GPU spans of a
+backlogged packet start when the previous span ends, so no track
+partially overlaps itself (Perfetto would otherwise spill slices to
+an overflow track), and on Apple GPUs the GPU lane is
 timed pass by pass, as the `g_*` times are. A result delivered again
 because no new one came back is recorded once, by packet index.
 

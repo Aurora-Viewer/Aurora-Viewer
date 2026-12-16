@@ -725,15 +725,16 @@ pub struct FrameProfile {
     /// P7), while it records; the frames' first lap boundary.
     trace: Option<crate::profile_trace::Recorder>,
     frame_began: Option<Instant>,
-    /// Where a dump goes (env path, or the logs folder by default).
+    /// Where a dump goes (the env path; none is the timestamped
+    /// default in the logs folder).
     trace_path: Option<std::path::PathBuf>,
-    /// The trace was asked for by `AURORA_PROFILE_TRACE` (dump it on exit).
-    trace_from_env: bool,
     trace_dumped: bool,
-    /// The interactive dump's worker thread, while it builds the JSON
-    /// and writes it off the main thread. The exit dump stays
-    /// synchronous: a detached thread can be cut mid-write at exit.
-    trace_writer: Option<std::thread::JoinHandle<Result<(), String>>>,
+    /// The dump's worker thread, while it builds the JSON and writes
+    /// it off the main thread; its result is (frames, path). The exit
+    /// dump joins it at once (a detached thread can be cut mid-write
+    /// at exit); a manual dump is collected by `take_finished_trace`
+    /// so the toggle can show where the trace went.
+    trace_writer: Option<std::thread::JoinHandle<Result<(usize, std::path::PathBuf), String>>>,
 }
 
 // (the laps of a frame are bits of a u32)
@@ -757,11 +758,19 @@ impl Default for FrameProfile {
         let mut profile = FrameProfile::new(std::env::var_os("AURORA_PROFILE").is_some());
         if let Some(path) = trace_path_from_env() {
             profile.trace_path = Some(path);
-            profile.trace_from_env = true;
             profile.set_trace(true);
         }
         profile
     }
+}
+
+/// `AURORA_PROFILE_TRACE_SECONDS`: the timeline ring's length in
+/// seconds (default 20; the recorder clamps it to 1..=3600).
+fn trace_window_from_env() -> u64 {
+    std::env::var("AURORA_PROFILE_TRACE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20)
 }
 
 /// `AURORA_PROFILE_TRACE`: a file path, or `1` for `aurora-trace.json` in
@@ -775,9 +784,62 @@ fn trace_path_from_env() -> Option<std::path::PathBuf> {
     }
 }
 
+/// The default dump path: a timestamped file in the logs folder, so a
+/// dump never overwrites an earlier profile. Two dumps in the same
+/// second take a `-2`, `-3`, ... suffix.
+fn default_trace_path_in(dir: &std::path::Path, stamp: &str) -> std::path::PathBuf {
+    let mut path = dir.join(format!("aurora-trace-{stamp}.json"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("aurora-trace-{stamp}-{n}.json"));
+        n += 1;
+    }
+    path
+}
+
+/// Where a dump goes, and whether it is the default path (the only one
+/// that opens its folder afterwards): an explicit env path is exact;
+/// with none, the timestamped default in `dir`.
+fn resolve_trace_path(explicit: Option<&std::path::Path>, dir: &std::path::Path, stamp: &str) -> (std::path::PathBuf, bool) {
+    match explicit {
+        Some(path) => (path.to_path_buf(), false),
+        None => (default_trace_path_in(dir, stamp), true),
+    }
+}
+
+/// Timestamped traces kept in the logs folder; older ones are
+/// deleted after a default-path dump, so profiles do not fill it.
+const DEFAULT_TRACES_KEPT: usize = 10;
+
+/// Deletes all but the newest `keep` timestamped traces in `dir`
+/// (their names are timestamps, so name order is age order). Other
+/// files are left alone. Returns how many were deleted.
+fn prune_old_traces(dir: &std::path::Path, keep: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut names: Vec<std::ffi::OsString> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name())
+        .filter(|name| {
+            name.to_str()
+                .is_some_and(|name| name.starts_with("aurora-trace-") && name.ends_with(".json"))
+        })
+        .collect();
+    names.sort_unstable_by(|a, b| b.cmp(a));
+    let mut deleted = 0;
+    for name in names.into_iter().skip(keep) {
+        match std::fs::remove_file(dir.join(&name)) {
+            Ok(()) => deleted += 1,
+            Err(e) => log::warn!("profile trace: cannot delete old trace {}: {e}", name.to_string_lossy()),
+        }
+    }
+    deleted
+}
+
 /// Build the trace JSON and write it to `path` (creating its folder).
-/// Runs on the exit dump's thread and on the interactive dump's
-/// worker; the error is the message to log, never a panic.
+/// Runs on the dump worker thread (interactive toggle and exit
+/// alike); the error is the message to log, never a panic.
 fn write_trace_file(rec: &crate::profile_trace::Recorder, path: &std::path::Path, frames: usize) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Err(e) = std::fs::create_dir_all(parent)
@@ -819,7 +881,6 @@ impl FrameProfile {
             trace: None,
             frame_began: None,
             trace_path: None,
-            trace_from_env: false,
             trace_dumped: false,
             trace_writer: None,
         }
@@ -856,87 +917,145 @@ impl FrameProfile {
     pub fn set_trace(&mut self, on: bool) {
         if on {
             if self.trace.is_none() {
-                self.trace = Some(crate::profile_trace::Recorder::default());
-            }
-            if self.trace_path.is_none() {
-                self.trace_path = Some(crate::logging::logs_dir().join("aurora-trace.json"));
+                let mut rec = crate::profile_trace::Recorder::default();
+                rec.set_window(trace_window_from_env());
+                rec.start_workers(crate::sys_probe::current_thread_id());
+                self.trace = Some(rec);
             }
             self.trace_dumped = false;
         } else {
             self.trace = None;
+            if !self.measuring() {
+                // the frame being measured is abandoned with the
+                // recording; a stale began would lay the next
+                // recording's first frame at this moment
+                self.frame_began = None;
+            }
         }
+        // named steps follow measuring, from any of its three switches
+        COLLECTING.store(
+            self.enabled || self.live || self.trace.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
-    /// Write the recorded timeline as Chrome trace JSON to the trace
-    /// path, on this thread. The error is the message to log or show;
-    /// never a panic. This is the exit dump ([`Self::dump_trace_on_exit`]):
-    /// joined, so the process cannot go out mid-write.
-    pub fn dump_trace(&mut self) -> Result<std::path::PathBuf, String> {
-        let Some(rec) = &self.trace else {
-            return Err("profile trace is not recording".to_string());
-        };
-        let path = self
-            .trace_path
-            .clone()
-            .unwrap_or_else(|| crate::logging::logs_dir().join("aurora-trace.json"));
-        write_trace_file(rec, &path, rec.frame_count())?;
-        self.trace_dumped = true;
-        Ok(path)
-    }
-
-    /// Dump off the main thread (the Dev Toolbox toggle): take the
+    /// Dump off the main thread (the Dev Toolbox toggle and the exit
+    /// dump alike): take the
     /// recorder and let a worker build the JSON and write it, so the
     /// toggle frame pays no serialization or I/O. The recorder is
     /// moved, not copied, and recording stops with it, as a dump on
     /// toggle-off expects. A write error after the spawn is logged by
-    /// the worker; the path is known at once.
-    pub fn dump_trace_async(&mut self) -> Result<std::path::PathBuf, String> {
-        self.join_trace_writer();
+    /// the worker; the path is known at once. With `open_folder` (the
+    /// manual toggle-off) and the default path, the worker reveals
+    /// the file in the file manager once it is written and prunes the
+    /// older timestamped traces; an env path and the exit dump reveal
+    /// nothing (a default-path exit dump still prunes).
+    pub fn dump_trace_async(&mut self, open_folder: bool) -> Result<std::path::PathBuf, String> {
+        // a dump still writing: refuse (the recorder stays, so the
+        // caller can retry) rather than block this frame on its join;
+        // the exit dump joins first and so is never refused
+        if self.trace_writer.is_some() {
+            match self.take_finished_trace() {
+                Some(Ok(_)) => {}
+                Some(Err(e)) => log::warn!("profile trace: {e}"),
+                None => return Err("profile trace is still writing".to_string()),
+            }
+        }
         let Some(rec) = self.trace.take() else {
             return Err("profile trace is not recording".to_string());
         };
-        let path = self
-            .trace_path
-            .clone()
-            .unwrap_or_else(|| crate::logging::logs_dir().join("aurora-trace.json"));
+        let (path, is_default) = resolve_trace_path(
+            self.trace_path.as_deref(),
+            &crate::logging::logs_dir(),
+            &crate::snapshot::local_stamp(),
+        );
+        let open_after = open_folder && is_default;
         let frames = rec.frame_count();
         let shown = path.clone();
-        let handle = std::thread::Builder::new()
-            .name("profile-trace".to_string())
-            .spawn(move || write_trace_file(&rec, &path, frames))
-            .map_err(|e| format!("starting profile trace writer: {e}"))?;
+        // receiver first: the recorder crosses only once the thread
+        // exists, so a spawn failure leaves it here for a retry (or
+        // the exit dump) instead of dropping the ring
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::Builder::new().name("profile-trace".to_string()).spawn(move || {
+            let rec = match rx.recv() {
+                Ok(rec) => rec,
+                Err(_) => return Err("profile trace recorder channel closed".to_string()),
+            };
+            let written = write_trace_file(&rec, &path, frames);
+            if written.is_ok() {
+                if is_default && let Some(parent) = path.parent() {
+                    prune_old_traces(parent, DEFAULT_TRACES_KEPT);
+                }
+                if open_after && let Err(e) = crate::open_path::reveal(&path) {
+                    log::warn!("profile trace: cannot reveal {}: {e}", path.display());
+                }
+            }
+            written.map(|()| (frames, path))
+        });
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(e) => {
+                self.trace = Some(rec);
+                return Err(format!("starting profile trace writer: {e}"));
+            }
+        };
+        if let Err(e) = tx.send(rec) {
+            // the worker stopped before receiving: its recorder comes
+            // back with the error and is ours again
+            let _ = handle.join();
+            self.trace = Some(e.0);
+            return Err("profile trace writer stopped before receiving the recording".to_string());
+        }
         self.trace_writer = Some(handle);
         self.trace_dumped = true;
+        if !self.measuring() {
+            self.frame_began = None;
+        }
         Ok(shown)
     }
 
-    /// Join the dump worker, logging its error. Called before a new
-    /// dump, so two writers never race on the trace path.
+    /// Join the dump worker, logging its error. At exit only: a new
+    /// dump refuses while a writer runs instead of joining it here.
     fn join_trace_writer(&mut self) {
         if let Some(handle) = self.trace_writer.take() {
             match handle.join() {
-                Ok(Ok(())) => {}
+                Ok(Ok(_)) => {}
                 Ok(Err(e)) => log::warn!("profile trace: {e}"),
                 Err(_) => log::warn!("profile trace: writer panicked"),
             }
         }
     }
 
-    /// `AURORA_PROFILE_TRACE` asked for a file: write it once, when the
-    /// viewer is going out (the app calls this on its quit frames).
-    /// Synchronous and joined (see [`Self::dump_trace`]), and an
-    /// interactive dump still writing is joined here too, so the
-    /// process cannot go out with either write unfinished. Joining
+    /// The manual dump's result, once its worker has finished — the
+    /// app shows it in the viewer; `None` while it still writes, and
+    /// after the exit dump has joined it.
+    pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
+        if self.trace_writer.as_ref().is_none_or(|handle| !handle.is_finished()) {
+            return None;
+        }
+        self.trace_writer.take().map(|handle| match handle.join() {
+            Ok(result) => result,
+            Err(_) => Err("profile trace writer panicked".to_string()),
+        })
+    }
+
+    /// Recording is on (`AURORA_PROFILE_TRACE` or the P7 switch): write
+    /// it once, when the viewer is going out (the app calls this on its
+    /// quit frames and in shutdown), so neither source loses its last
+    /// frames. A recording already dumped (P7 switched off) is not
+    /// written again. The JSON is built and written on the dump worker
+    /// and joined here, so the process cannot go out mid-write; joining
     /// blocks only these shutdown frames, never a measured one.
     pub fn dump_trace_on_exit(&mut self) {
-        self.join_trace_writer();
-        if self.trace_from_env
-            && self.trace.is_some()
-            && !self.trace_dumped
-            && let Err(e) = self.dump_trace()
-        {
-            log::warn!("profile trace: {e}");
+        if self.trace.is_some() && !self.trace_dumped {
+            // shutdown may block: finish a manual dump still writing
+            // first, so this dump is never refused for it
+            self.join_trace_writer();
+            if let Err(e) = self.dump_trace_async(false) {
+                log::warn!("profile trace: {e}");
+            }
         }
+        self.join_trace_writer();
     }
 
     /// Measure the frames without AURORA_PROFILE (the resource monitor
@@ -956,6 +1075,28 @@ impl FrameProfile {
             self.frame_cycles = [0; LAPS];
             self.frame_began = None;
         }
+        // named steps follow measuring, from any of its three switches
+        COLLECTING.store(
+            self.enabled || self.live || self.trace.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Takes over another profile's timeline recording and live
+    /// measuring (the Dev Toolbox P6 switch recreates the profile for
+    /// the log summaries; the recording must not die with the old
+    /// one). The other profile is left with neither.
+    pub fn adopt_recording_from(&mut self, other: &mut FrameProfile) {
+        self.trace = other.trace.take();
+        self.trace_path = other.trace_path.take();
+        self.trace_writer = other.trace_writer.take();
+        self.trace_dumped = other.trace_dumped;
+        self.live = other.live;
+        self.frame_began = other.frame_began.take();
+        COLLECTING.store(
+            self.enabled || self.live || self.trace.is_some(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     fn measuring(&self) -> bool {
@@ -1080,8 +1221,32 @@ impl FrameProfile {
                 .and_then(|d| now.checked_sub(d))
                 .unwrap_or(now)
         });
+        let trace_steps: Vec<(&'static str, f32)> = if self.trace.is_some() {
+            STEPS.with_borrow(|steps| {
+                let mut top: Vec<(&'static str, f32)> = steps.iter().copied().filter(|&(_, ms)| ms >= 0.1).collect();
+                top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                top.truncate(STEPS_SHOWN);
+                top
+            })
+        } else {
+            Vec::new()
+        };
         if let Some(rec) = &mut self.trace {
-            rec.record_main(began, &frame, &cycles, parts);
+            rec.record_main(
+                began,
+                &frame,
+                &cycles,
+                parts,
+                crate::profile_trace::FrameCounts {
+                    objects: scene.objects,
+                    visible: scene.visible,
+                    synced: scene.synced,
+                    jobs: scene.jobs,
+                    geom_pending: scene.geom_pending,
+                    sync_backlog: scene.sync_backlog,
+                },
+                trace_steps,
+            );
             rec.record_render(render);
             rec.record_gpu(render, now);
         }
@@ -2272,11 +2437,132 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.set_trace(true);
         p.trace_path = Some(dir.join("nested").join("trace.json"));
-        let path = p.dump_trace_async().expect("the dump starts");
+        let path = p.dump_trace_async(false).expect("the dump starts");
         assert!(!p.trace_on(), "the recorder moved to the worker");
         p.join_trace_writer();
         let text = std::fs::read_to_string(&path).expect("the worker wrote the file");
         assert!(text.contains("\"traceEvents\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_trace_path_is_timestamped_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let stamp = "2026-12-16_164123";
+        let first = default_trace_path_in(&dir, stamp);
+        assert_eq!(first, dir.join("aurora-trace-2026-12-16_164123.json"));
+        std::fs::write(&first, "").expect("the first file");
+        let second = default_trace_path_in(&dir, stamp);
+        assert_eq!(second, dir.join("aurora-trace-2026-12-16_164123-2.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_explicit_trace_path_is_exact_and_not_the_default() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-resolve-{}", std::process::id()));
+        let explicit = dir.join("mine.json");
+        let (path, is_default) = resolve_trace_path(Some(&explicit), &dir, "2026-12-16_164123");
+        assert_eq!(path, explicit);
+        assert!(!is_default);
+        let (path, is_default) = resolve_trace_path(None, &dir, "2026-12-16_164123");
+        assert_eq!(path, dir.join("aurora-trace-2026-12-16_164123.json"));
+        assert!(is_default);
+    }
+
+    #[test]
+    fn pruning_keeps_only_the_newest_timestamped_traces() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        for i in 1..=12 {
+            std::fs::write(dir.join(format!("aurora-trace-2026-12-16_0000{i:02}.json")), "").expect("a trace file");
+        }
+        std::fs::write(dir.join("aurora-trace.json"), "").expect("the fixed file");
+        std::fs::write(dir.join("aurora.log"), "").expect("the log file");
+        assert_eq!(prune_old_traces(&dir, 10), 2);
+        assert!(!dir.join("aurora-trace-2026-12-16_000001.json").exists());
+        assert!(!dir.join("aurora-trace-2026-12-16_000002.json").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000003.json").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000012.json").exists());
+        assert!(
+            dir.join("aurora-trace.json").exists(),
+            "the fixed env file is not a timestamped trace"
+        );
+        assert!(dir.join("aurora.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_finished_manual_dump_is_collected_once_with_its_path() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-collect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.trace_path = Some(dir.join("trace.json"));
+        let path = p.dump_trace_async(false).expect("the dump starts");
+        let mut result = None;
+        for _ in 0..500 {
+            if let Some(done) = p.take_finished_trace() {
+                result = Some(done);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (frames, written) = result.expect("the worker finishes").expect("the write succeeds");
+        assert_eq!(written, path);
+        assert_eq!(frames, 0, "no frame was recorded before the dump");
+        assert!(p.take_finished_trace().is_none(), "collected once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replacement_profile_keeps_the_recording() {
+        // the Dev Toolbox P6 switch recreates the profile; the P7
+        // recording must carry over, not die with the old one
+        let dir = std::env::temp_dir().join(format!("aurora-trace-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.trace_path = Some(dir.join("trace.json"));
+        let mut replacement = FrameProfile::new(true);
+        replacement.adopt_recording_from(&mut p);
+        assert!(replacement.trace_on(), "the recording carried over");
+        assert!(!p.trace_on(), "the old profile no longer records");
+        let path = replacement.dump_trace_async(false).expect("the dump starts");
+        assert_eq!(path, dir.join("trace.json"));
+        replacement.join_trace_writer();
+        let text = std::fs::read_to_string(&path).expect("the carried recording wrote");
+        assert!(text.contains("\"traceEvents\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_recording_clears_the_frame_start() {
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.lap(Lap::Ui);
+        assert!(p.frame_began.is_some());
+        p.set_trace(false);
+        assert!(p.frame_began.is_none(), "no stale began for the next recording");
+    }
+
+    #[test]
+    fn recording_from_the_switch_alone_dumps_on_exit() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-exit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.trace_path = Some(dir.join("trace.json"));
+        let t = Instant::now();
+        p.lap_at(Lap::Between, t);
+        p.lap_at(Lap::Ui, t + ms(1));
+        p.lap_at(Lap::Tail, t + ms(2));
+        let _ = p.end_frame_at(&RenderStats::default(), &SceneCounts::default(), &Parts::default(), t + ms(2));
+        p.dump_trace_on_exit();
+        let text = std::fs::read_to_string(dir.join("trace.json")).expect("the exit dump wrote the file");
+        assert!(text.contains("\"name\":\"ui\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

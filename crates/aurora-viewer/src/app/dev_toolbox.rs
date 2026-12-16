@@ -354,7 +354,12 @@ impl App {
             "P4" => self.scene.set_still_check(on),
             "P5" => self.scene.set_sync_check(on),
             "P6" => {
-                self.frame_profile = crate::frame_profile::FrameProfile::new(on);
+                // a fresh profile for the log summaries, but the P7
+                // recording (and live measuring) carries over: P6 is
+                // not a dump switch
+                let mut profile = crate::frame_profile::FrameProfile::new(on);
+                profile.adopt_recording_from(&mut self.frame_profile);
+                self.frame_profile = profile;
                 self.net_profile = crate::net_profile::NetProfile::new(on);
             }
             "P7" => {
@@ -362,9 +367,11 @@ impl App {
                     self.frame_profile.set_trace(true);
                 } else {
                     // Off the main thread: a worker builds the JSON and
-                    // writes it (errors logged there); this frame only
-                    // hands the recorder over.
-                    if let Err(e) = self.frame_profile.dump_trace_async() {
+                    // writes it, then reveals the file for the default
+                    // path; the frame loop shows the result once the
+                    // worker finishes. This frame only hands the
+                    // recorder over.
+                    if let Err(e) = self.frame_profile.dump_trace_async(true) {
                         log::warn!("profile trace: {e}");
                     }
                     self.frame_profile.set_trace(false);
