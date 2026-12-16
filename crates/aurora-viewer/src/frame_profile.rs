@@ -1099,6 +1099,12 @@ impl FrameProfile {
         self.frame_efficient = 0;
         self.frame_reserve_sampled = 0;
         self.frame_off_reserved = 0;
+        // the measurement period ends with the abandoned frame too:
+        // a retained `started` would stretch the monitor's next FPS
+        // over the whole stopped interval
+        self.averages = None;
+        self.started = None;
+        self.period = Period::default();
         STEPS.with_borrow_mut(Vec::clear);
     }
 
@@ -1299,9 +1305,6 @@ impl FrameProfile {
         }
         self.live = live;
         if !self.measuring() {
-            self.averages = None;
-            self.started = None;
-            self.period = Period::default();
             self.abandon_frame();
         }
         // named steps follow measuring, from any of its three switches
@@ -2833,9 +2836,11 @@ mod tests {
         p.set_trace(true);
         p.lap(Lap::Ui);
         p.frame[Lap::Ui as usize] = 5.0;
+        p.started = Some(Instant::now());
         assert!(p.frame_began.is_some());
         assert!(p.last.is_some());
         p.set_trace(false);
+        assert!(p.started.is_none(), "the measurement period ends with the recording");
         assert!(p.frame_began.is_none(), "no stale began for the next recording");
         assert!(
             p.last.is_none(),
