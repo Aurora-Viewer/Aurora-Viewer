@@ -103,7 +103,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<std::proc
 }
 
 #[cfg(target_os = "linux")]
-pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
+pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64, _process_started: u64) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -225,15 +225,16 @@ fn kernel_status(records: &[String], capped: bool) -> String {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn collect(_dir: &Path, _unix: Option<u64>, _pid: u32, _started: u64) {}
+pub fn collect(_dir: &Path, _unix: Option<u64>, _pid: u32, _started: u64, _process_started: u64) {}
 
 /// Windows' own records are read without the process: its watcher saw how
-/// the viewer ended. The same queries give the records of the session's
-/// end that `crash/windows_end.rs` reads: the process `pid` started at
-/// `started` (Application log), and, when Windows started again after the
-/// last sign of life, how that boot ended (System log, up to now).
+/// the viewer ended. Queries of their own give the records of the
+/// session's end that `crash/windows_end.rs` reads: those of the process
+/// `pid` created at `process_started` (a FILETIME; Application log), and,
+/// when the watcher did not see the end and Windows started again right
+/// after the last sign of life, how that boot ended (System log).
 #[cfg(windows)]
-pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
+pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, _started: u64, process_started: u64) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -244,12 +245,10 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
     let mut events = Vec::new();
     let mut queried = 0u8;
     let mut capped = false;
-    // A Windows start after the last sign of life: the session's boot ended
-    // under it, and the next boot recorded how (crash/windows_end.rs).
-    let restarted = super::native::boot_unix().is_some_and(|boot| boot > unix);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(until, |now| now.as_secs());
+    // A Windows start after the last sign of life, with no exit seen by the
+    // watcher: the session's boot may have ended under it, and the next boot
+    // recorded how (crash/windows_end.rs checks that it started right after).
+    let restarted = !dir.join("stopped-unix.txt").exists() && super::native::boot_unix().is_some_and(|boot| boot > unix);
     let exe = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()))
@@ -257,14 +256,8 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
     let mut end_records = Vec::new();
     // The window in the query itself: WER files every kind of problem as
     // 1001, and the newest 1000 of them alone can miss a crash some time ago.
+    let query = event_query(since, until);
     for channel in ["System", "Application"] {
-        let query = if channel == "System" {
-            event_query(&[4101, 1001], since, until)
-        } else {
-            // WER's reports (LiveKernelEvent, BEX), Application Error and
-            // Application Hang
-            event_query(&[1001, 1000, 1002], since, until)
-        };
         let result = output_before(
             std::process::Command::new(system_tool("wevtutil.exe")).args([
                 "qe",
@@ -289,21 +282,39 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
             let (records, records_capped) = parse_windows_events(&xml, since, until);
             capped |= records_capped;
             events.extend(records);
-            if channel == "Application" {
-                end_records.extend(super::windows_end::app_records(&xml, pid, started, &exe, since, until));
-            }
         }
+    }
+    // The session's own Application Error, WER BEX and Application Hang
+    // records: a query of their own, so that they never push the GPU
+    // records out of the one above.
+    let result = output_before(
+        std::process::Command::new(system_tool("wevtutil.exe")).args([
+            "qe",
+            "Application",
+            &end_query(since, until),
+            "/rd:true",
+            "/f:xml",
+            "/e:Events",
+            "/c:1000",
+        ]),
+        deadline,
+    );
+    if let Ok(output) = result
+        && output.status.success()
+    {
+        let xml = String::from_utf8_lossy(&output.stdout);
+        end_records.extend(super::windows_end::app_records(&xml, pid, process_started, &exe, since, until));
     }
     // How the session's boot ended, when Windows started again: a query of
     // its own, the oldest records first from the last sign of life on, so
-    // that the first start it gives is the next boot's, up to now within
-    // three days (the report is built at the viewer's next start).
+    // that the first start it gives is the next boot's, as long as that boot
+    // may still be taken for the session's end and have its records.
     if restarted {
         let result = output_before(
             std::process::Command::new(system_tool("wevtutil.exe")).args([
                 "qe",
                 "System",
-                &restart_query(unix, now.min(unix.saturating_add(3 * 86_400))),
+                &restart_query(unix, unix.saturating_add(super::windows_end::RESTART_SPAN)),
                 "/rd:false",
                 "/f:xml",
                 "/e:Events",
@@ -338,19 +349,28 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
     let _ = std::fs::write(dir.join("os-gpu-events.status"), status);
 }
 
-/// The XPath of the events `ids` between `since` and `until` (Unix
-/// seconds): for the GPU resets, Display 4101 (a driver reset, System) and
-/// Windows Error Reporting's 1001 (Application), which
-/// `parse_windows_events` narrows to its LiveKernelEvent reports; the
-/// others are the session's end records (crash/windows_end.rs).
+/// The XPath of the GPU reset events between `since` and `until` (Unix
+/// seconds): Display 4101 (a driver reset, System) and Windows Error
+/// Reporting's 1001 (Application), which `parse_windows_events` narrows to
+/// its LiveKernelEvent reports.
 #[cfg(any(windows, test))]
-fn event_query(ids: &[u32], since: u64, until: u64) -> String {
-    let time = windows_time;
-    let ids = ids.iter().map(|id| format!("EventID={id}")).collect::<Vec<_>>().join(" or ");
+fn event_query(since: u64, until: u64) -> String {
     format!(
-        "/q:*[System[({ids}) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
-        time(since),
-        time(until)
+        "/q:*[System[(EventID=4101 or EventID=1001) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
+        windows_time(since),
+        windows_time(until)
+    )
+}
+
+/// The XPath of the session's own end records between `since` and `until`
+/// (Unix seconds): Application Error 1000, Windows Error Reporting's 1001
+/// (its BEX reports) and Application Hang 1002, each of its own provider.
+#[cfg(any(windows, test))]
+fn end_query(since: u64, until: u64) -> String {
+    format!(
+        "/q:*[System[((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Windows Error Reporting'] and EventID=1001) or (Provider[@Name='Application Hang'] and EventID=1002)) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
+        windows_time(since),
+        windows_time(until)
     )
 }
 
@@ -978,8 +998,17 @@ mod windows_parser_tests {
     fn the_event_query_asks_for_the_window_only() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:58:00Z").unwrap().timestamp() as u64;
         assert_eq!(
-            super::event_query(&[4101, 1001], since, since + 420),
+            super::event_query(since, since + 420),
             "/q:*[System[(EventID=4101 or EventID=1001) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T10:05:00.000Z']]]"
+        );
+    }
+
+    #[test]
+    fn the_end_query_asks_for_each_record_of_its_own_provider() {
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:58:00Z").unwrap().timestamp() as u64;
+        assert_eq!(
+            super::end_query(since, since + 60),
+            "/q:*[System[((Provider[@Name='Application Error'] and EventID=1000) or (Provider[@Name='Windows Error Reporting'] and EventID=1001) or (Provider[@Name='Application Hang'] and EventID=1002)) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T09:59:00.000Z']]]"
         );
     }
 

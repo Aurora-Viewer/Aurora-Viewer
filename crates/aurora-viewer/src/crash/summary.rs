@@ -30,7 +30,7 @@ pub fn build(record: &super::Record, dir: &Path) -> Summary {
 
 /// A session the watcher did not see end (it stopped with the viewer)
 /// followed this soon by a start of Windows went down with the system.
-const RESTART_WINDOW: u64 = 180;
+pub(super) const RESTART_WINDOW: u64 = 180;
 
 /// A freeze the window came out of this soon before the end (s) is named in
 /// the Window row; an older one is past history. The real reports that

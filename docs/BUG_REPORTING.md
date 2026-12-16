@@ -141,10 +141,11 @@ What each part tells the one who fixes it:
 - **Windows restart**, **Windows error record**, **Windows hang record**
   (Windows only, when Windows recorded them; read with the OS GPU reset
   records, under the same two-second budget, `crash/windows_end.rs`):
-  - **Windows restart**, when Windows started again after the session's
-    last sign of life: how that boot ended, from the next boot's records
-    (its start, Kernel-General 12, and up to 15 minutes after it, before
-    any later start): "stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE)"
+  - **Windows restart**, when the watcher did not see the end and
+    Windows started again within 180 s of the session's last sign of life
+    (the End of session row's "Windows started again right after"): how
+    that boot ended, from the next boot's records (from its start,
+    Kernel-General 12, to 15 minutes after it, before any later start): "stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE)"
     (Kernel-Power 41's code, or the BugCheck record Windows Error
     Reporting files once it read the dump; a short list of usual
     bugchecks is named, others are given by code), "unclean shutdown
@@ -157,7 +158,8 @@ What each part tells the one who fixes it:
     built at the viewer's next start, so a BugCheck record Windows had
     not filed by then is not seen.
   - **Windows error record**: Windows' "Application Error" record (1000)
-    of the session's own process (its pid and start time), written for
+    of the session's own process (the viewer's executable, its pid and
+    its exact creation time: a pid is reused, not that), written for
     a fault no handler of the viewer saw, a fast fail above all (exit
     code `0xC0000409`): the exception code, the module's file name, its
     version and the offset of the fault in it ("0xC0000409 in
@@ -168,7 +170,8 @@ What each part tells the one who fixes it:
     overrun, 5 an invalid argument to the C runtime, 10 Control Flow
     Guard. That record names no process: it is taken only after the
     session's own fast fail, at the same module and offset, within two
-    minutes, and left out when two such records disagree.
+    minutes, and left out when another process of the viewer failed at
+    that place in the window or two such records disagree.
   - **Windows hang record**: Windows' "Application Hang" record (1002)
     of the session's process, when Windows ended it as not responding
     (exit code `0xCFFFFFFF`), with its kind (the top-level window was

@@ -889,7 +889,7 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let record = load(dir)?;
-    collect_os_events_once(dir, record.pid, record.started_unix);
+    collect_os_events_once(dir, record.pid, record.started_unix, record.process_started);
     // What a crash report would publish, kept beside the private files.
     let summary = summary::build(&record, dir);
     if let Err(error) = std::fs::write(dir.join("public-report.md"), format!("# {}\n\n{}", summary.title, summary.body)) {
@@ -906,11 +906,12 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
 
 /// The OS's own GPU reset records around the crash, and on Linux the
 /// kernel's out-of-memory kill of the session's process `pid`, started at
-/// `started`, read once per
+/// `started` (on Windows its own records, by its creation time
+/// `process_started`), read once per
 /// crash by the process that shows the report (the watcher right after the
 /// exit, or the helper a later start spawns), never by the viewer's own
 /// start: the queries may take up to their two-second budget.
-fn collect_os_events_once(dir: &Path, pid: u32, started: u64) {
+fn collect_os_events_once(dir: &Path, pid: u32, started: u64, process_started: u64) {
     if dir.join("os-gpu-events.status").exists() {
         return;
     }
@@ -922,7 +923,7 @@ fn collect_os_events_once(dir: &Path, pid: u32, started: u64) {
         .find(|(k, _)| k == "tick")
         .and_then(|(_, v)| v.parse().ok())
         .or_else(|| watchdog::alive_written(dir));
-    os_events::collect(dir, stopped.or(tick), pid, started);
+    os_events::collect(dir, stopped.or(tick), pid, started, process_started);
 }
 
 fn trace(dir: &Path) -> String {

@@ -32,15 +32,17 @@ pub const FILE: &str = "os-end-records.txt";
 #[cfg(any(windows, test))]
 const AFTER_BOOT: i64 = 15 * 60;
 
+/// How long after the last sign of life the System log is read: a next
+/// boot later than the report's restart window (`summary::RESTART_WINDOW`,
+/// whose "Windows started again right after" this row explains) is not
+/// taken for the session's end, and its records come within `AFTER_BOOT`.
+#[cfg(windows)]
+pub const RESTART_SPAN: u64 = super::summary::RESTART_WINDOW + AFTER_BOOT as u64;
+
 /// WER files its BEX record once it has read the fault: within this after
 /// the Application Error.
 #[cfg(any(windows, test))]
 const BEX_AFTER: i64 = 120;
-
-/// Process creation times within this of the session's recorded start are
-/// the session's process (a pid is reused once its process has ended).
-#[cfg(any(windows, test))]
-const START_SLACK: i64 = 120;
 
 #[cfg(any(windows, test))]
 struct Event {
@@ -101,11 +103,13 @@ fn events(xml: &str) -> Vec<Event> {
 /// (`last_seen`): its bugcheck, an unclean end with no bugcheck code (the
 /// power button held, or not: power loss, a hard hang, the reset button,
 /// or a bugcheck Windows could not write), or no record of either. The
-/// next boot is the first start (Kernel-General 12) after `last_seen`; its
-/// records are the ones up to 15 minutes later and before any boot after
-/// it. None without such a start in the log. `system_xml` must hold the
-/// oldest records from `last_seen` on (`os_events` asks for them in that
-/// order): a later boot's alone would be taken for the next one.
+/// next boot is the first start (Kernel-General 12) after `last_seen`,
+/// taken only within the report's restart window (a later one may follow
+/// another end); its records are the ones from its start to 15 minutes
+/// later, before any boot after it. None without such a start.
+/// `system_xml` must hold the oldest records from `last_seen` on
+/// (`os_events` asks for them in that order): a later boot's alone would
+/// be taken for the next one.
 #[cfg(any(windows, test))]
 pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
     let last_seen = last_seen.min(i64::MAX as u64) as i64;
@@ -116,9 +120,12 @@ pub fn restart_record(system_xml: &str, last_seen: u64) -> Option<String> {
         .map(|event| event.unix)
         .collect();
     boots.sort_unstable();
-    let next = *boots.first()?;
+    let next = *boots
+        .first()
+        .filter(|next| **next - last_seen <= super::summary::RESTART_WINDOW as i64)?;
     let end = boots.get(1).map_or(next + AFTER_BOOT, |after| (*after - 1).min(next + AFTER_BOOT));
-    let window = |event: &&Event| event.unix > last_seen && event.unix <= end;
+    // written by the next boot: a record before its start is an earlier one's
+    let window = |event: &&Event| event.unix >= next && event.unix <= end;
     // WER's BugCheck record: `param1` is "0x00000116 (0x…, 0x…, 0x…, 0x…)"
     let bugcheck = events
         .iter()
@@ -163,46 +170,45 @@ fn bugcheck_param(value: &str) -> Option<u32> {
 
 /// The session's own records in the Application log, between `since` and
 /// `until` (Unix seconds): Application Error 1000 and Application Hang 1002
-/// of the process `pid` created at `started` (their process ids and
-/// creation times), and the fast fail's code from Windows Error Reporting's
-/// BEX record (1001) of the viewer's executable `exe`, which names no
-/// process: it is taken only with the Application Error it follows.
+/// of the viewer's executable `exe` run as the process `pid` created at
+/// `process_started` (a FILETIME, as `GetProcessTimes` gives it and the
+/// records write it: a pid is reused, its creation time is not), and the
+/// fast fail's code from Windows Error Reporting's BEX record (1001),
+/// which names no process: it is taken only with the session's fault it
+/// follows, and when no other process of `exe` failed at the same place.
 #[cfg(any(windows, test))]
-pub fn app_records(app_xml: &str, pid: u32, started: u64, exe: &str, since: u64, until: u64) -> Vec<String> {
+pub fn app_records(app_xml: &str, pid: u32, process_started: u64, exe: &str, since: u64, until: u64) -> Vec<String> {
     let (since, until) = (since.min(i64::MAX as u64) as i64, until.min(i64::MAX as u64) as i64);
-    let started = started.min(i64::MAX as u64) as i64;
     let events = events(app_xml);
     let in_window = |event: &&Event| event.unix >= since && event.unix <= until;
-    let ours = |event: &Event, pid_field: (&str, usize), start_field: (&str, usize)| {
-        let same_pid = event.field(pid_field.0, pid_field.1).and_then(hex_number) == Some(u64::from(pid));
-        // a creation time that cannot be read leaves the pid and the window
-        let same_start = event
-            .field(start_field.0, start_field.1)
-            .and_then(hex_number)
-            .and_then(filetime_unix)
-            .is_none_or(|created| (created - started).abs() <= START_SLACK);
-        same_pid && same_start
+    let of_exe = |event: &Event| event.field("AppName", 0).is_some_and(|name| name.eq_ignore_ascii_case(exe));
+    // the fields (name, index) of the process id and of its creation time
+    let ours = |event: &Event, process: (&str, usize), created: (&str, usize)| {
+        process_started != 0
+            && of_exe(event)
+            && event.field(process.0, process.1).and_then(hex_number) == Some(u64::from(pid))
+            && event.field(created.0, created.1).and_then(hex_number) == Some(process_started)
     };
+    let faults = || events.iter().filter(in_window).filter(|event| event.is(1000, "Application Error"));
     let mut records = Vec::new();
-    let fault = events
-        .iter()
-        .filter(in_window)
-        .filter(|event| event.is(1000, "Application Error"))
+    let fault = faults()
         .find(|event| ours(event, ("ProcessId", 8), ("ProcessCreationTime", 9)))
-        .and_then(|event| {
-            let code = event.field("ExceptionCode", 6).and_then(|code| hex_fixed(code, 8))?;
-            let module = event.field("ModuleName", 3).and_then(module_name)?;
-            let version = event.field("ModuleVersion", 4).and_then(version).unwrap_or("-");
-            let offset = event.field("FaultingOffset", 7).and_then(|offset| hex_fixed(offset, 16))?;
-            Some((event.unix, code, module, version, offset))
-        });
+        .and_then(fault_of);
     if let Some((at, code, module, version, offset)) = &fault {
         records.push(format!("fault {code} {module} {version} {offset}"));
         // WER's BEX record names no process: only one of a fast fail of the
         // session's own (its Application Error), at the same module and
-        // offset, filed right after it, and only when no other such
-        // record gives another code (two viewers that failed alike)
-        if code == "c0000409" {
+        // offset, filed right after it, when no other process of the viewer
+        // failed at that place in the window and no other such record gives
+        // another code
+        let alike = faults()
+            .filter(|event| of_exe(event))
+            .filter_map(fault_of)
+            .filter(|(_, other_code, other_module, _, other_offset)| {
+                other_code == code && other_module.eq_ignore_ascii_case(module) && other_offset == offset
+            })
+            .count();
+        if code == "c0000409" && alike == 1 {
             let mut codes: Vec<u32> = events
                 .iter()
                 .filter(|event| event.is(1001, "Windows Error Reporting"))
@@ -234,6 +240,17 @@ pub fn app_records(app_xml: &str, pid: u32, started: u64, exe: &str, since: u64,
     records
 }
 
+/// An Application Error's time, exception code, module, its version and the
+/// offset of the fault, in their fixed shapes.
+#[cfg(any(windows, test))]
+fn fault_of(event: &Event) -> Option<(i64, String, &str, &str, String)> {
+    let code = event.field("ExceptionCode", 6).and_then(|code| hex_fixed(code, 8))?;
+    let module = event.field("ModuleName", 3).and_then(module_name)?;
+    let version = event.field("ModuleVersion", 4).and_then(version).unwrap_or("-");
+    let offset = event.field("FaultingOffset", 7).and_then(|offset| hex_fixed(offset, 16))?;
+    Some((event.unix, code, module, version, offset))
+}
+
 /// P9 of a BEX record (a fast fail, P8 0xC0000409) of `exe` (P1) at
 /// `module` (P4) and `offset` (P7): the fields follow the event's name,
 /// then its response and cab id. P9 is written 8 or 16 digits wide.
@@ -261,15 +278,6 @@ fn hex_number(value: &str) -> Option<u64> {
     (!digits.is_empty() && digits.len() <= 16)
         .then(|| u64::from_str_radix(digits, 16).ok())
         .flatten()
-}
-
-/// A Windows FILETIME (100 ns since 1601) in Unix seconds.
-#[cfg(any(windows, test))]
-fn filetime_unix(filetime: u64) -> Option<i64> {
-    i64::try_from(filetime / 10_000_000)
-        .ok()?
-        .checked_sub(11_644_473_600)
-        .filter(|unix| *unix > 0)
 }
 
 /// Lower-case hexadecimal of at most `max` digits, without its `0x` and
@@ -523,6 +531,21 @@ mod tests {
         // past 15 minutes after the next start: not looked at
         let xml = system(&[boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:20:00Z", 278, 0)]);
         assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart unrecorded"));
+        // a record from before the next boot is an earlier boot's
+        let earlier = event(
+            "Microsoft-Windows-WER-SystemErrorReporting",
+            1001,
+            "2026-11-16T10:00:01Z",
+            "<Data Name='param1'>0x0000001a (0x0)</Data>",
+        );
+        let xml = system(&[earlier, boot("2026-11-16T10:01:00Z"), power("2026-11-16T10:01:20Z", 278, 0)]);
+        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 116"));
+        // a start later than the report's restart window may follow another
+        // end: nothing is told of it
+        let xml = system(&[boot("2026-11-16T10:03:01Z"), power("2026-11-16T10:03:20Z", 278, 0)]);
+        assert_eq!(restart_record(&xml, at(SEEN)), None);
+        let xml = system(&[boot("2026-11-16T10:03:00Z"), power("2026-11-16T10:03:20Z", 278, 0)]);
+        assert_eq!(restart_record(&xml, at(SEEN)).as_deref(), Some("restart bugcheck 116"));
         // another provider's 41 or 12 counts for nothing
         let xml = system(&[
             event("Other", 12, "2026-11-16T10:01:00Z", ""),
@@ -557,7 +580,7 @@ mod tests {
         app_records(
             &xml,
             0x1ed0,
-            at(STARTED),
+            (at(STARTED) + 11_644_473_600) * 10_000_000,
             "aurora-viewer.exe",
             at("2026-12-16T15:36:00Z"),
             at("2026-12-16T15:43:00Z"),
@@ -577,8 +600,13 @@ mod tests {
     fn another_process_or_an_earlier_one_with_the_same_pid_is_not_the_session() {
         assert!(app(&[app_error("0x1ed1", &filetime(STARTED))]).is_empty());
         assert!(app(&[app_error("0x1ed0", &filetime("2026-12-16T12:00:00Z"))]).is_empty());
-        // no creation time to compare: the pid and the window decide
-        assert_eq!(app(&[app_error("0x1ed0", "")]).len(), 1);
+        // a creation time a second off, or none, is another process's
+        let second_off = format!("0x{:x}", (at(STARTED) + 11_644_473_600) * 10_000_000 + 10_000_000);
+        assert!(app(&[app_error("0x1ed0", &second_off)]).is_empty());
+        assert!(app(&[app_error("0x1ed0", "")]).is_empty());
+        // another program's, with the same pid and creation time
+        let other = fault().replace("<Data Name='AppName'>aurora-viewer.exe", "<Data Name='AppName'>other.exe");
+        assert!(app(&[other]).is_empty());
         // out of the window
         let late = app_error("0x1ed0", &filetime(STARTED)).replace("2026-12-16T15:37:59.7574984Z", "2026-12-16T16:00:00Z");
         assert!(app(&[late]).is_empty());
@@ -661,6 +689,11 @@ mod tests {
         assert_eq!(records.len(), 1);
         // alone, without the session's Application Error
         assert!(app(&[wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]).is_empty());
+        // another process of the viewer failed at the same place: whose
+        // record it is is not known
+        let twin = app_error("0x2000", &filetime("2026-12-16T15:30:00Z"));
+        let records = app(&[fault(), twin, wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]);
+        assert_eq!(records.len(), 1);
         // the session's fault was not a fast fail
         let access = fault().replace("<Data Name='ExceptionCode'>c0000409", "<Data Name='ExceptionCode'>c0000005");
         let records = app(&[access, wer("BEX64", "aurora-viewer.exe", "c0000409", "00000007")]);
