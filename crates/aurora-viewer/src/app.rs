@@ -24805,6 +24805,10 @@ impl ApplicationHandler for App {
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
         }
+        // `--safe`: the safe graphics before the renderer opens (#2637)
+        if crate::cli::get().safe {
+            self.safe_graphics_from_command_line();
+        }
         let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
