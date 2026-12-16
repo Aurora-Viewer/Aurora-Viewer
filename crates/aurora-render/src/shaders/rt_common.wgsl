@@ -122,11 +122,14 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
-// The instances' cull masks (rt_shadows.rs `SOLID`, `GLASS`): the opaque
+// The instances' cull masks (rt_shadows.rs): the opaque
 // and alpha-masked faces, which stop a ray, and the blended ones, which
 // only the shadow rays meet, to colour what passes (`glass_tint`).
 const SOLID: u32 = 1u;
 const GLASS: u32 = 2u;
+// (The blended faces an avatar wears: the rays to the sun and to the
+// projectors, which stop at them: `strand_stops`.)
+const STRANDS: u32 = 4u;
 
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
 @group(2) @binding(1) var tex_sampler: sampler;
@@ -852,6 +855,29 @@ fn face_span(record: u32, primitive: u32) -> f32 {
     let ac = (m * vec4<f32>(vertex_pos(base + index_at(first + 2u)) - a, 0.0)).xyz;
     let bc = ac - ab;
     return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
+}
+
+// Whether triangle hit `h` is of a blended face an avatar wears (hair, a
+// sheer top: the `STRANDS` instances).
+fn is_strand(h: Hit) -> bool {
+    return (record_vec(h.record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u;
+}
+
+// Whether a strand stops a shadow ray: where its texture is over the
+// Second Life viewer's cutoff for those faces, as `glass_casts`. The first
+// dense strand ends the ray; weighed as glass, every strand on its way
+// was, for twice the time of all the traced effects, and the motion of
+// its shadow was not known (`caster_shift`). A strand that lies on the
+// pixel's surface casts nothing on it, as the layers do (rt_view.wgsl
+// `lies_on`, `lying` along the ray), but from closer, for hair hangs a few
+// centimetres off what it shades: from a quarter of that, denser texels
+// first, all from a half.
+fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
+    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    if (off <= 0.0) {
+        return false;
+    }
+    return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
 // What a pane of glass (a blended face, the `GLASS` instances) that a

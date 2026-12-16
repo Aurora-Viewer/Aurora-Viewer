@@ -170,6 +170,18 @@ const FLIP_COS: f32 = 0.25;
 const PASS_BAND: f32 = 1.5;
 /// How far past that a pass nearly at its level goes to finish it.
 const FINISH_BAND: f32 = 4.0;
+/// Positions from which a pass asks for the memory of its next collapses
+/// (`Work::warm_ahead`): under it a mesh sits in the processor's cache and
+/// asking only costs (measured on 6,000 meshes of the grid: from 4,000
+/// positions the meshes under 8,000 triangles lose nothing, those over
+/// 65,000 gain 11 %). The tests ask from the first position, so that every
+/// mesh they simplify runs it.
+const WARM_FROM: usize = if cfg!(test) { 1 } else { 4000 };
+/// Candidates between two steps of that asking: the time one step's memory
+/// takes to arrive.
+const WARM_STEP: usize = 3;
+/// Corners of a position whose triangles are asked for.
+const WARM_FAN: usize = 16;
 /// Largest weight of a texture slide across a triangle, against one along it.
 const UV_STRETCH: f32 = 16.0;
 /// Passes that average the normals over the width of detail: what it
@@ -390,6 +402,216 @@ struct Cand {
     n: u32,
 }
 
+/// Asks the processor for the memory of `slice[i]` ahead of its use: the
+/// collapses of a large mesh read addresses scattered over tables that do
+/// not fit its cache, and wait for each. Changes nothing that is computed;
+/// does nothing where the processor has no such request we can make (ARM).
+#[inline(always)]
+fn warm<T>(slice: &[T], i: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(item) = slice.get(i) {
+        use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        let first = std::ptr::from_ref(item).cast::<i8>();
+        // SAFETY: a prefetch reads nothing and cannot fault; both addresses
+        // are inside the item borrowed above.
+        unsafe {
+            _mm_prefetch::<{ _MM_HINT_T0 }>(first);
+            if size_of::<T>() > 64 {
+                _mm_prefetch::<{ _MM_HINT_T0 }>(first.add(size_of::<T>() - 1));
+            }
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (slice, i);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often each shortcut of the simplifier was held to the plain way
+    /// on this thread: a collapse refused for its fan passed over, a skin
+    /// read from the table, normals averaged, memory asked ahead.
+    static HELD: std::cell::Cell<[u32; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+#[cfg(test)]
+fn held(shortcut: usize) {
+    HELD.with(|h| {
+        let mut counts = h.get();
+        counts[shortcut] += 1;
+        h.set(counts);
+    });
+}
+
+/// The joints and weights a position follows the skeleton with.
+type Skin = Option<([u8; 4], [f32; 4])>;
+
+/// What the averaging of the normals holds of one vertex, side by side: a
+/// pass reads and writes the two ends of each edge, wherever they are.
+#[derive(Clone, Copy)]
+struct Mix {
+    raw: V3,
+    area: f32,
+    current: V3,
+    /// The weights the vertex takes in the first pass.
+    taken: f32,
+    next: V3,
+}
+
+/// (a vertex without a normal of its own takes its neighbours')
+#[inline]
+fn facing(own: V3, other: V3) -> f32 {
+    if own == [0.0; 3] { 1.0 } else { dot(own, other).max(0.0) }
+}
+
+/// The passes of `Work::smoothed_normals`: `raw` the normals of the source,
+/// `area` the area around each vertex, `links` the edges that mix two
+/// vertices with their share, `rep` the vertex each one follows. Empty when
+/// no vertex is averaged or the first pass turns no normal.
+fn averaged_normals(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], rep: &[u32], passes: usize) -> Vec<V3> {
+    let nv = raw.len();
+    let mut cells: Vec<Mix> = (0..nv)
+        .map(|x| Mix {
+            raw: raw[x],
+            area: area[x],
+            current: raw[x],
+            taken: 0.0,
+            next: [0.0; 3],
+        })
+        .collect();
+    // each edge with what either end gives: its share of that end's area
+    let mut links: Vec<(u32, u32, f32, f32)> = links
+        .iter()
+        .map(|&(a, b, share)| (a, b, share * area[a as usize], share * area[b as usize]))
+        .collect();
+    let mut mixed = vec![false; nv];
+    // whether a vertex keeps its normal
+    let mut kept = vec![false; nv];
+    for pass in 0..passes {
+        // (an edge between two triangles is met twice: so is the vertex itself)
+        for c in &mut cells {
+            c.next = c.current.map(|v| v * 2.0 * c.area);
+        }
+        for &(a, b, sa, sb) in &links {
+            let (a, b) = (a as usize, b as usize);
+            let (ra, ca) = (cells[a].raw, cells[a].current);
+            let (rb, cb) = (cells[b].raw, cells[b].current);
+            let wa = sa * facing(rb, ca);
+            let wb = sb * facing(ra, cb);
+            for j in 0..3 {
+                cells[a].next[j] += wb * cb[j];
+                cells[b].next[j] += wa * ca[j];
+            }
+            if pass == 0 {
+                cells[a].taken += wb;
+                cells[b].taken += wa;
+                mixed[a] = true;
+                mixed[b] = true;
+            }
+        }
+        let (mut any, mut turn) = (false, 0f32);
+        for x in 0..nv {
+            if kept[x] || !mixed[x] {
+                continue;
+            }
+            let c = &mut cells[x];
+            let len = dot(c.next, c.next).sqrt();
+            // normals that turn that much around a vertex have no mean to
+            // show: it keeps its own (one without a normal takes any)
+            let whole = c.taken + 2.0 * c.area;
+            if pass == 0 && c.raw != [0.0; 3] && (!len.is_finite() || len < TURNING * whole) {
+                kept[x] = true;
+            } else if len.is_finite() && len > 0.0 {
+                c.current = c.next.map(|v| v / len);
+                any = true;
+                if pass == 0 {
+                    let d = sub(c.current, c.raw);
+                    turn = turn.max(dot(d, d));
+                }
+            }
+        }
+        if !any || (pass == 0 && turn < STILL * STILL) {
+            return Vec::new();
+        }
+        if pass == 0 {
+            // nothing moves between two vertices that keep their normals
+            links.retain(|&(a, b, _, _)| !(kept[a as usize] && kept[b as usize]));
+        }
+    }
+    (0..nv)
+        .map(|x| {
+            let group = rep[x] as usize;
+            if mixed[group] && !kept[group] {
+                cells[group].current
+            } else {
+                raw[x]
+            }
+        })
+        .collect()
+}
+
+/// [`averaged_normals`] as it was written first, each table apart: what the
+/// tests hold it to, to the bit.
+#[cfg(test)]
+fn averaged_normals_plain(raw: &[V3], area: &[f32], links: &[(u32, u32, f32)], rep: &[u32], passes: usize) -> Vec<V3> {
+    let nv = raw.len();
+    let mut links = links.to_vec();
+    let mut current = raw.to_vec();
+    let mut next = vec![[0f32; 3]; nv];
+    let mut mixed = vec![false; nv];
+    let mut taken = vec![0f32; nv];
+    let mut kept = vec![false; nv];
+    for pass in 0..passes {
+        for x in 0..nv {
+            next[x] = current[x].map(|v| v * 2.0 * area[x]);
+        }
+        for &(a, b, share) in &links {
+            let (a, b) = (a as usize, b as usize);
+            let wa = share * area[a] * facing(raw[b], current[a]);
+            let wb = share * area[b] * facing(raw[a], current[b]);
+            for j in 0..3 {
+                next[a][j] += wb * current[b][j];
+                next[b][j] += wa * current[a][j];
+            }
+            if pass == 0 {
+                taken[a] += wb;
+                taken[b] += wa;
+                mixed[a] = true;
+                mixed[b] = true;
+            }
+        }
+        let (mut any, mut turn) = (false, 0f32);
+        for x in 0..nv {
+            if kept[x] || !mixed[x] {
+                continue;
+            }
+            let len = dot(next[x], next[x]).sqrt();
+            let whole = taken[x] + 2.0 * area[x];
+            if pass == 0 && raw[x] != [0.0; 3] && (!len.is_finite() || len < TURNING * whole) {
+                kept[x] = true;
+            } else if len.is_finite() && len > 0.0 {
+                current[x] = next[x].map(|v| v / len);
+                any = true;
+                if pass == 0 {
+                    let d = sub(current[x], raw[x]);
+                    turn = turn.max(dot(d, d));
+                }
+            }
+        }
+        if !any || (pass == 0 && turn < STILL * STILL) {
+            return Vec::new();
+        }
+        if pass == 0 {
+            links.retain(|&(a, b, _)| !(kept[a as usize] && kept[b as usize]));
+        }
+    }
+    (0..nv)
+        .map(|x| {
+            let group = rep[x] as usize;
+            if mixed[group] && !kept[group] { current[group] } else { raw[x] }
+        })
+        .collect()
+}
+
 /// Names used below: a *position* is a welded point of the mesh, an *island*
 /// is the vertices of one position that share a face and texture
 /// coordinates (they differ by their normal at most), a *vertex* is a vertex
@@ -453,6 +675,13 @@ struct Work<'a> {
     /// is `NONE` for none), and whether what it depends on changed since.
     best: Vec<Cand>,
     stale: Vec<bool>,
+    /// Positions whose preferred collapse was refused for what their fan is
+    /// (a ring too long, an edge that more than two triangles share):
+    /// refused again as long as nothing around them changes (`stale`).
+    stuck: Vec<bool>,
+    /// The skin of each position of a rigged mesh, read once: it is that
+    /// of the first vertex of its first island, which no collapse changes.
+    p_skin: Vec<Skin>,
 }
 
 fn position_key(p: V3) -> [u32; 3] {
@@ -602,6 +831,8 @@ impl<'a> Work<'a> {
             ring: Vec::new(),
             best: Vec::new(),
             stale: Vec::new(),
+            stuck: Vec::new(),
+            p_skin: Vec::new(),
         };
         w.triangles_from_faces();
         if w.tri_v.is_empty() {
@@ -618,6 +849,9 @@ impl<'a> Work<'a> {
         }
         w.islands();
         w.quadrics();
+        if w.rigged {
+            w.p_skin = (0..w.pos.len() as u32).map(|p| w.skin_of(p)).collect();
+        }
         Some(w)
     }
 
@@ -709,6 +943,7 @@ impl<'a> Work<'a> {
         self.fails = vec![0; np];
         self.best = vec![NO_CAND; np];
         self.stale = vec![true; np];
+        self.stuck = vec![false; np];
         self.p_open = vec![0; np];
         self.adj_start = vec![0; np];
         self.adj_count = vec![0; np];
@@ -1041,69 +1276,17 @@ impl<'a> Work<'a> {
         let mean = (total / edges.max(1) as f64) as f32;
         let passes = ((0.4 * r2 / (mean * mean)).ceil() as usize).clamp(1, MAX_SMOOTH);
 
-        let mut current = raw.clone();
-        let mut next = vec![[0f32; 3]; nv];
-        let mut mixed = vec![false; nv];
-        // the weights a vertex takes in the first pass, then whether it
-        // keeps its normal
-        let mut taken = vec![0f32; nv];
-        let mut kept = vec![false; nv];
-        // (a vertex without a normal of its own takes its neighbours')
-        let facing = |own: V3, other: V3| if own == [0.0; 3] { 1.0 } else { dot(own, other).max(0.0) };
-        for pass in 0..passes {
-            // (an edge between two triangles is met twice: so is the vertex itself)
-            for x in 0..nv {
-                next[x] = current[x].map(|v| v * 2.0 * area[x]);
-            }
-            for &(a, b, share) in &links {
-                let (a, b) = (a as usize, b as usize);
-                let wa = share * area[a] * facing(raw[b], current[a]);
-                let wb = share * area[b] * facing(raw[a], current[b]);
-                for j in 0..3 {
-                    next[a][j] += wb * current[b][j];
-                    next[b][j] += wa * current[a][j];
-                }
-                if pass == 0 {
-                    taken[a] += wb;
-                    taken[b] += wa;
-                    mixed[a] = true;
-                    mixed[b] = true;
-                }
-            }
-            let (mut any, mut turn) = (false, 0f32);
-            for x in 0..nv {
-                if kept[x] || !mixed[x] {
-                    continue;
-                }
-                let len = dot(next[x], next[x]).sqrt();
-                // normals that turn that much around a vertex have no mean to
-                // show: it keeps its own (one without a normal takes any)
-                let whole = taken[x] + 2.0 * area[x];
-                if pass == 0 && raw[x] != [0.0; 3] && (!len.is_finite() || len < TURNING * whole) {
-                    kept[x] = true;
-                } else if len.is_finite() && len > 0.0 {
-                    current[x] = next[x].map(|v| v / len);
-                    any = true;
-                    if pass == 0 {
-                        let d = sub(current[x], raw[x]);
-                        turn = turn.max(dot(d, d));
-                    }
-                }
-            }
-            if !any || (pass == 0 && turn < STILL * STILL) {
-                return Vec::new();
-            }
-            if pass == 0 {
-                // nothing moves between two vertices that keep their normals
-                links.retain(|&(a, b, _)| !(kept[a as usize] && kept[b as usize]));
-            }
+        let smooth = averaged_normals(&raw, &area, &links, &rep, passes);
+        #[cfg(test)]
+        {
+            held(2);
+            let plain = averaged_normals_plain(&raw, &area, &links, &rep, passes);
+            assert!(
+                smooth.len() == plain.len() && smooth.iter().zip(&plain).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)),
+                "the averaged normals differ from those of the plain passes"
+            );
         }
-        (0..nv)
-            .map(|x| {
-                let group = rep[x] as usize;
-                if mixed[group] && !kept[group] { current[group] } else { raw[x] }
-            })
-            .collect()
+        smooth
     }
 
     /// The normal vertex `x` of face `f` is compared and drawn with.
@@ -1352,18 +1535,17 @@ impl<'a> Work<'a> {
     /// How differently two positions follow the skeleton: 0 for the same
     /// joints and weights, 1 for no joint in common.
     fn skin_distance(&self, u: u32, n: u32) -> f32 {
-        let skin = |p: u32| {
-            let a = self.pos[p as usize].island;
-            if a == NONE {
-                return None;
-            }
-            let x = self.a_head[a as usize];
-            let f = usize::from(self.isl[a as usize].face);
-            let (face, i) = (&self.faces[f], (x - self.base[f]) as usize);
-            (face.weights.len() == face.positions.len() && face.joints.len() == face.positions.len())
-                .then(|| (face.joints[i], face.weights[i]))
-        };
-        let (Some((ja, wa)), Some((jb, wb))) = (skin(u), skin(n)) else {
+        let (a, b) = (self.p_skin[u as usize], self.p_skin[n as usize]);
+        #[cfg(test)]
+        {
+            held(1);
+            let bits = |s: Skin| s.map(|(joints, weights)| (joints, weights.map(f32::to_bits)));
+            assert!(
+                bits(a) == bits(self.skin_of(u)) && bits(b) == bits(self.skin_of(n)),
+                "positions {u} and {n}: a skin changed since it was read"
+            );
+        }
+        let (Some((ja, wa)), Some((jb, wb))) = (a, b) else {
             return 0.0;
         };
         let mut shared = 0.0;
@@ -1376,6 +1558,19 @@ impl<'a> Work<'a> {
             }
         }
         (1.0 - shared).clamp(0.0, 1.0)
+    }
+
+    /// The joints and weights of position `p`: those of the first vertex of
+    /// its first island, when its face is rigged.
+    fn skin_of(&self, p: u32) -> Skin {
+        let a = self.pos[p as usize].island;
+        if a == NONE {
+            return None;
+        }
+        let x = self.a_head[a as usize];
+        let f = usize::from(self.isl[a as usize].face);
+        let (face, i) = (&self.faces[f], (x - self.base[f]) as usize);
+        (face.weights.len() == face.positions.len() && face.joints.len() == face.positions.len()).then(|| (face.joints[i], face.weights[i]))
     }
 
     /// The collapse each position would rather do, with its cost.
@@ -1392,12 +1587,14 @@ impl<'a> Work<'a> {
         let mut stale = std::mem::take(&mut self.stale);
         let mut ring = std::mem::take(&mut self.ring);
         cands.clear();
-        for &u in &self.live {
+        for i in 0..self.live.len() {
+            let u = self.live[i];
             let cached = best_of[u as usize];
             if stale[u as usize] {
                 let fresh = self.measure(u, &mut ring);
                 best_of[u as usize] = fresh;
                 stale[u as usize] = false;
+                self.stuck[u as usize] = false;
                 if fresh.n != NONE {
                     cands.push(fresh);
                 }
@@ -1507,6 +1704,79 @@ impl<'a> Work<'a> {
         }
     }
 
+    /// Asks for the memory the collapses a few candidates past `sorted[i]`
+    /// will read (`warm`), in the order one address leads to the next: the
+    /// two positions, then their corners and first island, then their
+    /// triangles, second island and first vertex, then the positions around
+    /// the one that moves. Each step reads what the one before asked for,
+    /// `WARM_STEP` candidates earlier. Nothing here changes what a collapse
+    /// computes.
+    #[inline]
+    fn warm_ahead(&self, sorted: &[Cand], i: usize, limit: f32) {
+        let at = |steps: usize| {
+            sorted
+                .get(i + steps * WARM_STEP)
+                .filter(|c| c.err <= limit)
+                .map(|c| (c.u as usize, c.n as usize))
+        };
+        // (a collapse that `collapse` turns away at once reads nothing more)
+        let open = |&(u, n): &(usize, usize)| !self.touched[u] && self.pmap[n] == n as u32 && self.pmap[u] == u as u32;
+        if let Some((u, n)) = at(4) {
+            for p in [u, n] {
+                warm(&self.touched, p);
+                warm(&self.pmap, p);
+                warm(&self.fails, p);
+                warm(&self.stale, p);
+                warm(&self.pos, p);
+                warm(&self.adj_start, p);
+                warm(&self.adj_count, p);
+            }
+            warm(&self.heavy, n);
+        }
+        if let Some((u, n)) = at(3).filter(open) {
+            for p in [u, n] {
+                let start = self.adj_start[p] as usize;
+                warm(&self.adj, start);
+                warm(&self.adj, start + (self.adj_count[p] as usize).saturating_sub(1));
+                let a = self.pos[p].island as usize;
+                warm(&self.isl, a);
+                warm(&self.a_live, a);
+                warm(&self.a_head, a);
+                warm(&self.quad, a);
+            }
+        }
+        if let Some((u, n)) = at(2).filter(open) {
+            for p in [u, n] {
+                for &c in self.corners(p as u32).iter().take(WARM_FAN) {
+                    warm(&self.tri_p, (c >> 2) as usize);
+                }
+                let a = self.pos[p].island;
+                if a != NONE {
+                    let next = self.isl[a as usize].next as usize;
+                    warm(&self.isl, next);
+                    warm(&self.a_live, next);
+                    warm(&self.a_head, next);
+                    warm(&self.quad, next);
+                    let x = self.a_head[a as usize] as usize;
+                    warm(&self.v_live, x);
+                    warm(&self.v_next, x);
+                    warm(&self.vmap, x);
+                    warm(&self.shade, x);
+                    warm(&self.smooth, x);
+                }
+            }
+        }
+        if let Some((u, _)) = at(1).filter(open) {
+            for &c in self.corners(u as u32).iter().take(WARM_FAN) {
+                for q in self.tri_p[(c >> 2) as usize] {
+                    warm(&self.pmap, q as usize);
+                    warm(&self.pos, q as usize);
+                    warm(&self.stale, q as usize);
+                }
+            }
+        }
+    }
+
     /// Move position `u` onto `n` if the surface allows it now; the number
     /// of triangles that go.
     fn collapse(&mut self, u: u32, n: u32) -> Option<u32> {
@@ -1535,6 +1805,7 @@ impl<'a> Work<'a> {
             for m in [a, b] {
                 if m != n && !ring[..ring_len].contains(&m) {
                     if ring_len == RING {
+                        self.stuck[u as usize] = true;
                         return None;
                     }
                     ring[ring_len] = m;
@@ -1555,6 +1826,7 @@ impl<'a> Work<'a> {
             flipped |= dot(before, after) <= FLIP_COS * (dot(before, before) * dot(after, after)).sqrt();
         }
         if removed == 0 || removed > 2 {
+            self.stuck[u as usize] = true;
             return None;
         }
         if flipped {
@@ -1735,7 +2007,13 @@ impl<'a> Work<'a> {
             let needed = (budget / 2) as usize;
             let goal = sorted.get(needed).map_or(f32::INFINITY, |c| c.key * PASS_BAND);
             let (mut removed, mut applied) = (0u32, false);
-            for c in &sorted {
+            let ahead = cfg!(target_arch = "x86_64") && self.pos.len() >= WARM_FROM;
+            for (i, c) in sorted.iter().enumerate() {
+                if ahead {
+                    #[cfg(test)]
+                    held(3);
+                    self.warm_ahead(&sorted, i, limit);
+                }
                 if removed >= budget {
                     break;
                 }
@@ -1744,6 +2022,24 @@ impl<'a> Work<'a> {
                     break;
                 }
                 if c.err > limit {
+                    continue;
+                }
+                // Refused before for what the fan of `u` is, and nothing
+                // around `u` changed since: it is the same collapse
+                // (`best` kept it) of the same fan, refused again, and that
+                // refusal changes nothing. Unless `n` grew into a hub in
+                // the meantime, which `collapse` counts against `u` first.
+                let (u, n) = (c.u as usize, c.n as usize);
+                if self.stuck[u] && !self.stale[u] && self.adj_count[n] <= MAX_HUB {
+                    #[cfg(test)]
+                    {
+                        held(0);
+                        let fails = self.fails[u];
+                        assert!(
+                            self.collapse(c.u, c.n).is_none() && !self.stale[u] && self.fails[u] == fails,
+                            "position {u}: a collapse refused for its fan is not refused the same again"
+                        );
+                    }
                     continue;
                 }
                 let Some(gone) = self.collapse(c.u, c.n) else { continue };
@@ -2546,6 +2842,55 @@ mod tests {
                 .iter()
                 .all(|&i| usize::from(i) < levels[1].faces[0].positions.len())
         );
+    }
+
+    /// The simplifier's shortcuts make the levels of the plain way: it holds
+    /// each of them to that way itself in a test build, at every use (a
+    /// collapse it passes over is tried and must be refused again, a skin
+    /// read from the table is read again from the mesh, the normals are
+    /// averaged both ways and compared to the bit; asking for memory ahead
+    /// computes nothing). So every test of this module checks them, and
+    /// this one checks that a shape made for them does take each: a rigged
+    /// relief, and three sheets that leave one edge the same way round, so
+    /// that the collapses along that edge, the only ones its points may
+    /// do, take three triangles and are refused pass after pass.
+    #[test]
+    fn the_shortcuts_are_held_to_the_plain_way() {
+        let mut source = relief(24, 6.0, 0.004);
+        let count = source.positions.len();
+        source.joints = (0..count).map(|i| [(i % 5) as u8, (i % 3) as u8, 0, 0]).collect();
+        source.weights = (0..count)
+            .map(|i| {
+                let w = 0.25 + (i % 4) as f32 * 0.125;
+                [w, 1.0 - w, 0.0, 0.0]
+            })
+            .collect();
+        for turn in 0..3 {
+            let (sin, cos) = (turn as f32 * std::f32::consts::TAU / 3.0).sin_cos();
+            let sheet = grid(4, 20, |u, v| ([2.0 + u * 0.2 * cos, u * 0.2 * sin, v], [-sin, cos, 0.0]));
+            append(&mut source, &sheet);
+        }
+        // (the sheets follow one joint: nothing but their shape holds them)
+        source.joints.resize(source.positions.len(), [0; 4]);
+        source.weights.resize(source.positions.len(), [1.0, 0.0, 0.0, 0.0]);
+        let options = LodOptions {
+            normal_detail: 0.2,
+            ..LodOptions::default()
+        };
+        let before = HELD.with(std::cell::Cell::get);
+        let levels = simplify(&[source.clone()], &[count_only(600), count_only(200), count_only(60)], &options);
+        let after = HELD.with(std::cell::Cell::get);
+        assert_eq!(levels.len(), 3);
+        for level in &levels {
+            assert_well_formed(level, std::slice::from_ref(&source));
+        }
+        let took: [u32; 4] = std::array::from_fn(|i| after[i] - before[i]);
+        assert!(took[0] > 0, "no collapse refused for its fan was passed over: {took:?}");
+        assert!(took[1] > 0, "no skin was read from the table: {took:?}");
+        assert!(took[2] > 0, "no normal was averaged: {took:?}");
+        if cfg!(target_arch = "x86_64") {
+            assert!(took[3] > 0, "no memory was asked ahead: {took:?}");
+        }
     }
 
     #[test]

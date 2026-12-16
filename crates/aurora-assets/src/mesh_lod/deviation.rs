@@ -142,6 +142,80 @@ struct Surface {
     /// The triangles of each cell: `cells[starts[c]..starts[c + 1]]`.
     starts: Vec<u32>,
     cells: Vec<u32>,
+    /// What tells, without measuring it, that a triangle is far from a point.
+    bounds: Vec<Bound>,
+}
+
+/// What tells that a triangle is farther from a point than a distance,
+/// without measuring it ([`Bound::floor`]): its box, its longest side, and
+/// `slack`, how far off the triangle the point [`closest`] gives may stand
+/// for a point at distance 1 from its corners (it grows as the square of
+/// that distance). `closest` places its point by ratios of differences of
+/// products, which lose their digits on a triangle thin for its distance:
+/// the differences are off by under 60 rounding steps of
+/// `(side * distance)^2`, against the squared double area of the triangle,
+/// and the factor here is three times that. A measure must come out the
+/// same to the bit with or without the bound: the levels kept depend on it.
+#[derive(Clone, Copy)]
+struct Bound {
+    lo: V3,
+    hi: V3,
+    side: f32,
+    slack: f32,
+}
+
+impl Bound {
+    fn of(t: &[V3; 3]) -> Bound {
+        let [a, b, c] = *t;
+        let (ab, ac, bc) = (sub(b, a), sub(c, a), sub(c, b));
+        let n = cross(ab, ac);
+        let side = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc)).sqrt();
+        Bound {
+            lo: std::array::from_fn(|k| a[k].min(b[k]).min(c[k])),
+            hi: std::array::from_fn(|k| a[k].max(b[k]).max(c[k])),
+            side,
+            slack: 2e-5 * side * side * side / dot(n, n),
+        }
+    }
+
+    /// A squared distance that what [`closest`] gives for `p` and the
+    /// triangle is not under; 0 when none can be told.
+    #[inline]
+    fn floor(&self, p: V3) -> f32 {
+        let (mut near, mut far) = (0f32, 0f32);
+        for k in 0..3 {
+            let (below, above) = (self.lo[k] - p[k], p[k] - self.hi[k]);
+            let gap = below.max(above).max(0.0);
+            let reach = (-below).max(-above);
+            near += gap * gap;
+            far += reach * reach;
+        }
+        let drift = self.slack * far;
+        // (a triangle too thin for the distance, or numbers that are not:
+        // nothing is told)
+        if drift.partial_cmp(&(0.2 * self.side)) != Some(std::cmp::Ordering::Less) {
+            return 0.0;
+        }
+        let d = near.sqrt() - drift - 2e-6;
+        if d > 0.0 { d * d * (1.0 - 1e-5) } else { 0.0 }
+    }
+}
+
+/// The triangles of a surface that the point being measured has dealt with:
+/// a triangle is in every cell its box touches, and a point looks through
+/// many cells.
+struct Seen {
+    by: Vec<u32>,
+    point: u32,
+}
+
+impl Seen {
+    fn of(surface: &Surface) -> Seen {
+        Seen {
+            by: vec![0; surface.triangles.len()],
+            point: 0,
+        }
+    }
 }
 
 /// The frame of the high level: the creator's proportions, the centre of
@@ -263,17 +337,19 @@ impl Surface {
                 }
             }
         }
+        let bounds = triangles.iter().map(Bound::of).collect();
         Some(Surface {
             triangles,
             mappings,
             starts,
             cells,
+            bounds,
         })
     }
 
     /// Distance from `p` to the surface, `REACH` cells at most.
-    fn distance(&self, p: V3) -> f32 {
-        self.probe(p, None).0
+    fn distance(&self, p: V3, seen: &mut Seen) -> f32 {
+        self.probe(p, None, seen).0
     }
 
     /// Distance from `p` to the surface, `REACH` cells at most. With
@@ -284,7 +360,29 @@ impl Surface {
     /// triangles of the face (`SEAM`), and a texture repeats: whole turns
     /// of it are no slide. None where this surface has no texture on that
     /// face within reach.
-    fn probe(&self, p: V3, texture: Option<(u32, [f32; 2])>) -> (f32, Option<f32>) {
+    ///
+    /// A triangle is measured once for a point (`seen`), and not at all when
+    /// its box stands farther than what is found so far ([`Bound::floor`]):
+    /// it would change neither the distance nor the place of the texture,
+    /// which is looked for no farther than twice the closest triangle of
+    /// the face.
+    fn probe(&self, p: V3, texture: Option<(u32, [f32; 2])>, seen: &mut Seen) -> (f32, Option<f32>) {
+        seen.point += 1;
+        let found = self.probe_with(p, texture, Some(seen));
+        // (every measure the tests make is made again with every triangle)
+        #[cfg(test)]
+        {
+            let all = self.probe_with(p, texture, None);
+            assert!(
+                found.0.to_bits() == all.0.to_bits() && found.1.map(f32::to_bits) == all.1.map(f32::to_bits),
+                "a triangle passed over changed the measure: {found:?} for {all:?}"
+            );
+        }
+        found
+    }
+
+    /// [`Self::probe`]; without `seen`, every triangle of every cell is measured.
+    fn probe_with(&self, p: V3, texture: Option<(u32, [f32; 2])>, mut seen: Option<&mut Seen>) -> (f32, Option<f32>) {
         let size = cell_size();
         let far = REACH as f32 * size;
         let at = [cell(p[0]), cell(p[1]), cell(p[2])];
@@ -292,6 +390,13 @@ impl Surface {
         let (mut best, mut best_face) = (far * far, far * far);
         let mut found: Vec<(f32, u32, f32, f32)> = Vec::new();
         let grid = GRID as i32;
+        // past this squared distance a triangle of the face is no place for
+        // the texture, whatever comes closer later
+        let sought = |best_face: f32| {
+            let within = 2.0 * best_face.sqrt() + SEAM;
+            within * within * 1.0001
+        };
+        let mut placed_within = sought(best_face);
         for ring in 0..=REACH {
             // what is not looked at yet is at least `ring` cells away, less
             // what `p` stands off the grid
@@ -309,11 +414,28 @@ impl Surface {
                         }
                         let c = (x as usize * GRID + y as usize) * GRID + z as usize;
                         for &t in &self.cells[self.starts[c] as usize..self.starts[c + 1] as usize] {
+                            let of_face = || {
+                                let m = &self.mappings[t as usize];
+                                texture.is_some_and(|(face, _)| m.face == face) && m.density > 0.0
+                            };
+                            if let Some(seen) = seen.as_deref_mut() {
+                                // (passed over once, passed over since: what is
+                                // found only comes closer)
+                                if std::mem::replace(&mut seen.by[t as usize], seen.point) == seen.point {
+                                    continue;
+                                }
+                                let floor = self.bounds[t as usize].floor(p);
+                                if floor >= best && (floor > placed_within || !of_face()) {
+                                    continue;
+                                }
+                            }
                             let (d2, v, w) = closest(p, &self.triangles[t as usize]);
                             best = best.min(d2);
-                            let m = &self.mappings[t as usize];
-                            if texture.is_some_and(|(face, _)| m.face == face) && m.density > 0.0 && d2 < far * far {
-                                best_face = best_face.min(d2);
+                            if d2 < far * far && of_face() {
+                                if d2 < best_face {
+                                    best_face = d2;
+                                    placed_within = sought(best_face);
+                                }
                                 found.push((d2, t, v, w));
                             }
                         }
@@ -390,7 +512,8 @@ impl Surface {
     /// Mean distance from this surface to `other`.
     fn mean_to(&self, other: &Surface) -> f32 {
         let samples = self.samples();
-        samples.iter().map(|s| other.distance(s.p)).sum::<f32>() / samples.len().max(1) as f32
+        let mut seen = Seen::of(other);
+        samples.iter().map(|s| other.distance(s.p, &mut seen)).sum::<f32>() / samples.len().max(1) as f32
     }
 
     /// Mean distance from this surface to `other`, and mean slide of the
@@ -408,13 +531,14 @@ impl Surface {
             textured[face] = true;
         }
         let samples = self.samples();
+        let mut seen = Seen::of(other);
         let (mut distance, mut slid, mut measured) = (0f32, 0f32, 0usize);
         for s in &samples {
             let m = &self.mappings[s.triangle];
             let texture =
                 m.uv.filter(|_| textured.get(m.face as usize).copied().unwrap_or(false))
                     .map(|uv| (m.face, Mapping::at(&uv, s.v, s.w)));
-            let (d, slide) = other.probe(s.p, texture);
+            let (d, slide) = other.probe(s.p, texture, &mut seen);
             distance += d;
             if let Some(slide) = slide {
                 slid += slide;
@@ -449,20 +573,38 @@ pub struct Deviation {
 /// there is none (no high level to compare with, a surface too large for
 /// the grid).
 pub fn measure(level: &[MeshFace], high: &[MeshFace]) -> Option<Deviation> {
-    let frame = Frame::of(high)?;
-    let high = Surface::build(high, &frame).filter(|s| !s.triangles.is_empty())?;
-    let level = Surface::build(level, &frame)?;
-    if level.triangles.is_empty() {
-        return Some(Deviation {
-            shape: REACH as f32 * cell_size(),
-            texture: None,
-        });
+    Reference::of(high)?.measure(level)
+}
+
+/// A high level made ready for several levels to be measured against it.
+pub struct Reference {
+    frame: Frame,
+    high: Surface,
+}
+
+impl Reference {
+    /// None when nothing can be measured against `high` ([`measure`]).
+    pub fn of(high: &[MeshFace]) -> Option<Reference> {
+        let frame = Frame::of(high)?;
+        let high = Surface::build(high, &frame).filter(|s| !s.triangles.is_empty())?;
+        Some(Reference { frame, high })
     }
-    let (shape, texture) = level.compared_to(&high);
-    Some(Deviation {
-        shape: shape.max(high.mean_to(&level)),
-        texture,
-    })
+
+    /// [`measure`] of `level` against the high level.
+    pub fn measure(&self, level: &[MeshFace]) -> Option<Deviation> {
+        let level = Surface::build(level, &self.frame)?;
+        if level.triangles.is_empty() {
+            return Some(Deviation {
+                shape: REACH as f32 * cell_size(),
+                texture: None,
+            });
+        }
+        let (shape, texture) = level.compared_to(&self.high);
+        Some(Deviation {
+            shape: shape.max(self.high.mean_to(&level)),
+            texture,
+        })
+    }
 }
 
 /// The shape of [`measure`] alone.
@@ -667,5 +809,138 @@ mod tests {
         wide.indices = wide.indices.repeat(6000);
         assert!(deviation(&[wide.clone()], &high).is_none());
         assert!(deviation(&high, &[wide]).is_none());
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        /// 0 to 1.
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 40) as f32) / (1u64 << 24) as f32
+        }
+        fn point(&mut self, size: f32) -> V3 {
+            std::array::from_fn(|_| (self.next() - 0.5) * size)
+        }
+    }
+
+    /// Triangles of every shape in the unit box: plain ones, slivers a
+    /// millionth as high as long, corners that repeat.
+    fn shapes(rng: &mut Rng, count: usize) -> Vec<[V3; 3]> {
+        (0..count)
+            .map(|i| {
+                let a = rng.point(1.0);
+                let ab = rng.point([0.02, 0.2, 1.0][i % 3]);
+                let b: V3 = std::array::from_fn(|k| a[k] + ab[k]);
+                let c: V3 = match i % 5 {
+                    // thin: the third corner next to the side, down to nothing
+                    1 | 2 => {
+                        let (along, off) = (rng.next(), rng.point([1e-3, 1e-6][i % 2]));
+                        std::array::from_fn(|k| a[k] + ab[k] * along + off[k])
+                    }
+                    3 if i % 2 == 0 => b,
+                    _ => rng.point(1.0),
+                };
+                [a, b, c]
+            })
+            .collect()
+    }
+
+    /// What tells a triangle is far never says farther than `closest`
+    /// measures, whatever the triangle; and it does tell, for the triangles
+    /// of a mesh and the points that look at them.
+    #[test]
+    fn a_triangle_is_never_closer_than_its_bound_tells() {
+        let mut rng = Rng(7);
+        for (i, t) in shapes(&mut rng, 6000).iter().enumerate() {
+            let bound = Bound::of(t);
+            for k in 0..40 {
+                // (around the triangle, as the points of a measure, and anywhere)
+                let p = if k % 2 == 0 {
+                    let by = rng.point(0.5);
+                    std::array::from_fn(|j| t[k % 3][j] + by[j])
+                } else {
+                    rng.point(1.6)
+                };
+                let (floor, measured) = (bound.floor(p), closest(p, t).0);
+                assert!(floor <= measured, "triangle {i} {t:?} from {p:?}: {floor} over {measured}");
+            }
+        }
+        // the triangles of a dense mesh (a hundredth of its size), from the
+        // points that look through their cells and the cells around
+        let (mut told, mut asked) = (0, 0);
+        for _ in 0..2000 {
+            let a = rng.point(1.0);
+            let (ab, ac) = (rng.point(0.02), rng.point(0.02));
+            let t = [a, std::array::from_fn(|k| a[k] + ab[k]), std::array::from_fn(|k| a[k] + ac[k])];
+            let bound = Bound::of(&t);
+            for _ in 0..8 {
+                let by = rng.point(0.4);
+                let p: V3 = std::array::from_fn(|k| a[k] + by[k]);
+                let (floor, measured) = (bound.floor(p), closest(p, &t).0);
+                assert!(floor <= measured, "{t:?} from {p:?}: {floor} over {measured}");
+                asked += 1;
+                told += usize::from(floor > measured * 0.5);
+            }
+        }
+        assert!(told * 10 > asked * 8, "{told} of {asked}");
+        // nothing is told of a triangle without area, nor from numbers that are not
+        let point = [[0.25; 3]; 3];
+        assert_eq!(Bound::of(&point).floor([0.0; 3]), 0.0);
+        let plain = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]];
+        assert_eq!(Bound::of(&plain).floor([f32::NAN, 0.0, 0.0]), 0.0);
+        assert_eq!(Bound::of(&plain).floor([f32::INFINITY, 0.0, 0.0]), 0.0);
+        assert!(Bound::of(&plain).floor([0.5, 0.5, 0.5]) > 0.4);
+    }
+
+    /// A measure is the same with the triangles a point passes over as with
+    /// every one of them measured (`Surface::probe` checks each of its
+    /// measures here): dense and coarse surfaces, slivers, repeated
+    /// triangles, a level off the box of the high level, with and without a
+    /// texture.
+    #[test]
+    fn passing_over_far_triangles_changes_no_measure() {
+        let soup = |rng: &mut Rng, count: usize, textured: bool| {
+            let mut face = MeshFace::default();
+            for (i, t) in shapes(rng, count).into_iter().enumerate() {
+                for p in t {
+                    face.positions.push(p);
+                    if textured {
+                        face.uvs.push([rng.next() * 3.0, rng.next() * 3.0]);
+                    }
+                }
+                let base = (i * 3) as u16;
+                face.indices.extend_from_slice(&[base, base + 1, base + 2]);
+                if i % 7 == 0 {
+                    // (the back of a double-sided shell)
+                    face.indices.extend_from_slice(&[base, base + 2, base + 1]);
+                }
+            }
+            face
+        };
+        let mut rng = Rng(11);
+        let moved = |face: &MeshFace, by: V3, scale: f32| {
+            let mut face = face.clone();
+            for p in &mut face.positions {
+                *p = std::array::from_fn(|k| p[k] * scale + by[k]);
+            }
+            face
+        };
+        for textured in [false, true] {
+            let high = [sheet(60, 0.0), soup(&mut rng, 4000, textured), soup(&mut rng, 300, textured)];
+            let levels = [
+                vec![sheet(3, 0.01), soup(&mut rng, 40, textured), soup(&mut rng, 5, textured)],
+                vec![sheet(60, 0.002), high[1].clone(), high[2].clone()],
+                vec![moved(&high[0], [0.3, 0.0, 0.1], 1.0), moved(&high[1], [0.0, 0.4, 0.0], 1.5)],
+                vec![moved(&high[0], [0.0, 0.0, 3.0], 4.0)],
+            ];
+            let reference = Reference::of(&high).unwrap();
+            for level in &levels {
+                let measured = reference.measure(level).unwrap();
+                assert!(measured.shape.is_finite());
+                // (one reference for several levels measures as one for each)
+                assert_eq!(Some(measured), measure(level, &high));
+                assert!(measure(&high, level).is_some());
+            }
+        }
     }
 }

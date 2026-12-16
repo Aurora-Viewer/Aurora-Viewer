@@ -576,6 +576,14 @@ pub fn cubic_step(u: f64) -> f32 {
     (u * u * (3.0 - 2.0 * u)) as f32
 }
 
+/// Recent left keys for sampling one joint over consecutive frames.
+/// Safe to reuse after seeking or switching tracks. No key values are cached.
+#[derive(Clone, Copy, Default)]
+pub struct JointCursor {
+    rotation: u16,
+    position: u16,
+}
+
 impl JointMotion {
     pub fn rotation_at(&self, t: f32) -> Option<Quat> {
         self.rotation_at_loop(t, None)
@@ -586,11 +594,43 @@ impl JointMotion {
     }
 
     pub fn rotation_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Quat> {
-        sample_curve(&self.rot_keys, t, range, &|k| (k.time, k.rotation), &|a, b, u| a.slerp(b, u))
+        sample_curve(&self.rot_keys, t, range, None, &|k| (k.time, k.rotation), &|a, b, u| a.slerp(b, u))
+    }
+
+    /// Sample as in `rotation_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn rotation_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Quat> {
+        if self.rot_keys.len() < 3 {
+            return self.rotation_at_loop(t, range);
+        }
+        sample_curve(
+            &self.rot_keys,
+            t,
+            range,
+            Some(&mut cursor.rotation),
+            &|k| (k.time, k.rotation),
+            &|a, b, u| a.slerp(b, u),
+        )
     }
 
     pub fn position_at_loop(&self, t: f32, range: Option<(f32, f32)>) -> Option<Vec3> {
-        sample_curve(&self.pos_keys, t, range, &|k| (k.time, k.position), &|a, b, u| a.lerp(b, u))
+        sample_curve(&self.pos_keys, t, range, None, &|k| (k.time, k.position), &|a, b, u| a.lerp(b, u))
+    }
+
+    /// Sample as in `position_at_loop`, using the previous interval when possible.
+    #[inline]
+    pub fn position_at_loop_with_cursor(&self, t: f32, range: Option<(f32, f32)>, cursor: &mut JointCursor) -> Option<Vec3> {
+        if self.pos_keys.len() < 3 {
+            return self.position_at_loop(t, range);
+        }
+        sample_curve(
+            &self.pos_keys,
+            t,
+            range,
+            Some(&mut cursor.position),
+            &|k| (k.time, k.position),
+            &|a, b, u| a.lerp(b, u),
+        )
     }
 }
 
@@ -598,6 +638,7 @@ fn sample_curve<K, T: Copy>(
     keys: &[K],
     t: f32,
     range: Option<(f32, f32)>,
+    cursor: Option<&mut u16>,
     key: &impl Fn(&K) -> (f32, T),
     interpolate: &impl Fn(T, T, f32) -> T,
 ) -> Option<T> {
@@ -625,7 +666,7 @@ fn sample_curve<K, T: Copy>(
             let left = if last.0 <= end {
                 (last.0 - (end - start), last.1)
             } else {
-                (start, sample_curve(keys, b, None, key, interpolate)?)
+                (start, sample_curve(keys, b, None, None, key, interpolate)?)
             };
             return Some(between(left, first));
         }
@@ -633,7 +674,7 @@ fn sample_curve<K, T: Copy>(
             let right = if first.0 >= start {
                 (first.0 + (end - start), first.1)
             } else {
-                (end, sample_curve(keys, a, None, key, interpolate)?)
+                (end, sample_curve(keys, a, None, None, key, interpolate)?)
             };
             return Some(between(last, right));
         }
@@ -641,7 +682,31 @@ fn sample_curve<K, T: Copy>(
     if sample_time <= first.0 {
         return Some(first.1);
     }
-    let right = keys.partition_point(|k| key(k).0 <= t);
+    let search = || keys.partition_point(|k| key(k).0 <= t);
+    let right = if let Some(cursor) = cursor {
+        // Walk forward from a validated lower bound, including exact keys.
+        // Fall back to the same binary search on seeks, wraps or large jumps.
+        const MAX_STEPS: usize = 8;
+        let left = usize::from(*cursor);
+        let right = if left < keys.len() && key(&keys[left]).0 <= t {
+            let mut next = left + 1;
+            while next < keys.len() && next <= left + MAX_STEPS && key(&keys[next]).0 <= t {
+                next += 1;
+            }
+            if next <= left + MAX_STEPS || next == keys.len() {
+                next
+            } else {
+                search()
+            }
+        } else {
+            search()
+        };
+        // Asset parsing caps track lengths at 16,384 keys.
+        *cursor = u16::try_from(right - 1).unwrap_or_default();
+        right
+    } else {
+        search()
+    };
     if right == keys.len() {
         Some(last.1)
     } else {
@@ -652,6 +717,61 @@ fn sample_curve<K, T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joint_cursor_matches_on_seeks_track_changes_and_loop_seams() {
+        let dense: Vec<_> = (0..=64).map(|i| i as f32 / 64.0).collect();
+        let tracks = [
+            &[][..],
+            &[0.3],
+            &[0.1, 0.9],
+            &[0.1, 0.4, 0.65, 0.9],
+            &[0.1, 0.4, 0.65, 0.9],
+            &[0.1, 0.18, 0.25, 0.9],
+            &[0.0, 0.5, 0.8],
+            &[0.2, 0.5, 1.0],
+            &dense,
+            &dense,
+        ];
+        let mut cursor = JointCursor::default();
+        for range in [None, Some((0.0, 1.0)), Some((0.15, 0.85))] {
+            for t in [-0.1, 0.0, 0.1, 0.15, 0.2, 0.4, 0.41, 0.5, 0.65, 0.85, 0.9, 1.0, 1.1, 0.35] {
+                for (j, times) in tracks.iter().enumerate() {
+                    let track = JointMotion {
+                        joint_name: String::new(),
+                        priority: 1,
+                        rot_keys: times
+                            .iter()
+                            .map(|&time| RotKey {
+                                time,
+                                rotation: Quat::from_rotation_x(j as f32 * 0.2 + time),
+                            })
+                            .collect(),
+                        pos_keys: times
+                            .iter()
+                            .rev()
+                            .map(|&time| PosKey {
+                                time: 1.0 - time,
+                                position: Vec3::new(time, j as f32, -time),
+                            })
+                            .collect(),
+                    };
+                    let bits = |rotation: Quat| rotation.to_array().map(f32::to_bits);
+                    assert_eq!(
+                        track.rotation_at_loop_with_cursor(t, range, &mut cursor).map(bits),
+                        track.rotation_at_loop(t, range).map(bits),
+                        "rotation {j} at {t} in {range:?}"
+                    );
+                    let bits = |position: Vec3| position.to_array().map(f32::to_bits);
+                    assert_eq!(
+                        track.position_at_loop_with_cursor(t, range, &mut cursor).map(bits),
+                        track.position_at_loop(t, range).map(bits),
+                        "position {j} at {t} in {range:?}"
+                    );
+                }
+            }
+        }
+    }
 
     fn build() -> Vec<u8> {
         build_keys(&[(0, 32767), (65535, 40000)], &[])

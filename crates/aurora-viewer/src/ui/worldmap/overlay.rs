@@ -2339,7 +2339,7 @@ mod tests {
             rights_given: 0,
             rights_has,
         };
-        w.social.friends = vec![friend(50, true, 3), friend(51, true, 1), friend(52, false, 3)];
+        *w.social.friends = vec![friend(50, true, 3), friend(51, true, 1), friend(52, false, 3)];
         w.social.names.insert(Uuid::from_u128(50), "Nova Lagune".into());
         w.social.names.insert(Uuid::from_u128(51), "Laguna Sans Carte".into());
         w.social.names.insert(Uuid::from_u128(52), "Lagune Hors Ligne".into());
@@ -2434,6 +2434,7 @@ mod tests {
             dir: glam::Vec3::X,
             hfov: 1.2,
             far: 128.0,
+            detached: false,
         };
         let images = HashMap::new();
         let pictures = MapPictures {

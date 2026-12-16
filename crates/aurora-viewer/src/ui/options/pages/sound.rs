@@ -50,6 +50,16 @@ pub(crate) fn noise_choice(ui: &mut egui::Ui, id: &str, value: &mut u8, width: f
     changed
 }
 
+/// The link id of each volume slider, in the order of
+/// `settings::audio_channels` (the sliders share `audio.volume`).
+const VOLUME_LINKS: [&str; 7] = ["main", "interface", "ambient", "sounds", "music", "media", "voice"];
+
+/// Each channel with its link id: both arrays have the same length, so a
+/// channel added without its link id does not compile.
+fn with_links<const N: usize>(names: [&'static str; N], links: [&'static str; N]) -> [(&'static str, &'static str); N] {
+    std::array::from_fn(|i| (names[i], links[i]))
+}
+
 pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => volumes(cx),
@@ -119,15 +129,16 @@ fn volumes(cx: &mut Cx) {
                 .0
             },
         );
-        cx.row_with(tr!("ui-options-device-list"), "", &Nothing, |ui, _, _, r| {
-            if widgets::flat_button(ui, &p, tr!("ui-options-refresh-list")).clicked() {
-                r.refresh_devices = true;
-            }
-            false
-        });
+        cx.link_as("sound.devices")
+            .row_with(tr!("ui-options-device-list"), "", &Nothing, |ui, _, _, r| {
+                if widgets::flat_button(ui, &p, tr!("ui-options-refresh-list")).clicked() {
+                    r.refresh_devices = true;
+                }
+                false
+            });
     });
     cx.group(tr!("ui-options-volumes"), |cx| {
-        for (i, name) in crate::settings::audio_channels().iter().enumerate() {
+        for (i, (name, link)) in with_links(crate::settings::audio_channels(), VOLUME_LINKS).into_iter().enumerate() {
             let t = Custom {
                 path: "audio.volume",
                 modified: move |s: &crate::settings::Settings, d: &crate::settings::Settings| {
@@ -141,7 +152,7 @@ fn volumes(cx: &mut Cx) {
                     *s.audio.channel_box(i) = d.audio.channel_on(i);
                 },
             };
-            cx.wide().row(name, "", &t, |ui, s| {
+            cx.link_as(format_args!("audio.volume.{link}")).wide().row(name, "", &t, |ui, s| {
                 let a = &mut s.audio;
                 let mut ch = false;
                 ui.spacing_mut().slider_width = SLIDER_W + 40.0;
@@ -432,7 +443,7 @@ fn interface_sounds(cx: &mut Cx) {
         // every sound one by one, behind the cog; the three conversation
         // sounds too, with their asset, as the UI sounds panel lists them
         // (their switch turns their mode above to Never and back)
-        cx.row(
+        cx.link_as("sound.per_sound_choices").row(
             tr!("ui-options-per-sound-choices"),
             tr!("ui-options-per-sound-choices-help"),
             &Nothing,
@@ -457,41 +468,44 @@ fn interface_sounds(cx: &mut Cx) {
                         s.audio.ui.set_uuid(sound, id);
                     },
                 };
-                cx.wide().keywords(e.name).row_with((e.label)(), &hint, &t, |ui, s, st, _| {
-                    let mut on = ui_sound_plays(s, e.sound);
-                    let mut ch = widgets::switch(ui, &p, &mut on).changed();
-                    if ch {
-                        set_ui_sound_plays(s, e.sound, on);
-                    }
-                    let u = &mut s.audio.ui;
-                    let text = st.ui_sound_text.entry(e.name).or_insert_with(|| uuid_text(u.uuid(e.sound)));
-                    let parsed = parse_uuid_text(text);
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(text)
-                            .desired_width(290.0)
-                            .font(egui::TextStyle::Monospace)
-                            .text_color(if parsed.is_some() { p.ink } else { p.danger })
-                            .hint_text(tr!("ui-options-no-sound")),
-                    );
-                    if edit.changed()
-                        && let Some(id) = parse_uuid_text(text)
-                    {
-                        u.set_uuid(e.sound, id);
-                        ch = true;
-                    }
-                    // force_sound: heard even when switched off
-                    if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()
-                        && let Some(id) = u.resolve(e.sound, true)
-                    {
-                        crate::ui::sound_cues::preview(ui.ctx(), id);
-                    }
-                    if u.uuid(e.sound) != e.uuid && widgets::flat_button(ui, &p, tr!("common-default")).clicked() {
-                        u.set_uuid(e.sound, e.uuid);
-                        *text = uuid_text(e.uuid);
-                        ch = true;
-                    }
-                    ch
-                });
+                cx.link_as(format_args!("audio.ui.{}", e.name))
+                    .wide()
+                    .keywords(e.name)
+                    .row_with((e.label)(), &hint, &t, |ui, s, st, _| {
+                        let mut on = ui_sound_plays(s, e.sound);
+                        let mut ch = widgets::switch(ui, &p, &mut on).changed();
+                        if ch {
+                            set_ui_sound_plays(s, e.sound, on);
+                        }
+                        let u = &mut s.audio.ui;
+                        let text = st.ui_sound_text.entry(e.name).or_insert_with(|| uuid_text(u.uuid(e.sound)));
+                        let parsed = parse_uuid_text(text);
+                        let edit = ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(290.0)
+                                .font(egui::TextStyle::Monospace)
+                                .text_color(if parsed.is_some() { p.ink } else { p.danger })
+                                .hint_text(tr!("ui-options-no-sound")),
+                        );
+                        if edit.changed()
+                            && let Some(id) = parse_uuid_text(text)
+                        {
+                            u.set_uuid(e.sound, id);
+                            ch = true;
+                        }
+                        // force_sound: heard even when switched off
+                        if widgets::flat_button(ui, &p, tr!("ui-options-listen")).clicked()
+                            && let Some(id) = u.resolve(e.sound, true)
+                        {
+                            crate::ui::sound_cues::preview(ui.ctx(), id);
+                        }
+                        if u.uuid(e.sound) != e.uuid && widgets::flat_button(ui, &p, tr!("common-default")).clicked() {
+                            u.set_uuid(e.sound, e.uuid);
+                            *text = uuid_text(e.uuid);
+                            ch = true;
+                        }
+                        ch
+                    });
             }
         });
     });
@@ -556,7 +570,8 @@ fn voice(cx: &mut Cx) {
                 }
             },
         };
-        cx.wide().row_with(
+        // its own link: Shortcuts has a row of this key too
+        cx.link_as("sound.push_to_talk_key").wide().row_with(
             tr!("ui-options-push-to-talk-key"),
             tr!("ui-options-key-or-mouse-button-middle-click-by-default-also"),
             &t,
@@ -569,7 +584,7 @@ fn voice(cx: &mut Cx) {
             },
         );
         cx.slider(tr!("ui-options-microphone-gain"), "", &field!(audio.mic_gain), 0.0..=2.0, "×");
-        cx.row_with(
+        cx.link_as("sound.microphone_level").row_with(
             tr!("ui-options-microphone-level"),
             tr!("ui-options-speak-to-test"),
             &Nothing,
