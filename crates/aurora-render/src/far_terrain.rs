@@ -91,6 +91,22 @@ impl FarPatch {
     }
 }
 
+impl FarPatch {
+    /// Its height (m) at the share (`x`, `y`) of its sides.
+    fn height(&self, x: f32, y: f32) -> f32 {
+        let last = (SIDE - 1) as f32;
+        let (fx, fy) = (x.clamp(0.0, 1.0) * last, y.clamp(0.0, 1.0) * last);
+        let (i, j) = ((fx as usize).min(SIDE - 2), (fy as usize).min(SIDE - 2));
+        let (tx, ty) = (fx - i as f32, fy - j as f32);
+        let h = |i, j| self.heights[at(i, j)];
+        let (south, north) = (
+            h(i, j) * (1.0 - tx) + h(i + 1, j) * tx,
+            h(i, j + 1) * (1.0 - tx) + h(i + 1, j + 1) * tx,
+        );
+        south * (1.0 - ty) + north * ty
+    }
+}
+
 /// Where a patch keeps the height of one of its vertices.
 pub fn at(x: usize, y: usize) -> usize {
     (y + 1) * KEPT + x + 1
@@ -178,7 +194,7 @@ impl FarFrame {
     /// it only past `start`).
     pub fn covers(&self, eye: Vec3, p: Vec3) -> bool {
         let real = self.land.iter().any(|land| land.holds(p));
-        if !real && eye.distance(p) > self.start {
+        if !real && !self.draws.is_empty() && eye.distance(p) > self.start {
             return true;
         }
         if self.models.iter().any(|m| m.covers(eye, p, self.objects)) {
@@ -190,10 +206,13 @@ impl FarFrame {
                 return false;
             }
             let (bx, by) = (x * 256.0, y * 256.0);
+            // (the real ground beside a block is not it: a wall's points are
+            // read a little off it, the ground's are near the ground)
+            let around = if real && p.z < d.patch.height(x, y) + 1.0 { 0.0 } else { 1.0 };
             if eye.distance(p) > self.objects
                 && d.patch.blocks.iter().any(|b| {
-                    let (x0, y0) = (f32::from(b.x) - 1.0, f32::from(b.y) - 1.0);
-                    let (x1, y1) = (x0 + f32::from(b.w) + 2.0, y0 + f32::from(b.h) + 2.0);
+                    let (x0, y0) = (f32::from(b.x) - around, f32::from(b.y) - around);
+                    let (x1, y1) = (f32::from(b.x) + f32::from(b.w) + around, f32::from(b.y) + f32::from(b.h) + around);
                     bx >= x0 && bx <= x1 && by >= y0 && by <= y1 && p.z < b.top + 1.0
                 })
             {
@@ -448,6 +467,8 @@ pub(crate) struct FarTerrain {
     frame: u64,
     /// Patches the frame may draw (0: none).
     count: u32,
+    /// Whether the frame has its pipelines and its parameters.
+    ready: bool,
     triangles: u32,
     /// Some patch has blocks on it.
     blocks: bool,
@@ -597,6 +618,7 @@ impl FarTerrain {
             building: None,
             frame: 0,
             count: 0,
+            ready: false,
             triangles: 0,
             blocks: false,
             refused: None,
@@ -865,8 +887,53 @@ impl FarTerrain {
         } = view;
         self.frame += 1;
         self.count = 0;
+        self.triangles = 0;
+        self.ready = false;
         self.follow_pipeline(device, layouts, key, formats, wait);
-        if far.draws.is_empty() || self.pipeline.as_ref().is_none_or(|(k, _)| *k != key) {
+        if self.pipeline.as_ref().is_none_or(|(k, _)| *k != key) {
+            return;
+        }
+        let planes = crate::gpu_cull::view_planes(view_proj);
+        let params = |count: u32| Params {
+            planes: std::array::from_fn(|i| planes[i].to_array()),
+            eye: eye.extend(pixels_per_radian.max(1.0)).to_array(),
+            reach: [0.0, 0.0, far.reach, far.fade],
+            sea: Vec4::new(far.water, far.floor, count as f32, curvature).to_array(),
+            jitter: [jitter, far.objects, far.band, 0.0],
+        };
+        self.prepare_patches(device, queue, encoder, far, &params, wait);
+        // (where all the land has come no patch is left, the objects are)
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params(self.count)));
+        self.objects.prepare(
+            device,
+            queue,
+            &self.params,
+            &far.models,
+            far.objects - far.objects_lead,
+            far.objects_lead > 0.0,
+            &Camera {
+                eye,
+                planes,
+                pixels_per_radian,
+                smallest: far.model_pixels,
+                curvature,
+            },
+            wait,
+        );
+        self.ready = true;
+    }
+
+    /// The patches' part of `prepare`.
+    fn prepare_patches(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        far: &FarFrame,
+        params: &dyn Fn(u32) -> Params,
+        wait: bool,
+    ) {
+        if far.draws.is_empty() {
             return;
         }
         // (with room for the patches they take the place of)
@@ -918,15 +985,6 @@ impl FarTerrain {
             return;
         };
         queue.write_buffer(&store.nodes, 0, bytemuck::cast_slice(&nodes));
-        let planes = crate::gpu_cull::view_planes(view_proj);
-        let params = Params {
-            planes: std::array::from_fn(|i| planes[i].to_array()),
-            eye: eye.extend(pixels_per_radian.max(1.0)).to_array(),
-            reach: [0.0, 0.0, far.reach, far.fade],
-            sea: Vec4::new(far.water, far.floor, count as f32, curvature).to_array(),
-            jitter: [jitter, far.objects, far.band, 0.0],
-        };
-        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         let args: [Args; 4] = std::array::from_fn(|level| Args {
             index_count: self.ranges[level].1,
             instance_count: 0,
@@ -953,25 +1011,10 @@ impl FarTerrain {
         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         drop(pass);
         self.count = count;
-        self.objects.prepare(
-            device,
-            queue,
-            &self.params,
-            &far.models,
-            far.objects - far.objects_lead,
-            far.objects_lead > 0.0,
-            &Camera {
-                eye,
-                planes,
-                pixels_per_radian,
-                smallest: far.model_pixels,
-                curvature,
-            },
-            wait,
-        );
         self.blocks = nodes.iter().any(|n| n.blocks[0] > 0);
         if profiled() {
             let levels = level_triangles();
+            let params = params(count);
             self.triangles = nodes
                 .iter()
                 .filter_map(|n| Some(levels[cull(n, &params)?] + n.blocks[0] * 10))
@@ -982,16 +1025,18 @@ impl FarTerrain {
     /// Draws what `prepare` kept, in scene pass A, with the scene's groups 0
     /// to 2 bound; the index buffer is bound again by whoever draws after.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let (Some(store), Some((_, [ground, blocks, models])), true) = (&self.store, &self.pipeline, self.count > 0) else {
+        let (Some((_, [ground, blocks, models])), true) = (&self.pipeline, self.ready) else {
             return;
         };
-        pass.set_pipeline(ground);
-        pass.set_bind_group(3, &store.draw_group, &[]);
-        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
-        pass.multi_draw_indexed_indirect(&self.args, 0, 4);
-        if self.blocks {
-            pass.set_pipeline(blocks);
-            pass.multi_draw_indirect(&store.block_args, 0, self.count);
+        if let Some(store) = self.store.as_ref().filter(|_| self.count > 0) {
+            pass.set_pipeline(ground);
+            pass.set_bind_group(3, &store.draw_group, &[]);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.multi_draw_indexed_indirect(&self.args, 0, 4);
+            if self.blocks {
+                pass.set_pipeline(blocks);
+                pass.multi_draw_indirect(&store.block_args, 0, self.count);
+            }
         }
         if !self.objects.is_empty() {
             pass.set_pipeline(models);
@@ -1235,6 +1280,54 @@ mod tests {
         let away = Vec3::new(10.0, -2000.0, 40.0);
         assert!(!far.covers(away, Vec3::new(5.0, 5.0, 30.0)), "real land, however far");
         assert!(far.covers(away, Vec3::new(100.0, 5.0, 30.0)), "not its chunk");
+        let none = FarFrame {
+            draws: Arc::default(),
+            ..far
+        };
+        assert!(!none.covers(away, Vec3::new(100.0, 5.0, 20.0)), "no far terrain at all");
+    }
+
+    #[test]
+    fn the_real_ground_beside_a_block_is_pointed_at() {
+        // sloping up to the east, a building 10 to 20 m from the south-west
+        let heights = (0..KEPT * KEPT).map(|k| 22.0 + (k % KEPT) as f32).collect();
+        let block = FarBlock {
+            x: 10,
+            y: 10,
+            w: 10,
+            h: 10,
+            foot: 23.0,
+            top: 40.0,
+        };
+        let patch = Arc::new(FarPatch::new(1, heights, picture(), vec![block]).expect("patch"));
+        assert!((patch.height(0.0, 0.5) - 23.0).abs() < 1e-3 && (patch.height(1.0, 1.0) - 55.0).abs() < 1e-3);
+        let real = [u32::MAX; 2];
+        let far = FarFrame {
+            draws: Arc::new(vec![FarDraw {
+                patch,
+                origin: [0.0, 0.0],
+                size: 256.0,
+                real: Some(real),
+            }]),
+            models: Arc::default(),
+            model_pixels: crate::far_objects::PIXELS,
+            land: Arc::new(vec![RealLand { origin: [0.0, 0.0], real }]),
+            start: 160.0,
+            objects: 128.0,
+            objects_lead: 0.0,
+            band: 32.0,
+            reach: 4000.0,
+            fade: 400.0,
+            water: 20.0,
+            floor: 5.0,
+            survey: None,
+        };
+        let eye = Vec3::new(15.0, -600.0, 100.0);
+        let ground = |x: f32| 23.0 + x / 8.0;
+        assert!(!far.covers(eye, Vec3::new(20.5, 15.0, ground(20.5))), "the ground at its foot");
+        assert!(far.covers(eye, Vec3::new(20.5, 15.0, 35.0)), "its wall");
+        assert!(far.covers(eye, Vec3::new(15.0, 15.0, 40.0)), "its roof");
+        assert!(!far.covers(eye, Vec3::new(40.0, 15.0, ground(40.0))), "the ground farther");
     }
 
     #[test]

@@ -745,7 +745,9 @@ impl FarTerrain {
         self.make(water);
         self.let_go(now);
         self.log(now);
-        (!self.draws.is_empty()).then(|| FarFrame {
+        // (with no patch left too, where all the land has come: the surveys
+        // and the light objects go with the frame)
+        Some(FarFrame {
             draws: self.draws.clone(),
             models: self.models.clone(),
             model_pixels: input.limits.pixels,
@@ -1424,6 +1426,31 @@ mod tests {
         let drawn: Vec<_> = far.draws.iter().map(|d| (d.origin, d.real)).collect();
         assert_eq!(drawn, [([256.0, 0.0], Some(most))]);
         assert_eq!(far.real_land.len(), 2);
+    }
+
+    #[test]
+    fn a_frame_without_patches_still_carries_the_surveys_and_the_objects() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.main_region = Some(aurora_net::origin_to_handle(ORIGIN.0, ORIGIN.1));
+        let mut far = far_with(std::iter::empty());
+        far.set_land(1, HashMap::from([((1000, 1000), [u32::MAX; 2])]));
+        let input = Input {
+            eye: Vec3::new(128.0, 128.0, 400.0),
+            distance: 2000.0,
+            draw_distance: 64.0,
+            radius: None,
+            grid: None,
+            keep: false,
+            objects: false,
+            limits: objects::Limits::HIGH,
+            dt: 0.016,
+            objects_lead: 0.0,
+            survey: false,
+            quiet: true,
+        };
+        let frame = far.update(&mut world, &input).expect("a frame");
+        assert!(frame.draws.is_empty());
+        assert_eq!(frame.land.len(), 1);
     }
 
     #[test]
