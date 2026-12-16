@@ -129,6 +129,53 @@ pub(crate) fn field_end(ui: &egui::Ui, r: &egui::Response) -> FieldEnd {
     if escape_pressed(ui) { FieldEnd::Revert } else { FieldEnd::Commit }
 }
 
+/// A numeric spinner that has the keyboard this pass: leftover focus is not
+/// typing. Ctrl+Z then undoes the object, as a press in the world would.
+fn spinner_kb_id() -> egui::Id {
+    egui::Id::unique("build_spinner_kb")
+}
+
+#[derive(Clone, Copy)]
+struct SpinnerKb {
+    id: egui::Id,
+    typed: bool,
+    pass: u64,
+}
+
+pub(crate) fn note_spinner_keyboard(ui: &egui::Ui, r: &egui::Response) {
+    if !r.has_focus() {
+        return;
+    }
+    let key = spinner_kb_id();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let typed_text = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))));
+    let typed = typed_text
+        || ui.data(|d| {
+            d.get_temp::<SpinnerKb>(key)
+                .is_some_and(|prev| prev.id == r.id && prev.typed && (prev.pass == pass || prev.pass + 1 == pass))
+        });
+    ui.data_mut(|d| {
+        d.insert_temp(key, SpinnerKb { id: r.id, typed, pass });
+    });
+}
+
+/// A leftover click on a spinner is not LLLineEditor: Ctrl+Z / Ctrl+Y undo
+/// the object. Typing a number in it still keeps those keys in the field.
+/// Why this exists: after a one-axis linkset stretch the first Ctrl+Z must
+/// reach the object, but the Object tab's spinners keep the keyboard focus
+/// from the drag; without this check a click that typed nothing would
+/// swallow the keys and the press would do nothing.
+pub(crate) fn idle_spinner_history(ctx: &egui::Context) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return false;
+    };
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| {
+        d.get_temp::<SpinnerKb>(spinner_kb_id())
+            .is_some_and(|s| s.id == focused && !s.typed && (s.pass == pass || s.pass + 1 == pass))
+    })
+}
+
 /// What a value control did this frame: changed (live) and / or must be
 /// sent (typed value, end of a drag).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -345,6 +392,7 @@ fn spinner(
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    note_spinner_keyboard(ui, &r);
     // A typed draft and a drag keep the number they already own. The wheel
     // over the row is still eaten, so the panel does not jump underneath.
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
@@ -396,10 +444,18 @@ fn spinner(
         ..Edit::default()
     };
     // TextEdit also reports changed while only its uncommitted text changed.
+    // DragValue may round a number that is only shown to the field's decimals.
+    // That is not a user edit: LLPanelObject::sendScale sends a value that
+    // differs from the object's, so keep the incoming value and send nothing.
     if r.changed() && *v != before {
-        e.changed = true;
-        if !r.dragged() {
-            e.commit = true;
+        let display_same = crate::ui::widgets::clamp_precision(*v, decimals) == crate::ui::widgets::clamp_precision(before, decimals);
+        if display_same && !r.dragged() && !r.drag_stopped() {
+            *v = before;
+        } else {
+            e.changed = true;
+            if !r.dragged() {
+                e.commit = true;
+            }
         }
     }
     if r.drag_stopped() {
@@ -440,8 +496,9 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
+    note_spinner_keyboard(ui, &r);
     let (take, typed_keeps) = wheel_targets(ui, &r);
-    let protect = typed_keeps || r.dragged() || r.drag_stopped();
+    let protect = typed_keeps || r.has_focus() || r.dragged() || r.drag_stopped();
     let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     let delta = scale.saturating_mul(step) + wheel.integer;
     if delta == 0 && !r.dragged() && !r.drag_stopped() && matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) {
