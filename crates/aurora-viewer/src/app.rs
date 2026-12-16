@@ -12725,6 +12725,7 @@ impl App {
             if let Some(ap) = &mut self.autopilot {
                 ap.shift(shift);
             }
+            self.mcp_bridge.shift_walk_target(shift);
             self.scene.tumbleweeds.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {

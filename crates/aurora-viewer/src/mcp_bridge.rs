@@ -441,6 +441,12 @@ impl McpBridge {
         self.pending_saves.iter().map(|s| s.object_uuid)
     }
 
+    pub(super) fn shift_walk_target(&mut self, delta: Vec3) {
+        if let Some(walk) = &mut self.mcp_walk {
+            walk.target += delta;
+        }
+    }
+
     fn check_queue_capacity_for(&self, req: &ViewerRequest) -> Result<(), McpError> {
         let queue: Option<(&'static str, usize)> = match req {
             ViewerRequest::ViewportCapture { .. } => Some(("viewport_capture", self.pending_captures.len())),
@@ -1881,6 +1887,11 @@ impl App {
             request,
             reply_tx,
         } = envelope;
+        // Skip queued requests whose caller already timed out or disconnected
+        // so stale mutations are never executed late.
+        if reply_tx.is_closed() {
+            return;
+        }
         if let Err(err) = self.mcp_bridge.check_queue_capacity_for(&request) {
             let _ = reply_tx.send(Err(err));
             return;
@@ -6731,20 +6742,31 @@ impl App {
                 ));
             }
             self.open_task_notecard(obj_uuid, item_id);
-            let text = self
+            let preview = self
                 .task_notecards
                 .get(&(obj_uuid, item_id))
-                .and_then(|d| d.state.preview_text.as_ref())
-                .and_then(|res| res.as_ref().ok())
-                .cloned()
-                .unwrap_or_default();
-            return Ok(ViewerResponse::Json(json!({
-                "ok": true,
-                "item_id": item_id.to_string(),
-                "object_local_id": lid,
-                "name": meta.name,
-                "text": text,
-            })));
+                .and_then(|d| d.state.preview_text.as_ref());
+            return match preview {
+                None => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "item_id": item_id.to_string(),
+                    "object_local_id": lid,
+                    "name": meta.name,
+                    "loading": true,
+                    "text": null,
+                    "note": "fetching the task notecard: call notecard_read again in a moment",
+                }))),
+                Some(Err(e)) => Err(McpError::InvalidParams(format!(
+                    "task notecard {item_id} on object {lid} could not be read: {e}"
+                ))),
+                Some(Ok(text)) => Ok(ViewerResponse::Json(json!({
+                    "ok": true,
+                    "item_id": item_id.to_string(),
+                    "object_local_id": lid,
+                    "name": meta.name,
+                    "text": text,
+                }))),
+            };
         }
 
         let Some(item) = self.world.inventory.items.get(&item_id) else {

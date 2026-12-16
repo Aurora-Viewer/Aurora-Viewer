@@ -629,6 +629,16 @@ impl LeaseManager {
             return Ok(id);
         }
         if self.auto_acquire {
+            let mode = self.lock_shared().mode;
+            if mode == HumanMode::Hold {
+                return Err(McpError::LeaseConflict {
+                    holder: "the person at the viewer (Hold)".to_owned(),
+                    remaining_secs: 0,
+                });
+            }
+            if mode == HumanMode::Ask {
+                return Err(McpError::NoActiveLease);
+            }
             let ttl = Duration::from_secs(DEFAULT_LEASE_SECONDS);
             let expires_unix_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -890,5 +900,18 @@ mod tests {
             waiting(mgr.acquire_turn("beta", "test", 300, None, true)).reason,
             "approval_timed_out"
         );
+    }
+
+    #[test]
+    fn auto_acquire_respects_hold_and_ask_modes() {
+        let mgr = LeaseManager::new(true);
+        mgr.set_mode(HumanMode::Hold);
+        assert!(matches!(mgr.verify_for_mutation(None), Err(McpError::LeaseConflict { .. })));
+
+        mgr.set_mode(HumanMode::Ask);
+        assert!(matches!(mgr.verify_for_mutation(None), Err(McpError::NoActiveLease)));
+
+        mgr.set_mode(HumanMode::Auto);
+        assert!(mgr.verify_for_mutation(None).is_ok());
     }
 }
