@@ -2,8 +2,8 @@
 //! the Poser's window: 1° a press, 10° with Shift, 0.1° with Ctrl, held
 //! keys repeating. The slow step goes before the app's own chords on these
 //! keys (Close Window on Ctrl+W, a lens shortcut on a rebound key); Quit
-//! keeps its chord (Ctrl+Q), and so do Undo and Redo (Ctrl+Z, Ctrl+Y:
-//! `history_key` reads them first). The six keys are the
+//! keeps its chord (Ctrl+Q), and so do Undo and Redo (Ctrl+Z, Ctrl+Y, on a
+//! turn key too: `history_chord`). The six keys are the
 //! user's (Preferences › Shortcuts › Photo, `keybinds::is_poser`). Aurora's
 //! own, after Anamnesis's QuaternionEditor hotkeys
 //! (Anamnesis/Services/Settings.cs, `QuaternionEditor_Rotate*`).
@@ -22,7 +22,7 @@
 //!                 `turn_keys`              the hold for the next press, then
 //!                                          the presses taken turn the joint
 use super::*;
-use crate::keybinds::{Action, Binding, Input, KeyBindings, Mods};
+use crate::keybinds::{Action, Binding, EditHistory, Input, KeyBindings, Mods};
 use winit::keyboard::KeyCode;
 
 /// Degrees a press turns the joint (Anamnesis's steps).
@@ -50,6 +50,20 @@ fn step_of(ctrl: bool, shift: bool, alt: bool) -> Option<f32> {
         (true, false, false) => Some(STEP_SLOW),
         _ => None,
     }
+}
+
+/// The interface's name for a key the app read.
+fn named(input: &Input) -> Option<egui::Key> {
+    match input {
+        Input::Key(name) => egui::Key::from_name(name),
+        Input::Mouse(_) => None,
+    }
+}
+
+/// Whether the key with these modifiers is Undo's or Redo's chord, which a
+/// turn bound to Z or Y leaves alone: the slow step is not worth them.
+fn history_chord(key: egui::Key, mods: Mods) -> bool {
+    EditHistory::from_key(key, mods).is_some()
 }
 
 /// The turn keys as the user set them, with Quit's chords, which they
@@ -85,10 +99,6 @@ impl TurnKeys {
     /// interface's name for it, as `turn_of` matches (the keypad's 1 is the
     /// digit row's there).
     fn turns(&self, input: &Input) -> bool {
-        let named = |input: &Input| match input {
-            Input::Key(name) => egui::Key::from_name(name),
-            Input::Mouse(_) => None,
-        };
         let Some(key) = named(input) else {
             return false;
         };
@@ -206,7 +216,15 @@ impl Editor {
                 if keys.quit.iter().any(|b| b.matches_egui(key, physical_key, m)) {
                     return true;
                 }
-                let Some(step) = step_of(m.command || m.ctrl, m.shift, m.alt) else {
+                let mods = Mods {
+                    ctrl: m.command || m.ctrl,
+                    shift: m.shift,
+                    alt: m.alt,
+                };
+                if history_chord(key, mods) {
+                    return true;
+                }
+                let Some(step) = step_of(mods.ctrl, mods.shift, mods.alt) else {
                     return true;
                 };
 
@@ -255,7 +273,9 @@ impl Editor {
         }
 
         let (keys, input) = (TurnKeys::of(kb), Input::key(code));
-        keys.turns(&input) && !keys.quits(&input, mods) && step_of(mods.ctrl, mods.shift, mods.alt).is_some()
+        let history = named(&input).is_some_and(|key| history_chord(key, mods));
+
+        keys.turns(&input) && !keys.quits(&input, mods) && !history && step_of(mods.ctrl, mods.shift, mods.alt).is_some()
     }
 
     /// This frame's turn keys: held while the pointer is over the window,
@@ -276,15 +296,16 @@ impl Editor {
             && !ctx.egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer()).is_none();
-        // a key let go ends its undo step
-        if self.poser.turned.is_some_and(|key| !ctx.input(|i| i.key_down(key))) {
-            self.poser.turned = None;
-        }
-
         for press in std::mem::take(&mut self.poser.presses) {
             let joined = joins(self.poser.turned, press.key, press.repeat);
             self.poser.turned = Some(press.key);
             self.turn_joint(rig, frame, press.axis, press.degrees, joined);
+        }
+
+        // a key let go ends its undo step: after the presses, so that a
+        // last repeat that came with the release stays in it
+        if self.poser.turned.is_some_and(|key| !ctx.input(|i| i.key_down(key))) {
+            self.poser.turned = None;
         }
 
         // the pointer gone: the next turn is a step of its own
@@ -603,6 +624,70 @@ mod tests {
         let (presses, left) = taken(&mut editor, &kb, events);
         assert!(presses.is_empty());
         assert_eq!(left, 3);
+    }
+
+    #[test]
+    fn undo_and_redo_keep_their_chords_on_a_turn_key() {
+        use egui::Modifiers as M;
+
+        let mut kb = us_keys();
+        kb.set(Action::PoserTurnYPlus, 0, Some(alone(KeyCode::KeyZ)));
+        kb.set(Action::PoserTurnYMinus, 0, Some(alone(KeyCode::KeyY)));
+        let mut editor = Editor {
+            poser: State {
+                active: true,
+                turn_keys: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+
+        // Ctrl+Z and Ctrl+Y stay Undo and Redo; Z alone turns
+        let events = vec![
+            press(egui::Key::Z, M::CTRL),
+            press(egui::Key::Y, M::CTRL),
+            press(egui::Key::Z, M::NONE),
+        ];
+        let (presses, left) = taken(&mut editor, &kb, events);
+        assert_eq!(presses.len(), 1);
+        assert_eq!(presses[0].degrees, STEP);
+        assert_eq!(left, 2);
+
+        // and the app does not hand them to the Poser either
+        assert!(!editor.poser_takes_key(&kb, KeyCode::KeyZ, ctrl));
+        assert!(!editor.poser_takes_key(&kb, KeyCode::KeyY, ctrl));
+        assert!(editor.poser_takes_key(&kb, KeyCode::KeyZ, Mods::default()));
+    }
+
+    #[test]
+    fn a_repeat_that_comes_with_its_release_stays_in_the_holds_step() {
+        let (world, mut editor) = super::super::tests::selected_fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = editor.editor_frame(&world).unwrap();
+        let steps = |editor: &Editor| editor.poser.sessions[&world.agent_id].undo.len();
+
+        // A held: its press made the step
+        editor.turn_joint(&rig, &frame, 0, STEP, false);
+        editor.poser.turned = Some(egui::Key::A);
+        let held = steps(&editor);
+
+        // the last repeat and the release in one frame: the key is up
+        editor.poser.presses = vec![Press {
+            key: egui::Key::A,
+            repeat: true,
+            axis: 0,
+            degrees: STEP,
+        }];
+        let ctx = egui::Context::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            editor.turn_keys(ui.ctx(), &rig, &frame);
+        }));
+        assert_eq!(steps(&editor), held, "one Undo takes the whole hold");
+        assert_eq!(editor.poser.turned, None, "the hold is over");
     }
 
     #[test]

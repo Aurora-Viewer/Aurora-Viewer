@@ -30642,13 +30642,15 @@ impl ApplicationHandler for App {
                         return;
                     }
                     // the photo viewfinder's keys (the shutter, its menu…),
-                    // judged by the window the key came from
+                    // judged by the window the key came from: not a key the Poser
+                    // holds, which would also set the lens
                     let from_inventory = from_outside
                         && self
                             .outside
                             .viewport_of(id)
                             .is_some_and(|from| ui::widgets::photo_window_outside(&self.egui_ctx, from));
                     if behind.is_none()
+                        && !poser_key
                         && photo_inventory::viewfinder_hears(from_inventory, self.egui_ctx.egui_wants_keyboard_input())
                         && self.viewfinder_key(code, &ke.logical_key, pressed, ke.repeat)
                     {
