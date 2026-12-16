@@ -872,6 +872,7 @@ pub struct App {
     /// world focuses the camera, as with Alt (LLToolCamera).
     controls_ui: ui::controls::ControlsUi,
     controls_held: Vec<Action>,
+    controls_pad_yaw: f32,
     /// AURORA_DEMO_CONTROLS=compact… and movement-compact: the compact forms
     /// of the run, never saved; `None` until the window is drawn
     demo_compact: Option<controls::DemoCompact>,
@@ -2414,6 +2415,7 @@ impl App {
             always_run: false,
             controls_ui: Default::default(),
             controls_held: Vec::new(),
+            controls_pad_yaw: 0.0,
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
@@ -10450,7 +10452,8 @@ impl App {
         }
         let joystick_up =
             self.camera.free().is_none() && (self.joystick.motion.axes[2] > 0.0 || self.joystick.motion.jump || self.joystick.motion.rise);
-        let player_movement_input = i.forward
+        let player_movement_input = self.controls_pad_yaw != 0.0
+            || i.forward
             || i.back
             || i.strafe_left
             || i.strafe_right
@@ -10472,6 +10475,7 @@ impl App {
         self.joystick_avatar(&mut i);
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
+        i.joystick_yaw += self.controls_pad_yaw;
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
         }

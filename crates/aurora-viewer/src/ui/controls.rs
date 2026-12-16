@@ -279,6 +279,8 @@ pub enum ControlAction {
 pub struct Output {
     /// Actions held by the buttons and the joysticks this frame.
     pub held: Vec<Action>,
+    /// Movement pad yaw in radians per second (positive turns left).
+    pub pad_yaw: f32,
     pub actions: Vec<ControlAction>,
     /// The free camera's joysticks: move (x right, y forward) and look
     /// (x right, y up), each from -1 to 1.
@@ -1358,7 +1360,7 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
     ];
     let width = 4.0 * PAD_BUTTON + 3.0 * 4.0 + 12.0;
     let drag_id = ui.scope_id().with("movement-pad-press");
-    let mut held = Vec::new();
+    let mut buttons = Vec::new();
     for row in rows {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1372,22 +1374,24 @@ fn pad(ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Output) {
                     Some(b) => format!("{} ({})", tr_key(tip), b.label()),
                     None => tr_key(tip).to_owned(),
                 };
-                if pad_button(ui, p, icon, &tip, binding.as_ref(), action, drag_id) {
-                    held.push(action);
-                }
+                let (_, response) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                buttons.push((response, icon, tip, binding, action));
             }
         });
     }
-    // Forward and Back (and the other opposite pairs) cancel each other.
-    // The button under the pointer wins, so dragging from Forward onto Back
-    // walks backward instead of stopping.
-    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let marked = |key: &str| {
-        ui.data(|d| d.get_temp::<(u64, Action)>(drag_id.with(key)))
-            .filter(|(at, _)| *at == frame)
-            .map(|(_, action)| action)
-    };
-    out.held.extend(pad_without_opposites(held, marked("origin"), marked("under")));
+    let responses: Vec<_> = buttons
+        .iter()
+        .map(|(response, _, _, _, action)| (response.clone(), *action))
+        .collect();
+    let (held, yaw) = pad_gesture(ui, drag_id, &responses);
+    for (response, icon, tip, binding, action) in buttons {
+        pad_button(ui, p, icon, &tip, binding.as_ref(), response, held.contains(&action));
+    }
+    out.held.extend(
+        held.into_iter()
+            .filter(|action| yaw == 0.0 || !matches!(action, Action::Left | Action::Right)),
+    );
+    out.pad_yaw += yaw;
 }
 
 /// Drop the button the press started on when the pointer is on its opposite.
@@ -2013,54 +2017,121 @@ fn square_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str) -> bool 
         .clicked()
 }
 
-/// One of the movement buttons: its icon, its key in the corner, lit while
-/// held. A primary press that starts on a button keeps that button held
-/// until the button is released, including across the gap and outside the
-/// pad, and also holds the pad button currently under the pointer.
+/// A captured movement-pad press. Forward and Back use its starting point
+/// as a joystick origin; other buttons retain their held direction.
 #[derive(Clone, Copy)]
 struct PadPress {
     frame: u64,
-    origin: egui::Id,
+    origin: Action,
+    position: Pos2,
+    time: f64,
 }
 
-fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, action: Action, drag_id: egui::Id) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
-    // Continue only a primary press observed on this pad in consecutive frames.
-    // A hidden pad may miss a release; a fresh press must start on a visible button.
+/// Resolve the entire pad before painting any button, so opposite fills and
+/// movement always agree. Keep the existing layer coverage check.
+fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Action)]) -> (Vec<Action>, f32) {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let (down, pressed) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
-    let started_here = pressed && resp.is_pointer_button_down_on() && resp.contains_pointer();
+    let (down, pressed, pos, time) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.primary_pressed(),
+            i.pointer.interact_pos(),
+            i.time,
+        )
+    });
+    let started = buttons
+        .iter()
+        .find(|(resp, _)| pressed && resp.is_pointer_button_down_on() && resp.contains_pointer());
     let gesture = ui.data_mut(|d| {
         let last = d.get_temp::<PadPress>(drag_id);
         let continuing = down && last.is_some_and(|last| last.frame == frame || (!pressed && last.frame + 1 == frame));
-        let gesture = if started_here {
-            Some(PadPress { frame, origin: resp.id })
-        } else if continuing {
-            last.map(|last| PadPress {
+        let gesture = if let Some((_, action)) = started {
+            pos.map(|position| PadPress {
                 frame,
-                origin: last.origin,
+                origin: *action,
+                position,
+                time,
             })
+        } else if continuing {
+            last.map(|last| PadPress { frame, ..last })
         } else {
             None
         };
         if let Some(gesture) = gesture {
             d.insert_temp(drag_id, gesture);
-            if gesture.origin == resp.id {
-                d.insert_temp(drag_id.with("origin"), (frame, action));
-            }
-        }
-        if resp.contains_pointer() {
-            d.insert_temp(drag_id.with("under"), (frame, action));
+        } else {
+            d.remove::<PadPress>(drag_id);
         }
         gesture
     });
-    // A window drawn over a button (a different egui layer) is not the pad.
-    // The gap and the area outside the pad are, so the button the press
-    // started on stays held there.
     let covered = ui
         .input(|i| i.pointer.interact_pos())
         .is_some_and(|pos| ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != ui.layer_id()));
-    let held = !covered && gesture.is_some_and(|gesture| gesture.origin == resp.id || resp.contains_pointer());
+    if covered {
+        return (Vec::new(), 0.0);
+    }
+    let Some(gesture) = gesture else { return (Vec::new(), 0.0) };
+    let under = buttons.iter().find(|(resp, _)| resp.contains_pointer()).map(|(_, action)| *action);
+    if matches!(gesture.origin, Action::Forward | Action::Back) {
+        let (mut held, amount) = pad_joystick(gesture.origin, pos.unwrap_or(gesture.position) - gesture.position);
+        // The button under the pointer still wins for Forward and Back, so
+        // dragging from Forward onto Back walks backward even though Back
+        // sits above the joystick's lower threshold.
+        if let Some(under) = under
+            && under != gesture.origin
+            && pad_opposes(gesture.origin, under)
+        {
+            held.retain(|action| !matches!(action, Action::Forward | Action::Back));
+            held.push(under);
+        }
+        let full = crate::agent::MoveInput {
+            turn_left: true,
+            turn_held: (time - gesture.time).max(0.0) as f32,
+            ..Default::default()
+        }
+        .keyboard_yaw();
+        return (held, amount * full);
+    }
+    let mut held = vec![gesture.origin];
+    if let Some(under) = under
+        && under != gesture.origin
+    {
+        held.push(under);
+    }
+    (pad_without_opposites(held, Some(gesture.origin), under), 0.0)
+}
+
+/// LLJoystickAgentTurn::onHeldDown / LLJoystick::updateSlop
+/// (indra/newview/lljoystickbutton.cpp): egui's downward y reverses dy.
+fn pad_joystick(origin: Action, delta: Vec2) -> (Vec<Action>, f32) {
+    let dy = if origin == Action::Forward {
+        1.5 * PAD_BUTTON
+    } else {
+        -1.5 * PAD_BUTTON
+    } - delta.y;
+    let amount = if delta.x == 0.0 {
+        0.0
+    } else {
+        -(delta.x / dy.abs()).clamp(-1.0, 1.0)
+    };
+    let mut held = Vec::new();
+    if dy > PAD_BUTTON {
+        held.push(Action::Forward);
+    }
+    if dy < -PAD_BUTTON {
+        held.push(Action::Back);
+    }
+    if amount > 0.0 {
+        held.push(Action::Left);
+    }
+    if amount < 0.0 {
+        held.push(Action::Right);
+    }
+    (held, amount)
+}
+
+fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Option<&Binding>, resp: egui::Response, held: bool) {
+    let rect = resp.rect;
     let resp = resp.on_hover_text(tip);
     let fill = if held {
         p.violet
@@ -2090,7 +2161,6 @@ fn pad_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, binding: Op
             }
         }
     }
-    held
 }
 
 fn paint_icon(ui: &egui::Ui, icon: &str, center: Pos2, size: f32, tint: egui::Color32) {
@@ -2474,17 +2544,25 @@ mod tests {
                         return;
                     }
                     let drag_id = ui.scope_id().with("movement-pad-test");
+                    let mut buttons = Vec::new();
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 40.0;
                         ui.horizontal(|ui| {
-                            held[0] = pad_button(ui, &p, "arrow-up", "", None, Action::Forward, drag_id);
+                            let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                            buttons.push((resp, Action::Up));
                             rects[0] = ui.min_rect();
                         });
                         ui.horizontal(|ui| {
-                            held[1] = pad_button(ui, &p, "rotate-2", "", None, Action::Left, drag_id);
+                            let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                            buttons.push((resp, Action::Left));
                             rects[1] = ui.min_rect();
                         });
                     });
+                    let (effective, _) = pad_gesture(ui, drag_id, &buttons);
+                    held = [effective.contains(&Action::Up), effective.contains(&Action::Left)];
+                    for (resp, action) in buttons {
+                        pad_button(ui, &p, "arrow-up", "", None, resp, effective.contains(&action));
+                    }
                     if let Some(rect) = cover {
                         egui::Area::new(egui::Id::unique("cover-pad-button"))
                             .order(egui::Order::Foreground)
@@ -2554,6 +2632,40 @@ mod tests {
             [false, false],
             "a new press started while the pad was closed"
         );
+    }
+
+    #[test]
+    fn movement_joystick_turns_gradually_and_crosses_thresholds() {
+        let forward = |x, y| pad_joystick(Action::Forward, Vec2::new(x, y));
+        assert_eq!(forward(0.0, 0.0), (vec![Action::Forward], 0.0));
+        assert_eq!(forward(-15.0, 0.0), (vec![Action::Forward, Action::Left], 0.25));
+        assert_eq!(forward(-30.0, 0.0).1, 0.5);
+        assert_eq!(forward(-60.0, 0.0).1, 1.0);
+        assert_eq!(forward(-600.0, 0.0).1, 1.0);
+        assert_eq!(forward(30.0, 0.0).1, -0.5);
+        assert!(forward(0.0, 20.0).0.is_empty());
+        assert!(!forward(0.0, 44.0).0.contains(&Action::Forward), "Forward is unlit over Back");
+        assert_eq!(forward(0.0, 101.0).0, vec![Action::Back]);
+        assert_eq!(forward(0.0, 60.0).1, 0.0);
+        assert_eq!(pad_joystick(Action::Back, Vec2::ZERO).0, vec![Action::Back]);
+        assert!(pad_joystick(Action::Back, Vec2::new(0.0, -20.0)).0.is_empty());
+        assert_eq!(pad_joystick(Action::Back, Vec2::new(0.0, -101.0)).0, vec![Action::Forward]);
+    }
+
+    #[test]
+    fn all_opposite_pairs_light_only_the_effective_direction() {
+        for (a, b) in [
+            (Action::Forward, Action::Back),
+            (Action::Left, Action::Right),
+            (Action::StrafeLeft, Action::StrafeRight),
+            (Action::Up, Action::Down),
+        ] {
+            for (origin, under) in [(a, b), (b, a)] {
+                let effective = pad_without_opposites(vec![origin, under], Some(origin), Some(under));
+                assert_eq!(effective, vec![under]);
+                assert!(!effective.contains(&origin));
+            }
+        }
     }
 
     #[test]
