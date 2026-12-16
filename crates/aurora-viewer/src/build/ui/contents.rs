@@ -138,7 +138,11 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         return;
     };
     tool.request_contents(world, idx, false);
+    // New Script and Reset Scripts ask to own the object or be in its
+    // group (LLPanelContents::getState); deleting an item inside asks only
+    // the object's modify right (LLTaskInvFVBridge::isItemRemovable, #3701)
     let editable = tool.contents_editable(world, idx);
+    let removable = tool.contents_removable(world, idx);
     let single = tool.roots(world).len() == 1 || tool.sel_prims(world).len() == 1;
     // LLPanelContents::getState: the Lua choice only where the object's region runs SLua
     let lua_region = world
@@ -286,7 +290,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                     let items = tool.contents.objects.get(&object_id).map(|inv| inv.items.as_slice()).unwrap_or(&[]);
                     root_row(ui, p, world, object_id, items, item_count, loading, owned);
                 } else if let Some(item) = row_item(tool, object_id, row - 1) {
-                    item_row(ui, p, tool, world, idx, object_id, &item, editable);
+                    item_row(ui, p, tool, world, idx, object_id, &item, removable);
                 }
             }
             // A renamer scrolled out of sight keeps its row drawn, so it keeps
@@ -299,7 +303,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 let top = row_top(ui.max_rect().top(), index + 1, visible.start, pitch);
                 let rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), top), egui::vec2(ui.max_rect().width(), row_height));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-                    item_row(ui, p, tool, world, idx, object_id, &item, editable);
+                    item_row(ui, p, tool, world, idx, object_id, &item, removable);
                 });
             }
             // The faint line along the items, under the root folder:
@@ -441,11 +445,11 @@ fn item_row(
     idx: usize,
     object_id: uuid::Uuid,
     item: &TaskItem,
-    editable: bool,
+    removable: bool,
 ) {
     // the seat held by RLVa takes nothing in and lets nothing out, but its
     // items keep their names and their scripts their switch
-    let items_editable = editable || tool.contents_items_editable(world, idx);
+    let items_editable = removable || tool.contents_items_editable(world, idx);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         widgets::inventory_spacing(ui);
@@ -550,7 +554,7 @@ fn item_row(
             ) {
                 contents_selection::begin_rename(tool, world, object_id, item.item_id);
             }
-            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                 contents_selection::delete_selected(tool, world);
             }
             // a no-copy item leaves the object: the row says so
