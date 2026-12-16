@@ -4206,7 +4206,7 @@ fn the_starting_point_moves_resets_but_not_saves() {
 
     // stopped: nothing to keep
     editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
-    editor.set_starting_point();
+    editor.set_starting_point(&rig, &frame);
     let session = &editor.poser.sessions[&world.agent_id];
     assert!(Arc::ptr_eq(&session.base, &session.capture));
 
@@ -4217,7 +4217,7 @@ fn the_starting_point_moves_resets_but_not_saves() {
     pose.rotations[elbow] = bend * pose.rotations[elbow];
     pose.positions[wrist] += shift;
     let set = session.pose.clone();
-    editor.set_starting_point();
+    editor.set_starting_point(&rig, &frame);
     let session = &editor.poser.sessions[&world.agent_id];
     assert!(!session.edited(elbow) && !session.edited(wrist), "nothing edited from there");
 
@@ -4256,7 +4256,7 @@ fn a_starting_point_holds_no_lock() {
     let pose = Arc::make_mut(&mut session.pose);
     pose.rotations[elbow] = Quat::from_rotation_z(0.5) * pose.rotations[elbow];
     pose.locks.insert(wrist, Mat4::IDENTITY);
-    editor.set_starting_point();
+    editor.set_starting_point(&rig, &frame);
 
     // the pin is still there to take off: Reset pose does, as the joint's
     // and the tab's resets do
@@ -4269,6 +4269,36 @@ fn a_starting_point_holds_no_lock() {
         !editor.reset_available(&rig, controls::Operation::ResetAll),
         "nothing left to reset"
     );
+}
+#[test]
+fn a_starting_point_is_the_pose_a_pin_shows() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (shoulder, wrist) = (rig.names["mShoulderLeft"], rig.names["mWristLeft"]);
+    let place = |pose: &SubjectPose| pose.matrices(&rig, frame.model)[wrist].w_axis.truncate();
+
+    // the wrist pinned where it is, then the shoulder turned as a slider
+    // does: the stored channels are not the solved ones
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.locks.insert(wrist, pose.matrices(&rig, frame.model)[wrist]);
+    pose.rotations[shoulder] = Quat::from_rotation_z(0.4) * pose.rotations[shoulder];
+    let shown = place(&session.pose);
+
+    // the click changes nothing on screen and leaves no joint edited
+    editor.set_starting_point(&rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(place(&session.pose).distance(shown) < 1e-4);
+    assert!((0..rig.len()).all(|b| !session.edited(b)), "nothing edited from there");
+
+    // Reset pose takes the pin off and the wrist stays where it was shown
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.locks.is_empty());
+    let moved = place(&session.pose).distance(shown);
+    assert!(moved < 1e-3, "the wrist moved {moved} m");
 }
 #[test]
 fn a_reset_is_offered_for_what_only_an_export_shows() {
@@ -4332,6 +4362,7 @@ fn a_group_reset_with_nothing_to_reset_keeps_redo() {
 fn a_starting_point_keeps_the_pose_counted_and_its_other_bones_listed() {
     let (world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
     let (elbow, wing) = (rig.names["mElbowLeft"], rig.names["mWing1Left"]);
     assert_eq!(editor.posed_total(&rig), 0);
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
@@ -4341,7 +4372,7 @@ fn a_starting_point_keeps_the_pose_counted_and_its_other_bones_listed() {
         pose.rotations[bone] = Quat::from_rotation_z(0.5) * pose.rotations[bone];
     }
     assert_eq!(editor.posed_total(&rig), 2);
-    editor.set_starting_point();
+    editor.set_starting_point(&rig, &frame);
 
     // no joint is edited, yet closing would still lose two
     let session = &editor.poser.sessions[&world.agent_id];

@@ -669,7 +669,7 @@ impl Editor {
                 .on_hover_text(aurora_i18n::text("poser-starting-point-tip"))
                 .on_disabled_hover_text(aurora_i18n::text("poser-starting-point-tip"));
             if button.clicked() {
-                self.set_starting_point();
+                self.set_starting_point(rig, frame);
             }
         });
     }
@@ -683,14 +683,14 @@ impl Editor {
             .is_some_and(|s| (0..rig.len()).any(|b| s.edited(b)))
     }
     /// The subject's pose becomes the starting point of its resets.
-    pub(super) fn set_starting_point(&mut self) {
+    pub(super) fn set_starting_point(&mut self, rig: &Rig, frame: &Frame) {
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return;
         };
         if !session.enabled {
             return;
         }
-        session.set_starting_point();
+        session.set_starting_point(rig, frame.model);
         self.refresh = true;
     }
 }
