@@ -29819,7 +29819,7 @@ mod tests {
             let o = world.objects.get_mut_untracked(idx).unwrap();
             o.sound.id = asset;
             o.sound.flags = 0;
-            o.sound_asked = Some(now - std::time::Duration::from_secs(11));
+            o.sound_asked = Some(now - crate::scene::sounds::ONE_SHOT_PATIENCE - std::time::Duration::from_secs(1));
         }
         suppressed.insert(child);
         restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);

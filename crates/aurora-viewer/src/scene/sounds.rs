@@ -62,9 +62,12 @@ const MIN_DISTANCE: f32 = 1.0;
 /// AUDIO_LEVEL_ROLLOFF / AUDIO_LEVEL_UNDERWATER_ROLLOFF.
 const ROLLOFF: f32 = 1.0;
 const UNDERWATER_ROLLOFF: f32 = 5.0;
-/// A one-shot sound not loaded by then is dropped (a late sound would be
-/// out of place).
-pub(crate) const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(10);
+/// A one-shot sound not played by then is dropped (a late sound would
+/// be out of place): fifteen seconds, the postponed-sound delay of the
+/// Second Life viewer and Firestorm (`PostponedSoundData::
+/// MAXIMUM_PLAY_DELAY`, indra/newview/llviewermessage.cpp), the same
+/// delay a loop waits out at a crossing.
+pub(crate) const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(15);
 /// Decoded sounds kept in memory besides the interface ones: the oldest
 /// unused goes first past this count (LL_MAX_AUDIO_BUFFERS and
 /// LLAudioEngine::getFreeBuffer, llaudio/llaudioengine.cpp)...
@@ -2458,16 +2461,16 @@ mod tests {
         let first_voice = sounds.sources[&child].playing.expect("one-shot playing").voice;
         let loop_voice = sounds.sources[&root].playing.expect("loop playing").voice;
         // rejected near the deadline: inside the patience it starts again
-        sounds.reconcile_dropped(&[first_voice], now + Duration::from_secs(9));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(9));
+        sounds.reconcile_dropped(&[first_voice], now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
         let retry_voice = sounds.sources[&child]
             .playing
             .expect("one-shot restarted inside its patience")
             .voice;
         assert_ne!(retry_voice, first_voice);
         // rejected again after the original deadline: no restart
-        sounds.reconcile_dropped(&[retry_voice], now + Duration::from_secs(11));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        sounds.reconcile_dropped(&[retry_voice], now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
         assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
         // a loop rejected at any time retries freely
@@ -2505,12 +2508,12 @@ mod tests {
         assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
         // re-applied unchanged, as the next object updates do
         sounds.set_attached(None, child, oneshot, 0.6, 0);
-        sounds.update(None, &world, &listener, now + Duration::from_secs(9));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
         assert!(sounds.sources[&child].pending.is_some(), "still pending inside its patience");
         // the parent arrives after the original deadline: no late start,
         // however often the sound was re-applied meanwhile
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
-        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
         assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
     }
@@ -2624,8 +2627,8 @@ mod tests {
         sounds.set_attached(None, child, second, 0.6, FLAG_QUEUE);
         assert_eq!(sounds.sources[&child].queued, Some(second));
         // rejected past its deadline: expiry promotes the successor
-        sounds.reconcile_dropped(&[voice], now + Duration::from_secs(11));
-        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        sounds.reconcile_dropped(&[voice], now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
+        sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         let s = &sounds.sources[&child];
         assert!(s.playing.is_some() && s.sound == second, "the successor starts on expiry");
         assert_eq!(s.queued, None);
@@ -2691,7 +2694,7 @@ mod tests {
         let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         assert!(sounds.sources.contains_key(&missing), "the loop waits out its missing object");
-        // a one-shot replaces it 14 s into the absence: its own 10 s run
+        // a one-shot replaces it 14 s into the absence: its own patience run
         sounds.set_attached(None, missing, asset, 0.6, 0);
         sounds.update(None, &world, &listener, now + Duration::from_secs(14));
         assert!(
