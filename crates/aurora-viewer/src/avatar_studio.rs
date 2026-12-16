@@ -333,6 +333,22 @@ impl Studio {
         }
     }
 
+    /// VTuber mode's framing: the camera in front of the avatar, its view
+    /// as high as the part framed. `head` is the head's height over the
+    /// floor; the eased focus and distance glide there.
+    pub fn frame_vtuber(&mut self, head: f32, framing: crate::vtuber::Framing) {
+        let (focus, visible) = match framing {
+            crate::vtuber::Framing::Head => (head - 0.08, 0.62),
+            crate::vtuber::Framing::Waist => (head - 0.38, 1.25),
+            crate::vtuber::Framing::Full => (self.height * 0.5, self.height * 1.15),
+        };
+        self.target_height = focus;
+        self.target_distance = (visible * 0.5 / (FOV * 0.5).tan()).max(MIN_DISTANCE);
+        self.target_pan = Vec2::ZERO;
+        self.yaw = self.facing;
+        self.tilt = -BASE_ELEVATION;
+    }
+
     pub fn inspect_feet(&mut self) {
         self.target_height = 0.08;
         self.zoom(1.0);

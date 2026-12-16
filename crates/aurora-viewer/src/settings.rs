@@ -1603,6 +1603,8 @@ pub struct Settings {
     pub rlva_enabled: bool,
     pub rlva: crate::world::rlva::preferences::Preferences,
     pub poser: crate::ik_edit::poser::Config,
+    /// VTuber mode: the webcam, what it tracks, the background.
+    pub vtuber: crate::vtuber::Settings,
     /// The pose stand's lock and last pose (FSPoseStandLock,
     /// FSPoseStandLastSelectedPose).
     pub pose_stand: crate::pose_stand::Settings,
@@ -3229,6 +3231,7 @@ impl Default for Settings {
             rlva_enabled: false,
             rlva: Default::default(),
             poser: Default::default(),
+            vtuber: Default::default(),
             pose_stand: Default::default(),
             autoresponse: Default::default(),
             autoresponse_imported: false,

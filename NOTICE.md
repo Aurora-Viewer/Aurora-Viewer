@@ -978,6 +978,56 @@ changed: rewritten in WGSL and Rust.
   `examples/vulkan.rs` of the openxrs crate, by Benjamin Saunders and its
   contributors (MIT OR Apache-2.0, used here under Apache-2.0).
 
+## MediaPipe models
+
+VTuber mode's tracking (`crates/aurora-vtuber`) runs Google's MediaPipe
+models, under the Apache License, Version 2.0
+(<http://www.apache.org/licenses/LICENSE-2.0>), Copyright 2023 The
+MediaPipe Authors. They come unchanged from Google's model files
+(`storage.googleapis.com/mediapipe-models`: face_landmarker,
+hand_landmarker, pose_landmarker_full, float16), converted from TFLite to
+ONNX with tf2onnx: `face_detector`, `face_landmarks_detector`,
+`face_blendshapes`, `hand_detector`, `hand_landmarks_detector`,
+`pose_landmarks_detector` (`crates/aurora-vtuber/models`). The pipeline follows MediaPipe's graphs
+(anchors, crops, landmark projection; Apache-2.0), rewritten in Rust.
+
+## OpenSeeFace
+
+VTuber mode's OpenSeeFace face tracking (`crates/aurora-vtuber/src/osf.rs`)
+ports OpenSeeFace's tracker (`tracker.py`), and its three models
+(`crates/aurora-vtuber/models/osf_*.onnx`: lm_model3, mnv3_detection,
+mnv3_gaze32_split, with ONNX Runtime's fused convolutions written back as
+standard ones, the weights unchanged) come from it
+(<https://github.com/emilianavt/OpenSeeFace>), under this licence:
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2019, Emiliana (https://twitter.com/Emiliana_vt / https://github.com/emilianavt/)
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## MIT notices
 
 The code and data below are under the MIT License. Their copyright notices

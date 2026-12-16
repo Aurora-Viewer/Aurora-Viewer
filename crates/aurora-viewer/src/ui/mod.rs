@@ -252,6 +252,8 @@ pub struct Panels {
     pub gestures: bool,
     pub appearance: bool,
     pub avatar_studio: bool,
+    /// VTuber mode's window (vtuber/).
+    pub vtuber: bool,
     pub ao: bool,
     pub ao_mini: bool,
     pub people_tab: u8,
@@ -370,6 +372,7 @@ impl Panels {
             gestures: false,
             appearance: settings.show_appearance,
             avatar_studio: false,
+            vtuber: false,
             ao: settings.show_ao,
             ao_mini: false,
             people_tab: settings.people_tab.min(1),
