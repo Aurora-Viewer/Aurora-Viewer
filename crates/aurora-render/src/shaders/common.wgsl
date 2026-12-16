@@ -3316,14 +3316,15 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         blend_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
-        let dist = length(to_l);
         let radius = lt.pos_radius.w;
-        if (dist < radius) {
+        let dist2 = dot(to_l, to_l);
+        if (dist2 < radius * radius) {
+            let dist = sqrt(dist2);
             let ll_h = hv3(to_l / max(dist, 1e-4));
             let lnl_h = max(dot(n_h, ll_h), hf(0.0));
             if (lnl_h > hf(0.0)) {
                 let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
-                if (atten_h < hf(0.04)) { continue; }
+                if (atten_h < hf(0.055)) { continue; }
                 let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
                     blend_lights_done += 1u;
@@ -3387,7 +3388,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient
         // occlusion only), in one walk of the probes
-        let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), !legacy, true, hemi);
+        let want_spec_probe = !legacy && (env_rough <= 0.75 || metallic >= 0.05);
+        let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), want_spec_probe, true, hemi);
         if (s.a.w > 0.0) {
             amb = s.a.rgb * probe_pass_ambiance();
         }
@@ -4257,17 +4259,21 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
+    var classic_iters = 0u;
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        if (classic_iters >= select(16u, 8u, in_blend_shade)) { break; }
+        classic_iters += 1u;
         let lt = shared_light(i, share);
         let to_l = lt.pos_radius.xyz - world_pos;
-        let dist = length(to_l);
         let radius = lt.pos_radius.w;
-        if (dist < radius) {
+        let dist2 = dot(to_l, to_l);
+        if (dist2 < radius * radius) {
+            let dist = sqrt(dist2);
             let ll = to_l / max(dist, 1e-4);
             let lnl = max(dot(n, ll), 0.0);
             if (lnl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                if (atten < 0.04) { continue; }
+                if (atten < 0.055) { continue; }
                 let intensity = atten * lt.color_falloff.rgb;
                 if (fast_matte) {
                     col += intensity * clamp(lnl * (diff_pi + f0 * 0.12), vec3<f32>(0.0), vec3<f32>(10.0));
