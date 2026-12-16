@@ -2553,6 +2553,12 @@ mod tests {
         assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
         // the watchdog's keys are no rows of their own
         assert!(!body.contains("start_step") && !body.contains("start_pipelines"), "{body}");
+        // a window shown and frozen from its first frame: its freeze's
+        // stacks, even with none read, never the start's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Where the start stood"), "{body}");
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
         // a window that was shown: no step and no start stacks, whatever
         // file a stopped removal left
         std::fs::write(dir.join("alive.txt"), "tick=1099\nresponsive=1099\n").unwrap();

@@ -1774,6 +1774,10 @@ mod tests {
             std::fs::write(dir.join(name), []).unwrap();
         }
         assert!(ended_by_update(&dir, 1, || true), "the empty traces of a start");
+        // a start's stacks are no record of its own end: a start the
+        // helper waited out has them too (`watchdog::START_STACKS_AFTER`)
+        std::fs::write(dir.join(watchdog::START_STACKS), "Start: no window after 90 s\n").unwrap();
+        assert!(ended_by_update(&dir, 1, || true), "a start's stacks");
         // no rollback said, or another exit code (a crash's exception)
         assert!(!ended_by_update(&dir, 1, || false));
         assert!(!ended_by_update(&dir, 0xC0000005, || true));
