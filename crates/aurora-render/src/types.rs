@@ -3191,6 +3191,22 @@ pub struct RenderStats {
     /// inside a pass): the terrain and sky are in the objects' time, the
     /// water surface, glow and wet ground in the blended faces'.
     pub gpu_by_pass: bool,
+    /// Packet index (`FramePacket::index`) of the frame `cpu_phases` and
+    /// `render_started` below belong to: the profile timeline's frame
+    /// number for the render lane.
+    pub frame_index: u64,
+    /// When this result's renderer began its acquire step, on the same
+    /// monotonic clock as the viewer's instants (the profile timeline's
+    /// render lane start); None when no frame was drawn for this result.
+    pub render_started: Option<std::time::Instant>,
+    /// Packet index the GPU times belong to (`gpu_elements`, `gpu_spans`):
+    /// a timestamp readback comes back frames after its frame was drawn.
+    pub gpu_frame_index: Option<u64>,
+    /// The spans `gpu_elements` are summed from: (element in
+    /// [`GpuElement::ALL`] order, start from the frame's first GPU
+    /// timestamp and duration, both ms). For the profile timeline; only
+    /// made with the timestamps (the frame timer runs).
+    pub gpu_spans: Option<GpuSpans>,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
@@ -3422,6 +3438,37 @@ pub const RENDER_PHASES: [&str; 18] = [
     "present",
     "poll",
 ];
+
+/// One span of a GPU element's time in a frame: the element (in
+/// [`GpuElement::ALL`] order), its start from the frame's first GPU
+/// timestamp and its duration (both ms). One element may take several
+/// spans in a frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuSpan {
+    pub element: u16,
+    pub start_ms: f32,
+    pub dur_ms: f32,
+}
+
+/// The spans of one frame's GPU time, in frame order (the profile
+/// timeline's GPU lane): the first `len` entries of `spans`. At most one
+/// span per timestamp interval of a frame (49 timestamps), under the
+/// capacity; a span past the capacity is left out.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuSpans {
+    pub spans: [GpuSpan; 64],
+    pub len: u8,
+}
+
+// by hand: the standard library stops at arrays of 32
+impl Default for GpuSpans {
+    fn default() -> Self {
+        GpuSpans {
+            spans: [GpuSpan::default(); 64],
+            len: 0,
+        }
+    }
+}
 
 /// What the GPU time of a frame goes to (performance panel). Each one
 /// gathers the passes and draw groups that render it.

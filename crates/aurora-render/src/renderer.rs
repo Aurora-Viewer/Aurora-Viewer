@@ -2121,6 +2121,13 @@ struct GpuTimer {
     slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// Packet index of each readback slot's frame (the profile timeline's
+    /// GPU frame number; the readback arrives frames later).
+    slot_frame: [std::cell::Cell<u64>; 3],
+    /// Packet index of the frame `last_elements`/`last_spans` measure.
+    last_frame: u64,
+    /// The spans `last_elements` sums, for the profile timeline.
+    last_spans: Option<crate::types::GpuSpans>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
     /// [`GPU_SHADOW_PARTS`] order.
     last_shadow_parts: Option<[f32; 5]>,
@@ -2616,6 +2623,9 @@ impl GpuTimer {
             awaiting: Vec::new(),
             resolved: Vec::new(),
             last_elements: None,
+            slot_frame: Default::default(),
+            last_frame: 0,
+            last_spans: None,
             last_shadow_parts: None,
             last_depth: None,
             last_ssao: None,
@@ -2687,6 +2697,31 @@ impl GpuTimer {
                                 *t = ranges.iter().map(|&(a, b)| ms(a, b)).sum();
                             }
                             self.last_elements = Some(e);
+                            self.last_frame = self.slot_frame[slot].get();
+                            let base = ts[0];
+                            let off = |i: u32| -> f32 {
+                                let t = ts[i as usize];
+                                if t >= base && t != u64::MAX {
+                                    (t - base) as f32 * self.period_ns * 1e-6
+                                } else {
+                                    0.0
+                                }
+                            };
+                            let mut spans = crate::types::GpuSpans::default();
+                            for (el, ranges) in GPU_ELEMENTS.iter().enumerate() {
+                                for &(a, b) in ranges.iter() {
+                                    let d = ms(a, b);
+                                    if d > 0.0 && (spans.len as usize) < spans.spans.len() {
+                                        spans.spans[spans.len as usize] = crate::types::GpuSpan {
+                                            element: el as u16,
+                                            start_ms: off(a),
+                                            dur_ms: d,
+                                        };
+                                        spans.len += 1;
+                                    }
+                                }
+                            }
+                            self.last_spans = Some(spans);
                             let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
                             self.last_shadow_parts = Some(GPU_SHADOW_PARTS.map(sum));
                             let d = GPU_DEPTH.map(|(a, b)| ms(a, b));
@@ -18265,6 +18300,7 @@ impl Backend {
             _ => None,
         };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_frame[slot].set(index);
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let snapshot = (self.snapshot_id, (self.config.width, self.config.height));
             t.slot_snapshot[slot].set(self.snapshot_window.is_some().then_some(snapshot));
@@ -23975,6 +24011,10 @@ impl Backend {
                 (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
             });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.frame_index = index;
+        stats.render_started = Some(t_acquire);
+        stats.gpu_frame_index = self.timer.as_ref().and_then(|t| t.last_elements.map(|_| t.last_frame));
+        stats.gpu_spans = self.timer.as_ref().and_then(|t| t.last_spans);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);

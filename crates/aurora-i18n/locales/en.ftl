@@ -4476,6 +4476,7 @@ dev-toolbox-p3 = Slow frames
 dev-toolbox-p4 = What changes when still
 dev-toolbox-p5 = What the sync visits
 dev-toolbox-p6 = Profile in the log
+dev-toolbox-p7 = Profile timeline
 dev-toolbox-m1 = Media debug
 dev-toolbox-t1 = RLVa self-test
 dev-toolbox-t2 = Reload shaders

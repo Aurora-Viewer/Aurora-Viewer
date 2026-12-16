@@ -94,7 +94,7 @@ fn click_frame(frame: &[f32; LAPS], render: &RenderStats) -> String {
 }
 
 impl Lap {
-    const ALL: [Lap; 21] = [
+    pub(crate) const ALL: [Lap; 21] = [
         Lap::Between,
         Lap::Start,
         Lap::Events,
@@ -118,7 +118,7 @@ impl Lap {
         Lap::Tail,
     ];
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Lap::Between => "between",
             Lap::Start => "start",
@@ -366,6 +366,103 @@ impl Part {
     }
 }
 
+impl Part {
+    /// Key with its segment prefix (`s_`, `p_`, `u_`): the profile
+    /// timeline's name for the part.
+    pub(crate) fn trace_name(self) -> &'static str {
+        match self {
+            Part::Fetched => "s_fetched",
+            Part::Geometry => "s_geometry",
+            Part::Decoded => "s_decoded",
+            Part::TexUpdate => "s_tex_update",
+            Part::Assets => "s_assets",
+            Part::Skin => "s_skin",
+            Part::Upload => "s_upload",
+            Part::Pages => "s_pages",
+            Part::Maintain => "s_maintain",
+            Part::Diag => "s_diag",
+            Part::SyncList => "s_sync_list",
+            Part::SyncPlan => "s_sync_plan",
+            Part::SyncMasks => "s_sync_masks",
+            Part::SyncApply => "s_sync_apply",
+            Part::SyncAvatars => "s_sync_avatars",
+            Part::SyncAnchors => "s_sync_anchors",
+            Part::SyncFlexibles => "s_sync_flexibles",
+            Part::SyncAlpha => "s_sync_alpha",
+            Part::ParamsScreen => "p_screen",
+            Part::ParamsEnv => "p_env",
+            Part::ParamsMirror => "p_mirror",
+            Part::ParamsPartSources => "p_part_sources",
+            Part::ParamsPartSim => "p_part_sim",
+            Part::ParamsPartList => "p_part_list",
+            Part::ParamsLights => "p_lights",
+            Part::ParamsProbes => "p_probes",
+            Part::ExtrasLoading => "e_loading",
+            Part::ExtrasRez => "e_rez",
+            Part::ExtrasLodFades => "e_lod_fades",
+            Part::ExtrasClouds => "e_clouds",
+            Part::ExtrasLostTextures => "e_lost_textures",
+            Part::ExtrasLines => "e_lines",
+            Part::UiBars => "u_bars",
+            Part::UiTags => "u_tags",
+            Part::UiOverlays => "u_overlays",
+            Part::UiChat => "u_chat",
+            Part::UiPeople => "u_people",
+            Part::UiInventory => "u_inventory",
+            Part::UiMenus => "u_menus",
+            Part::UiPlaces => "u_places",
+            Part::UiMaps => "u_maps",
+            Part::UiPerf => "u_perf",
+            Part::UiOptions => "u_options",
+            Part::UiRest => "u_rest",
+            Part::UiPass => "u_pass",
+        }
+    }
+
+    /// The lap this part is spent in (the timeline nests it there).
+    pub(crate) fn parent_lap(self) -> Lap {
+        match self {
+            Part::Fetched | Part::Geometry | Part::Decoded => Lap::Results,
+            Part::TexUpdate | Part::Assets | Part::Skin | Part::Upload | Part::Pages | Part::Maintain | Part::Diag => Lap::Stream,
+            Part::SyncList
+            | Part::SyncPlan
+            | Part::SyncMasks
+            | Part::SyncApply
+            | Part::SyncAvatars
+            | Part::SyncAnchors
+            | Part::SyncFlexibles
+            | Part::SyncAlpha => Lap::Sync,
+            Part::ParamsScreen
+            | Part::ParamsEnv
+            | Part::ParamsMirror
+            | Part::ParamsPartSources
+            | Part::ParamsPartSim
+            | Part::ParamsPartList
+            | Part::ParamsLights
+            | Part::ParamsProbes => Lap::Params,
+            Part::ExtrasLoading
+            | Part::ExtrasRez
+            | Part::ExtrasLodFades
+            | Part::ExtrasClouds
+            | Part::ExtrasLostTextures
+            | Part::ExtrasLines => Lap::Extras,
+            Part::UiBars
+            | Part::UiTags
+            | Part::UiOverlays
+            | Part::UiChat
+            | Part::UiPeople
+            | Part::UiInventory
+            | Part::UiMenus
+            | Part::UiPlaces
+            | Part::UiMaps
+            | Part::UiPerf
+            | Part::UiOptions
+            | Part::UiRest
+            | Part::UiPass => Lap::Ui,
+        }
+    }
+}
+
 const PARTS: usize = Part::ALL.len();
 
 /// Time of each [`Part`] in the current frame (ms), filled by the scene and
@@ -383,6 +480,11 @@ impl Default for Parts {
 impl Parts {
     pub fn add(&mut self, part: Part, ms: f32) {
         self.0[part as usize] += ms;
+    }
+
+    /// The time `part` took this frame (ms).
+    pub fn ms(&self, part: Part) -> f32 {
+        self.0[part as usize]
     }
 
     /// Add the time since `since` to `part`; returns now (for the next one).
@@ -619,6 +721,19 @@ pub struct FrameProfile {
     /// (sys_probe/cores.rs), and those that ended off them.
     frame_reserve_sampled: u32,
     frame_off_reserved: u32,
+    /// The profile timeline's ring (`AURORA_PROFILE_TRACE`, Dev Toolbox
+    /// P7), while it records; the frames' first lap boundary.
+    trace: Option<crate::profile_trace::Recorder>,
+    frame_began: Option<Instant>,
+    /// Where a dump goes (env path, or the logs folder by default).
+    trace_path: Option<std::path::PathBuf>,
+    /// The trace was asked for by `AURORA_PROFILE_TRACE` (dump it on exit).
+    trace_from_env: bool,
+    trace_dumped: bool,
+    /// The interactive dump's worker thread, while it builds the JSON
+    /// and writes it off the main thread. The exit dump stays
+    /// synchronous: a detached thread can be cut mid-write at exit.
+    trace_writer: Option<std::thread::JoinHandle<Result<(), String>>>,
 }
 
 // (the laps of a frame are bits of a u32)
@@ -639,8 +754,39 @@ const CLICK_FRAMES: usize = 9;
 
 impl Default for FrameProfile {
     fn default() -> Self {
-        FrameProfile::new(std::env::var_os("AURORA_PROFILE").is_some())
+        let mut profile = FrameProfile::new(std::env::var_os("AURORA_PROFILE").is_some());
+        if let Some(path) = trace_path_from_env() {
+            profile.trace_path = Some(path);
+            profile.trace_from_env = true;
+            profile.set_trace(true);
+        }
+        profile
     }
+}
+
+/// `AURORA_PROFILE_TRACE`: a file path, or `1` for `aurora-trace.json` in
+/// the logs folder.
+fn trace_path_from_env() -> Option<std::path::PathBuf> {
+    let value = std::env::var_os("AURORA_PROFILE_TRACE")?;
+    if value.is_empty() || value == "1" {
+        Some(crate::logging::logs_dir().join("aurora-trace.json"))
+    } else {
+        Some(std::path::PathBuf::from(value))
+    }
+}
+
+/// Build the trace JSON and write it to `path` (creating its folder).
+/// Runs on the exit dump's thread and on the interactive dump's
+/// worker; the error is the message to log, never a panic.
+fn write_trace_file(rec: &crate::profile_trace::Recorder, path: &std::path::Path, frames: usize) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!("creating {}: {e}", parent.display()));
+    }
+    std::fs::write(path, rec.to_json()).map_err(|e| format!("writing {}: {e}", path.display()))?;
+    log::info!("profile trace: wrote {frames} frames to {}", path.display());
+    Ok(())
 }
 
 impl FrameProfile {
@@ -670,6 +816,12 @@ impl FrameProfile {
             frame_efficient: 0,
             frame_reserve_sampled: 0,
             frame_off_reserved: 0,
+            trace: None,
+            frame_began: None,
+            trace_path: None,
+            trace_from_env: false,
+            trace_dumped: false,
+            trace_writer: None,
         }
     }
 
@@ -692,6 +844,101 @@ impl FrameProfile {
         self.enabled
     }
 
+    /// Whether the profile timeline is recording (`AURORA_PROFILE_TRACE`
+    /// or Dev Toolbox P7).
+    pub fn trace_on(&self) -> bool {
+        self.trace.is_some()
+    }
+
+    /// Start or stop recording the timeline. Turning it on also turns
+    /// measuring on (without the log summaries, unless they already run);
+    /// turning it off forgets the ring, so dump first when it matters.
+    pub fn set_trace(&mut self, on: bool) {
+        if on {
+            if self.trace.is_none() {
+                self.trace = Some(crate::profile_trace::Recorder::default());
+            }
+            if self.trace_path.is_none() {
+                self.trace_path = Some(crate::logging::logs_dir().join("aurora-trace.json"));
+            }
+            self.trace_dumped = false;
+        } else {
+            self.trace = None;
+        }
+    }
+
+    /// Write the recorded timeline as Chrome trace JSON to the trace
+    /// path, on this thread. The error is the message to log or show;
+    /// never a panic. This is the exit dump ([`Self::dump_trace_on_exit`]):
+    /// joined, so the process cannot go out mid-write.
+    pub fn dump_trace(&mut self) -> Result<std::path::PathBuf, String> {
+        let Some(rec) = &self.trace else {
+            return Err("profile trace is not recording".to_string());
+        };
+        let path = self
+            .trace_path
+            .clone()
+            .unwrap_or_else(|| crate::logging::logs_dir().join("aurora-trace.json"));
+        write_trace_file(rec, &path, rec.frame_count())?;
+        self.trace_dumped = true;
+        Ok(path)
+    }
+
+    /// Dump off the main thread (the Dev Toolbox toggle): take the
+    /// recorder and let a worker build the JSON and write it, so the
+    /// toggle frame pays no serialization or I/O. The recorder is
+    /// moved, not copied, and recording stops with it, as a dump on
+    /// toggle-off expects. A write error after the spawn is logged by
+    /// the worker; the path is known at once.
+    pub fn dump_trace_async(&mut self) -> Result<std::path::PathBuf, String> {
+        self.join_trace_writer();
+        let Some(rec) = self.trace.take() else {
+            return Err("profile trace is not recording".to_string());
+        };
+        let path = self
+            .trace_path
+            .clone()
+            .unwrap_or_else(|| crate::logging::logs_dir().join("aurora-trace.json"));
+        let frames = rec.frame_count();
+        let shown = path.clone();
+        let handle = std::thread::Builder::new()
+            .name("profile-trace".to_string())
+            .spawn(move || write_trace_file(&rec, &path, frames))
+            .map_err(|e| format!("starting profile trace writer: {e}"))?;
+        self.trace_writer = Some(handle);
+        self.trace_dumped = true;
+        Ok(shown)
+    }
+
+    /// Join the dump worker, logging its error. Called before a new
+    /// dump, so two writers never race on the trace path.
+    fn join_trace_writer(&mut self) {
+        if let Some(handle) = self.trace_writer.take() {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::warn!("profile trace: {e}"),
+                Err(_) => log::warn!("profile trace: writer panicked"),
+            }
+        }
+    }
+
+    /// `AURORA_PROFILE_TRACE` asked for a file: write it once, when the
+    /// viewer is going out (the app calls this on its quit frames).
+    /// Synchronous and joined (see [`Self::dump_trace`]), and an
+    /// interactive dump still writing is joined here too, so the
+    /// process cannot go out with either write unfinished. Joining
+    /// blocks only these shutdown frames, never a measured one.
+    pub fn dump_trace_on_exit(&mut self) {
+        self.join_trace_writer();
+        if self.trace_from_env
+            && self.trace.is_some()
+            && !self.trace_dumped
+            && let Err(e) = self.dump_trace()
+        {
+            log::warn!("profile trace: {e}");
+        }
+    }
+
     /// Measure the frames without AURORA_PROFILE (the resource monitor
     /// shows them); nothing is logged. Turned off, the averages are
     /// forgotten.
@@ -707,11 +954,12 @@ impl FrameProfile {
             self.period = Period::default();
             self.frame = [0.0; LAPS];
             self.frame_cycles = [0; LAPS];
+            self.frame_began = None;
         }
     }
 
     fn measuring(&self) -> bool {
-        self.enabled || self.live
+        self.enabled || self.live || self.trace.is_some()
     }
 
     /// Averages per frame of the last second measured (with
@@ -774,6 +1022,9 @@ impl FrameProfile {
 
     /// `cycles`: what the thread has run so far ([`thread_cpu::cycles`]).
     fn lap_cpu_at(&mut self, lap: Lap, now: Instant, cycles: u64) {
+        if self.frame_began.is_none() {
+            self.frame_began = Some(self.last.unwrap_or(now));
+        }
         if let Some(last) = self.last {
             self.frame[lap as usize] += (now - last).as_secs_f32() * 1000.0;
             self.frame_cycles[lap as usize] += cycles.wrapping_sub(self.last_cycles);
@@ -823,6 +1074,17 @@ impl FrameProfile {
             }
         }
         let total: f32 = frame.iter().sum();
+        let began = self.frame_began.take().unwrap_or_else(|| {
+            Duration::try_from_secs_f32(total / 1000.0)
+                .ok()
+                .and_then(|d| now.checked_sub(d))
+                .unwrap_or(now)
+        });
+        if let Some(rec) = &mut self.trace {
+            rec.record_main(began, &frame, &cycles, parts);
+            rec.record_render(render);
+            rec.record_gpu(render, now);
+        }
         if self.enabled
             && let Some(median) = self.median
             && slow_frame_due(total, median, self.slow_logged)
@@ -2001,6 +2263,21 @@ mod tests {
         p.end_frame(&RenderStats::default(), &SceneCounts::default(), &Parts::default());
         assert!(p.last.is_none());
         assert_eq!(p.period.frames, 0);
+    }
+
+    #[test]
+    fn an_async_dump_writes_the_trace_off_thread() {
+        let dir = std::env::temp_dir().join(format!("aurora-trace-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.trace_path = Some(dir.join("nested").join("trace.json"));
+        let path = p.dump_trace_async().expect("the dump starts");
+        assert!(!p.trace_on(), "the recorder moved to the worker");
+        p.join_trace_writer();
+        let text = std::fs::read_to_string(&path).expect("the worker wrote the file");
+        assert!(text.contains("\"traceEvents\""), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

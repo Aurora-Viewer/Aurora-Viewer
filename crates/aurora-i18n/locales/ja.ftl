@@ -4388,6 +4388,7 @@ dev-toolbox-p3 = 遅いフレーム
 dev-toolbox-p4 = 静止中に変化するもの
 dev-toolbox-p5 = 同期処理の対象
 dev-toolbox-p6 = ログのプロファイル
+dev-toolbox-p7 = プロファイルのタイムライン
 dev-toolbox-m1 = メディアのデバッグ
 dev-toolbox-t1 = ＲＬＶａセルフテスト
 dev-toolbox-t2 = シェーダーを再読み込み

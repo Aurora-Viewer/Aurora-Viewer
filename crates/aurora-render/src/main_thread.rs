@@ -2519,6 +2519,9 @@ impl Renderer {
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
                 gpu_snapshot: self.last_stats.gpu_snapshot,
                 gpu_elements: self.last_stats.gpu_elements,
+                frame_index: self.last_stats.frame_index,
+                gpu_frame_index: self.last_stats.gpu_frame_index,
+                gpu_spans: self.last_stats.gpu_spans,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
                     ..Default::default()

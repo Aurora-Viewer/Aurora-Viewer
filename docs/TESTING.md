@@ -16612,6 +16612,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE=1` | Profiling in the log (see [Profiling](#profiling)) |
 | `AURORA_FOOT_IK_SCOPE=<mode>` | Offline foot-placement benchmark override (all or visible10) |
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
+| `AURORA_PROFILE_TRACE=<path>\|1` | Profile timeline file for Perfetto (see [Profiling](#profiling)) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
@@ -20903,6 +20904,28 @@ parts, against the scene without weather. `--scenes` picks some,
   `off_r:`, the laps that ended off them; with `alt`, the `xmode=old`
   seconds give them too, against the same cores: where the system put the
   main thread.
+
+### Timeline file
+
+`AURORA_PROFILE_TRACE=<path>` (or `1` for `aurora-trace.json` in the logs
+folder) records the last 20 seconds frame by frame and writes Chrome
+trace JSON when the viewer goes out; the Dev Toolbox's P7 switch records
+on demand and writes the file when switched off, on a worker thread so
+the toggle frame does not pay for it (the log says `profile trace:
+wrote <n> frames to <path>`). Recording turns measuring on
+without the log lines. Open the file in Perfetto (ui.perfetto.dev,
+"Open trace file" or drag and drop): one lane per thread — `main` (the
+frame's laps, with their sub-parts nested inside: `s_*` streaming and
+sync, `p_*` frame parameters, `e_*` extras, `u_*` interface groups;
+each event's arguments give the frame number and, for laps and render
+phases, the time spent off the processor), `aurora-render` (its phases
+in order), and `GPU` (the spans `gpu_elements` sums, placed from the
+frame's submit step). Search a slice name in Perfetto to sum it over a
+selection. Within a lane the placement is exact; between lanes it is
+approximate: parts are laid in running order inside their lap (their
+durations are the measured ones), and on Apple GPUs the GPU lane is
+timed pass by pass, as the `g_*` times are. A result delivered again
+because no new one came back is recorded once, by packet index.
 
 ### Network
 

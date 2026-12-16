@@ -127,6 +127,7 @@ mod pose_stand;
 mod power_saving;
 mod power_state;
 mod present_gate;
+mod profile_trace;
 mod proxy;
 mod raw_mouse;
 mod recorder;
