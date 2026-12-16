@@ -15955,7 +15955,7 @@ impl App {
         // log): nothing more can be shown either
         if stats.window_refused && !gfx.renderer.device_lost() {
             log::error!("the window can no longer be drawn: ending the session");
-            crate::crash::failure("The graphics driver refused to show the window again.");
+            crate::crash::window_refused();
             self.gfx = Some(gfx);
             self.shutdown(event_loop);
             return;
