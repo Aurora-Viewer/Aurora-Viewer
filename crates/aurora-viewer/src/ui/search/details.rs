@@ -298,7 +298,7 @@ fn person(
     let (p, world) = (c.p, c.world);
     let own = id == world.agent_id;
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     let blocked = world.is_avatar_blocked(&id);
     let here = context::avatar_position(world, &id).is_some();
     if profile.is_some_and(|pr| !pr.sl_image.is_nil()) {

@@ -319,7 +319,7 @@ fn identity(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contacts
             let online = cfg
                 .friends
                 .iter()
-                .filter(|id| world.social.friends.iter().any(|f| f.id == **id && f.online))
+                .filter(|id| world.social.friends.any_entry(id, |f| f.online))
                 .count();
             let mut parts = vec![aurora_i18n::tr!("people-sets-people", count = cfg.friends.len())];
             if online > 0 {
