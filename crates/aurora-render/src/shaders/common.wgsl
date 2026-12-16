@@ -129,7 +129,7 @@ struct Frame {
     screen: vec4<f32>,          // width, height, 1/w, 1/h
     misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored)
     clip_plane: vec4<f32>,      // reflection passes: keep dot(n, p) + w >= 0
-    cam_right: vec4<f32>,       // camera right axis, w unused
+    cam_right: vec4<f32>,       // camera right axis, w 1 when the distant rain is drawn (env.wgsl `rain_far_drawn`)
     cam_up: vec4<f32>,          // camera up axis, camera-local macro waterline
     water_fog: vec4<f32>,       // linear fog color, w density (kd)
     water_params: vec4<f32>,    // x ks, y fresnel scale, z fresnel offset, w blur multiplier
@@ -245,6 +245,10 @@ struct Frame {
     // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
     // offset to the map before, z the factor its depths are scaled by
     snow_trail_carry: vec4<f32>,
+    // The sand snakes' wind frame (types.rs WindFrame, RainLook::wind_frame;
+    // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
+    // along it (m), w the angle of the wind's steady way (rad)
+    wind_frame: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -351,6 +355,8 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// No water or snow marked in any of this frame's joint palettes.
+const FOLD_AVATAR_DRY: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;
@@ -697,7 +703,11 @@ struct SkinBind {
 @group(1) @binding(4) var<storage, read> prev_models: array<mat4x4<f32>>;
 // The avatars' wet memory (types.rs AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS;
 // object.wgsl avatar_wet_memory).
-@group(1) @binding(5) var<storage, read> avatar_wet: array<vec4<u32>>;
+struct AvatarData {
+    wet: array<vec4<u32>, 8192>,
+    products: array<mat4x4<f32>>,
+};
+@group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)
@@ -2070,14 +2080,14 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
     if (frame_water_air().y >= 0.5) { return false; }
     if (camera_underwater()) { return true; }
     // (with the wind's waves, under the surface drawn here:
-    // water_fx_under_waves)
+    // water_fx_under_waves_noinline)
     // (a reflection has no water drawn to ask, and what is under the still
     // water is cut away from it: the waves worked out again there, four
     // times a pixel, cost more than the rest of the reflection)
     if (water_fx_on(1u) && !in_reflection_pass()) {
         let drawn = water_drawn_over(world_pos);
         if (drawn >= 0) { return drawn == 1; }
-        return water_fx_under_waves(world_pos);
+        return water_fx_under_waves_noinline(world_pos);
     }
     // (past the connected regions, the void water's own level: far terrain)
     return world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy));
@@ -4491,7 +4501,7 @@ fn water_fx_ocean_tap(q:vec2<f32>,row:i32)->vec4<f32> {
 // written before the scene): 1 behind the water, 0 in front of it, -1 not
 // known here (a reflection, no water drawn at that pixel, a pixel the
 // water is kept out of, off the screen). The surface itself decides, to the
-// pixel: by the waves' shape worked out again here (water_fx_under_waves),
+// pixel: by the waves' shape worked out again here (water_fx_under_waves_noinline),
 // the shore just above a trough's waterline took the water's fog, dark
 // and without the weather's, and the bed just under it the weather's, a
 // pale band through the water, at every shore in a high sea (the human,
@@ -4545,7 +4555,9 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // (By water_surface_z, damped in the shallows where the mesh is not, one
 // step back, or with no margin, a band or a seam of shore between the two
 // kept the water's fog and none of the weather's.)
-fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
+// (`_noinline`: our naga keeps it a call on Metal. Apple's shader compiler
+// crashed on some of the scene's fragments with this code in them.)
+fn water_fx_under_waves_noinline(world_pos: vec3<f32>) -> bool {
     let still = water_fx_bed(world_pos.xy).y;
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
@@ -5146,7 +5158,7 @@ fn water_foam_lace(p:vec2<f32>,footprint:f32)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
     // (`p` where the water lies before the waves move it: the lace rides
     // with it; drifting only slowly downwind, as the surface's water does)
-    let drift=p-water_fx.sea.wind.xy*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
     let q=drift+warp*1.4;
     let a=sample_tex_level(slot,q/3.1,log2(max(footprint*1024.0/3.1,1.0)));
@@ -5161,7 +5173,7 @@ fn water_foam_lace(p:vec2<f32>,footprint:f32)->vec3<f32> {
 // stepped from pixel to pixel, and crawled as the waves moved.
 fn water_foam_lace_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
-    let drift=p-water_fx.sea.wind.xy*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
     let q=drift+warp*1.4;
     let a=sample_tex_grad(slot,q/3.1,gx/3.1,gy/3.1);
@@ -5184,13 +5196,18 @@ fn water_foam_lace_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
 fn water_foam_streak_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
     let w=water_fx.sea.wind.xy;
-    let drift=p-w*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
-    let q=drift+warp*1.4;
-    // (into the wind's frame: along it a third as fast, so three times as long)
+    // (into the wind's frame: along it a third as fast, so three times as
+    // long; the drift taken along it there, water_wind_run, so that a turn
+    // of the wind turns them about the origin as before, not about a run
+    // of kilometres)
     let a=vec2<f32>(w.x/3.0,-w.y);let b=vec2<f32>(w.y/3.0,w.x);
     let turn=mat2x2<f32>(a,b)*(1.0/2.2);
-    let s=sample_tex_grad(slot,turn*q,turn*gx,turn*gy);
+    // (the place in the wind's frame, turned about the camera: water_wind_frame)
+    let f=water_wind_frame(water_fx.sea,p);
+    let uv=vec2<f32>(f.x/3.0,f.y)/2.2+turn*(warp*1.4)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004)/(3.0*2.2),0.0);
+    let s=sample_tex_grad(slot,uv,turn*gx,turn*gy);
     let mean=sqrt(max(length(gx)*length(gy),1e-10));
     let footprint=sqrt(mean*max(length(gx),length(gy)));
     return vec3<f32>(s.r,s.a,1.0-smoothstep(0.02,0.07,footprint));
