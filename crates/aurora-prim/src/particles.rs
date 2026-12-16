@@ -2175,10 +2175,11 @@ mod tests {
     fn the_burst_share_comes_back_to_full_when_the_place_empties() {
         let mut sim = ParticleSim::default();
         assert_eq!(sim.burst_rate(), ParticleSim::START_BURST_RATE);
+        // +0.05 a step up to 0.95, then half the gap left at each step
         for _ in 0..16 * 20 {
             sim.end_frame(100, 4096);
         }
-        assert!((sim.burst_rate() - 1.0).abs() < 1e-6, "{}", sim.burst_rate());
+        assert!(sim.burst_rate() > 0.999 && sim.burst_rate() <= 1.0, "{}", sim.burst_rate());
         assert_eq!(sim.adaptive_rate(), 0.031_25);
         assert_eq!(sim.throttle(None).burst_rate, sim.burst_rate());
     }

@@ -250,7 +250,7 @@ impl ParticleManager {
             .objects
             .index_of_uuid(&avatar)
             .and_then(|i| world.objects.get(i))
-            .map(|o| o.local_id);
+            .map(|o| o.key.local_id);
         let worn = self
             .sources
             .values()
