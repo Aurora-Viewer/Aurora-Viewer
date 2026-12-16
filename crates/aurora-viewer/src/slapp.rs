@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llurlentry.cpp, llui/llurlentry.h, newview/llappearancemgr.cpp,
-//   newview/llchathistory.cpp, newview/llcommandhandler.cpp,
-//   newview/llcommandhandler.h, newview/lleventnotifier.cpp,
-//   newview/llfloaterexperienceprofile.cpp, newview/llfloaterimnearbychat.cpp,
-//   newview/llfloaterjoin.cpp, newview/llfloatersearch.cpp,
+//   llcommon/lluri.cpp, llui/llurlentry.cpp, llui/llurlentry.h,
+//   newview/llappearancemgr.cpp, newview/llchathistory.cpp,
+//   newview/llcommandhandler.cpp, newview/llcommandhandler.h,
+//   newview/lleventnotifier.cpp, newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterimnearbychat.cpp, newview/llfloaterjoin.cpp,
+//   newview/llfloaterpreference.cpp, newview/llfloatersearch.cpp,
 //   newview/llfloaterworldmap.cpp, newview/llgroupactions.cpp,
 //   newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
 //   newview/llnotificationhandler.h, newview/llpanelplaces.cpp,

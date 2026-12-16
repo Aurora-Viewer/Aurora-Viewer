@@ -8078,6 +8078,7 @@ ui-options-go-to-setting = この設定に移動
 ui-options-copy-setting-link = 設定へのリンクをコピー
 ui-options-copy-search-link = 検索をリンクとしてコピー
 ui-options-setting-unavailable = この設定は利用できません。
+ui-options-search-link-busy = 先に環境設定でコントローラーの割り当てまたはキャリブレーションを完了またはキャンセルしてから、この検索リンクをもう一度開いてください。
 ui-options-show-related = 関連する{ $count }件の設定を表示
 ui-options-hide-related = 関連する{ $count }件の設定を非表示
 ui-options-section-world = ワールドと描画

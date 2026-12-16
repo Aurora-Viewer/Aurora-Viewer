@@ -211,6 +211,87 @@ fn a_search_link_fills_the_search_as_typed_and_changes_no_setting() {
     assert_eq!(st.query, "s");
 }
 
+/// A second search link that arrives while the field already has the
+/// keyboard selects its text as the first one did: typing replaces it.
+#[test]
+fn a_search_link_selects_its_search_in_a_field_that_already_has_the_keyboard() {
+    let (mut frames, p, icons) = search_link_frames();
+    let mut settings = Settings::default();
+    let mut st = OptionsUi {
+        page: Page::Sound,
+        ..Default::default()
+    };
+    assert!(st.open_search("draw distance".into()));
+    let mut open = true;
+    for _ in 0..4 {
+        frames.run(Vec::new(), |ui| {
+            show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut open);
+        });
+    }
+    // the first one ends with the caret after its text
+    frames.run(
+        vec![egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        |ui| {
+            show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut open);
+        },
+    );
+    assert!(st.open_search("volume".into()));
+    for _ in 0..3 {
+        frames.run(Vec::new(), |ui| {
+            show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut open);
+        });
+    }
+    assert_eq!(st.query, "volume");
+    frames.run(vec![egui::Event::Text("s".into())], |ui| {
+        show(ui.ctx(), &p, &icons, &mut settings, &mut st, &mut open);
+    });
+    assert_eq!(st.query, "s");
+}
+
+/// A search hides the rows a waiting binding or a calibration lives in
+/// while the app keeps both going: a search link (it may come from outside
+/// the viewer) is refused, and nothing changes.
+#[test]
+fn no_search_link_opens_while_game_controls_capture_or_calibrate() {
+    use crate::game_control::Mode as Gc;
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Avatar,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Avatar)[0],
+    };
+    let calibration = || pages::game_controls::Calibration {
+        device: "pad".to_owned(),
+        samples: Vec::new(),
+    };
+    for (capture, calibration) in [(Some(capture), None), (None, Some(calibration()))] {
+        let mut st = OptionsUi {
+            page: Page::GameControls,
+            tab: if capture.is_some() { 0 } else { 2 },
+            query: "old".into(),
+            game_control_mode: Some(Gc::Avatar),
+            game_control_capture: capture,
+            game_control_calibration: calibration.clone(),
+            ..Default::default()
+        };
+        assert!(!st.open_search("draw distance".into()));
+        assert_eq!(st.query, "old");
+        assert_eq!(st.game_control_capture, capture);
+        assert_eq!(st.game_control_calibration.is_some(), calibration.is_some());
+        assert!(!st.focus_search);
+        // once the resident ends it, the same link opens
+        st.game_control_capture = None;
+        st.game_control_calibration = None;
+        assert!(st.open_search("draw distance".into()));
+        assert_eq!(st.query, "draw distance");
+    }
+}
+
 /// A right click at `at`: pressed, released, then two frames for the menu
 /// (an egui area, drawn from its second frame).
 fn right_click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
