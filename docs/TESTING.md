@@ -1370,8 +1370,9 @@ when unfocused") is ignored during a screenshot.
   about three quarters of the strength on the grid (16 m/s; the demo's
   flight, about 10 m/s, by a third), a vehicle at 25 m/s or more by all of it. `allowed` is
   false in mouselook (unless "In mouselook too" is on), in VR, the flycam,
-  the photo window's free camera, the Director's track, build mode and
-  while the camera is on something else than the avatar.
+  the photo window's free camera, the Director's track, build mode, the
+  mouselook zoom and while the camera is on something else than the
+  avatar.
 - **`AURORA_DEMO_AVATAR_ALIGN=nearest|full|mini`**: every turn logs
   `avatar align: bearing <before>° -> <after>°` (bearings from north,
   clockwise); the steps come after the loading fade. `nearest`: the avatar
