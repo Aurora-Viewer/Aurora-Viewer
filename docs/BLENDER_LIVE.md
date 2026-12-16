@@ -337,10 +337,13 @@ seconds, Aurora asks Blender for its levels again and the row takes them,
 keeping what you chose in the window (name, folder, size, collision, the
 levels you set yourself). The price goes back to **Calculate price**. The
 **LiveMesh** card at the top of the row's settings says where it stands, and
-**Get updates from Blender** turns this off. With plug-in 0.16.2 or later the
+**Get updates from Blender** turns this off. With plug-in 0.17.0 or later the
 levels are prepared in Object Mode, Edit Mode and the paint modes alike, from
 the mesh as it is being edited, and Blender stays in the mode you work in; it
-waits only while a move, rotate or scale is under way. Importing from the
+waits only while a move, rotate or scale is under way. A change to the
+object's lower levels alone counts too: a level's settings in **Import /
+LOD**, the mesh it takes (assigned, or found by its name), or an edit of that
+mesh. Importing from the
 LiveMesh window brings the Import window to the front once the row is
 updated. The row stops following while its price is
 asked, while the price confirmation is open (the snapshot: changes made in
@@ -1108,6 +1111,12 @@ Blender parenting to the same format. Missing, cyclic, rigged,
 self and excessive-offset links are rejected before installation. The worker
 orders roots before children independently of the synchronization-list order.
 A peer without this feature receives a clear update error for linked scenes.
+The optional `lod-inputs` feature adds `lod_inputs` to a mesh with a
+`source_id`: 16 lowercase hex digits, a hash of what its lower levels are
+prepared from (each level's settings, the mesh it takes and that mesh's
+edits). It is not part of the geometry: the viewer leaves the preview and its
+thumbnail alone and only asks for the levels again when it changes. Peers
+without the feature never receive it.
 
 A face contains
 linear RGBA `color`, `vertices` and triangle `indices`; a vertex has `position`,

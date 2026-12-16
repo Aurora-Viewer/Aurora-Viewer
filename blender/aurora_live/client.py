@@ -79,10 +79,11 @@ def wire_snapshot(snapshot, features):
     if "meshes" not in snapshot:
         return snapshot
     meshes = snapshot["meshes"]
-    if "source-ids" not in features or any("_slots" in mesh for mesh in meshes):
-        # v1 peers without this optional capability reject unknown mesh fields.
-        meshes = [{key: value for key, value in mesh.items() if key != "_slots" and (key != "source_id" or "source-ids" in features)}
-                  for mesh in meshes]
+    # v1 peers without these optional capabilities reject unknown mesh fields.
+    dropped = {"_slots"} | ({"source_id"} if "source-ids" not in features else set()) | (
+        {"lod_inputs"} if "lod-inputs" not in features else set())
+    if any(dropped.intersection(mesh) for mesh in meshes):
+        meshes = [{key: value for key, value in mesh.items() if key not in dropped} for mesh in meshes]
     packed_geometry = "packed-geometry" in features
     buffered = any("_buffers" in face for mesh in meshes for face in mesh.get("faces", []))
     if packed_geometry or buffered:

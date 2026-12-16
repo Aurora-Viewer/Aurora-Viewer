@@ -210,6 +210,36 @@ fn blender_live_object_warnings_are_bounded_and_never_refuse_the_snapshot() {
     assert!(prepare(&static_triangle()).expect("plain").warnings.is_empty());
 }
 
+/// `lod-inputs`: a change to an object's lower levels alone changes the
+/// digest the import window follows, never the geometry's (the preview and
+/// its thumbnail stay); a malformed value is refused like the rest.
+#[test]
+fn blender_live_lod_inputs_change_only_what_the_import_window_follows() {
+    let mut value = static_triangle();
+    value["meshes"][0]["source_id"] = serde_json::json!(Uuid::from_u128(1));
+    let plain = prepare(&value).expect("plain");
+    value["meshes"][0]["lod_inputs"] = "0123456789abcdef".into();
+    let first = prepare(&value).expect("inputs");
+    value["meshes"][0]["lod_inputs"] = "0123456789abcdee".into();
+    let second = prepare(&value).expect("other inputs");
+    let followed = |prepared: &protocol::Prepared| crate::imports::Imports::streamed_of(prepared)[0].2;
+    assert_eq!(followed(&plain), plain.sources[0].digest);
+    assert_eq!(
+        (first.sources[0].digest, second.sources[0].digest),
+        (plain.sources[0].digest, plain.sources[0].digest),
+        "the geometry's digest"
+    );
+    assert_ne!(followed(&first), followed(&plain));
+    assert_ne!(followed(&first), followed(&second));
+    for bad in ["0123", "0123456789abcdeg", "0123456789abcdef0"] {
+        value["meshes"][0]["lod_inputs"] = bad.into();
+        assert!(prepare(&value).is_err(), "{bad}");
+    }
+    let mut legacy = static_triangle();
+    legacy["meshes"][0]["lod_inputs"] = "0123456789abcdef".into();
+    assert!(prepare(&legacy).is_err(), "only with a source id");
+}
+
 #[test]
 fn blender_live_static_sources_have_normalized_geometry_without_a_skin() {
     let mut value = static_triangle();
@@ -1535,6 +1565,7 @@ fn blender_lods_transport_accepts_compressed_lods() {
     let mut line = String::new();
     reader.read_line(&mut line).expect("hello");
     assert!(line.contains("compressed-lods"));
+    assert!(line.contains("lod-inputs"));
     let request = import::Request {
         id: Uuid::from_u128(321),
         source: Uuid::from_u128(654),

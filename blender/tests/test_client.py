@@ -104,6 +104,13 @@ class ClientTests(unittest.TestCase):
         self.assertIn("link", small)
         self.assertEqual(small["faces"][0]["material"]["textures"][0], 1)
 
+    def test_lod_inputs_reach_only_a_viewer_that_asks(self):
+        value = {"protocol": 1, "revision": 1, "meshes": [{"name": "Shirt", "source_id": "a", "lod_inputs": "0123456789abcdef", "faces": []}]}
+        self.assertNotIn("lod_inputs", module.wire_snapshot(value, ["pbr-materials", "source-ids"])["meshes"][0])
+        self.assertEqual(module.wire_snapshot(value, ["source-ids", "lod-inputs"])["meshes"][0]["lod_inputs"], "0123456789abcdef")
+        self.assertNotIn("source_id", module.wire_snapshot(value, ["lod-inputs"])["meshes"][0])
+        self.assertIn("lod_inputs", value["meshes"][0], "the capture is not changed")
+
     def test_object_warnings_reach_only_a_viewer_that_asks_and_name_what_was_left_out(self):
         warned = module.object_warning("a", "Textured", "textures", "Unsupported image")
         value = {"protocol": 1, "revision": 1, "meshes": [{"name": "Textured", "source_id": "a", "faces": []}],

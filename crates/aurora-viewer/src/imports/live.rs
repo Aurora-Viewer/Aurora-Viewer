@@ -201,6 +201,20 @@ fn blender_level(lod: &mesh::Lod) -> bool {
 }
 
 impl Imports {
+    /// What `report_streamed` takes from a LiveMesh snapshot: each object
+    /// with the digest the window follows, which counts a change to its
+    /// lower levels alone (`PreparedSource::import_digest`).
+    pub fn streamed_of(snapshot: &crate::blender_live::protocol::Prepared) -> Vec<(Uuid, String, u64, bool, usize)> {
+        snapshot
+            .sources
+            .iter()
+            .map(|source| {
+                let triangles = source.scene.models.iter().map(|model| model.triangles()).sum();
+                (source.id, source.name.clone(), source.import_digest(), source.rigged(), triangles)
+            })
+            .collect()
+    }
+
     /// Each frame, from the app: the objects LiveMesh streams (none when it
     /// is not connected).
     pub fn report_streamed(&mut self, sources: impl IntoIterator<Item = (Uuid, String, u64, bool, usize)>, now: Instant) {

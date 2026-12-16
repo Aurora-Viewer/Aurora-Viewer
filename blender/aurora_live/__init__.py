@@ -2,12 +2,13 @@
 
 bl_info = {
     "name": "Aurora LiveMesh", "author": "Aurora Viewer contributors",
-    "version": (0, 16, 2), "blender": (2, 93, 0),
+    "version": (0, 17, 0), "blender": (2, 93, 0),
     "location": "View3D > Sidebar > Aurora", "category": "3D View",
     "description": "Preview rigged and static mesh edits live in Aurora Viewer",
 }
 
 _reloading = "bpy" in globals()
+import hashlib
 import importlib
 import time
 import traceback
@@ -39,7 +40,14 @@ _material_signature = ()
 _incoming_shape = None
 _last_change = 0.0
 _display_signature = None
+# Source id -> (lods.inputs key, the level meshes it names), looked up again
+# at most every LOD_CHECK_SECONDS and before each capture; and how many edits
+# those meshes had. Both go into the snapshot's `lod_inputs`.
+_lod_inputs = {}
+_lod_edits = {}
+_lod_checked = 0.0
 EDIT_QUIET_SECONDS = 0.15
+LOD_CHECK_SECONDS = 1.0
 
 
 def _selected():
@@ -75,6 +83,18 @@ def _changed(_scene, depsgraph):
         except ReferenceError:
             _dirty = True
             _geometry_dirty = True
+    # A level's own mesh: preparing the levels reads it, the live preview
+    # does not, so it only changes the source's `lod_inputs`.
+    for source, (_key, objects) in _lod_inputs.items():
+        try:
+            ids = {id for obj in objects for id in (obj, obj.data)}
+        except ReferenceError:
+            ids = set()
+            _dirty = True
+        if ids and any(update.id.original in ids for update in depsgraph.updates):
+            _lod_edits[source] = _lod_edits.get(source, 0) + 1
+            _dirty = True
+            _last_change = time.monotonic()
     if any(update.id.original in watched for update in depsgraph.updates):
         _dirty = True
         _last_change = time.monotonic()
@@ -108,7 +128,7 @@ def _handle_size_changed(obj, _context):
 def _stop():
     global _client, _error, _material_signature, _object_signature, _force_capture, _last_capture, _last_snapshot
     global _last_change, _display_signature
-    global _geometry_dirty
+    global _geometry_dirty, _lod_checked
     if _client:
         _client.close()
     _client = None
@@ -120,6 +140,8 @@ def _stop():
     _last_snapshot = None
     _last_change, _display_signature = 0.0, None
     _geometry_dirty = True
+    _lod_inputs.clear()
+    _lod_checked = 0.0
     materials.invalidate()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
@@ -195,10 +217,41 @@ def _import_ready(context=None):
                    for operator in getattr(window, "modal_operators", ()))
 
 
+def _check_lods(scene):
+    """Looks up each synced source's level inputs again; True when one changed
+    since the last lookup (the first after connecting only records them)."""
+    global _lod_checked
+    first, _lod_checked = _lod_checked == 0.0, time.monotonic()
+    found = {}
+    for entry in scene.aurora_live.objects:
+        if entry.enabled and entry.source_id and tracking.valid(scene, entry.object):
+            lods.initialize(entry)
+            found[entry.source_id] = lods.inputs(scene, entry)
+    changed = {source: key for source, (key, _objects) in found.items()} != {
+        source: key for source, (key, _objects) in _lod_inputs.items()}
+    _lod_inputs.clear()
+    _lod_inputs.update(found)
+    return changed and not first
+
+
+def with_lod_inputs(value):
+    """The snapshot with each mesh's `lod_inputs`: a short hash of what its
+    lower levels are prepared from (`_lod_inputs`, `_lod_edits`). The meshes
+    are new dicts, so the last snapshot kept for comparison stays as it was."""
+    meshes = []
+    for mesh in value.get("meshes", []):
+        source = mesh.get("source_id")
+        if source in _lod_inputs:
+            text = repr((_lod_inputs[source][0], _lod_edits.get(source, 0))).encode("utf-8")
+            mesh = dict(mesh, lod_inputs=hashlib.blake2s(text, digest_size=8).hexdigest())
+        meshes.append(mesh)
+    return dict(value, meshes=meshes)
+
+
 def _update():
     global _dirty, _revision, _last_capture, _exporting, _error, _material_signature, _object_signature
     global _force_capture, _last_snapshot, _incoming_shape
-    global _geometry_dirty, _warnings
+    global _geometry_dirty, _warnings, _last_change
     if _client is None:
         return None
     status, supported = _client.state()
@@ -245,6 +298,11 @@ def _update():
     if signature != _material_signature:
         _material_signature = signature
         _dirty = True
+    # a level's settings or the mesh it takes (assigned, renamed, added or
+    # deleted): not seen by the depsgraph handler
+    if time.monotonic() - _lod_checked >= LOD_CHECK_SECONDS and _check_lods(scene):
+        _dirty = True
+        _last_change = time.monotonic()
     painting = bpy.context.mode == "PAINT_TEXTURE"
     if painting:
         _dirty = True
@@ -268,6 +326,8 @@ def _update():
                                           identities, tracking.link_roots(scene), errors=errors, packed=packed,
                                           warnings=warnings)
             _geometry_dirty = False
+            _check_lods(scene)
+            value = with_lod_inputs(value)
             _warnings = {}
             messages = [polling_error] if polling_error else []
             # The same messages for Aurora's cards, untranslated: the viewer

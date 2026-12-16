@@ -125,16 +125,7 @@ impl App {
             .snapshot
             .as_ref()
             .filter(|_| connected || demo)
-            .map(|snapshot| {
-                snapshot
-                    .sources
-                    .iter()
-                    .map(|source| {
-                        let triangles = source.scene.models.iter().map(|model| model.triangles()).sum();
-                        (source.id, source.name.clone(), source.digest, source.rigged(), triangles)
-                    })
-                    .collect::<Vec<_>>()
-            })
+            .map(crate::imports::Imports::streamed_of)
             .unwrap_or_default();
         self.imports.report_streamed(streamed, now);
         if demo && !self.imports.demo_live_added {

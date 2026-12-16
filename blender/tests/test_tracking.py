@@ -113,6 +113,40 @@ class TrackingTests(unittest.TestCase):
             bpy.ops.aurora.live_refresh()
             self.assertEqual(len(self.sent), 3)
 
+    def test_a_level_change_alone_sends_new_lod_inputs(self):
+        self.shirt.name = "Shirt"
+        tracking.add(bpy.context.scene, [self.shirt])
+        entry = bpy.context.scene.aurora_live.objects[0]
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live.time, "monotonic", return_value=100) as clock:
+            def at(now):
+                clock.return_value = now
+                self.tick()
+                return self.sent[-1]["meshes"][0]
+            first = at(100)
+            self.assertRegex(first["lod_inputs"], "^[0-9a-f]{16}$")
+            sent = len(self.sent)
+            at(101.5)
+            self.assertEqual(len(self.sent), sent, "nothing changed, nothing sent")
+            # a level's setting: Blender's depsgraph does not see it
+            entry.low.ratio = 40
+            ratio = at(103)
+            self.assertNotEqual(ratio["lod_inputs"], first["lod_inputs"])
+            self.assertEqual(ratio["faces"], first["faces"], "High is the same")
+            # an authored Medium, found by its name
+            authored = self.shirt.copy()
+            authored.data = self.shirt.data.copy()
+            authored.name = "Shirt_medium"
+            bpy.context.collection.objects.link(authored)
+            named = at(104.5)
+            self.assertNotEqual(named["lod_inputs"], ratio["lod_inputs"])
+            # an edit of that Medium alone
+            authored.data.vertices[0].co.x += 0.1
+            clock.return_value = 104.8
+            aurora_live._changed(bpy.context.scene, SimpleNamespace(updates=[SimpleNamespace(id=SimpleNamespace(original=authored.data))]))
+            edited = at(104.8)
+            self.assertNotEqual(edited["lod_inputs"], named["lod_inputs"])
+            self.assertEqual(edited["faces"], first["faces"])
+
     def test_animation_playback_does_not_wait_indefinitely_for_editing_to_stop(self):
         context = SimpleNamespace(mode="EDIT_MESH", window_manager=SimpleNamespace(windows=[
             SimpleNamespace(screen=SimpleNamespace(is_animation_playing=True), modal_operators=[])]))
