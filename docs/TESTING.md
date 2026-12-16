@@ -10943,7 +10943,9 @@ failure. Grid validation and any paid upload are performed by the human.
   `| Window | answering again 3 s before the end, after not answering for about 8 s |`
   (the seconds may differ by one; where no watcher sees the end, as on
   Linux, the end is the last sign of life and the row says
-  `0 s before the end`). `oom`
+  `0 s before the end`), then a `### Stack` section that opens with "At
+  the freeze the window came out of before the end (Window row): what
+  held it." and the main thread's frames, and the render thread's. `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's

@@ -16,10 +16,11 @@
 //! rate, memory, graphics; numbers and fixed names only, see `State`).
 //! When the window stops answering (Windows' own test, the one behind
 //! "Not responding"; on Linux the main loop not going round for as long),
-//! it saves the stacks of the main and render threads in `freeze.txt`,
-//! removed again if the window answers once more; that freeze's length and
-//! the time the window answered again then go into `alive.txt`, written at
-//! once, so a session ended seconds later still tells it.
+//! it saves the stacks of the main and render threads in `freeze.txt`;
+//! if the window answers once more, they move to `freeze-answered.txt`
+//! (`FREEZE_ANSWERED`), and that freeze's length and the time the window
+//! answered again go into `alive.txt`, written at once, so a session ended
+//! seconds later still tells it, with the stacks of what held the window.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -531,17 +532,27 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     }
 }
 
+/// The stacks of the last freeze the window came out of: no longer a
+/// freeze at the end (`freeze.txt` is that), but what held the window when
+/// Windows ends it seconds after it answered again (0xCFFFFFFF, #5718),
+/// which the report shows then only (`summary.rs`, `LATE_FREEZE`).
+pub const FREEZE_ANSWERED: &str = "freeze-answered.txt";
+
 /// The window answered again at `now` after `after_s` s: the sign of life
 /// tells it at once, not at its next 5 s note, as Windows may end a window
 /// it took for hung seconds after it answers again (0xCFFFFFFF, #5278) and
 /// the report would then read "answering until the end". Written before
-/// the freeze's stacks go and before the log line, which can block on a
+/// the freeze's stacks move and before the log line, which can block on a
 /// logger the main thread holds: a viewer ended in between keeps the
-/// freeze told one way or the other.
+/// freeze told one way or the other. The stacks move over those of an
+/// earlier freeze: the last one is the one that counts.
 fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
     let answered = Answered { at: now, after_s };
     write_alive(dir, Some(now), Some(answered));
-    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    if std::fs::rename(dir.join("freeze.txt"), dir.join(FREEZE_ANSWERED)).is_err() {
+        // never a live freeze left behind, whatever stopped the move
+        let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    }
     answered
 }
 
@@ -761,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_cleared() {
+    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_stacks_kept_apart() {
         let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
@@ -773,7 +784,23 @@ mod tests {
         assert_eq!(value("responsive").as_deref(), Some("1092"));
         assert_eq!(value("answered_at").as_deref(), Some("1092"));
         assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        // no live freeze, its stacks kept for a window Windows ends next
         assert!(!dir.join("freeze.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap(),
+            "Freeze: no answer for 7 s\n"
+        );
+        // a later freeze the window comes out of replaces them
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
+        came_out_of_freeze(&dir, 1130, 25);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap(),
+            "Freeze: no answer for 20 s\n"
+        );
+        // answering again with no stacks saved (none could be read) leaves none
+        std::fs::remove_file(dir.join(FREEZE_ANSWERED)).unwrap();
+        came_out_of_freeze(&dir, 1140, 6);
+        assert!(!dir.join("freeze.txt").exists() && !dir.join(FREEZE_ANSWERED).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

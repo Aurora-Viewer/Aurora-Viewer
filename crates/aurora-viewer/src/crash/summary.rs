@@ -52,6 +52,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let (native_text, panic, freeze_text) = (text("native.txt"), text("panic.txt"), text("freeze.txt"));
     let native = (!native_text.trim().is_empty()).then(|| Stack::parse(&native_text));
     let freeze = threads(&freeze_text);
+    // the last freeze the window came out of, shown only when Windows ended
+    // the window soon after (the Window row)
+    let answered_freeze = threads(&text(super::watchdog::FREEZE_ANSWERED));
     let stall = threads(&text("gpu-stall.txt"));
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
@@ -179,6 +182,8 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
+    // with its stacks: they show what held the window (#5718)
+    let mut answered_late = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -187,10 +192,13 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
             Some(_) => match answered {
-                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => format!(
-                    "answering again {} s before the end, after not answering for about {after_s} s",
-                    end - at
-                ),
+                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => {
+                    answered_late = true;
+                    format!(
+                        "answering again {} s before the end, after not answering for about {after_s} s",
+                        end - at
+                    )
+                }
                 _ => "answering until the end".to_owned(),
             },
             None => "never shown".to_owned(),
@@ -371,21 +379,38 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     // The panic's own stack when there is one, else the exception's, else
     // the render thread's held in the GPU, else the frozen threads' (the
-    // main thread's first: the one the triage reads).
+    // main thread's first: the one the triage reads), else those of the
+    // freeze the window came out of just before Windows ended it.
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
     let oom = oom.map(|(_, stack)| stack);
+    let mut from_answered = false;
     let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
         Some(stack) => vec![(None, stack)],
-        None => if stall.is_empty() { freeze } else { stall }
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-            .collect(),
+        None => {
+            let threads = if !stall.is_empty() {
+                stall
+            } else if freeze.is_empty() && answered_late {
+                from_answered = !answered_freeze.is_empty();
+                answered_freeze
+            } else {
+                freeze
+            };
+            threads
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+                .collect()
+        }
     };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
             Some(name) => body.push_str(&format!("\n### Stack ({name} thread)\n\n```text\n")),
+            // the crash stays an unexpected shutdown: the stacks are what
+            // held the window, not where the process ended
+            None if from_answered => {
+                body.push_str("\n### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n")
+            }
             None => body.push_str("\n### Stack\n\n```text\n"),
         }
         for (index, frame) in stack.trimmed().iter().enumerate() {
@@ -2480,6 +2505,61 @@ mod tests {
         );
         // The watchdog's keys are no rows of their own.
         assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
+        // no stacks were kept: no stack section
+        assert!(!body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_ended_just_after_answering_again_shows_what_held_it() {
+        // #5718's shape, with the freeze's stacks kept when the window
+        // answered again
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), FREEZE).unwrap();
+        let alive = |answered_at: u64| format!("tick=1099\nresponsive=1099\nanswered_at={answered_at}\nanswered_after_s=12\n");
+        std::fs::write(dir.join("alive.txt"), alive(1083)).unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown, grouped as one by the triage
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(body.contains("| Crash | Unexpected shutdown |"), "{body}");
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(
+            body.contains("### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // a freeze the window came out of long before the end is past
+        // history: its stacks are not shown
+        std::fs::write(dir.join("alive.txt"), alive(1030)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering until the end |"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_at_the_end_shows_its_own_stacks_not_an_older_answered_ones() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("freeze.txt"), FREEZE).unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1094\nresponsive=1090\nanswered_at=1080\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        assert_eq!(summary.title, "Crash: freeze (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("came out of"), "{}", summary.body);
+        assert!(summary.body.contains("aurora_viewer+0x5000"), "{}", summary.body);
+        assert!(!summary.body.contains("0x9999"), "{}", summary.body);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
