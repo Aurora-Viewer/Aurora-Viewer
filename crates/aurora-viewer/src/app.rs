@@ -1798,7 +1798,7 @@ fn shortcut_claims_focus(
         return false;
     }
     let letter = |ch: &str| matches!(logical, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case(ch));
-    if mods.ctrl && !shift && !alt && letter("f") && ui::find_shortcut::window_takes_it(ctx) {
+    if mods.ctrl && !shift && !alt && letter("f") && ui::find_shortcut::window_takes_it(ctx, None) {
         return false;
     }
     if mods.ctrl && script_editor_keeps(logical, shift, alt) && ui::scripts::editor_focused(ctx) {
@@ -28893,9 +28893,16 @@ impl ApplicationHandler for App {
                     // the viewer's shortcut on these keys ("Search")
                     // only runs otherwise. The rule: ui::find_shortcut::owner.
                     // The key is the one egui reads, which the window takes.
+                    // A key a window outside handed on is asked in that
+                    // window, where its keyboard and pointer are.
+                    let find_window = if from_outside { self.outside.viewport_of(id) } else { None };
                     let find_key = matches!(&ke.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("f"));
-                    let find_taken =
-                        pressed && mods.ctrl && !self.shift && !self.alt && find_key && ui::find_shortcut::window_takes_it(&self.egui_ctx);
+                    let find_taken = pressed
+                        && mods.ctrl
+                        && !self.shift
+                        && !self.alt
+                        && find_key
+                        && ui::find_shortcut::window_takes_it(&self.egui_ctx, find_window);
                     let script_command = pressed
                         && mods.ctrl
                         && script_editor_keeps(&ke.logical_key, self.shift, self.alt)

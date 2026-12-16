@@ -1843,13 +1843,13 @@ mod tests {
             };
             click(&ctx, &mut editors, pos);
             assert!(
-                super::super::find_shortcut::window_takes_it(&ctx),
+                super::super::find_shortcut::window_takes_it(&ctx, None),
                 "{area}: app must yield Ctrl+F to the script"
             );
             // Hovering another window does not move activation there.
             show(&ctx, &mut editors, vec![egui::Event::PointerMoved(egui::pos2(1330.0, 800.0))]);
             assert!(
-                super::super::find_shortcut::window_takes_it(&ctx),
+                super::super::find_shortcut::window_takes_it(&ctx, None),
                 "{area}: pointer hover must not steal it"
             );
             show(&ctx, &mut editors, vec![key(egui::Key::F, egui::Modifiers::COMMAND)]);
@@ -1883,10 +1883,10 @@ mod tests {
                 .rect
                 .center();
             click(&ctx, &mut editors, title);
-            assert!(super::super::find_shortcut::window_takes_it(&ctx));
+            assert!(super::super::find_shortcut::window_takes_it(&ctx, None));
             click(&ctx, &mut editors, outside);
             assert!(
-                !super::super::find_shortcut::window_takes_it(&ctx),
+                !super::super::find_shortcut::window_takes_it(&ctx, None),
                 "outside click must release script Ctrl+F"
             );
             show(&ctx, &mut editors, vec![key(egui::Key::F, egui::Modifiers::COMMAND)]);
@@ -1894,7 +1894,7 @@ mod tests {
         }
         editors.documents.clear();
         show(&ctx, &mut editors, vec![]);
-        assert!(!super::super::find_shortcut::window_takes_it(&ctx));
+        assert!(!super::super::find_shortcut::window_takes_it(&ctx, None));
     }
 
     fn target(n: u128) -> ScriptTarget {
