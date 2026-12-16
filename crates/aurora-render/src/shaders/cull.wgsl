@@ -57,6 +57,8 @@ const COUNT_HIDDEN: u32 = 33u;
 const COUNT_PRE1: u32 = 34u;
 const COUNT_PRE2: u32 = 38u;
 const COUNT_CLAMPED: u32 = 51u;
+// profile (F_SHADOW_STATS): triangles drawn into the probe capture
+const COUNT_PROBE_TRIS: u32 = 52u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
 const COUNT_SHADOW: u32 = 42u;
@@ -77,6 +79,9 @@ const PASS_MASK_2S: u32 = 4u;
 const PASS_BLEND: u32 = 5u;
 const PASS_WATER_EXCLUSION: u32 = 6u;
 const FACE_FIRST: u32 = 8u;
+
+// CullObject.avatar when this is neither an avatar nor worn.
+const NO_OBJECT: u32 = 0xffffffffu;
 
 // CullObject.flags
 const OBJ_ACTIVE: u32 = 1u;
@@ -366,7 +371,8 @@ fn merged_from_finer(k: u32, c: vec3<f32>, r: f32) -> bool {
 }
 
 var<workgroup> wg_bins: array<atomic<u32>, BINS>;
-var<workgroup> wg_stats: array<atomic<u32>, 2>;
+// faces seen, their triangles, the probe capture's triangles
+var<workgroup> wg_stats: array<atomic<u32>, 3>;
 var<workgroup> wg_shadow: array<atomic<u32>, SHADOW_STATS>;
 
 // The face's index range fits in the index buffer (frame.groups.z). A face
@@ -436,7 +442,9 @@ fn face_mask(i: u32) -> u32 {
     }
     // avatar limit (impostors are pictured by the CPU), too complex
     // (silhouette without attachments), still loading (cloud)
-    if (o.avatar < n) {
+    if (o.avatar != NO_OBJECT) {
+        // Its wearer may be beyond the current object buffer.
+        if (o.avatar >= n) { return 0u; }
         let st = objects[o.avatar].state;
         if ((st & AV_FULL) == 0u || ((st & AV_TOO_COMPLEX) != 0u && !is_avatar) || (st & AV_LOADING) != 0u) {
             return 0u;
@@ -565,6 +573,9 @@ fn face_mask(i: u32) -> u32 {
     }
     if (captured && solid) {
         m |= 1u << BIN_PROBE;
+        if ((fl & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&wg_stats[2], tris);
+        }
     }
     if (in_view && solid) {
         // an opaque face that fades is drawn with the masked ones, whose
@@ -586,7 +597,7 @@ fn cs_classify(
     if (lid < BINS) {
         atomicStore(&wg_bins[lid], 0u);
     }
-    if (lid < 2u) {
+    if (lid < 3u) {
         atomicStore(&wg_stats[lid], 0u);
     }
     if (lid < SHADOW_STATS) {
@@ -614,6 +625,9 @@ fn cs_classify(
     if (lid == 0u) {
         atomicAdd(&counts[COUNT_VISIBLE], atomicLoad(&wg_stats[0]));
         atomicAdd(&counts[COUNT_TRIANGLES], atomicLoad(&wg_stats[1]));
+        if ((frame.sizes.w & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&counts[COUNT_PROBE_TRIS], atomicLoad(&wg_stats[2]));
+        }
     }
     if (lid < SHADOW_STATS && (frame.sizes.w & F_SHADOW_STATS) != 0u) {
         atomicAdd(&counts[COUNT_SHADOW + lid], atomicLoad(&wg_shadow[lid]));

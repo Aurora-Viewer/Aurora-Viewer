@@ -62,6 +62,8 @@ impl Manager {
         self.rt.queue.clear();
         self.rt.active_resident = None;
         self.rt.priority_resident = None;
+        // RLVa's masks (masks.rs): their file goes with the archives
+        self.rt.masks.clear();
         let ids: Vec<_> = self.rt.residents.keys().copied().collect();
         for id in ids {
             let r = self.resident_mut(id);

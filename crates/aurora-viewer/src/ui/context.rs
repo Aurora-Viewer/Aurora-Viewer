@@ -577,6 +577,15 @@ pub enum CtxAction {
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
+    /// "Set Home to Here" (LLWorldSetHomeLocation): About Land's bottom bar.
+    SetHomeHere,
+    /// "Show on Map": the world map, centred on a global position (About
+    /// Land's bottom bar, like My Land's LLFloaterLandHoldings::buttonCore).
+    ShowPlaceOnMap {
+        x: f64,
+        y: f64,
+        z: f32,
+    },
     /// "Report Abuse" on a resident, an object or nothing (LLFloaterReporter).
     ReportAbuse(crate::report_abuse::ReportTarget),
     /// Block / unblock an object (LLMute::OBJECT).
@@ -734,6 +743,10 @@ pub enum CtxAction {
     LeaveGroup(Uuid),
     /// Block / unblock a group's chat (exoGroupMuteList).
     GroupChatBlocked(Uuid, bool),
+    /// List one of our groups in our profile or not, and receive its
+    /// notices or not (LLAgent::setUserGroupFlags, the other flag kept).
+    GroupInProfile(Uuid, bool),
+    GroupNotices(Uuid, bool),
     /// Contact sets and nicknames (LGGContactSets).
     ContactSet(crate::ui::contacts::SetEdit),
     /// "New contact set…" of an "Add to contact set" submenu: its name
@@ -1131,7 +1144,7 @@ fn avatar_menu_reporting(
         }
         return;
     }
-    let friend = world.social.friends.iter().find(|f| f.id == id).cloned();
+    let friend = world.social.friends.get(&id).cloned();
     let blocked = world.is_avatar_blocked(&id);
     let here = avatar_position(world, &id).is_some();
     let mappable = world.can_locate_avatar(id);
@@ -1583,6 +1596,9 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     if menu::item(ui, p, "pin-filled", pin) {
         act(CtxAction::PinGroup(id));
     }
+    // the row's bell already switches the notices, and "Block group chat"
+    // below is the chat switch: only the listing in our profile here
+    group_settings_rows(ui, p, world, id, false);
     let blocked = world.mutes.group_chat_muted(&id);
     if menu::check(ui, p, "message-off", aurora_i18n::tr!("ui-context-block-group-chat"), blocked, true) {
         act(CtxAction::GroupChatBlocked(id, !blocked));
@@ -1590,6 +1606,43 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     menu::separator(ui, p);
     if menu::item_if(ui, p, "logout", aurora_i18n::tr!("common-quit"), world.rlva_can_leave_group(id)) {
         act(CtxAction::LeaveGroup(id));
+    }
+}
+
+/// Our own settings in one of our groups, as check rows of the Legacy
+/// lists' group menus: "Show in my profile", then with `notices_and_chat`
+/// "Receive group notices" and "Receive group chat". Nothing for a group we
+/// are not in. Firestorm and Alchemy offer them in the group profile
+/// (LLPanelGroupGeneral, "My Group Settings" / "Me") and the listing also as
+/// the eye button of the groups list's rows (LLGroupListItem::
+/// onVisibilityBtnClick, indra/newview/llgrouplist.cpp); none of them in
+/// menu_people_groups.xml. Visible difference: these menu rows are Aurora's,
+/// so that the Legacy lists reach the settings without the eye button. The
+/// one helper keeps the Legacy People menu ([`group_menu`]) and the
+/// contacts list's in step.
+pub fn group_settings_rows(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid, notices_and_chat: bool) {
+    let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) else {
+        return;
+    };
+    if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
+        request(ui.ctx(), CtxAction::GroupInProfile(id, !profile));
+    }
+    if !notices_and_chat {
+        return;
+    }
+    if menu::check(
+        ui,
+        p,
+        "bell-filled",
+        aurora_i18n::tr!("people-groups-receive-notices"),
+        notices,
+        true,
+    ) {
+        request(ui.ctx(), CtxAction::GroupNotices(id, !notices));
+    }
+    let chat = !world.mutes.group_chat_muted(&id);
+    if menu::check(ui, p, "messages-filled", aurora_i18n::tr!("people-groups-receive-chat"), chat, true) {
+        request(ui.ctx(), CtxAction::GroupChatBlocked(id, chat));
     }
 }
 
