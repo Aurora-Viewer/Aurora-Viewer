@@ -589,3 +589,42 @@ fn a_snoozed_chat_keeps_its_reopening_message_across_the_start_reply() {
     invited(&mut w, invite(GROUP, TESS, "back"));
     assert_eq!(texts(&w, GROUP), ["back"], "the invitation copy is dropped");
 }
+
+/// An invitation into a chat whose session ended is the opening invitation
+/// of a new session: as on main, it raises no keyword alert. Both copies of
+/// its message show (the matching follows one session), and the one alert
+/// comes from the IM_SESSION_SEND copy.
+#[test]
+fn an_invitation_into_an_ended_session_alerts_as_on_main() {
+    crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
+        on: true,
+        in_im: true,
+        words: "builders".into(),
+        ..Default::default()
+    }));
+    let keyword_alerts = |w: &World| w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
+    for ending in [None, Some(Ending::NotFound), Some(Ending::StartFailed), Some(Ending::GroupDropped)] {
+        let mut w = reopened();
+        match ending {
+            Some(ending) => end_session(&mut w, ending),
+            None => assert!(
+                w.on_group_event(NetEvent::SessionClosed {
+                    session: GROUP,
+                    reason: String::new(),
+                })
+                .is_none()
+            ),
+        }
+        w.attention.clear();
+        invited(&mut w, invite(GROUP, TESS, "builders meet now"));
+        assert_eq!(keyword_alerts(&w), 0, "{ending:?}: the invitation raises none");
+        assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "builders meet now")));
+        assert_eq!(keyword_alerts(&w), 1, "{ending:?}: one, from the IM copy");
+        assert_eq!(
+            texts(&w, GROUP),
+            ["builders meet now", "builders meet now"],
+            "{ending:?}: both copies, as on main"
+        );
+    }
+    crate::keywords::set_for_this_thread(None);
+}

@@ -1036,8 +1036,11 @@ impl World {
         // get one, #6319) may carry a message also coming as IM_SESSION_SEND;
         // the invitation that opens a chat, and an offline one, never count.
         // Group chats only: an ad hoc conference stays as before, both copies
-        // shown (it is never rejoined at login, and was not tested on the grid)
-        let open_before = self.groups.sessions.get(&session).is_some_and(|s| s.group) && !self.groups.restoring.contains(&session);
+        // shown (it is never rejoined at login, and was not tested on the grid).
+        // A chat whose session ended is not open: its invitation opens a new
+        // session, and raises no keyword alert, as on main
+        let open_before =
+            self.groups.sessions.get(&session).is_some_and(|s| s.group && !s.closed) && !self.groups.restoring.contains(&session);
         let echo_check = (open_before && !inv.offline).then_some(received);
         let in_group = self.groups.is_member(&session);
         if in_group && !self.rlva_allows_im("recvim", session) {
