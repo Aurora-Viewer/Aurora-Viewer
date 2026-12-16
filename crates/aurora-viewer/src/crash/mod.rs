@@ -812,11 +812,17 @@ const GPU_LOSS_SIGNS: [&str; 4] = ["overlay-hooks-loss.txt", STATE_AT_LOSS, "gpu
 /// viewer during the reading must not find it healthy.
 const TROUBLE_SEEN: &str = "trouble-seen";
 
-/// Marks [`TROUBLE_SEEN`], for an automated test viewer's session. Best
-/// effort, like the records it stands in for.
+/// Marks [`TROUBLE_SEEN`], for an automated test viewer's session.
 pub(crate) fn note_trouble(dir: &Path) {
-    if dir.join(AUTOMATION).exists() {
-        let _ = std::fs::write(dir.join(TROUBLE_SEEN), []);
+    note_trouble_with(dir, |path| std::fs::write(path, []));
+}
+
+/// [`note_trouble`], with the write given. A marker that cannot be written
+/// takes the session out of the automated tests instead (its `automation`
+/// marker removed): it is then reported like any other.
+fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) {
+    if dir.join(AUTOMATION).exists() && write(&dir.join(TROUBLE_SEEN)).is_err() {
+        let _ = std::fs::remove_file(dir.join(AUTOMATION));
     }
 }
 
@@ -1905,6 +1911,11 @@ mod tests {
         note_trouble(&dir);
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble seen");
         std::fs::remove_file(dir.join(TROUBLE_SEEN)).unwrap();
+        // a marker that cannot be written: no longer an automated test
+        note_trouble_with(&dir, |_| Err(std::io::Error::other("disk full")));
+        assert!(!dir.join(TROUBLE_SEEN).exists() && !dir.join(AUTOMATION).exists());
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble marker not written");
+        std::fs::write(dir.join(AUTOMATION), []).unwrap();
         // a GPU loss, from its first moment (killed while it recovers),
         // lost for good or recovered from: each sign alone, even empty
         for name in GPU_LOSS_SIGNS {
