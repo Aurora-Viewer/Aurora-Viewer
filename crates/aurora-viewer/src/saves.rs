@@ -277,6 +277,7 @@ impl Saves {
 mod tests {
     use super::{Saves, queue, queue_on};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
     use std::time::{Duration, Instant};
 
@@ -463,17 +464,24 @@ mod tests {
     fn without_a_thread_a_ticket_never_holds_the_caller_and_stays_counted() {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
-        let no_thread = |_| Err(std::io::ErrorKind::OutOfMemory.into());
-        let first = saves.ticket(file("a"));
-        queue_on(&saves, file("a"), false, note(&written, 1), no_thread);
-        let slow = saves.ticket(file("a"));
-        queue_on(&saves, file("a"), false, note(&written, 2), no_thread);
-        // the first ends: the save after it runs here, up to the second
-        let start = Instant::now();
-        drop(first);
-        assert!(start.elapsed() < Duration::from_millis(400), "the caller waited");
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let no_thread = || {
+            let spawns = Arc::clone(&spawns);
+            move |_| {
+                spawns.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::ErrorKind::OutOfMemory.into())
+            }
+        };
+        // the file's thread fails to start: its save is written on the caller
+        queue_on(&saves, file("a"), false, note(&written, 1), no_thread());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
         assert_eq!(*written.lock().expect("written"), vec![1]);
-        // the second is held by a worker slower than 500 ms
+        // the end of a session on that file, held by a worker slower than
+        // 500 ms; a save asked behind it needs no thread and holds no one
+        let slow = saves.ticket(file("a"));
+        let start = Instant::now();
+        queue_on(&saves, file("a"), false, note(&written, 2), no_thread());
+        assert!(start.elapsed() < Duration::from_millis(400), "the caller waited");
         let (done, end) = std::sync::mpsc::channel::<()>();
         let worker = std::thread::spawn(move || {
             let _ = end.recv();
@@ -481,13 +489,23 @@ mod tests {
         });
         std::thread::sleep(Duration::from_millis(550));
         assert_eq!(saves.wait(None, Duration::ZERO), vec![file("a")], "still counted");
+        assert_eq!(*written.lock().expect("written"), vec![1]);
         drop(done);
         assert!(saves.wait(Some(&file("a")), LONG).is_empty());
-        assert_eq!(*written.lock().expect("written"), vec![1, 2]);
+        assert_eq!(*written.lock().expect("written"), vec![1, 2], "written by the worker");
         worker.join().expect("worker");
-        // a file with no saves and no thread is written on the caller
-        queue_on(&saves, file("b"), true, note(&written, 3), no_thread);
-        assert!(saves.wait(None, Duration::ZERO).is_empty());
+        // with no thread, a second ticket reached on the caller stops it
+        // at once too: the saves after it wait for that ticket
+        let first = saves.ticket(file("b"));
+        queue_on(&saves, file("b"), false, note(&written, 3), no_thread());
+        let second = saves.ticket(file("b"));
+        queue_on(&saves, file("b"), false, note(&written, 4), no_thread());
+        drop(first);
         assert_eq!(*written.lock().expect("written"), vec![1, 2, 3]);
+        assert_eq!(saves.wait(None, Duration::ZERO), vec![file("b")]);
+        drop(second);
+        assert!(saves.wait(None, Duration::ZERO).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![1, 2, 3, 4]);
+        assert_eq!(spawns.load(Ordering::SeqCst), 1, "only the free file tried a thread");
     }
 }
