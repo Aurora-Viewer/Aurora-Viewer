@@ -101,7 +101,12 @@ impl App {
         self.bridge_runtime.set_enabled(self.settings.use_bridge, Instant::now());
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         let effective = self.native_anchor.bridge_preferences(*prefs);
-        self.bridge_runtime.update(&mut self.world, &effective, online, Instant::now());
+        let interrupted = self.net.stats.connectivity.interrupted();
+        if interrupted {
+            self.bridge_runtime.network_interrupted();
+        } else {
+            self.bridge_runtime.update(&mut self.world, &effective, online, Instant::now());
+        }
         self.egui_ctx
             .data_mut(|d| d.insert_temp(egui::Id::unique("movelock_requested"), prefs.enabled));
         if self.demo {
@@ -126,6 +131,9 @@ impl App {
         }
         for command in std::mem::take(&mut self.bridge_runtime.commands) {
             self.send(command);
+        }
+        if interrupted {
+            return;
         }
         let endpoint = self.sync_bridge_queries();
         let (command, message) = self.bridge_services.update(endpoint.as_ref(), Instant::now());
@@ -155,6 +163,9 @@ impl App {
         }
     }
     pub(super) fn sync_bridge_queries(&mut self) -> Option<aurora_net::bridge::Endpoint> {
+        if self.net.stats.connectivity.interrupted() {
+            return None;
+        }
         let endpoint = if self.in_world() && !self.world.teleporting {
             self.bridge_runtime.query_endpoint()
         } else {

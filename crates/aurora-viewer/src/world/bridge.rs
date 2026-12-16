@@ -393,6 +393,12 @@ impl Bridge {
     pub fn locked(&self) -> bool {
         self.phase == Phase::Ready && self.ack.locked && self.error.is_none()
     }
+    /// Silence during a general outage is not evidence of a halted script.
+    /// Keep the endpoints, releases and sequence numbers intact.
+    pub fn network_interrupted(&mut self) {
+        self.watch = Watch::default();
+        self.query_watch = Watch::default();
+    }
     pub fn ready(&self) -> bool {
         self.phase == Phase::Ready && self.endpoint.is_some()
     }

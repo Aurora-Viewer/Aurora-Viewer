@@ -2578,3 +2578,18 @@ fn a_failed_bridge_shows_again() {
     assert!(worn_bridge(&sim).is_some());
     assert!(sim.world.concealed_attachment.is_nil());
 }
+
+#[test]
+fn general_outage_does_not_trigger_script_reinstallation() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    sim.bridge.watch.silent_since = Some(sim.now);
+    sim.bridge.query_watch.silent_since = Some(sim.now);
+    sim.bridge.network_interrupted();
+    assert!(
+        !sim.bridge
+            .watch_silence(&mut sim.world, sim.now + SILENCE_LIMIT + Duration::from_secs(45))
+    );
+    assert!(sim.bridge.ready() && sim.bridge.reinstalls.is_empty());
+    assert!(sim.bridge.query_watch.silent_since.is_none());
+}
