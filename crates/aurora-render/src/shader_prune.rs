@@ -1506,6 +1506,32 @@ mod tests {
         total
     }
 
+    /// The functions that call `target` themselves, among `function` (named
+    /// `name`) and what it calls; `seen` holds the ones already looked at.
+    fn callers(
+        module: &naga::Module,
+        name: &str,
+        function: &naga::Function,
+        target: naga::Handle<Function>,
+        seen: &mut std::collections::HashSet<naga::Handle<Function>>,
+        found: &mut std::collections::BTreeSet<String>,
+    ) {
+        let mut called = Vec::new();
+        statements(&function.body, &mut |statement| {
+            if let Statement::Call { function, .. } = statement {
+                called.push(*function);
+            }
+        });
+        for callee in called {
+            if callee == target {
+                found.insert(name.to_owned());
+            } else if seen.insert(callee) {
+                let inner = &module.functions[callee];
+                callers(module, inner.name.as_deref().unwrap_or("unnamed"), inner, target, seen, found);
+            }
+        }
+    }
+
     /// The waves' test stays a function of its own on Metal, called and not
     /// copied into each fragment that takes fog: Apple's compiler crashed
     /// (XPC_ERROR_CONNECTION_INTERRUPTED) on some of those fragments with
@@ -1594,6 +1620,20 @@ mod tests {
             let n = copies(&module, &entry.function, wave, &mut known);
             assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
         }
+        // and the wave is called by its test alone, which Metal keeps a
+        // call (`the_waves_test_is_never_inlined_on_metal`): a fragment that
+        // called the wave itself would have its code inlined again, the
+        // one Apple's compiler crashed on. (The water's own vertex shader
+        // calls it too, `vs_water` in env.wgsl: not a fragment.)
+        let (mut seen, mut found) = Default::default();
+        for entry in module.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Fragment) {
+            callers(&module, &entry.name, &entry.function, wave, &mut seen, &mut found);
+        }
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            ["water_fx_under_waves_noinline"],
+            "what calls the wave in the scene's fragments"
+        );
     }
 
     /// Each set of paths the settings can ask for, in the scene's module
