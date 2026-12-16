@@ -15518,6 +15518,7 @@ What the inventory must show with these scenarios:
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
+| `AURORA_SURFACE_REFUSE=<from>[-<to>]` | Linux under Wayland: wgpu refuses these first configurations of the window's surface once DLSS frame generation gives it back, counted from the first (Details) |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
 | `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance and when they arrive, or do not, over Preferences' switch |
@@ -16024,6 +16025,19 @@ What the inventory must show with these scenarios:
   too in a capture or with `AURORA_PROFILE` (`900-909` fails before that
   try, `900-919` through it, after which it stays off). Nine in a row
   change nothing.
+- **Window refused after frame generation: `AURORA_SURFACE_REFUSE=<from>[-<to>]`**
+  (Linux under Wayland, with DLSS frame generation or Reflex): the window's
+  surface is made again when sl-ngx's presenter takes it, and configured for
+  the first time when the window comes back to the viewer (frame generation
+  and Reflex both off, as Reflex alone keeps the presenter, or the window
+  behind others without `AURORA_PROFILE` or a capture). This has wgpu refuse
+  those configurations from `<from>` to `<to>`, counted from the first, each
+  new try included; `<from>` alone, every one from it on.
+  A refused window keeps its last picture and its frames are skipped; it is
+  tried again at once, then every half second. `1-4` comes back after about
+  a second, the log saying `configured after … refusals`; `1` alone (every
+  one) closes the viewer after about 10 seconds, the reason in the log, and the
+  next start opens the crash window.
 
 - **Shader reload: `AURORA_SHADER_RELOAD=1|watch`, Dev Toolbox T2,
   `AURORA_DEMO_SHADER_RELOAD=<frame>`** (`aurora-render/src/shader_reload.rs`;
