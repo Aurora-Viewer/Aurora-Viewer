@@ -155,6 +155,22 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     0.0..=30.0,
                     "",
                 );
+                // Aurora's own (speed_fov.rs): off at 0, the default
+                cx.slider_whole(
+                    tr!("ui-options-camera-speed-fov"),
+                    tr!("ui-options-camera-speed-fov-tip"),
+                    &field!(camera.speed_fov),
+                    0.0..=crate::camera::speed_fov::MAX_DEGREES,
+                    "°",
+                );
+                let off = cx.s.camera.speed_fov <= 0.0;
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-camera-speed-fov-mouselook"),
+                        tr!("ui-options-camera-speed-fov-mouselook-tip"),
+                        &field!(camera.speed_fov_mouselook),
+                    );
+                });
             });
             cx.group(tr!("ui-options-camera-vr"), |cx| {
                 cx.toggle(

@@ -465,6 +465,12 @@ pub struct CameraSettings {
     pub smoothing: f32,
     /// DynamicCameraStrength: lag behind the avatar in the air (0 = none, 30 = avatar velocity).
     pub dynamic_strength: f32,
+    /// Aurora's own (no reference viewer has it): the avatar's view widens
+    /// by up to this many degrees as the avatar or its vehicle goes fast
+    /// (`speed_fov.rs`). 0, the default, turns it off.
+    pub speed_fov: f32,
+    /// The same widening in mouselook too (off by default: the aim moves).
+    pub speed_fov_mouselook: bool,
     /// DisableCameraConstraints.
     pub disable_constraints: bool,
     /// FSIgnoreSimulatorCameraConstraints: ignore the simulator's push out of objects.
@@ -582,6 +588,8 @@ impl Default for CameraSettings {
             zoom_time: 0.4,
             smoothing: 1.0,
             dynamic_strength: 2.0,
+            speed_fov: 0.0,
+            speed_fov_mouselook: false,
             // both off, as DisableCameraConstraints and
             // FSIgnoreSimulatorCameraConstraints in the Legacy Viewer: the
             // camera keeps within the draw distance and in front of walls.
@@ -767,6 +775,7 @@ impl CameraSettings {
         self.zoom_time = fix(self.zoom_time, 0.0, 4.0, d.zoom_time);
         self.smoothing = fix(self.smoothing, *SMOOTHING_RANGE.start(), *SMOOTHING_RANGE.end(), d.smoothing);
         self.dynamic_strength = fix(self.dynamic_strength, 0.0, 30.0, d.dynamic_strength);
+        self.speed_fov = fix(self.speed_fov, 0.0, super::speed_fov::MAX_DEGREES, d.speed_fov);
         self.mouselook_iff_range = fix(self.mouselook_iff_range, 0.0, 500.0, d.mouselook_iff_range);
         self
     }
