@@ -606,15 +606,22 @@ fn has_volume(points: &[Vector], indices: &[[u32; 3]]) -> bool {
 /// under a 32 limit, from a light Lowest level), which made Aurora fail the
 /// whole shape (round 14 grid test). The piece is brought down to the limit
 /// the way a single hull is (bounded_hull: its farthest points, then their
-/// hull), which keeps the setting stricter than the reference viewers; a
-/// piece whose points cannot make a hull again is left out.
+/// hull), which keeps the setting stricter than the reference viewers.
+/// Every piece kept meets the base hull's rule (`has_volume`: four points
+/// at least, enclosing a volume), since the upload server refuses a hull of
+/// fewer (MAV_TOO_FEW_VERTICES): a piece that does not, as V-HACD returned
+/// it or once fitted (a limit of 3 leaves a triangle), is left out, and the
+/// shape fails only when none is left.
 pub(super) fn fit_hull(hull: Hull, maximum: u32) -> Option<Hull> {
     let maximum = maximum as usize;
-    if hull.vertices.len() <= maximum {
-        return Some(hull);
-    }
-    let points = hull.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
-    bounded_hull(points, hull.indices, maximum).ok()
+    let hull = if hull.vertices.len() <= maximum {
+        hull
+    } else {
+        let points = hull.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
+        bounded_hull(points, hull.indices, maximum).ok()?
+    };
+    let points: Vec<Vector> = hull.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
+    has_volume(&points, &hull.indices).then_some(hull)
 }
 fn bounded_hull(points: Vec<Vector>, indices: Vec<[u32; 3]>, maximum: usize) -> Result<Hull, AssetError> {
     if points.len() <= maximum {

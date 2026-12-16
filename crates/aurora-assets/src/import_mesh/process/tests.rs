@@ -260,4 +260,12 @@ fn a_decomposition_piece_past_the_vertex_limit_is_fitted_to_it_and_one_that_cann
         indices: vec![[0, 1, 2]; 38],
     };
     assert!(fit_hull(point, 32).is_none());
+    // a limit of 3 leaves a triangle, which the upload server refuses: left
+    // out, as is a flat piece V-HACD returns within the limit
+    assert!(fit_hull(hull.clone(), 3).is_none(), "no volume in three points");
+    let flat = Hull {
+        vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        indices: vec![[0, 1, 2], [1, 3, 2]],
+    };
+    assert!(fit_hull(flat, 32).is_none(), "a flat piece has no volume");
 }
