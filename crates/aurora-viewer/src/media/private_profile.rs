@@ -27,7 +27,7 @@
 //! start removes every directory whose lock it can take, and leaves those of
 //! another running viewer alone.
 
-use aurora_media::BrowserSettings;
+use aurora_media::{BrowserSettings, Locked};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -48,7 +48,7 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 pub struct PrivateProfile {
     dir: PathBuf,
     /// Locked while the profile is in use; released before the removal.
-    lock: Option<File>,
+    lock: Option<Locked>,
 }
 
 impl PrivateProfile {
@@ -62,7 +62,10 @@ impl PrivateProfile {
         std::fs::create_dir_all(&dir)?;
         let lock = File::create(dir.join(LOCK_FILE))?;
         lock.try_lock().map_err(std::io::Error::other)?;
-        Ok(PrivateProfile { dir, lock: Some(lock) })
+        Ok(PrivateProfile {
+            dir,
+            lock: Some(Locked(lock)),
+        })
     }
 
     #[cfg(test)]
@@ -194,6 +197,24 @@ mod tests {
         drop(profile);
         finish(Duration::from_secs(10));
         assert!(!dir.exists(), "deleted after use");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A program another thread is starting holds a copy of this viewer's
+    /// open files until it runs. A second handle on the lock file stands for
+    /// that copy, a separate opening for another viewer's sweep.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_let_go_is_free_while_a_copy_of_its_lock_is_open() {
+        let root = root("copy");
+        let profile = PrivateProfile::create(&root).expect("profile");
+        let sweeper = File::open(profile.dir().join(LOCK_FILE)).expect("lock file");
+        let copy = profile.lock.as_ref().expect("lock").0.try_clone().expect("copy");
+        assert!(sweeper.try_lock().is_err(), "held while in use");
+        drop(profile);
+        assert!(sweeper.try_lock().is_ok(), "let go: free at once, though a copy is open");
+        drop(copy);
+        finish(Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&root);
     }
 
