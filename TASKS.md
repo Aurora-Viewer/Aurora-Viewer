@@ -1633,6 +1633,8 @@
   - ⬜ Check text rendering across menus, Preferences, inventory, People and profiles: alignment, symbols, truncation and wrapping with all interface fonts and text sizes.
   - ⬜ Check chat, name tags (classic and modern), text fields and the script editor: multilingual characters, fullwidth and mathematical letters, emoji, and normal/semi-bold/monospace text. The targeted display-name validation does not establish that every interface is unaffected.
 
+- 🟡 Dress contact continuity through the hips (2026-12-15, local Build 61). Limit isolated depth changes before they spread. Smooth moving contacts through the upper thighs and keep the waist fitted.
+  - ⬜ Human grid check on a long split dress. Compare the front, upper seat and knee during a dance, a stop and a high step with Build 60.
 - 🟡 Short skirt support in a high step (2026-12-15, local Build 60). Keep the fitted pleats and secondary swing while one thigh stays near vertical. Fade this correction above the knee and leave open panels unchanged.
   - ⬜ Human grid check on a short skirt and a pleated dress. Lift either knee, turn, stop and sit. Compare the outside folds and thigh clearance with Build 59.
 - 🟡 Smooth skirt and dress contacts (2026-12-15, local Build 59). Filter isolated changes in the local wearer's leg surface, let a real step push through immediately and scale idle motion to hem length. The offline cloth demo can fit a private rigged mannequin from a local DAE.

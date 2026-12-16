@@ -247,6 +247,7 @@ const Y0: f32 = 23.5;
 const Z0: f32 = 58.0;
 pub(super) const DEPTH_BLOCKS: usize = WIDTH * HEIGHT / 16;
 const MISS: f32 = -2.0;
+const CLEARANCE: f32 = 0.007;
 
 fn ramp(lo: f32, hi: f32, x: f32) -> f32 {
     let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -362,6 +363,68 @@ impl Depths {
         }
     }
 
+    // When a ray switches between a mesh hit and the leg fit, the new
+    // depth can be a whole thigh away. Reject that jump before spreading
+    // it to nearby rays. A moving ridge has support on at least one axis,
+    // even if the other axis crosses a gap between the thighs.
+    fn limit_isolated_motion(&mut self, dt: f32) {
+        let budget = 0.13 * dt;
+        for i in WIDTH..self.rays.len() - WIDTH {
+            if self.rim[i] != 0 || self.previous[i][0] <= MISS || i % WIDTH == 0 || i % WIDTH == WIDTH - 1 {
+                continue;
+            }
+            for k in 0..2 {
+                let last = self.previous[i][k];
+                let delta = self.rays[i][k] - last;
+                if delta.abs() <= budget {
+                    continue;
+                }
+                let sign = delta.signum();
+                let motion = |j: usize| {
+                    if self.rim[j] == 0 && self.previous[j][k] > MISS {
+                        sign * (self.rays[j][k] - self.previous[j][k])
+                    } else {
+                        0.0
+                    }
+                };
+                let across = motion(i - 1).min(motion(i + 1));
+                let along = motion(i - WIDTH).min(motion(i + WIDTH));
+                let supported = across.max(along).max(0.0);
+                self.scratch[i][k] = last + sign * delta.abs().min(supported + budget);
+            }
+        }
+    }
+
+    // A separable tent filter rounds the moving grid between ray centres.
+    // Keep the unfiltered previous sample so the result is symmetric. Never
+    // borrow a missing ray, cross a row boundary or blur a resting pleat.
+    fn smooth_motion(&mut self, stride: f32) {
+        if stride <= 0.0 {
+            return;
+        }
+        let weight = 0.25 * stride;
+        let mut smooth_line = |first: usize, step: usize, count: usize| {
+            let mut left = self.scratch[first];
+            for n in 1..count - 1 {
+                let i = first + step * n;
+                let mid = self.scratch[i];
+                let right = self.scratch[i + step];
+                if left[0] > MISS && mid[0] > MISS && right[0] > MISS {
+                    for k in 0..2 {
+                        self.scratch[i][k] += weight * (left[k] + right[k] - 2.0 * mid[k]);
+                    }
+                }
+                left = mid;
+            }
+        };
+        for row in 0..HEIGHT {
+            smooth_line(row * WIDTH, 1, WIDTH);
+        }
+        for col in 0..WIDTH {
+            smooth_line(col, WIDTH, HEIGHT);
+        }
+    }
+
     fn finish(&mut self, dt: f32) -> bool {
         let mut covered = 0;
         for (i, cell) in self.rays.iter_mut().enumerate() {
@@ -378,7 +441,13 @@ impl Depths {
         }
 
         self.scratch.copy_from_slice(&self.rays);
-        let end = (Z0 - 0.135 * DENSITY) as usize * WIDTH;
+        let continuous = (0.0001..=0.16).contains(&dt) && self.previous.iter().any(|p| p[0] > MISS);
+        if continuous {
+            self.limit_isolated_motion(dt);
+        }
+        // Continue the slope through the join at the pelvis. Stopping at
+        // the last fitted leg row leaves that row with no neighbours.
+        let end = self.rays.len();
         // Determine the extent first. Two rims can meet in the gap
         // between staggered legs. Switching height fields at that line
         // would pull adjacent vertices towards opposite legs.
@@ -416,7 +485,6 @@ impl Depths {
         // A silhouette moving by a fraction of a cell can replace a fitted
         // ray with a mesh hit (or extend a slope by an entire cell). Do not
         // convert that change of source into a one-frame cloth impulse.
-        let continuous = (0.0001..=0.16).contains(&dt) && self.previous.iter().any(|p| p[0] > MISS);
         let alpha = if continuous { 1.0 - (-17.0 * dt).exp() } else { 1.0 };
         // Shins can travel farther than knees. Keep extrapolated depths
         // moving with the measured surface, including at high frame rates.
@@ -429,7 +497,11 @@ impl Depths {
             self.speed = 0.0;
         }
         let stride = ramp(0.16, 0.46, self.speed).max(ramp(0.010, 0.025, self.travel));
-        let response = alpha + (1.0 - alpha) * stride;
+        self.smooth_motion(stride);
+        // Fade coverage even on a fast step. A disappearing ray must not
+        // switch from the mesh to the limb fit in a single frame.
+        let follow = if continuous { 1.0 - (-31.0 * dt).exp() } else { 1.0 };
+        let response = alpha + (follow - alpha) * stride;
 
         for (i, cell) in self.scratch.iter_mut().enumerate() {
             let last = self.previous[i];
@@ -437,6 +509,15 @@ impl Depths {
             let target = if valid { 1.0 - ramp(0.6, 4.7, f32::from(self.rim[i])) } else { 0.0 };
             let confidence = &mut self.coverage[i];
             let measured = self.rim[i] == 0;
+            let depth = (Z0 - (i / WIDTH) as f32) / DENSITY;
+            if measured && depth < 0.14 {
+                // Keep the fitted waist. Only the extra depth continued
+                // from a different ray fades out above the leg fitting.
+                let fade = 1.0 - ramp(0.04, 0.14, depth);
+                for (v, raw) in cell.iter_mut().zip(self.rays[i]) {
+                    *v -= (*v - raw).max(0.0) * fade;
+                }
+            }
             *confidence += response * (target - *confidence);
             if !valid {
                 // Fade the last depth into limb contact instead of abruptly
@@ -468,13 +549,9 @@ impl Depths {
                         advance = pressure - 0.0025_f32.min(pressure) * (1.0 - ramp(0.006, 0.015, pressure));
                     }
                     let quiet = (delta * alpha).clamp(-0.40 * dt, 0.18 * dt);
-                    // Keep the short outward envelope behind a retreating leg.
-                    // On approach, move a whole stride even on extrapolated rays.
-                    let moving = if delta < 0.0 {
-                        delta + (-delta).min(0.022) * (1.0 - alpha)
-                    } else {
-                        delta.min(0.004 + 2.0 * self.travel)
-                    };
+                    // Retreat smoothly. On approach spend at most half
+                    // the clearance on lag, including a moving shin's rim.
+                    let moving = (delta * follow).max(delta - 0.5 * CLEARANCE).min(0.004 + 2.0 * self.travel);
                     let change = quiet + stride * (moving - quiet);
                     cell[k] = last[k] + if delta > 0.0 { change.max(advance) } else { change };
                 }
@@ -556,7 +633,11 @@ impl Depths {
         let side = facing.signum();
         let mut draped = free;
         let reach = 0.28 + 0.14 * ramp(0.14, 0.32, -free.z);
-        draped.x += side * (surface + 0.007 - side * free.x).clamp(0.0, reach);
+        // Smooth the first touch without softening actual penetration.
+        // The same quadratic transition is used in cloth_surface.
+        let gap = surface + CLEARANCE - side * free.x;
+        let feather = (CLEARANCE - gap.abs()).max(0.0);
+        draped.x += side * (gap.clamp(0.0, reach) + feather * feather / (4.0 * CLEARANCE));
         fallback.lerp(draped, coverage * blend)
     }
 }
@@ -2421,6 +2502,71 @@ mod tests {
         assert!(depths.finish(0.0));
         assert_eq!(depths.contact(p, p, 1.0, 1.0), p);
         assert_eq!(depths.blocks[i / 16].inverse_bind[i / 4 % 4][i % 4], 0.0);
+    }
+
+    #[test]
+    fn a_single_changing_ray_cannot_tug_the_front_or_back_during_a_stride() {
+        for hz in [30.0, 60.0, 120.0] {
+            let dt = 1.0 / hz;
+            let mut field = Depths::new();
+            field.rays.fill([0.12; 2]);
+            assert!(field.finish(0.0));
+            // A moving shin used to switch off filtering even up at the
+            // pelvis. Alternate an isolated contact with a clear ray.
+            for step in 0..12 {
+                field.speed = 1.0;
+                field.travel = dt;
+                let i = (51 + step % 2) * WIDTH + 24;
+                field.rays.fill([0.12; 2]);
+                field.rays[i] = [0.24; 2];
+                assert!(field.finish(dt));
+                for j in [i, i - WIDTH, i + WIDTH, i - 1, i + 1] {
+                    for x in field.scratch[j] {
+                        assert!((x - 0.12).abs() < 0.003, "{hz} Hz, step {step}: {x}");
+                    }
+                }
+            }
+            // Real, coherent pressure must still clear on the same frame.
+            field.rays.fill([0.18; 2]);
+            assert!(field.finish(dt));
+            for x in field.scratch[51 * WIDTH + 24] {
+                assert!(x >= 0.177, "{hz} Hz: {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_last_leg_row_joins_the_pelvis_without_a_contact_step() {
+        let mut field = Depths::new();
+        field.rays.fill([0.12; 2]);
+        let i = 51 * WIDTH + 24;
+        field.rays[i] = [0.008; 2];
+        field.rays[58 * WIDTH + 24] = [0.06; 2];
+        assert!(field.finish(0.0));
+        for k in 0..2 {
+            assert!((field.scratch[i][k] - field.scratch[i - WIDTH][k]).abs() < 0.014);
+            assert!((field.scratch[i][k] - field.scratch[i + WIDTH][k]).abs() < 0.014);
+            assert!((field.scratch[58 * WIDTH + 24][k] - 0.06).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn soft_first_contact_keeps_full_clearance_and_releases_cleanly() {
+        let mut field = Depths::new();
+        field.rays.fill([0.12; 2]);
+        assert!(field.finish(0.0));
+        for sign in [-1.0, 1.0] {
+            let x = |gap: f32| {
+                let p = Vec3::new(sign * (0.12 + gap), 0.0, -0.2);
+                field.contact(p, p, sign, 1.0).x * sign
+            };
+            assert!((x(-0.04) - 0.127).abs() < 1e-6);
+            assert!((x(0.0) - 0.127).abs() < 1e-6);
+            assert!((x(0.014) - 0.134).abs() < 1e-6);
+            assert!((x(0.020) - 0.140).abs() < 1e-6);
+            let change = x(0.008) - 2.0 * x(0.007) + x(0.006);
+            assert!(change.abs() < 0.0001);
+        }
     }
 
     #[test]

@@ -92,9 +92,14 @@ fn cloth_surface(free: vec3<f32>, fallback: vec3<f32>, facing: f32, info: vec4<f
         }
     }
     let side = sign(facing);
-    let gap = sum / max(weight, 0.0001) + 0.007 - side * free.x;
+    let clearance = 0.007;
+    let gap = sum / max(weight, 0.0001) + clearance - side * free.x;
     let reach = 0.28 + 0.14 * smoothstep(0.14, 0.32, -free.z);
-    let draped = free + vec3<f32>(side * clamp(gap, 0.0, reach), 0.0, 0.0);
+    // Round the onset of contact inside the clearance band. Preserve
+    // the full push at the body and zero influence past twice the clearance.
+    let feather = max(0.0, clearance - abs(gap));
+    let support = clamp(gap, 0.0, reach) + feather * feather / (4.0 * clearance);
+    let draped = free + vec3<f32>(side * support, 0.0, 0.0);
     return vec4<f32>(mix(fallback, draped, weight * blend), extension * (0.001 * blend));
 }
 
