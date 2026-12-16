@@ -1072,7 +1072,14 @@ impl SoundManager {
                     ONE_SHOT_PATIENCE
                 };
                 let since = *s.missing_since.get_or_insert(now);
-                if now.duration_since(since) >= grace {
+                // An object still in the store but unplaced keeps its
+                // sound however long placement takes, as the Second
+                // Life viewer's voice object lives on the object until
+                // the object dies (LLViewerObject::markDead in
+                // llviewerobject.cpp). Only an absent object — killed,
+                // or its packet ahead of it — waits out the grace, the
+                // postponed-sound window.
+                if world.objects.index_of_uuid(id).is_none() && now.duration_since(since) >= grace {
                     gone.push((*id, "its object stayed missing"));
                     continue;
                 }
@@ -2236,9 +2243,10 @@ mod tests {
     /// A playing loop whose object is unplaced at a crossing plays on
     /// under the same voice, never restarted from its beginning, and its
     /// Sound explorer row stays playing (LLViewerObject::setRegion keeps
-    /// the object's sound over a border). It is still dropped once the
-    /// object stays unplaced past the grace. A killed object's loop is
-    /// silenced at once (LLViewerObject::markDead) and waits for it.
+    /// the object's sound over a border). It is kept past the missing
+    /// grace while the object is in the store but unplaced, as the
+    /// voice object lives on the object until it dies. A killed object's
+    /// loop is silenced at once (LLViewerObject::markDead) and waits for it.
     #[test]
     fn a_playing_loop_plays_on_while_its_object_is_unplaced() {
         let mut world = hud_world();
@@ -2276,13 +2284,18 @@ mod tests {
         sounds.update(None, &world, &listener, now + Duration::from_millis(40));
         assert_eq!(sounds.sources[&child].playing.map(|p| p.voice), Some(voice));
         assert!(sounds.sources[&child].missing_since.is_none());
-        // unplaced past the grace: dropped like an absent object
+        // unplaced past the grace: kept, as the object is still in the
+        // store — the grace deletes only an absent object's sound
         world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
         let lost = now + Duration::from_millis(50);
         sounds.update(None, &world, &listener, lost);
-        sounds.update(None, &world, &listener, lost + OBJECT_MISSING_GRACE);
-        assert!(!sounds.sources.contains_key(&child), "dropped once the grace expires");
-        assert!(!row_open(&sounds), "and its row stops");
+        sounds.update(None, &world, &listener, lost + OBJECT_MISSING_GRACE + Duration::from_secs(1));
+        assert_eq!(
+            sounds.sources[&child].playing.map(|p| p.voice),
+            Some(voice),
+            "kept past the grace while its object is in the store"
+        );
+        assert!(row_open(&sounds), "and its row stays playing");
         // killed: silenced at once, waiting for the object to come back
         world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
         sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
