@@ -10441,6 +10441,14 @@ impl App {
                 0.0
             }
         };
+        // The pad's gradual turn acts like the turn keys. The flycam paths
+        // below return before the avatar uses it, so they get it as the
+        // turn key in that direction.
+        i.pad_yaw = self.controls_pad_yaw;
+        if self.game_control.flycam || self.joystick.active {
+            i.turn_left |= self.controls_pad_yaw > 0.0;
+            i.turn_right |= self.controls_pad_yaw < 0.0;
+        }
         if self.game_control.flycam {
             self.game_control_flycam_step(&i, dt);
             return;
@@ -10473,9 +10481,6 @@ impl App {
             i.up || joystick_up,
         );
         self.joystick_avatar(&mut i);
-        // Before the GameControl snapshot, so scripts reading the keyboard
-        // input see the pad's turn (the turn buttons are dropped from held).
-        i.joystick_yaw += self.controls_pad_yaw;
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {

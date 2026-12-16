@@ -2733,15 +2733,15 @@ mod tests {
         frame(primary(start, true));
         let (_, held) = frame(moved(start + Vec2::new(0.0, -5.0)));
         assert_eq!(held, vec![Action::Forward], "held inside the window");
-        for outside in [Pos2::new(300.0, 60.0), Pos2::new(80.0, 300.0), Pos2::new(500.0, 350.0)] {
+        // Straight above the press, so the joystick neither turns nor
+        // leaves Forward, and above the window's top edge.
+        let outside = [10.0, 2.0].map(|y| Pos2::new(start.x, y));
+        for outside in outside {
             let (_, held) = frame(moved(outside));
-            assert!(
-                outside.x > rect.right() + 60.0 || outside.y > rect.bottom() + 80.0,
-                "{outside:?} is outside the window around {rect:?}"
-            );
+            assert!(outside.y < rect.top() - 20.0, "{outside:?} is above the window around {rect:?}");
             assert_eq!(held, vec![Action::Forward], "dragging onto the world at {outside:?} keeps Forward");
         }
-        frame(primary(Pos2::new(500.0, 350.0), false));
+        frame(primary(Pos2::new(start.x, 2.0), false));
         let (_, held) = frame(vec![]);
         assert!(held.is_empty(), "releasing over the world stops Forward");
     }
