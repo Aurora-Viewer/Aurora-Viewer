@@ -38,8 +38,11 @@ impl App {
         // the shade and the card of the busy pause's notice (busy_pause.rs),
         // over the windows: the drop lands on the whole viewer, not on one of them
         let id = egui::Id::unique("file-drop-hint");
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id))
-            .rect_filled(ctx.content_rect(), 0.0, p.navy.gamma_multiply(0.55));
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, id)).rect_filled(
+            ctx.content_rect(),
+            0.0,
+            p.navy.gamma_multiply(0.55),
+        );
         egui::Area::new(id)
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::CENTER_CENTER)

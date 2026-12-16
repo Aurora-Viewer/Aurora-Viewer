@@ -31,7 +31,7 @@ pub(super) fn show(
     {
         ui.add(egui::Label::new(RichText::new(error).color(p.warn)).wrap());
     }
-    // a file that could not be read (an unsupported type, a failed reload) has
+    // a file that could not be read at all (an unsupported type) has
     // nothing to upload: it never stays checked, so it never holds back the
     // rest of the batch, even scrolled out of the queue's view
     for entry in imports.entries.iter_mut().filter(|entry| entry.source.is_none()) {
