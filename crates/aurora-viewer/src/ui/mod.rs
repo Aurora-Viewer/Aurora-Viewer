@@ -139,6 +139,7 @@ pub mod options;
 pub mod owned_land;
 pub mod panorama;
 pub mod parcel_icons;
+pub mod password_ime;
 pub mod pay;
 pub mod people;
 pub mod perf;

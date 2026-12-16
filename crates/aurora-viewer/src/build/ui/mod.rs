@@ -324,6 +324,9 @@ pub struct FloaterState {
     /// where SLua runs, as LLPanelContents::getState resets it).
     pub new_script_lua: Option<bool>,
     pub contents_selection: contents_selection::Selection,
+    /// The Contents list's filtered, ordered rows, kept between frames
+    /// (build/ui/contents.rs).
+    pub contents_projection: contents::Projection,
     /// Whether the inventory held over the Contents tab may go in.
     pub contents_drop: crate::build::contents_drop::PlanCheck,
     /// Item being renamed in the Contents tab.
@@ -523,7 +526,18 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
+                // The world menu leaves Delete to the build tools while it
+                // shows its pie over them (app.rs, `delete_key`). The Second
+                // Life viewer's, Firestorm's and Alchemy's handle_object_delete
+                // (indra/newview/llviewermenu.cpp) close the pie and context
+                // menus once the delete is sent; their Delete is greyed out
+                // when nothing can go (LLSelectMgr::canDoDelete), and then
+                // closes nothing.
+                let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 command.run(tool, world, s);
+                if deletes {
+                    crate::ui::menu::hide_menus(ctx);
+                }
             }
             // Repeated non-repeatable commands still own their keys.
             ctx.input_mut(|i| {

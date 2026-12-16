@@ -348,6 +348,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
+        // power saving's two limits and the rate held (power_saving.rs)
+        "power-saving" => row(Page::Graphics, 5, tr!("ui-options-heat-limit")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -520,11 +522,27 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// The next page of the round that counts one page at a time
+    /// (`Counting::Next`), an index of `Page::ALL`.
+    count_next: usize,
+    /// The frame that opened the window (`cumulative_frame_nr`): all its
+    /// passes are the opening's.
+    opened_frame: Option<u64>,
     count_stale: bool,
     /// "Go to" (search, crumbs, links): the page, its tab, the row to light.
     go_to: Option<(Page, usize, Option<RowFlash>)>,
     /// A received preferences link, resolved against the real rows in the count pass.
     pending_setting: Option<String>,
+    /// The game-control mode a link replaced, put back if the link finds no
+    /// row.
+    link_restore: Option<Option<crate::game_control::Mode>>,
+    /// The label of the row a link found (the tests check the very row).
+    #[cfg(test)]
+    link_row: Option<String>,
+    /// The label of the row last lit by a link or "Go to" (the tests check
+    /// the very row receives it).
+    #[cfg(test)]
+    flashed_row: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
@@ -587,6 +605,9 @@ pub struct OptionsUi {
     pub dlss_folder: Option<String>,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
+    /// The frame rate power saving holds now (Low Power Mode, a hot
+    /// computer), while it lowers it; set by the app each frame.
+    pub power_limit: Option<crate::power_saving::Limit>,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
@@ -653,7 +674,7 @@ pub struct OptionsUi {
     /// A Legacy Viewer's folder was picked: whether to share it, asked with
     /// Share and Cancel until answered (set by the app).
     pub chat_log_share_offer: Option<ShareOffer>,
-    /// "Erase this account's history?" confirmation open.
+    /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.
@@ -767,8 +788,17 @@ impl OptionsUi {
         self.capture.take()
     }
 
-    /// Opens a page on one of its tabs.
+    /// Opens a page on one of its tabs. A link not opened yet is dropped
+    /// (with the game-control mode it showed): the page asked for wins over
+    /// it.
     pub fn open(&mut self, page: Page, tab: usize) {
+        self.drop_link();
+        self.show(page, tab);
+    }
+
+    /// Opens a page on one of its tabs, a pending link kept: the link's own
+    /// destination and the page of a revealed row.
+    fn show(&mut self, page: Page, tab: usize) {
         self.page = page;
         self.tab = tab;
         self.query.clear();
@@ -779,11 +809,52 @@ impl OptionsUi {
     /// Follow a shareable link without changing any of the resident's settings.
     /// The count pass locates the row, tab and folded parent by a stable path.
     pub fn open_setting(&mut self, path: String) {
+        // a game-control mode's rows are drawn only while that mode is the
+        // one edited: show the mode the link names, put back if the link
+        // finds no row. A link not opened yet is replaced: its mode is undone
+        // first. While a binding waits for input or a device calibrates, the
+        // count pass refuses every link (see `game_control_busy`).
+        self.undo_link_mode();
+        if let Some(mode) = pages::game_controls::mode_of_link(&path)
+            && !self.game_control_busy()
+        {
+            self.link_restore = Some(self.game_control_mode);
+            self.game_control_mode = Some(mode);
+        }
         self.pending_setting = Some(path);
         self.open_parent = None;
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
+    }
+
+    /// A binding waits for the controller's next input, or a device
+    /// calibrates: both end when Game Controls leaves their tab or mode, and
+    /// the first one keeps the controller's input away from the world. A
+    /// link (which may come from outside the viewer) never ends them: the
+    /// resident finishes or cancels them first.
+    fn game_control_busy(&self) -> bool {
+        self.game_control_capture.is_some() || self.game_control_calibration.is_some()
+    }
+
+    /// A link whose row was never opened (refused, or dropped for another
+    /// page) puts back the game-control mode it showed.
+    fn undo_link_mode(&mut self) {
+        if let Some(before) = self.link_restore.take() {
+            self.game_control_mode = before;
+        }
+    }
+
+    /// A page or tab opened by the resident or another window (`open`, the
+    /// tab strip) drops a link not opened yet: its destination, the folded
+    /// section it would unfold, and the mode it showed.
+    fn drop_link(&mut self) {
+        self.pending_setting = None;
+        if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
+            self.go_to = None;
+            self.open_parent = None;
+        }
+        self.undo_link_mode();
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -1576,8 +1647,112 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
     out
 }
 
-/// Unambiguous link destinations and their labels in the current UI language.
-type SettingLabels = HashMap<String, Option<String>>;
+/// The row a "Copy link to setting" id leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LinkDest {
+    /// The row's label, in the interface's language.
+    pub label: String,
+    /// The row links to this one destination only.
+    pub sole: bool,
+    /// Several rows have this id: only the one with this label and `sole`
+    /// owns it.
+    pub shared: bool,
+}
+
+impl LinkDest {
+    /// The row an id leads to, from every row that has it (`label`,
+    /// `sole`). One row: that one. Several (one setting shown on two rows):
+    /// the only row that edits that setting alone (Camera position, not
+    /// the preset that moves it with the focus), else the first when they
+    /// all bear the same label (the same row on two pages); else none, the
+    /// link being ambiguous.
+    fn choose(rows: &[(String, bool)]) -> Option<Self> {
+        let pick = |(label, sole): &(String, bool), shared| Self {
+            label: label.clone(),
+            sole: *sole,
+            shared,
+        };
+        match rows {
+            [] => None,
+            [one] => Some(pick(one, false)),
+            [first, rest @ ..] => {
+                let mut sole = rows.iter().filter(|(_, sole)| *sole);
+                match (sole.next(), sole.next()) {
+                    (Some(only), None) => Some(pick(only, true)),
+                    _ if rest.iter().all(|(label, _)| *label == first.0) => Some(pick(first, true)),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// Every link destination (`None`: ambiguous), in the current UI language.
+type SettingLabels = HashMap<String, Option<LinkDest>>;
+
+/// Each row's link ids, with its label and whether it links to that one
+/// destination only (`Cx::link_as`, or the paths of its settings). Logged
+/// out and in: the account rows of Privacy show only while logged in, and
+/// their links must lead there then. A row seen in both counts once.
+fn collect_links() -> Vec<(String, String, bool)> {
+    collect_link_rows().0
+}
+
+/// A row and the links it can take (see [`Cx::link_rows`]).
+type LinkRow = (Page, String, Vec<(String, bool)>);
+
+/// The catalogue's passes: every link with its row, and every row that
+/// shows its label with the links it can take.
+fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rows: Vec<LinkRow> = Vec::new();
+    let mut seen_rows = HashSet::new();
+    // logged out, then logged in with every state that adds rows (a
+    // maturity, a controller, SOCKS with a user name): a row a resident can
+    // reach has a link even when the default state hides it. A Collect pass
+    // runs the branches `Cx::conditional` hides, so the logged-in pass holds
+    // every game-control mode's rows. The account is Second Life's: its
+    // offline-IM row has the plain label (the OpenSim one names an address,
+    // empty here, and two labels for one id would make it ambiguous).
+    for logged_in in [false, true] {
+        let mut s = Settings::default();
+        let mut st = OptionsUi::default();
+        if logged_in {
+            st.account = Some(privacy::Account {
+                second_life: true,
+                ..Default::default()
+            });
+            st.maturity = Some(aurora_net::search::AgentAccess::default());
+            st.game_control.devices.push(crate::game_control::DeviceView {
+                id: "collect".to_owned(),
+                ..Default::default()
+            });
+            s.proxy.socks_auth = aurora_proxy::SocksAuth::UserPass;
+        }
+        let mut r = OptionsResult::default();
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            for link in std::mem::take(&mut cx.linked) {
+                if seen.insert(link.clone()) {
+                    out.push(link);
+                }
+            }
+            for row in std::mem::take(&mut cx.link_rows) {
+                if seen_rows.insert(row.clone()) {
+                    rows.push(row);
+                }
+            }
+        });
+    }
+    (out, rows)
+}
 
 fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     thread_local! {
@@ -1586,10 +1761,11 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     LABELS.with_borrow_mut(|(cached_language, labels)| {
         let language = aurora_i18n::language();
         if *cached_language != language {
-            labels.clear();
-            for (path, label, _) in describe_settings() {
-                labels.entry(path).and_modify(|entry| *entry = None).or_insert(Some(label));
+            let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+            for (id, label, sole) in collect_links() {
+                rows.entry(id).or_default().push((label, sole));
             }
+            *labels = rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect();
             *cached_language = language;
         }
         read(labels)
@@ -1599,7 +1775,7 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
 pub(super) fn setting_link_label(path: &str) -> String {
     let preferences = aurora_i18n::tr!("common-preferences");
     with_setting_labels(|labels| match labels.get(path).and_then(Option::as_ref) {
-        Some(label) => format!("{preferences} › {label}"),
+        Some(dest) => format!("{preferences} › {}", dest.label),
         None => preferences.to_owned(),
     })
 }
@@ -1607,14 +1783,46 @@ pub(super) fn setting_link_label(path: &str) -> String {
 /// The pages counted (modified rows, search hits), nothing drawn.
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
+    let busy = st.game_control_busy() && st.pending_setting.take().is_some();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
-    if st.pending_setting.take().is_some() {
+    let refused = busy || st.pending_setting.take().is_some();
+    if refused {
         r.setting_unavailable = true;
+        // (a refused link leaves the game-control editor on its mode; an
+        // accepted one keeps the mode to put back until it opens)
+        st.undo_link_mode();
+    }
+}
+
+/// One page counted again, for the round of `Counting::Next`: its counts
+/// replace its last ones.
+fn count_page(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, page: Page) {
+    let query = st.query.clone();
+    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    run_page(&mut cx, page, None);
+    let counted = std::mem::take(&mut cx.counts);
+    st.counts.replace(page, counted);
+}
+
+/// The pages of the round due this frame, for at most `COUNT_BUDGET`
+/// (one at least).
+fn count_round(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, now: f64) {
+    let started = std::time::Instant::now();
+    loop {
+        count_page(ui, p, s, d, st, r, Page::ALL[st.count_next]);
+        st.count_next += 1;
+        if st.count_next == Page::ALL.len() {
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        if started.elapsed() >= COUNT_BUDGET || !next_due(st, now) {
+            break;
+        }
     }
 }
 
@@ -1642,20 +1850,55 @@ fn interaction(ui: &egui::Ui) -> bool {
     })
 }
 
-/// Whether to count every page again this frame. Running all their rows
-/// costs as much as drawing a page, so it waits for something that can
-/// change the counts: an input (this frame or the last), a change of the
-/// window, another search, or `COUNT_REFRESH` for the rest.
-fn count_due(st: &OptionsUi, now: f64, input: bool) -> bool {
-    input
-        || st.count_stale
-        || st.reveal.is_some()
-        || st.pending_setting.is_some()
-        || st.demo_open_cogs
-        || st
-            .counted
-            .as_ref()
-            .is_none_or(|(at, query)| now - at >= COUNT_REFRESH || now < *at || *query != st.query)
+/// Pages of the round counted in one frame, for at most this long (one at
+/// least).
+const COUNT_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// What the counts do this frame (`counting`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// Every page again: something may have changed them all.
+    All,
+    /// The next pages of the round (`count_round`).
+    Next,
+    /// Nothing.
+    Wait,
+}
+
+/// What to count this frame. Running every page's rows costs as much as
+/// drawing a page (4.8 ms on the frame that first opened the window, at
+/// KB), so all of them wait for something that can change the counts: a
+/// row asked for, another search, an input (this frame or the last) or a
+/// change of the window. The rest (the app's state behind the rows) is a
+/// round of one page at a time, each counted again every
+/// `COUNT_REFRESH`, instead of every page at once twice a second. The
+/// frame that opens the window counts nothing, not even for the click or
+/// the key that opened it: the last counts stay shown, and the round takes
+/// the pages in the frames after it.
+fn counting(st: &OptionsUi, now: f64, input: bool, opening: bool) -> Counting {
+    let searched = st.counted.as_ref().map_or("", |(_, query)| query.as_str());
+    if st.reveal.is_some() || st.pending_setting.is_some() || st.demo_open_cogs || searched != st.query {
+        Counting::All
+    } else if opening {
+        Counting::Wait
+    } else if input || st.count_stale {
+        Counting::All
+    } else if next_due(st, now) {
+        Counting::Next
+    } else {
+        Counting::Wait
+    }
+}
+
+/// Whether the round has a page due: each page is counted again every
+/// `COUNT_REFRESH`, one after the other; never counted, as fast as it
+/// goes.
+fn next_due(st: &OptionsUi, now: f64) -> bool {
+    match &st.counted {
+        None => true,
+        Some((at, _)) if now < *at => true,
+        Some((at, _)) => st.count_next < ((now - at) / COUNT_REFRESH * Page::ALL.len() as f64) as usize,
+    }
 }
 
 /// One frame of `body` outside the window (tests, `describe_settings`), its
@@ -1725,6 +1968,13 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    if *open && !st.was_open {
+        st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+        // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+        if crate::frame_profile::collecting() {
+            log::info!("preferences shown: page {}", st.page.key());
+        }
+    }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
     }
@@ -1751,6 +2001,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     floater.show(ctx, p, open, |ui| {
         body(ui, p, s, &d, st, &mut r, &mut close);
     });
+    let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
     }
@@ -1759,8 +2010,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.cancel_joystick_capture();
     }
     if !*open {
-        // the window closed: a reset waiting for its undo is done
+        // the window closed: a reset waiting for its undo is done, and a
+        // link not opened yet is dropped (a later opening shows the page
+        // left, not the link's)
         st.finish_undo(&mut r);
+        st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
@@ -2035,7 +2289,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
-        st.open(page, tab);
+        // a link's row opens: the game-control mode it showed stays
+        st.link_restore = None;
+        st.show(page, tab);
         st.flash = row.map(|id| (id, now));
         st.flash_scroll = row.is_some();
     }
@@ -2055,13 +2311,24 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         && (st.page != page || st.tab != tab || st.modified_view || !st.query.is_empty())
     {
         let reveal = st.reveal.take();
-        st.open(page, tab);
+        st.show(page, tab);
         st.reveal = reveal;
     }
     let input = interaction(ui);
-    if count_due(st, now, input) {
-        count(ui, p, s, d, st, r);
-        st.counted = Some((now, st.query.clone()));
+    // (by the frame: a second pass of that frame opens it too)
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    match counting(st, now, input, opening) {
+        Counting::All => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count(ui, p, s, d, st, r);
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        Counting::Next => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count_round(ui, p, s, d, st, r, now);
+        }
+        Counting::Wait => {}
     }
     st.demo_open_cogs = false;
 
@@ -2069,12 +2336,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let side = Rect::from_min_max(full.left_top(), pos2(full.left() + SIDEBAR_W, footer.top()));
     let main = Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), footer.top()));
 
+    let t = std::time::Instant::now();
     sidebar(ui, p, s, d, st, r, side, now);
+    let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, close);
     undo_bar(ui, p, s, st, r, content_rect);
-    st.count_stale = input || r.changed;
+    crate::frame_profile::step("options_footer", t);
+    st.count_stale = (input && !opening) || r.changed;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2394,6 +2665,7 @@ fn page_area(
         // whole names on a second row in a narrow window, where the strip
         // cut them down to "…" (#4935)
         if super::widgets::wrapping_tabs(&mut ui, p, &mut st.tab, &labels) {
+            st.drop_link();
             st.cancel_capture();
             st.flash = None;
         }

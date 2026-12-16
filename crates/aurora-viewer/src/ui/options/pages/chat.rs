@@ -280,6 +280,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -1304,7 +1311,7 @@ fn history(cx: &mut Cx) {
     cx.group(tr!("ui-options-folder"), |cx| {
         cx.note(tr!("ui-options-chat-logs-note"));
         let p = cx.p;
-        cx.below().row_with(
+        cx.link_as("chat.logs_folder").below().row_with(
             tr!("ui-options-chat-logs-folder"),
             tr!("ui-options-chat-logs-folder-help"),
             &Nothing,

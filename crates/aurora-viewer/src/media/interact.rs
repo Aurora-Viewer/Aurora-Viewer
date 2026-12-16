@@ -202,6 +202,7 @@ impl MediaManager {
                     positions: &f.positions,
                     uvs: &f.uvs,
                     indices: &f.indices,
+                    accel: None,
                 })
             });
             let Some(hit) = pick::ray_faces_with_sidedness(tris, model, origin, dir, |face| scene.face_double_sided(world, o, face)) else {
