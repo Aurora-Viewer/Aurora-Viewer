@@ -2318,7 +2318,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     let wboit_fast = WBOIT_MACOS && in_blend_shade && rec.legacy.w <= 0.0 && (rec.flags.x & FLAG_PBR) == 0u;
     let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
-    var mr_s = select(vec4<f32>(1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
+    var mr_s = vec4<f32>(1.0);
     var em_s = vec4<f32>(1.0);
     if (!skip_maps && (!lean || rec.tex.y != 1u)) {
         nrm_s = sample_tex(rec.tex.y, in.uv_n);
@@ -4122,11 +4122,10 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         if (portal) {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
-            light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
-        } else if (m.color.a >= 0.005 || rec.emissive.w > 0.0) {
+            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos) * surface.alpha;
+        } else if (m.color.a >= 0.005 || rec.emissive.w > 0.0 || glare) {
             in_blend_shade = true;
             let c = shade_material(in, m).color;
-            in_blend_shade = false;
             let lit = clamp(c.a * rez, 0.0, 1.0);
             light = c.rgb * lit;
             a8 = u32(lit * 255.0 + 0.5);

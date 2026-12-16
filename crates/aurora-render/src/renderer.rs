@@ -12160,7 +12160,7 @@ impl Backend {
             s.shadow_resolution
         };
         let res = asked
-            .clamp(512, if cfg!(target_os = "macos") { 2048 } else { 8192 })
+            .clamp(512, 8192)
             .min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
@@ -16822,13 +16822,9 @@ impl Backend {
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         if f.shadows {
             for (ci, m) in cascades.iter().enumerate() {
-                let texel = 2.0 / (m.row(0).truncate().length().max(1e-6) * self.shadow_size as f32);
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
                     let depth_only = shadow_depth_only && !c.alpha && !(shadow_sides && c.two_sided);
-                    if (ci == 1 && c.radius * 2.0 < texel * 3.0) || (ci == 2 && c.radius * 2.0 < texel * 5.0) {
-                        continue;
-                    }
                     if !crate::gpu_cull::in_cascade(m, c.center, c.radius)
                         || !crate::shadow_cull::casts_into(&caster_planes[ci], c.center, c.radius)
                         || (depth_only
