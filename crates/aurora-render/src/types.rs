@@ -2646,8 +2646,9 @@ pub struct FrameParams {
     /// A photo is being drawn in parts (the viewer's photo job, from its
     /// first part asked to its last taken), the frames between its parts
     /// included: the renderer keeps the pipelines and the captures'
-    /// Ray Reconstruction state it began with until it is over.
-    pub photo_job: bool,
+    /// Ray Reconstruction state it began with until it is over. The pixels
+    /// of its largest part, what the video memory has to hold.
+    pub photo_job: Option<u64>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,

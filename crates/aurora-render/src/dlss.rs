@@ -2486,10 +2486,15 @@ mod imp {
     /// Ray Reconstruction refused for a photo or film frame, whatever
     /// refused it (its render targets, its guides' textures or objects,
     /// Streamline's feature, its evaluate): from there every capture, of
-    /// any size, draws super resolution, until the next device, a retry or
-    /// another model; the window's Ray Reconstruction is left as it is
+    /// any size, draws super resolution, until one begins with enough more
+    /// video memory free ([`super::SnapshotRr`]), the next device, a retry
+    /// or another model; the window's Ray Reconstruction is left as it is
     /// ([`snapshot_rr_refused`]).
-    static SNAPSHOT_RR_REFUSED: AtomicBool = AtomicBool::new(false);
+    static SNAPSHOT_RR: Mutex<super::SnapshotRr> = Mutex::new(super::SnapshotRr::NEW);
+
+    fn snapshot_rr() -> std::sync::MutexGuard<'static, super::SnapshotRr> {
+        SNAPSHOT_RR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// The device was opened with Ray Reconstruction's extensions: what
     /// the renderer draws its guides by (`RenderSettings::rr_guides`), set
@@ -2546,16 +2551,50 @@ mod imp {
     }
 
     /// Ray Reconstruction was refused for a photo or film frame on the
-    /// device open now: every capture's pipelines, targets and DLSS take
-    /// super resolution ([`SNAPSHOT_RR_REFUSED`]).
+    /// device open now and is not tried again yet: the captures' pipelines,
+    /// targets and DLSS take super resolution ([`SNAPSHOT_RR`]).
     pub(crate) fn snapshot_rr_refused() -> bool {
-        SNAPSHOT_RR_REFUSED.load(Ordering::Relaxed)
+        snapshot_rr().held
     }
 
-    /// [`rr_device`], and [`snapshot_rr_refused`]: what Preferences offers
-    /// to [`retry`], as for the window's refusal ([`rr_refused_here`]).
+    /// [`rr_device`], and Ray Reconstruction refused for a capture no
+    /// smaller than the largest drawn with it since: what Preferences says
+    /// and offers to [`retry`], as for the window's refusal
+    /// ([`rr_refused_here`]).
     pub(crate) fn snapshot_rr_refused_here() -> bool {
-        rr_device() && SNAPSHOT_RR_REFUSED.load(Ordering::Relaxed)
+        rr_device() && snapshot_rr().refused.is_some()
+    }
+
+    /// That refusal ends by itself with more video memory free; otherwise
+    /// only a [`retry`] or another model ends it.
+    pub(crate) fn snapshot_rr_waits() -> bool {
+        snapshot_rr().waits()
+    }
+
+    /// A photo, a film frame or a 360° capture begins, before its pipelines
+    /// and targets are chosen: whether a Ray Reconstruction refused before
+    /// is tried again for it, which holds for all its parts. `room`: the
+    /// video memory free, in bytes (none without a reading); `pixels`: its
+    /// largest part's; `follows`: it came right after another, whose
+    /// super resolution it keeps ([`super::SnapshotRr::begins`]).
+    pub(crate) fn snapshot_begins(room: Option<i64>, pixels: u64, follows: bool) {
+        let change = snapshot_rr().begins(room, pixels, follows);
+        let mb = |bytes: i64| bytes >> 20;
+        match change {
+            Some(super::SnapshotRrChange::Tried { room, need }) => log::info!(
+                "DLSS: Ray Reconstruction for a snapshot of {pixels} pixels a part: tried again, {} MB of video memory free \
+                 ({} MB awaited)",
+                mb(room),
+                mb(need)
+            ),
+            Some(super::SnapshotRrChange::Held { room, need }) => log::info!(
+                "DLSS: Ray Reconstruction for a snapshot of {pixels} pixels a part: not tried, {} MB of video memory free, {} MB \
+                 awaited: super resolution draws it",
+                mb(room),
+                mb(need)
+            ),
+            None => {}
+        }
     }
 
     /// The video memory refused the render targets only Ray
@@ -2567,7 +2606,7 @@ mod imp {
     }
 
     /// The same for a photo or film frame's targets: remembered for the
-    /// captures alone ([`SNAPSHOT_RR_REFUSED`]), the window's Ray
+    /// captures alone ([`SNAPSHOT_RR`]), the window's Ray
     /// Reconstruction left as it was.
     pub(crate) fn snapshot_rr_targets_refused() {
         snapshot_refusal("the video memory refused its render targets");
@@ -3261,7 +3300,7 @@ mod imp {
         FG_REFUSED.store(sl::OK, Ordering::Relaxed);
         #[cfg(windows)]
         REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
-        SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
+        snapshot_rr().forget();
         FAILED.store(false, Ordering::Relaxed);
         REFUSAL.store(false, Ordering::Relaxed);
         let probe = if xr { &XR_PROBE_BUSY } else { &PROBE_BUSY };
@@ -3428,7 +3467,7 @@ mod imp {
         // back (`rr_refused`), so a retry costs at most one more pipeline
         // rebuild
         RR_REFUSED.store(false, Ordering::Relaxed);
-        SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
+        snapshot_rr().forget();
         RETRIES.fetch_add(1, Ordering::Relaxed);
         log::info!("DLSS: trying again, as asked");
     }
@@ -3438,7 +3477,7 @@ mod imp {
     /// asks Streamline with that model; refused again, it is set back
     /// (`rr_refused`).
     pub(crate) fn rr_retry() {
-        let snapshot = SNAPSHOT_RR_REFUSED.swap(false, Ordering::Relaxed);
+        let snapshot = snapshot_rr().forget();
         if RR_REFUSED.swap(false, Ordering::Relaxed) || snapshot {
             log::info!("DLSS: Ray Reconstruction tried again, with another model");
         }
@@ -3447,9 +3486,18 @@ mod imp {
     /// Ray Reconstruction refused for a photo or film frame
     /// ([`snapshot_rr_refused`]).
     fn snapshot_refusal(why: &str) {
-        if !SNAPSHOT_RR_REFUSED.swap(true, Ordering::Relaxed) {
-            log::warn!("DLSS: Ray Reconstruction for a snapshot: {why}: super resolution draws every snapshot from here, until Try again");
-        }
+        let (waits, room) = {
+            let mut rr = snapshot_rr();
+            if !rr.refuse() {
+                return;
+            }
+            (rr.waits(), rr.room)
+        };
+        let until = match room.filter(|_| waits) {
+            Some(room) => format!("until more than the {} MB of video memory of now is free, or Try again", room >> 20),
+            None => String::from("until Try again"),
+        };
+        log::warn!("DLSS: Ray Reconstruction for a snapshot: {why}: super resolution draws the snapshots from here, {until}");
     }
 
     /// A [`retry`] came since `seen`, which is moved to it.
@@ -5478,6 +5526,28 @@ mod imp {
             rr_refused("refused for a test (AURORA_DLSS_RR_FAIL=1)", report);
             return None;
         }
+        // and =snapshot:<from>[-<to>] the captures' alone, those from and to
+        // these, the first 1, as the video memory refuses a photo's
+        // (`report` is off for nothing else that has Ray Reconstruction)
+        if rr
+            && !report
+            && let Some(range) = std::env::var("AURORA_DLSS_RR_FAIL")
+                .ok()
+                .and_then(|v| super::fg_fail_range(v.trim().strip_prefix("snapshot:")?))
+        {
+            static MADE: AtomicU64 = AtomicU64::new(0);
+            let n = MADE.fetch_add(1, Ordering::Relaxed) + 1;
+            let refused = range.contains(&n);
+            log::info!(
+                "DLSS: a snapshot's Ray Reconstruction feature {n}, {} x {}{} (AURORA_DLSS_RR_FAIL)",
+                display.0,
+                display.1,
+                if refused { ": refused for a test" } else { "" }
+            );
+            if refused {
+                return None;
+            }
+        }
         let begun = std::time::Instant::now();
         let mut counted = false;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -6742,6 +6812,10 @@ mod imp {
                     // drawing: what Preferences shows is no failure (one of
                     // a DLSS before this, or of a snapshot's, is over)
                     working(self.report);
+                    if self.snapshot && self.rr.is_some() {
+                        let (width, height) = self.shape.display;
+                        snapshot_rr().drawn(u64::from(width) * u64::from(height));
+                    }
                     self.reset = false;
                     self.drawn += 1;
                     if self.drawn == 1 || self.drawn.is_multiple_of(600) {
@@ -8200,6 +8274,12 @@ mod imp {
 
     pub(crate) fn snapshot_rr_targets_refused() {}
 
+    pub(crate) fn snapshot_rr_waits() -> bool {
+        false
+    }
+
+    pub(crate) fn snapshot_begins(_: Option<i64>, _: u64, _: bool) {}
+
     pub(crate) fn rr_wanted(_: bool) -> bool {
         false
     }
@@ -8658,12 +8738,146 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
     }
 }
 
+/// Ray Reconstruction for the photos, films and 360° captures once it was
+/// refused for one (its render targets, its guides, its feature or its
+/// evaluate): they draw super resolution, then try it again by themselves as
+/// one begins with enough more video memory free. Decided as a capture
+/// begins and never during one: its parts all draw the same way.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+struct SnapshotRr {
+    /// The video memory free as the capture under way began, in bytes,
+    /// negative past the budget (none without a reading), and the pixels of
+    /// its largest part.
+    room: Option<i64>,
+    pixels: u64,
+    /// The last refusal, until a capture as large draws with Ray
+    /// Reconstruction: a smaller one that does (the Photo window's preview)
+    /// says nothing of it.
+    refused: Option<SnapshotRefused>,
+    /// The captures draw super resolution.
+    held: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnapshotRefused {
+    /// The video memory free as the refused capture began: not enough for
+    /// `pixels` (none: no reading, nothing to compare another with).
+    room: Option<i64>,
+    /// The largest part refused.
+    pixels: u64,
+    times: u32,
+}
+
+/// What a capture's start changed, for the log, in bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum SnapshotRrChange {
+    Tried { room: i64, need: i64 },
+    Held { room: i64, need: i64 },
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+impl SnapshotRr {
+    const NEW: Self = Self {
+        room: None,
+        pixels: 0,
+        refused: None,
+        held: false,
+    };
+
+    /// The video memory to have free beyond the refused capture's, so that
+    /// what comes and goes from one second to the next does not try it
+    /// again for the same refusal.
+    const MARGIN: i64 = 256 << 20;
+
+    /// Refusals after which only Try again or another model tries it: more
+    /// video memory did not help, and each costs its photo a compile.
+    const TRIES: u32 = 3;
+
+    /// The video memory a capture whose largest part has `pixels` waits
+    /// for: the refused one's by the pixels, and the margin. None: nothing
+    /// to wait for, only Try again or another model ends the refusal.
+    fn need(&self, pixels: u64) -> Option<i64> {
+        let refused = self.refused.filter(|r| r.times < Self::TRIES)?;
+        let room = scaled(refused.room?, pixels, refused.pixels);
+        Some(room.saturating_add(Self::MARGIN))
+    }
+
+    fn waits(&self) -> bool {
+        self.need(1).is_some()
+    }
+
+    /// A capture begins (`snapshot_begins`).
+    fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool) -> Option<SnapshotRrChange> {
+        (self.room, self.pixels) = (room, pixels);
+        self.refused?;
+        let fits = self.need(pixels).zip(room);
+        let was = self.held;
+        self.held = fits.is_none_or(|(need, room)| room < need) || (was && follows);
+        let (need, room) = fits.filter(|_| was != self.held)?;
+        Some(if self.held {
+            SnapshotRrChange::Held { room, need }
+        } else {
+            SnapshotRrChange::Tried { room, need }
+        })
+    }
+
+    /// Ray Reconstruction refused for the capture under way: super
+    /// resolution draws the rest of it. Whether this is news.
+    fn refuse(&mut self) -> bool {
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        let (before, times) = self.refused.map_or((0, 0), |r| (r.pixels, r.times));
+        let pixels = before.max(self.pixels);
+        self.refused = Some(SnapshotRefused {
+            room: self.room.map(|room| scaled(room, pixels, self.pixels)),
+            pixels,
+            times: times + 1,
+        });
+        true
+    }
+
+    /// A capture's part of `pixels` drew with Ray Reconstruction: one as
+    /// large as the refused ends the refusal.
+    fn drawn(&mut self, pixels: u64) {
+        if !self.held && self.refused.is_some_and(|r| pixels >= r.pixels) {
+            self.refused = None;
+        }
+    }
+
+    /// Another device, Try again or another model: whether there was a
+    /// refusal to forget.
+    fn forget(&mut self) -> bool {
+        self.held = false;
+        self.refused.take().is_some()
+    }
+}
+
+/// The room `pixels` take where `room` bytes were for `of` pixels, none
+/// past the budget.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
+    let room = i128::from(room.max(0)) * i128::from(pixels) / i128::from(of.max(1));
+    i64::try_from(room).unwrap_or(i64::MAX)
+}
+
 pub(crate) use imp::{
     Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here,
-    snapshot_rr_targets_refused, support, support_on, wanted,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_rr_refused,
+    snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
@@ -8852,6 +9066,129 @@ impl DlssExposure {
             DlssExposure::Own => "DLSS's own (AURORA_DLSS_EXPOSURE=dlss)",
             DlssExposure::Rr => "none (Ray Reconstruction)",
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_rr_tests {
+    use super::{SnapshotRr, SnapshotRrChange};
+
+    const MB: i64 = 1 << 20;
+    /// The Photo window's preview, and a large photo's part.
+    const PREVIEW: u64 = 1024 * 768;
+    const PHOTO: u64 = 2688 * 2048;
+
+    /// A photo refused with `room` MB free.
+    fn refused_photo(room: Option<i64>) -> SnapshotRr {
+        let mut rr = SnapshotRr::NEW;
+        assert_eq!(rr.begins(room.map(|r| r * MB), PHOTO, false), None);
+        assert!(!rr.held, "nothing is held before a refusal");
+        assert!(rr.refuse());
+        assert!(rr.held && !rr.refuse(), "the photo's next parts are refused no second time");
+        rr
+    }
+
+    #[test]
+    fn a_refused_photo_is_tried_again_with_more_memory_free() {
+        let mut rr = refused_photo(Some(300));
+        assert!(rr.waits());
+        // the same room, and one short of the margin: not tried
+        rr.begins(Some(300 * MB), PHOTO, false);
+        assert!(rr.held);
+        rr.begins(Some(556 * MB - 1), PHOTO, false);
+        assert!(rr.held);
+        let tried = rr.begins(Some(556 * MB), PHOTO, false);
+        assert_eq!(
+            tried,
+            Some(SnapshotRrChange::Tried {
+                room: 556 * MB,
+                need: 556 * MB
+            })
+        );
+        assert!(!rr.held);
+        // drawn at that size, the refusal is over
+        rr.drawn(PHOTO);
+        assert_eq!(rr.refused, None);
+        rr.begins(Some(10 * MB), PHOTO, false);
+        assert!(!rr.held);
+    }
+
+    #[test]
+    fn a_previews_success_leaves_the_photos_refusal() {
+        let mut rr = refused_photo(Some(1000));
+        // a seventh of the pixels, a seventh of the room, and the margin
+        rr.begins(Some(1000 * MB), PREVIEW, false);
+        assert!(!rr.held);
+        rr.drawn(PREVIEW);
+        assert!(rr.refused.is_some(), "a preview says nothing of a photo");
+        // the next photo, with the same room, is held before it starts
+        let held = rr.begins(Some(1000 * MB), PHOTO, false);
+        assert_eq!(
+            held,
+            Some(SnapshotRrChange::Held {
+                room: 1000 * MB,
+                need: 1256 * MB
+            })
+        );
+        assert!(rr.held);
+    }
+
+    #[test]
+    fn a_capture_right_after_another_is_not_tried_again() {
+        // a film's frames, a burst of photos: no compile between them
+        let mut rr = refused_photo(Some(300));
+        rr.begins(Some(9000 * MB), PHOTO, true);
+        assert!(rr.held);
+        rr.begins(Some(9000 * MB), PHOTO, false);
+        assert!(!rr.held);
+        // but one that does not fit is held at once
+        rr.begins(Some(300 * MB), PHOTO, true);
+        assert!(rr.held);
+    }
+
+    #[test]
+    fn each_refusal_asks_for_more_and_the_third_waits_for_try_again() {
+        let mut rr = refused_photo(Some(300));
+        rr.begins(Some(600 * MB), PHOTO, false);
+        assert!(rr.refuse());
+        assert_eq!(rr.need(PHOTO), Some(856 * MB));
+        rr.begins(Some(900 * MB), PHOTO, false);
+        assert!(rr.refuse());
+        assert!(!rr.waits());
+        rr.begins(Some(90_000 * MB), PREVIEW, false);
+        assert!(rr.held);
+        assert!(rr.forget());
+        assert!(!rr.held && !rr.forget());
+        rr.begins(Some(0), PHOTO, false);
+        assert!(!rr.held);
+    }
+
+    #[test]
+    fn a_refused_preview_keeps_the_photos_size() {
+        let mut rr = refused_photo(Some(0));
+        rr.begins(Some(256 * MB), PREVIEW, false);
+        assert!(rr.refuse());
+        let refused = rr.refused.expect("refused twice");
+        assert_eq!((refused.pixels, refused.times), (PHOTO, 2));
+        assert_eq!(rr.need(PREVIEW), Some(512 * MB));
+        assert_eq!(rr.need(PHOTO), Some(2048 * MB));
+        // (and a preview drawn does not end it)
+        rr.begins(Some(512 * MB), PREVIEW, false);
+        rr.drawn(PREVIEW);
+        assert!(rr.refused.is_some());
+    }
+
+    #[test]
+    fn without_a_reading_a_refusal_stays() {
+        let mut rr = refused_photo(None);
+        assert!(!rr.waits());
+        rr.begins(Some(90_000 * MB), PHOTO, false);
+        assert!(rr.held);
+        // and one lost later leaves it too
+        let mut rr = refused_photo(Some(-200));
+        assert_eq!(rr.need(PHOTO), Some(256 * MB), "past the budget counts as none free");
+        rr.begins(None, PHOTO, false);
+        assert!(rr.held && rr.waits());
     }
 }
 

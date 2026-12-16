@@ -250,7 +250,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.photo_tile = Mat4::IDENTITY;
     params.photo_scale = 1.0;
     params.photo_context = crate::types::PhotoContext::None;
-    params.photo_job = false;
+    params.photo_job = None;
     params.part_pick = None;
     // focused for the window's camera
     params.dof = None;
@@ -284,6 +284,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         drawn: Vec::new(),
         drawn_forgotten: Vec::new(),
         capture: None,
+        memory_free: None,
         equirect: None,
         histogram: None,
         thumbnail: None,

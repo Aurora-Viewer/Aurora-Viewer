@@ -279,10 +279,17 @@ evaluate refuses Ray Reconstruction is drawn with super resolution, at once
 where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
-draws super resolution until **Try again** (shown then too while Ray
-Reconstruction is on, with a note under the choice), another model or the
-next device, while the window
-goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
+draws super resolution until one begins with enough more video memory
+free: 256 MB more than the refused one began with, that room counted by the
+pixels of each one's largest part. Ray Reconstruction is then tried again by itself,
+for the whole photo, film or 360° capture, never from one of its parts to
+the next, nor for one that begins within two seconds of the last. A smaller
+capture that draws with it (the Photo window's preview) leaves the larger
+one's refusal as it was. After three refusals, or without a reading of the
+video memory, only **Try again** (shown meanwhile too while Ray
+Reconstruction is on, with a note under the choice that says which), another
+model or the next device does it. The window
+goes on drawing Ray Reconstruction all along. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
 captures draw super resolution with them until no capture has followed for
@@ -658,7 +665,9 @@ more than K does.
   launch, whatever the setting; `AURORA_DLSS_RR_PRESET=<n>` uses NVIDIA's
   Ray Reconstruction preset `n` (4 D, 5 E, 6 F; 0 NVIDIA's own).
   `AURORA_DLSS_RR_FAIL=1` has the viewer refuse Ray Reconstruction as if
-  Streamline had, to check the fall back to super resolution. Its other debug
+  Streamline had, to check the fall back to super resolution;
+  `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos
+  and films alone (docs/TESTING.md). Its other debug
   variables (`AURORA_DLSS_RR_SHOW`, `AURORA_DLSS_RR_TRANSPOSED`,
   `AURORA_DLSS_RR_BEHIND`) and the traced passes' denoisers
   (`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`) are in docs/TESTING.md.

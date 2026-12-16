@@ -463,6 +463,9 @@ struct DemoTight {
 
 struct DemoPhoto {
     frame: u64,
+    /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
+    /// so many frames.
+    every: Option<u64>,
     /// None: only the window.
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
@@ -1629,9 +1632,11 @@ impl App {
     }
 
     /// A photo is being drawn in parts, waits between them included
-    /// (`FrameParams::photo_job`).
-    pub(super) fn photo_job_open(&self) -> bool {
-        self.snapshots.job.is_some()
+    /// (`FrameParams::photo_job`): the pixels of its largest part.
+    pub(super) fn photo_job_open(&self) -> Option<u64> {
+        let job = self.snapshots.job.as_ref()?;
+        let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
+        Some(job.tiles.iter().map(pixels).max().unwrap_or(0))
     }
 
     /// Any photo work that still owns the renderer's snapshot slot: a
@@ -3524,6 +3529,10 @@ LUT_3D_SIZE {n}
             };
             self.snapshots.demo = Some(DemoPhoto {
                 frame,
+                every: std::env::var("AURORA_DEMO_SNAPSHOT_EVERY")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|every| *every > 0),
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
@@ -3679,7 +3688,10 @@ LUT_3D_SIZE {n}
             }
             return;
         }
-        if self.frame_count == demo.frame
+        let again = demo
+            .every
+            .is_some_and(|every| self.frame_count > demo.frame && (self.frame_count - demo.frame).is_multiple_of(every));
+        if (self.frame_count == demo.frame || again)
             && let Some((size, format, folder)) = demo.save.clone()
         {
             let s = &mut self.settings.snapshot;
