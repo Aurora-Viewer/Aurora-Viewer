@@ -3441,12 +3441,14 @@ fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
 /// The additional window first opens on the left of the main one, so that
 /// both lists sit side by side; then where the resident left it.
 fn additional_window_pos(ctx: &egui::Context, screen: egui::Rect) -> egui::Pos2 {
-    let main = egui::AreaState::load(ctx, egui::Id::unique("inventory"))
+    let id = egui::Id::unique("inventory");
+    let main = egui::AreaState::load(ctx, id)
         .filter(|state| state.size.is_some())
-        .map_or_else(
-            || egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE),
-            |state| state.rect(),
-        );
+        .map(|state| state.rect())
+        // the main window not shown since the start, or since the session
+        // forgot its size (ui/layout/layers.rs): where it was last placed
+        .or_else(|| crate::ui::layout::placed_rect(ctx, id))
+        .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE));
     let left = main.left() - DEFAULT_SIZE.x - 12.0;
     if left >= screen.left() + 8.0 {
         egui::pos2(left, main.top())
