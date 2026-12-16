@@ -634,7 +634,10 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
     if let Some(status) = &status {
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
-                super::status_menu(ui, p, st.status, action);
+                // the left click's menu: one piece of code, so the two never
+                // drift apart (#5431); Communicate › Online status keeps
+                // Firestorm's own `status_menu`
+                status_menu_body(ui, p, st.status, action);
                 // the balance block beside it is not drawn while the balance
                 // is hidden: its switch stays reachable here, not only in
                 // Preferences
