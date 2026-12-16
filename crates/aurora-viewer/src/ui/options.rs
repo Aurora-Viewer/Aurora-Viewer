@@ -1761,16 +1761,16 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
 /// frame: 48 ms at KB on 2026-12-14). A build in progress ends first: a
 /// frame that needs the table then waits for it instead of building it a
 /// second time.
-fn setting_labels(language: &'static str) -> std::sync::Arc<SettingLabels> {
+fn setting_labels(key: LabelsKey) -> std::sync::Arc<SettingLabels> {
     use std::sync::{Arc, Mutex, PoisonError};
-    static BUILT: Mutex<Vec<(&'static str, Arc<SettingLabels>)>> = Mutex::new(Vec::new());
+    static BUILT: Mutex<Vec<(LabelsKey, Arc<SettingLabels>)>> = Mutex::new(Vec::new());
     static BUILDING: Mutex<()> = Mutex::new(());
     let built = || {
         BUILT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|(built, _)| *built == language)
+            .find(|(built, _)| *built == key)
             .map(|(_, table)| table.clone())
     };
     if let Some(table) = built() {
@@ -1785,23 +1785,49 @@ fn setting_labels(language: &'static str) -> std::sync::Arc<SettingLabels> {
         rows.entry(id).or_default().push((label, sole));
     }
     let table: Arc<SettingLabels> = Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
-    // (another language chosen during the build mixed its labels: not kept)
-    if aurora_i18n::language() == language {
-        BUILT.lock().unwrap_or_else(PoisonError::into_inner).push((language, table.clone()));
+    // (another catalogue or money chosen during the build mixed its
+    // labels: not kept)
+    if LabelsKey::now() == key {
+        BUILT.lock().unwrap_or_else(PoisonError::into_inner).push((key, table.clone()));
     }
     table
 }
 
-/// Builds the link table of the interface's language on a background
-/// thread, ahead of the first Preferences opening or chat link that reads
-/// it ([`setting_labels`]). Called once the settings chose the language.
+/// What the link table's labels are written with: the interface's
+/// catalogue (its language, and whether it is the user's own file of that
+/// language or the bundled one, which share the code) and the money's
+/// symbol, which some labels carry ("Show the L$ balance" on a grid with
+/// a money of its own, `aurora_i18n::currency`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct LabelsKey {
+    language: &'static str,
+    user_catalog: bool,
+    currency: &'static str,
+}
+
+impl LabelsKey {
+    fn now() -> Self {
+        Self {
+            language: aurora_i18n::language(),
+            user_catalog: aurora_i18n::user_catalog_selected(),
+            currency: aurora_i18n::currency(),
+        }
+    }
+}
+
+/// Builds the link table of the interface's catalogue and money on a
+/// background thread, ahead of the first Preferences opening or chat link
+/// that reads it ([`setting_labels`]). Called once the settings chose the
+/// language, and when a grid's money changes the symbol.
 pub fn prepare_setting_links() {
-    let language = aurora_i18n::language();
+    let key = LabelsKey::now();
     let spawned = std::thread::Builder::new().name("aurora-setting-links".into()).spawn(move || {
         let started = std::time::Instant::now();
-        let links = setting_labels(language).len();
+        let links = setting_labels(key).len();
         log::info!(
-            "setting links ready: {links} for {language} in {:.1} ms",
+            "setting links ready: {links} for {} ({}) in {:.1} ms",
+            key.language,
+            key.currency,
             started.elapsed().as_secs_f64() * 1000.0
         );
     });
@@ -1812,15 +1838,15 @@ pub fn prepare_setting_links() {
 
 fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
     thread_local! {
-        static LABELS: std::cell::RefCell<Option<(&'static str, std::sync::Arc<SettingLabels>)>> =
+        static LABELS: std::cell::RefCell<Option<(LabelsKey, std::sync::Arc<SettingLabels>)>> =
             const { std::cell::RefCell::new(None) };
     }
-    let language = aurora_i18n::language();
+    let key = LabelsKey::now();
     LABELS.with_borrow_mut(|cached| {
-        if cached.as_ref().is_some_and(|(built, _)| *built != language) {
+        if cached.as_ref().is_some_and(|(built, _)| *built != key) {
             *cached = None;
         }
-        let (_, labels) = cached.get_or_insert_with(|| (language, setting_labels(language)));
+        let (_, labels) = cached.get_or_insert_with(|| (key, setting_labels(key)));
         read(labels)
     })
 }

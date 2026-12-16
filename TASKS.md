@@ -4283,7 +4283,7 @@ A general walk taken by the human on Agni on 2026-12-13 (release build of `main`
   - Cause of the inventory's: its first opening sorted the whole inventory (`inv_view`, 9.5 of a 34 ms frame in the demo's `aurora-big:40000`; at KB on 2026-12-15 `inv_list` 13.4 of a 20.9 ms frame), which later openings only follow where it changed.
   - Done: while a loading or teleport screen hides the world and the window is closed, the inventory is sorted ahead for it, at most twice a second (`ui::inventory::prepare_ahead`); its first opening then only follows the changes since. Not for the sorts by type, rights, creator, worn or count, which every change sorts again.
   - Measured at KB on 2026-12-16 with both changes: the inventory's first opening 6.2 ms (`u_inventory`, 15.7 before), the slowest frame of that second 12.6 ms (20.9 before); the Preferences' 6.1 ms, slowest frame 13.2 ms; the sort made ahead took 11.8 ms behind the loading screen.
-  - ⬜ Later: the name plates' 26.5 ms first paint was not seen again in two walks; if it comes back, its steps (`plates_face`, `plates_surface`) and `font atlas emptied` name the cause.
+  - ⬜ Later (no issue): the name plates' 26.5 ms first paint was not seen again in two walks; if it comes back, its steps (`plates_face`, `plates_surface`) and `font atlas emptied` name the cause.
 
 ## Code audit — 2026-12-15
 

@@ -2778,16 +2778,25 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
 /// the one the first frame of Preferences reads.
 #[test]
 fn the_link_table_is_built_once_and_shared_by_the_threads() {
-    let language = aurora_i18n::language();
-    let here = setting_labels(language);
-    let there = std::thread::spawn(move || setting_labels(language))
-        .join()
-        .expect("the thread ends");
+    let key = LabelsKey::now();
+    let here = setting_labels(key);
+    let there = std::thread::spawn(move || setting_labels(key)).join().expect("the thread ends");
     assert!(!here.is_empty(), "an empty table");
     // (a test choosing another language meanwhile keeps nothing: built twice)
-    if aurora_i18n::language() == language {
+    if LabelsKey::now() == key {
         assert!(std::sync::Arc::ptr_eq(&here, &there), "built twice");
     }
+    // another money's labels, or the user's own catalogue of the language,
+    // are not this table's
+    let money = setting_labels(LabelsKey { currency: "OS$", ..key });
+    assert!(!std::sync::Arc::ptr_eq(&here, &money), "the money's symbol is not in the key");
+    assert_ne!(
+        key,
+        LabelsKey {
+            user_catalog: !key.user_catalog,
+            ..key
+        }
+    );
 }
 
 /// Every Preferences row that shows its label can copy a link to itself,

@@ -1536,6 +1536,8 @@ pub fn step(name: &'static str, started: Instant) -> Instant {
 
 /// The font atlas's fill at the last frame, while profiling (`f32` bits).
 static ATLAS_FILL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The font atlas's height at the last frame, in pixels, while profiling.
+static ATLAS_HEIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Notes in the log, while profiling, a font atlas egui emptied: at 80 %
 /// full it forgets every glyph and every laid-out text (epaint's
@@ -1546,9 +1548,12 @@ pub fn font_atlas(ctx: &egui::Context) {
     if !collecting() {
         return;
     }
-    let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
+    let (fill, height) = ctx.fonts(|f| (f.font_atlas_fill_ratio(), f.font_image_size()[1]));
     let was = f32::from_bits(ATLAS_FILL.swap(fill.to_bits(), Ordering::Relaxed));
-    if fill + 0.05 < was {
+    // egui makes a new atlas, 32 pixels tall, when it empties it
+    // (GlyphAtlas::clear); otherwise the atlas only grows, and its fill can
+    // fall then too (a square atlas doubling its height)
+    if height < ATLAS_HEIGHT.swap(height, Ordering::Relaxed) {
         log::info!("font atlas emptied: {:.0} % full before, {:.0} % now", was * 100.0, fill * 100.0);
     }
 }
