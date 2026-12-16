@@ -16085,6 +16085,7 @@ impl App {
         // frame limiter's wait (llperfstats.cpp subtracts RENDER_FPSLIMIT);
         // none while Windows holds the window
         let mut work = None;
+        let limiter_t0 = Instant::now();
         if !crate::window_hold::paces(target) {
             // frame pacing (aurora-render pacing.rs): when the GPU sets the
             // pace, the next frame reads its input once the GPU has finished
@@ -16101,6 +16102,9 @@ impl App {
         // next frame reads its input, as Reflex wants it; outside Autotune's
         // frame time, waits like the limiter's
         gfx.renderer.reflex_sleep();
+        // (the limiter whole, for frame generation's status line: the
+        // GPU wait, this wait and the sleep above)
+        aurora_render::dlss_fg_note_limiter(u64::try_from(limiter_t0.elapsed().as_micros()).unwrap_or(u64::MAX));
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to
         let held_to = shown_rate(cap, vsync, monitor_hz);

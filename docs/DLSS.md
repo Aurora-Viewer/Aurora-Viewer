@@ -483,8 +483,9 @@ Windows.
   does not interpolate while the window is unfocused, so while another
   window has the focus the depth and motion copies are not made.
   Every 600 presents the log's frame generation line gives the drawn
-  rate since the last one, the focus, Reflex's last and longest sleep
-  and the copies' size, beside the presents-per-drawn ratio that shows
+  rate since the last one, the focus, Reflex's last and longest
+  token+sleep, the main-thread limiter's last and longest wait and
+  the copies' size, beside the presents-per-drawn ratio that shows
   interpolation actually running. To split the cost on one machine,
   change one thing at a time: `AURORA_DLSS_FG_UI=0` (no interface-apart
   recomposition), Reflex On against Boost, `AURORA_PRESENT_MODE`.

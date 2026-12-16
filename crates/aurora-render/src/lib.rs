@@ -332,6 +332,11 @@ pub fn dlss_fg_frames_restart() -> bool {
 pub fn dlss_fg_unavailable() -> Option<DlssFgUnavailable> {
     dlss::fg_unavailable()
 }
+/// One main-thread limiter wait's length in microseconds, for the
+/// frame generation status line (dlss.rs).
+pub fn dlss_fg_note_limiter(us: u64) {
+    dlss::set_fg_limiter_us(us);
+}
 /// The DLSS frame generation setting as the renderer is about to be made
 /// (before `Renderer::new`): on Windows, Streamline loads frame generation
 /// at its start only when it is wanted then.

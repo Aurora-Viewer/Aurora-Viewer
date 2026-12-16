@@ -2290,6 +2290,18 @@ mod imp {
         let _ = focused;
     }
 
+    /// One main-thread limiter wait's length, for the frame generation
+    /// status line (see [`FG_LIMITER_LAST_US`]).
+    pub(crate) fn set_fg_limiter_us(us: u64) {
+        #[cfg(windows)]
+        {
+            FG_LIMITER_LAST_US.store(us, Ordering::Relaxed);
+            FG_LIMITER_MAX_US.fetch_max(us, Ordering::Relaxed);
+        }
+        #[cfg(not(windows))]
+        let _ = us;
+    }
+
     /// The multi-frame unlock is opted into for this launch: only by the
     /// `dlss_fg_unlock` debug setting (toggled in the Debug Settings
     /// window, never shown in Preferences), so ordinary frame generation
@@ -4646,14 +4658,24 @@ mod imp {
     #[cfg(windows)]
     static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
 
-    /// Windows: the last Reflex sleep's length, and the longest since
-    /// the last frame generation status line reported them
-    /// ([`Dlss::fg_after_present`]): the sleep is where Reflex's pacing
+    /// Windows: the last Reflex token+sleep's length, and the longest
+    /// since the last frame generation status line reported them
+    /// ([`Dlss::fg_after_present`]): that pair is where Reflex's pacing
     /// shows, and a long one is frame time no GPU work filled.
     #[cfg(windows)]
     static WIN_SLEEP_LAST_US: AtomicU64 = AtomicU64::new(0);
     #[cfg(windows)]
     static WIN_SLEEP_MAX_US: AtomicU64 = AtomicU64::new(0);
+
+    /// Windows: the main thread's limiter wait (the viewer's frame
+    /// limiter whole: the GPU wait, its own wait and the Reflex sleep,
+    /// as its profile laps it), last and longest since the last status
+    /// line: the sleep alone measured 0 while the limiter waited, so
+    /// the pair is reported beside it.
+    #[cfg(windows)]
+    static FG_LIMITER_LAST_US: AtomicU64 = AtomicU64::new(0);
+    #[cfg(windows)]
+    static FG_LIMITER_MAX_US: AtomicU64 = AtomicU64::new(0);
 
     /// Windows: what failed in the main thread's sleep, for the next
     /// [`Dlss::fg_begin`], where frame generation then reports it.
@@ -4692,16 +4714,15 @@ mod imp {
         // SAFETY: the functions Streamline gave, while slInit is in effect
         // (`shut_down` waits for `busy`); `token` and `frame` live through
         // the calls, the token is the library's own
+        let started = std::time::Instant::now();
         let r = sl::check(unsafe { (fns.token_of)(&mut token, &frame) })
             .map_err(|e| format!("slGetNewFrameToken: {e}"))
-            .and_then(|()| {
-                let started = std::time::Instant::now();
-                // SAFETY: as above
-                let r = sl::check(unsafe { (fns.sleep)(token) }).map_err(|e| format!("slReflexSleep: {e}"));
+            // SAFETY: as above
+            .and_then(|()| sl::check(unsafe { (fns.sleep)(token) }).map_err(|e| format!("slReflexSleep: {e}")))
+            .map(|()| {
                 let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                 WIN_SLEEP_LAST_US.store(us, Ordering::Relaxed);
                 WIN_SLEEP_MAX_US.fetch_max(us, Ordering::Relaxed);
-                r
             })
             .and_then(|()| {
                 if start {
@@ -7875,6 +7896,8 @@ mod imp {
                 // sizes of the depth and motion copies made for them)
                 let sleep_last = WIN_SLEEP_LAST_US.load(Ordering::Relaxed);
                 let sleep_max = WIN_SLEEP_MAX_US.swap(0, Ordering::Relaxed);
+                let limiter_last = FG_LIMITER_LAST_US.load(Ordering::Relaxed);
+                let limiter_max = FG_LIMITER_MAX_US.swap(0, Ordering::Relaxed);
                 let copies = match &self.fg_win.inputs {
                     Some([depth, _]) => {
                         let s = depth.texture().size();
@@ -7899,13 +7922,15 @@ mod imp {
                 };
                 log::log!(
                     level,
-                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {}), {rate}{focus}, reflex sleep last {:.2} ms (longest {:.2} ms since the last report), depth and motion copies at {}",
+                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {}), {rate}{focus}, reflex token+sleep last {:.2} ms (longest {:.2} ms since the last report), main-thread limiter last {:.2} ms (longest {:.2} ms), depth and motion copies at {}",
                     sl::dlssg_status(state.status),
                     state.num_frames_actually_presented,
                     state.num_frames_to_generate_max + 1,
                     state.min_width_or_height,
-                    f64::from(u32::try_from(sleep_last / 1000).unwrap_or(u32::MAX)) / 1000.0,
-                    f64::from(u32::try_from(sleep_max / 1000).unwrap_or(u32::MAX)) / 1000.0,
+                    f64::from(u32::try_from(sleep_last).unwrap_or(u32::MAX)) / 1000.0,
+                    f64::from(u32::try_from(sleep_max).unwrap_or(u32::MAX)) / 1000.0,
+                    f64::from(u32::try_from(limiter_last).unwrap_or(u32::MAX)) / 1000.0,
+                    f64::from(u32::try_from(limiter_max).unwrap_or(u32::MAX)) / 1000.0,
                     copies,
                 );
             }
@@ -8467,6 +8492,8 @@ mod imp {
     pub(crate) fn set_fg_unlock(_: bool) {}
 
     pub(crate) fn set_fg_focused(_: bool) {}
+
+    pub(crate) fn set_fg_limiter_us(_: u64) {}
 
     pub(crate) fn fg_max() -> u32 {
         0
@@ -9085,8 +9112,8 @@ pub(crate) use imp::{
     fg_restart, fg_unavailable, fg_unlock_current, fg_unlock_refused, fg_unlock_restart, fg_unlocked, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_focused, set_fg_frames, set_fg_unlock, set_reflex, set_reflex_at_start,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_focused, set_fg_frames, set_fg_limiter_us, set_fg_unlock, set_reflex,
+    set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
