@@ -19,8 +19,12 @@
 //!
 //! The saved layout is pruned as it is restored; the session's, each time
 //! egui has made `SLACK` more layers than the last pruning kept, so the
-//! layout saved stays as small. egui has no call to forget a layer: the
-//! list goes through a copy of its fields (`Mirror`) and back.
+//! layout saved holds at most that many stale ones. egui has no call to
+//! forget a layer: the list goes through a copy of its fields (`Mirror`) and
+//! back, which drops the size of the areas not shown, as a restart does
+//! (egui never saves it): a window closed is measured again when it opens,
+//! and what places a window beside a closed one reads Aurora's own record
+//! of it (`layout::placed_rect`).
 //! `AURORA_UI_LAYERS=all` keeps them all, as before; `AURORA_DEMO_UI_LAYERS`
 //! gives the demo's layout stale layers to prune (docs/TESTING.md).
 
@@ -473,5 +477,44 @@ mod tests {
         frame(0..0);
         assert_eq!(count(), base + 10);
         assert_eq!(AreaState::load(&ctx, bar).and_then(|state| state.size), Some(size));
+    }
+
+    /// A window closed loses its size to the session's pruning, as at a
+    /// restart: egui measures it again when it opens, and Aurora's record of
+    /// where it stood stays for what is placed beside it.
+    #[test]
+    fn a_closed_window_keeps_its_record_through_a_pruning() {
+        let ctx = Context::default();
+        let id = Id::unique("a closed window");
+        let rect = state().rect();
+        pass(&ctx, |ui| {
+            ui.ctx()
+                .memory_mut(|m| m.areas_mut().set_state(LayerId::new(Order::Middle, id), state()));
+        });
+        super::super::windows(&ctx, |w| {
+            w.placed.insert(
+                id.value(),
+                super::super::Placed {
+                    rect,
+                    screen: rect,
+                    room: None,
+                    anchor: None,
+                },
+            );
+        });
+        // closed: not shown for two frames
+        pass(&ctx, |_| {});
+        pass(&ctx, |_| {});
+        pass(&ctx, |ui| {
+            ui.ctx().memory_mut(|m| {
+                for i in 0..SLACK as u64 + 10 {
+                    m.areas_mut().set_state(tip(i), state());
+                }
+            });
+        });
+        Pruner::default().after_pass(&ctx);
+        let after = AreaState::load(&ctx, id).expect("a window stays");
+        assert_eq!((after.pivot_pos, after.size), (state().pivot_pos, None));
+        assert_eq!(super::super::placed_rect(&ctx, id), Some(rect));
     }
 }

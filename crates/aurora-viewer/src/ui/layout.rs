@@ -13,9 +13,11 @@
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
-//! restored at startup. Which panels are open lives in the settings. The
-//! layers egui keeps for every tooltip and popup it showed are left out of
-//! it, and out of the session once there are many (`layers`).
+//! restored at startup. Which panels are open lives in the settings. egui
+//! keeps a layer for every tooltip and popup it showed (`layers`): the
+//! restore drops those not shown, and the session drops them again once
+//! 1,024 more have gathered since the last pruning, so the file saved holds
+//! at most those few.
 //!
 //! Each window retains one of eight invisible perimeter anchors and its
 //! signed offset in the room where windows may move. Existing default rects
@@ -787,6 +789,14 @@ impl Windows {
             .collect();
         self.live.follow.remove(&window)
     }
+}
+
+/// Where Aurora last placed the window `id` (its rect when last shown), kept
+/// across sessions. egui knows a window's size only once shown since the
+/// start, or since the session last forgot its layers (`layers`): a window
+/// placed beside a closed one reads this instead.
+pub(crate) fn placed_rect(ctx: &egui::Context, id: Id) -> Option<Rect> {
+    windows(ctx, |w| w.placed.get(&id.value()).map(|placed| placed.rect))
 }
 
 fn windows_id() -> Id {
