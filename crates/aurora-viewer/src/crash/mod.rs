@@ -427,6 +427,7 @@ fn ended_window_refused(dir: &Path) -> bool {
 pub fn gpu_stalled(seconds: u64, setup: Option<&str>, software: bool) {
     CARD_TROUBLED.store(true, Ordering::Relaxed);
     if let Some(session) = SESSION.get() {
+        note_trouble(&session.dir);
         watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup, software));
     }
 }
@@ -804,17 +805,34 @@ fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
 #[cfg_attr(not(windows), allow(dead_code))]
 const GPU_LOSS_SIGNS: [&str; 4] = ["overlay-hooks-loss.txt", STATE_AT_LOSS, "gpu-lost.txt", "gpu-recoveries.txt"];
 
+/// In the session of an automated test viewer only: a freeze or a GPU stall
+/// was seen, even if it ended since. Written the moment it is seen, before
+/// its stacks are read (which takes a while, and `freeze.txt` or
+/// `gpu-stall.txt` only appear once they are): a harness that kills the
+/// viewer during the reading must not find it healthy.
+const TROUBLE_SEEN: &str = "trouble-seen";
+
+/// Marks [`TROUBLE_SEEN`], for an automated test viewer's session. Best
+/// effort, like the records it stands in for.
+pub(crate) fn note_trouble(dir: &Path) {
+    if dir.join(AUTOMATION).exists() {
+        let _ = std::fs::write(dir.join(TROUBLE_SEEN), []);
+    }
+}
+
 /// No sign that the viewer had a problem before it ended: no record of its
 /// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
 /// viewer that never showed a window is a startup hang, not a test's end),
 /// it never stopped answering for 5 s or more, even if it answered again
 /// (`answered_at`: the freeze's stacks are gone, the report still tells it),
+/// no freeze or GPU stall was ever seen ([`TROUBLE_SEEN`]), not even one
+/// whose stacks were still being read when it ended,
 /// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
 /// including a loss whose recovery the harness ended halfway. A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn healthy_until_ended(dir: &Path) -> bool {
-    if own_record(dir) || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists()) {
+    if own_record(dir) || dir.join(TROUBLE_SEEN).exists() || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists()) {
         return false;
     }
     let Ok(alive) = read_limited(&dir.join("alive.txt"), MAX_TRACE) else {
@@ -1858,6 +1876,9 @@ mod tests {
         for code in [1, 0xFFFF_FFFF] {
             assert!(should_report(&dir, code) && !killed_by_test_harness(&dir, code));
         }
+        // and a freeze seen there leaves nothing new in its session
+        note_trouble(&dir);
+        assert!(!dir.join(TROUBLE_SEEN).exists());
         std::fs::write(dir.join(AUTOMATION), []).unwrap();
         // the traces every session opens empty at start are no record
         for name in ["panic.txt", "native.txt", "oom.txt"] {
@@ -1878,6 +1899,12 @@ mod tests {
         .unwrap();
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze it came out of");
         std::fs::write(dir.join("alive.txt"), ALIVE_HEALTHY).unwrap();
+        // a freeze or a GPU stall seen, its stacks still being read (or
+        // a stall the GPU answered since): only the session of an
+        // automated test viewer is marked
+        note_trouble(&dir);
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble seen");
+        std::fs::remove_file(dir.join(TROUBLE_SEEN)).unwrap();
         // a GPU loss, from its first moment (killed while it recovers),
         // lost for good or recovered from: each sign alone, even empty
         for name in GPU_LOSS_SIGNS {

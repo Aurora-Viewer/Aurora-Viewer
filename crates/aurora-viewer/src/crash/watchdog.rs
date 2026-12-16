@@ -588,6 +588,7 @@ fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) 
 
 #[cfg(any(windows, target_os = "linux"))]
 fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
+    super::note_trouble(dir);
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
 }
 
