@@ -13038,6 +13038,7 @@ impl App {
         }
 
         self.frame_profile.lap(Lap::Social);
+        let mut t_part = Instant::now();
         // Coalesce OS pointer moves before taking the renderer for this frame.
         if self.left_down && self.texture_pipette() && !self.egui_ctx.is_pointer_over_egui() {
             self.sample_texture();
@@ -13120,6 +13121,7 @@ impl App {
             Some(f) => photo_tile * camera.photo_proj(f.aspect, window_aspect),
             None => camera.proj(aspect),
         };
+        t_part = self.scene.parts.lap(Part::AgentSetup, t_part);
 
         // ---- agent / camera
         let typing = self.egui_ctx.egui_wants_keyboard_input();
@@ -13505,6 +13507,7 @@ impl App {
             self.release_cursor(false);
             gfx.renderer.cut_motion_history();
         }
+        t_part = self.scene.parts.lap(Part::AgentMove, t_part);
         let studio_view = self.studio_view(aspect);
         // (both follow `view` when the late camera update rebuilds it, below)
         let mut render_eye = studio_view.map_or(self.camera.position, |v| v.eye);
@@ -13525,6 +13528,7 @@ impl App {
         };
         let mut vp = proj * view;
         let camera_fast = self.texture_motion.update(self.camera.position, self.camera.forward(), dt);
+        t_part = self.scene.parts.lap(Part::AgentMatrices, t_part);
         // the photo window in 360°: every direction counts as in view for the
         // textures, so that the faces behind the camera are as sharp as the
         // one it looks at (within the same texture budget)
@@ -13554,6 +13558,7 @@ impl App {
             self.frozen_cull = None;
         }
 
+        t_part = self.scene.parts.lap(Part::AgentCull, t_part);
         if let Some(still) = &mut self.scene.still {
             still.frame(crate::scene::still_check::View {
                 camera: self.camera.position,
@@ -13562,6 +13567,7 @@ impl App {
                 agent: self.world.agent.position,
             });
         }
+        self.scene.parts.lap(Part::AgentStill, t_part);
         self.frame_profile.lap(Lap::AgentCamera);
         // ---- scene
         let in_world = self.in_world();
@@ -14181,6 +14187,7 @@ impl App {
             self.spinning_cat_frame(&mut gfx.renderer, dt);
             self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
+            let mut t_part = Instant::now();
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
             // and no draw lists, nor what the build tools and the weather add
             // to them: the frame draws the empty lists (`empty_lists`, below)
@@ -14201,11 +14208,13 @@ impl App {
                 } else {
                     world_clock()
                 };
+                t_part = self.scene.parts.lap(Part::ListsOverlays, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
                 self.ik_editor
                     .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
+                t_part = self.scene.parts.lap(Part::ListsBuild, t_part);
                 // (the keyboard in any of the viewer's windows: the Create tool is
                 // chosen in the build tools' window, which may be outside)
                 let anchor_armed = self.anchor_armed();
@@ -14283,6 +14292,7 @@ impl App {
                     .physics_shapes
                     .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
                 self.scene.physics_shapes.append(&mut self.scene.lists);
+                t_part = self.scene.parts.lap(Part::ListsPreview, t_part);
                 // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
                 {
                     let wind = self
@@ -14311,6 +14321,7 @@ impl App {
                 self.scene.lists.clear();
                 self.scene.paused_texture_wants();
             }
+            t_part = self.scene.parts.lap(Part::ListsWeeds, t_part);
             // after the display, which may release a mesh the Features tab
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
@@ -14319,6 +14330,7 @@ impl App {
                 .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
                     gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
                 });
+            self.scene.parts.lap(Part::ListsHuds, t_part);
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
