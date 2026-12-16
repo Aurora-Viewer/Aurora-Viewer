@@ -18909,7 +18909,9 @@ parts, against the scene without weather. `--scenes` picks some,
     the look-at marks; `tags_bubbles`; `tags_names`: the name tags
     and floating texts, itself in `tags_avatars` and `tags_texts`,
     each avatar's and object's turn, and `tags_texts_paint`,
-    `tags_classic_paint`, `tags_plates_paint`; `tags_markers`:
+    `tags_classic_paint`, `tags_plates_paint`, in which
+    `plates_face` lays the plates' texts out and `plates_surface`
+    draws their surfaces; `tags_markers`:
     contact markers and the beacon; `tags_hover`; `tags_hud`); and
     those of `u_bars`, in their order: `bars_places` (favourites and
     landmarks), `bars_status`, `bars_toolbar`, `bars_items`,
@@ -18926,7 +18928,18 @@ parts, against the scene without weather. `--scenes` picks some,
     count: every page after an input or a search, else one page at a
     time), `options_sidebar`,
     `options_page`, `options_footer`, `options_modals`) and
-    `options_after`;
+    `options_after`; the inventory window (`inventory::show`), in its
+    order: `inv_facts` (what it reads from the world: worn items,
+    names), `inv_prepare` (fetches and copied folders), `inv_window`
+    (the window itself, in which `inv_counts` counts its sidebar's
+    places, `inv_scope` chooses and searches what the list shows and
+    `inv_list` draws the list: `inv_view` sorts the inventory again
+    where it changed, `inv_tree` lists the open folders), then its
+    dialogs and other windows; a sort of the whole inventory, at the
+    window's first opening or after a change too large to follow, names
+    its parts inside `inv_view`: `view_scopes` (Trash and outfits),
+    `view_dates` (the folders' dates), `view_entries`, `view_shapes`,
+    `view_keys` (a column's sort keys), `view_sort` and `view_index`;
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
@@ -18935,7 +18948,10 @@ parts, against the scene without weather. `--scenes` picks some,
   (`laps:`), the time they spent off the processor (`off_cpu:`) and the
   frame's own named steps from 0.1 ms, longest first (`steps:`), which
   the summary's averages thin out. Opening the Preferences also writes
-  `preferences shown: page <name>`, the page that frame drew.
+  `preferences shown: page <name>`, the page that frame drew. A font
+  atlas egui emptied (at 80 % full it forgets every glyph and every
+  laid-out text, and that frame lays its texts out again) writes
+  `font atlas emptied: <before> % full before, <after> % now`.
 
   On a hybrid processor (performance and efficiency cores, read on
   Windows; `cpu cores:` at the start of the log says which), the summary
