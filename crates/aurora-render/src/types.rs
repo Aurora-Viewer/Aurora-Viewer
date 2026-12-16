@@ -141,7 +141,10 @@ pub struct SkinVertex {
 
 /// The packed weight of a joint influence, 0.0..=1.0 in 65535 steps.
 pub fn pack_skin_weight(w: f32) -> u16 {
-    (w.clamp(0.0, 1.0) * 65535.0).round() as u16
+    // Double the scale exactly so the truncated integer retains the
+    // half-step bit. Rounding the shift then matches f32::round, ties up.
+    let twice = (w.clamp(0.0, 1.0) * (2.0 * 65535.0)) as i32;
+    ((twice + 1) >> 1) as u16
 }
 
 /// Terrain has no skeleton: its parallel stream holds octahedral
@@ -317,9 +320,32 @@ pub const SKELETON_ANCHOR: u32 = 208;
 /// First matrix of the weights of a skeleton's live morphs, after its 48
 /// anchors: column `k` is `palettes[base + LIVE_MORPH_WEIGHTS + k / 16][k / 4 % 4][k % 4]`.
 pub const LIVE_MORPH_WEIGHTS: u32 = 256;
-/// The palette entry after a skeleton's live morph weights (four matrices)
-/// holding how much snow is on the avatar (Aurora Weather).
+/// The first palette entry after a skeleton's live morph weights (four
+/// matrices): the block holding the snow on the avatar (Aurora Weather;
+/// the viewer's `scene/avatar_snow.rs` says what each part holds).
 pub const AVATAR_SNOW: u32 = 260;
+/// Matrices of that block: a header, the regions' leading joints, the
+/// region of each palette entry, then six amounts per region.
+pub const AVATAR_SNOW_ENTRIES: u32 = 16;
+/// Regions of an avatar's snow, the first (0) taking none.
+pub const AVATAR_SNOW_REGIONS: u32 = 26;
+/// The palette entry after the snow block, holding enhanced water on the
+/// avatar (the viewer's `scene/avatar_wet.rs`): its second column the water
+/// line around it (z = x + y·px + z·py over region coordinates, w the fully
+/// wet band above it, m; zero: no water near), x of its third column its
+/// block of wet memory in `AVATAR_WET` plus one (0: none), and the mark in
+/// its last element (`AVATAR_SNOW_MARK`) when the viewer wrote it. Apart
+/// from the snow's block: the snow's header turns with the avatar, the
+/// water line moves with the waves.
+pub const AVATAR_WATER: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
+/// Blocks of wet memory: the avatars that can be wet at once.
+pub const AVATAR_WET_BLOCKS: usize = 32;
+/// Entries per block: one per palette entry of a skeleton up to its
+/// attachment points (joints, then anchors), a `[u32; 4]` each: eight
+/// cells of wetness (unorm8) along the up the water had in the joint's
+/// frame when it got wet (two snorm16 and one), and how far either way
+/// they reach (snorm16, half of it: m).
+pub const AVATAR_WET_JOINTS: usize = 256;
 /// What the snow entry holds in its last element (w of its last column)
 /// when the viewer wrote it: anything else there (the identity a palette
 /// starts with, a joint's matrix, nothing written yet) is no snow. Read
@@ -327,7 +353,21 @@ pub const AVATAR_SNOW: u32 = 260;
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = 261;
+pub const PALETTE_STRIDE: u32 = AVATAR_WATER + 1;
+
+/// How long an object's change of level of detail fades (ms): its old faces
+/// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
+/// `LOD_FADE_MS`; the viewer's `scene/lod_fade.rs`).
+pub const LOD_FADE_MS: u32 = 250;
+
+/// The value of `DrawRecord::identity[3]` for a record taking part in a
+/// change of level that started at `start_ms` on the renderer's
+/// `AnimClock`: the new faces' ([`DrawRecord::LOD_FADE_IN`]) or the old
+/// ones' ([`DrawRecord::LOD_FADE_OUT`]). The start loses its two low bits
+/// (4 ms at most) to the mode; 0 is none.
+pub fn lod_fade_value(mode: u32, start_ms: u32) -> u32 {
+    if mode & 3 == 0 { 0 } else { (start_ms & !3) | (mode & 3) }
+}
 
 /// Per-face GPU record (must match `DrawRecord` in common.wgsl).
 #[repr(C)]
@@ -373,7 +413,9 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z, w: spare.
+    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// (skin_products.rs). w: its part in a change of its
+    /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
 }
 
@@ -443,6 +485,32 @@ impl Default for DrawRecord {
 }
 
 impl DrawRecord {
+    /// Bit of `identity[2]`: a foliage texture, a Linden tree or grass
+    /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
+    /// never count).
+    pub const FOLIAGE: u32 = 1;
+
+    pub fn foliage(&self) -> bool {
+        self.identity[2] & Self::FOLIAGE != 0
+    }
+
+    pub fn set_foliage(&mut self, on: bool) {
+        self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    /// [`lod_fade_value`] mode of the faces of an object's new level: shown
+    /// where the dither is below the fade's progress.
+    pub const LOD_FADE_IN: u32 = 1;
+    /// [`lod_fade_value`] mode of the faces of its old level: shown where
+    /// the new ones are not, until they go.
+    pub const LOD_FADE_OUT: u32 = 2;
+
+    /// Its part in a change of its object's level of detail
+    /// ([`lod_fade_value`], 0: none).
+    pub fn lod_fade(&self) -> u32 {
+        self.identity[3]
+    }
+
     /// Keep picking metadata out of flags[0]'s packed HUD zoom and out of
     /// flags[3]'s texture-animation mode and dimensions.
     pub fn set_world_blend_pick(&mut self, enabled: bool) {
@@ -612,6 +680,10 @@ pub struct ShadowCaster {
     /// Shadow casters: the face is masked or blended, its shadow is alpha
     /// tested (`fs_shadow`); the others are drawn depth only.
     pub alpha: bool,
+    /// The face is drawn on both its sides (a double-sided material): it
+    /// casts from both, where a one-sided face casts from its side turned
+    /// to the light only (`shadow_cull::path::SIDES`).
+    pub two_sided: bool,
 }
 
 /// How faint a blended fragment `RiggedBlendDepth::Exact` still composes in
@@ -643,6 +715,47 @@ impl BlendPrecision {
             BlendPrecision::High => 16,
             BlendPrecision::Balanced => 32,
             BlendPrecision::Fast => 64,
+        }
+    }
+}
+
+/// Bounds on raw texture alpha times base alpha in the rigged passes.
+/// `Half` and `Opaque` are upper bounds only. Even `Opaque` can have
+/// holes. The uniform variants also exclude every texel below 0.5.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RiggedCoverage {
+    Fringe,
+    Half,
+    Opaque,
+    UniformHalf,
+    UniformOpaque,
+}
+
+impl RiggedCoverage {
+    /// Only these fixed slot numbers have a permanent one-texel texture
+    /// with full alpha. A streaming slot may point at such a layer for
+    /// one frame and change without any write to the draw record.
+    pub(crate) fn fixed_alpha(slot: u32) -> bool {
+        use crate::textures::{BLACK, FLAT_NORMAL, MISSING, PLACEHOLDER, WHITE};
+        matches!(slot, WHITE | FLAT_NORMAL | BLACK | PLACEHOLDER | MISSING)
+    }
+
+    pub(crate) fn of(record: &DrawRecord) -> Self {
+        let alpha = record.base_color[3];
+        // depth_contact gives the solid core of a portal full coverage.
+        // fs_blend handles its surface before testing the split.
+        if record.flags[0] & flags::PORTAL_EFFECT != 0 || !alpha.is_finite() {
+            return Self::Opaque;
+        }
+        // UNORM texture alpha is at most one. Leave equality to the shader.
+        if alpha < 0.5 {
+            return Self::Fringe;
+        }
+        match (Self::fixed_alpha(record.tex[0]), alpha < 0.95) {
+            (false, true) => Self::Half,
+            (false, false) => Self::Opaque,
+            (true, true) => Self::UniformHalf,
+            (true, false) => Self::UniformOpaque,
         }
     }
 }
@@ -758,6 +871,16 @@ pub struct DrawLists {
     pub water_events: Vec<crate::WaterEvent>,
     pub water_contacts: Vec<crate::WaterEvent>,
     pub water_ground: crate::WaterGround,
+    /// The wind's sea this frame (water_sea.rs): the swell every water
+    /// sampler shares.
+    pub water_sea: crate::water_sea::Sea,
+    /// The sea grid's shore map asked for this frame (water_shore.rs), with
+    /// the meshes drawn into it; its cells come back a few frames later in
+    /// `Renderer::shore_maps`.
+    pub water_shore: Option<crate::water_shore::ShoreRequest>,
+    /// The Sea panel's Spray (1: as a real sea throws; 0: none): how much
+    /// fuzz the breaking crests carry (water_effects.rs `crest_mist`).
+    pub water_spray: f32,
     /// Rain prototype: the terrain's heights around the camera.
     pub rain_ground: crate::RainGround,
     /// Aurora Weather's fog: the ground it pools on.
@@ -775,6 +898,9 @@ pub struct DrawLists {
     /// behind it (eyelashes) whatever the order of the two objects
     /// (LLDrawPoolAlpha::render: forwardRender(true) first, depth written).
     pub blend_depth: usize,
+    /// Filled at packet submission from this frame's draw records, in
+    /// the order of the rigged prefix. Missing entries keep every face.
+    pub blend_coverage: Vec<RiggedCoverage>,
     /// How those rigged faces write their depth.
     pub blend_depth_mode: RiggedBlendDepth,
     /// `RiggedBlendDepth::Exact`: from which alpha a fragment is composed
@@ -997,6 +1123,7 @@ impl DrawLists {
         self.blend_double_sided.clone_from(&src.blend_double_sided);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
         self.blend_depth = src.blend_depth;
+        self.blend_coverage.clone_from(&src.blend_coverage);
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_precision = src.blend_precision;
         self.blend_depth_runs.clone_from(&src.blend_depth_runs);
@@ -1014,6 +1141,9 @@ impl DrawLists {
         self.water_events.clone_from(&src.water_events);
         self.water_contacts.clone_from(&src.water_contacts);
         self.water_ground.clone_from(&src.water_ground);
+        self.water_sea = src.water_sea;
+        self.water_shore.clone_from(&src.water_shore);
+        self.water_spray = src.water_spray;
         self.rain_ground.clone_from(&src.rain_ground);
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
@@ -1067,6 +1197,7 @@ impl DrawLists {
         self.blend.clear();
         self.blend_under_water.clear();
         self.blend_depth = 0;
+        self.blend_coverage.clear();
         self.blend_depth_mode = RiggedBlendDepth::default();
         self.blend_precision = BlendPrecision::default();
         self.blend_depth_runs.clear();
@@ -1084,6 +1215,7 @@ impl DrawLists {
         self.water_events.clear();
         self.water_contacts.clear();
         self.water_ground = Default::default();
+        self.water_shore = None;
         self.rain_ground = Default::default();
         self.fog_ground = Default::default();
         self.glow.clear();
@@ -1439,13 +1571,17 @@ pub struct RtTuning {
     pub lamps: u32,
     /// The lamps' cost against their noise, for the ray tracing quality
     /// (rt_shadows.rs `LampQuality`; the defaults are its High, the
-    /// pass as it was before them): the lights a pixel weighs to draw the
-    /// one it traces, when more reach it (rt_lights.wgsl `candidates`, 1 to
-    /// 8), the neighbours whose samples it reuses (`neighbours`, 0 to 4),
-    /// and the denoiser's à-trous passes over their share (1 to 4).
-    pub lamp_candidates: u32,
+    /// pass as it was before them): the neighbours whose samples a pixel
+    /// reuses (rt_lights.wgsl `neighbours`, 0 to 4), and the denoiser's
+    /// à-trous passes over their share (1 to 4).
     pub lamp_reuse: u32,
     pub lamp_denoise: u32,
+    /// The further rays the traced sun may send a frame at sharp shadows'
+    /// edges, for each 1024 pixels of the view (rt_lights.wgsl
+    /// `sun_more_count`): what the thin shadows' steadiness may cost,
+    /// whatever the view shows. 0 for none; the ray tracing quality sets it
+    /// (rt_shadows.rs `LampQuality`).
+    pub sun_more: u32,
     /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
@@ -1476,9 +1612,9 @@ impl Default for RtTuning {
             sun_softness: 1.0,
             lamp_softness: 1.0,
             lamps: 64,
-            lamp_candidates: 8,
             lamp_reuse: 4,
             lamp_denoise: 4,
+            sun_more: 64,
             projectors: true,
             probes: true,
             gi_step: 2,
@@ -1517,6 +1653,17 @@ impl RtTuning {
     pub fn gi_quality_from_env() -> Option<usize> {
         gi_quality_named(std::env::var("AURORA_RT_GI_QUALITY").ok()?.as_str())
     }
+
+    /// `AURORA_RT_SUN_SOFTNESS=<0 to 4>` (docs/TESTING.md): the traced
+    /// sun's softness for this launch, in place of Preferences', to see a
+    /// tester's setting without writing the shared settings.
+    pub fn sun_softness_from_env() -> Option<f32> {
+        softness_named(std::env::var("AURORA_RT_SUN_SOFTNESS").ok()?.as_str())
+    }
+}
+
+fn softness_named(value: &str) -> Option<f32> {
+    value.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn gi_quality_named(name: &str) -> Option<usize> {
@@ -1658,6 +1805,23 @@ impl DlssReflex {
     }
 }
 
+/// Whether Apple MetalFX can draw (metalfx.rs): what Preferences › Graphics ›
+/// Anti-aliasing shows of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MetalFxSupport {
+    /// The device has MetalFX's temporal upscaler: the setting applies at once.
+    Ready,
+    /// This Mac's GPU or macOS version has no MetalFX temporal upscaler.
+    NoDevice,
+    /// MetalFX would not make a scaler for the window's size, or the video
+    /// memory refused its textures: FSR draws, and the log says why. Ready
+    /// again once a scaler is made (a new size, a new quality mode).
+    Failed,
+    /// Not macOS: MetalFX is Apple's.
+    #[default]
+    NotMacOs,
+}
+
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
 /// DLSS is in builds with the `dlss` feature only, from files the user
 /// adds (`dlss.rs`).
@@ -1731,6 +1895,8 @@ pub enum DlssDrawing {
     /// DLSS Ray Reconstruction, at any render size: it also denoises the
     /// traced lighting.
     Rr,
+    /// Apple MetalFX's temporal upscaler, on macOS (metalfx.rs).
+    MetalFx,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1748,6 +1914,14 @@ pub struct RenderSettings {
     /// With FSR: NVIDIA DLSS draws the upscaled frame in FSR's place, when
     /// the device was opened for it (`DlssSupport::Ready`).
     pub dlss: bool,
+    /// With FSR, on macOS: Apple MetalFX's temporal upscaler draws the
+    /// upscaled frame in FSR's place, where the device has it
+    /// (`MetalFxSupport::Ready`).
+    pub metalfx: bool,
+    /// With MetalFX: it reads FSR's generated reactive mask, so the blended
+    /// faces, the particles and the water leave no trail (experimental, off
+    /// by default; macOS 14.4 and later, metalfx.rs).
+    pub metalfx_reactive: bool,
     /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
@@ -1773,6 +1947,9 @@ pub struct RenderSettings {
     pub hdr: bool,
     /// Shadow map resolution per cascade (0 = shadows off).
     pub shadow_resolution: u32,
+    /// With the shadows off, the resolution the weather's shelter map is
+    /// made for (twice its side; 0: the smallest): deep snow is shaped by it.
+    pub shelter_resolution: u32,
     /// Maximum simultaneous projector shadow maps (0 disables them).
     pub projector_shadow_limit: u8,
     /// Screen-space ambient occlusion: 0 off, 1 low, 2 high.
@@ -1870,11 +2047,13 @@ impl Default for RenderSettings {
             vr_vibrancy: 1.0,
             render_scale_percent: 100,
             water_effects: crate::WaterEffects::default(),
-            // the state `Renderer::new` builds its pipelines and targets
-            // for, not the viewer's default (SMAA, in its own settings)
+            // the state `Renderer::new` makes its targets for (its
+            // pipelines are the first settings'), not the viewer's default (SMAA, in its own settings)
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
             dlss: false,
+            metalfx: false,
+            metalfx_reactive: false,
             dlss_rr: false,
             dlss_fg: false,
             dlss_reflex: DlssReflex::Off,
@@ -1884,6 +2063,7 @@ impl Default for RenderSettings {
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
+            shelter_resolution: 0,
             projector_shadow_limit: 2,
             ssao: 1,
             ao_method: AoMethod::Legacy,
@@ -2106,6 +2286,12 @@ pub struct RainLook {
     /// The lying snow's detail texture (normal and height): its bindless
     /// slot, 0 for none.
     pub snow_detail: u32,
+    /// Enhanced water's foam texture (a lace and its thickness): its
+    /// bindless slot, 0 for none (the foam is then the procedural pattern).
+    pub water_foam: u32,
+    /// The broken snow round footprints (normal and height): its bindless
+    /// slot, 0 for none.
+    pub snow_rough: u32,
     /// How far the weather lying on the ground is drawn at most (m): the
     /// farther of the puddles' and the snow's distances. The wetness
     /// memory's square covers it (128, 256 or 512 m).
@@ -2141,10 +2327,11 @@ pub struct RainLook {
     /// it (unit), z the sine of the glow's height in the sky, w how bright
     /// (0: none).
     pub lightning: [f32; 4],
-    /// The aurora in the night sky (env.wgsl `aurora_sky`): x how bright
-    /// (0: none, 1 a strong display), y the way it stands (rad, clockwise
-    /// from north), z the height of its foot (0 on the horizon, 1 overhead),
-    /// w its colours (0 green, 1 green under violet, 2 green under red).
+    /// The aurora in the night sky (aurora_map.rs, env.wgsl `aurora_sky`): x
+    /// how bright (0: none, 1 a strong display), y the way it stands (rad,
+    /// clockwise from north), z the height of its foot (0 on the horizon, 1
+    /// overhead), w its colours (0 green, 1 green under violet, 2 green under
+    /// red, 3 the brand's teal under violet).
     pub aurora: [f32; 4],
     /// Feet set down this frame: x, y (m), the foot's heading (rad), its half
     /// length (m); the first `snow_stamp_count`.
@@ -2159,6 +2346,65 @@ pub struct RainLook {
     /// This frame starts it again full of snow: lying everywhere as deep as
     /// a long snowfall leaves it (the snow-fill button).
     pub fill: bool,
+    /// The colour of what falls, and of what it leaves (Aurora Weather's
+    /// tint): white and opaque draw what was drawn before it.
+    pub tint: WeatherTint,
+    /// Where the wind stands between its lulls (0) and its gusts (1): the
+    /// one gust curve the drops, the fog and the debris share.
+    pub gust: f32,
+    /// How fast what falls falls (1 as before; ash 0.6).
+    pub fall_speed: f32,
+    /// How far flakes swing as they fall (1 as before; ash 1.8).
+    pub flutter: f32,
+    /// The snow lying melts once the fall stops (off for ash).
+    pub fall_melts: bool,
+    /// Sand blowing (the debris' sand, 0..1): it gathers in drifts as snow
+    /// does (sand-coloured, the snow's tint), and snakes along the ground.
+    pub sand: f32,
+}
+
+/// The colour and opacity of the rain and the snow (Aurora Weather's tint),
+/// linear RGB: the drops, the puddles and the wet ground they fill, the
+/// flakes, the lying snow and the snow on avatars.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherTint {
+    /// The rain's colour (linear) and opacity (0..2; 1 as before).
+    pub rain: [f32; 4],
+    /// How thick the rain's liquid is (0..1; 0 the clear water of before,
+    /// 1 as thick as paint: drops not seen through, puddles of its own
+    /// colour, hardly a mirror).
+    pub thickness: f32,
+    /// The snow's colour (linear) and opacity (0..2; 1 as before).
+    pub snow: [f32; 4],
+}
+
+impl WeatherTint {
+    /// Clear rain and white snow: what was drawn before the tint.
+    pub const NONE: WeatherTint = WeatherTint {
+        rain: [1.0; 4],
+        thickness: 0.0,
+        snow: [1.0; 4],
+    };
+
+    /// The frame uniform's `weather_tint` (common.wgsl): [0] the rain,
+    /// [1] the snow, [2] x the liquid's thickness, y the gust, z 1 (set: a
+    /// frame left zeroed, a preview's, takes no tint), w the sand blowing;
+    /// [3] x the fall's speed, y the flakes' flutter (scales, 1 as before).
+    pub fn uniform(&self, gust: f32, fall_speed: f32, flutter: f32, sand: f32) -> [[f32; 4]; 4] {
+        let clamp = |c: [f32; 4]| [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0), c[3].clamp(0.0, 2.0)];
+        [
+            clamp(self.rain),
+            clamp(self.snow),
+            [self.thickness.clamp(0.0, 1.0), gust.clamp(0.0, 1.0), 1.0, sand.clamp(0.0, 1.0)],
+            [fall_speed.clamp(0.1, 3.0), flutter.clamp(0.0, 4.0), 0.0, 0.0],
+        ]
+    }
+}
+
+impl Default for WeatherTint {
+    fn default() -> Self {
+        WeatherTint::NONE
+    }
 }
 
 /// The most feet set down in the snow in one frame.
@@ -2174,6 +2420,8 @@ impl Default for RainLook {
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
+            water_foam: 0,
+            snow_rough: 0,
             memory_reach: 60.0,
             snow_distance: 60.0,
             deep_reach: 15.0,
@@ -2191,6 +2439,73 @@ impl Default for RainLook {
             snow_stamp_z: [0.0; SNOW_STAMPS],
             clean: false,
             fill: false,
+            tint: WeatherTint::NONE,
+            gust: 0.0,
+            fall_speed: 1.0,
+            flutter: 1.0,
+            fall_melts: true,
+            sand: 0.0,
+        }
+    }
+}
+
+/// What Aurora Weather's wind blows about (debris.rs): the user's choice,
+/// as the viewer cannot know the place (a forest, a city street, a desert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DebrisKind {
+    /// Leaves falling from the foliage around (canopy map).
+    #[default]
+    Leaves,
+    /// Sand streaming past near the ground.
+    Sand,
+    /// Paper and litter tumbling along a street.
+    Paper,
+    /// Embers rising and glowing.
+    Embers,
+    /// Dust motes hanging in the air, glinting in the sun.
+    Motes,
+}
+
+impl DebrisKind {
+    /// Its number in debris_sim.wgsl (`DK_*`; 0 is none).
+    pub fn index(self) -> u32 {
+        match self {
+            DebrisKind::Leaves => 1,
+            DebrisKind::Sand => 2,
+            DebrisKind::Paper => 3,
+            DebrisKind::Embers => 4,
+            DebrisKind::Motes => 5,
+        }
+    }
+}
+
+/// Aurora Weather's debris this frame (debris.rs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebrisLook {
+    pub kind: DebrisKind,
+    /// How much of it (0..1): a share of the pool, more in the wind.
+    pub density: f32,
+    /// The pool's size: 0 low, 1 medium, 2 high (the weather's quality).
+    pub quality: u32,
+    /// Leaves with no foliage near: a thin stream from upwind (else none).
+    pub stream: bool,
+    /// Its size scale (0.5..2, 1 as made).
+    pub size: f32,
+    /// The user's own pictures (bindless slots, 0 for none; the leading
+    /// ones used): [0] for the leaves, [1] for the paper. With none, the
+    /// shapes drawn in the shader.
+    pub pictures: [[u32; 8]; 2],
+}
+
+impl Default for DebrisLook {
+    fn default() -> Self {
+        DebrisLook {
+            kind: DebrisKind::Leaves,
+            density: 0.5,
+            quality: 2,
+            stream: false,
+            size: 1.0,
+            pictures: [[0; 8]; 2],
         }
     }
 }
@@ -2371,6 +2686,12 @@ pub struct FrameParams {
     /// off (`AURORA_SUN_RAYS` overrides it).
     pub sun_rays: f32,
     pub water_height: f32,
+    /// Aurora's own, with the far terrain: past an area (min x, min y, max
+    /// x, max y: the connected regions' water) the water lies at another
+    /// height, the void water's at the area's sea level
+    /// (scene/water.rs), and what is under it there is seen through it.
+    /// None: `water_height` everywhere, as LLVOVoidWater.
+    pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
@@ -2423,12 +2744,28 @@ pub struct FrameParams {
     pub cutout_alpha: bool,
     /// Rain prototype: how hard it rains, 0 (none) to 1 (a downpour).
     pub rain: f32,
-    /// Aurora Weather: the footprints kept in the region, each x, y (m),
-    /// heading (rad), half length (m), the sole's height (m), the snow
-    /// fallen when it was pressed (`snow_fallen`'s count), 0, 0; and their
-    /// generation (uploaded again when it changes).
+    /// The 3D drawing is paused (gaming mode, a window behind on a busy
+    /// card or past the driver's memory budget: the viewer's busy_pause.rs):
+    /// nothing of the scene is drawn, so nothing falls and the weather's
+    /// memory holds still. What lies on the ground (wet, puddles, snow,
+    /// footprints) is kept as it was, not dried or melted, and goes on from
+    /// there once the drawing comes back (its steps' time is capped at a
+    /// second, `RainWet::advance`).
+    pub scene_paused: bool,
+    /// The sun's shadows are on in the settings, and off in this frame only
+    /// because the world is not on screen yet (the login and loading
+    /// screens): the world's first frame turns them on.
+    pub shadows_to_come: bool,
+    /// Aurora Weather: the footprints kept in the region, oldest first, each
+    /// x, y (m), heading (rad), half length (m), the sole's height (m), the
+    /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it
+    /// presses, its width over its length. They are the last of the
+    /// `snow_prints_total` kept so far (only those after the ones already
+    /// drawn are drawn again); `snow_prints_epoch` changes when they all
+    /// go at once.
     pub snow_prints: Option<std::sync::Arc<Vec<[f32; 8]>>>,
-    pub snow_prints_gen: u64,
+    pub snow_prints_total: u64,
+    pub snow_prints_epoch: u64,
     /// How much snow has fallen so far (seconds of falling, times how hard):
     /// a print fills in as it grows.
     pub snow_fallen: f32,
@@ -2451,9 +2788,14 @@ pub struct FrameParams {
     pub clouds: Option<CloudsFrame>,
     /// Aurora Weather's fog (fog.rs); None: none, at no cost.
     pub fog: Option<FogLook>,
+    /// Aurora Weather's debris (debris.rs); None: none, at no cost.
+    pub debris: Option<DebrisLook>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
+    /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
+    /// none, at no cost.
+    pub far_terrain: Option<crate::far_terrain::FarFrame>,
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -2594,9 +2936,48 @@ pub struct ProbeCapture {
     pub sky_only: bool,
     /// Last face of the cube: filter the radiance mips into `slot` afterwards.
     pub finish: bool,
+    /// What this frame draws of the face: its radiance and irradiance
+    /// captures together, or one of them (`CapturePass`).
+    pub pass: CapturePass,
+    /// The first capture of the probe's cube: its shadow map is drawn
+    /// then, and its irradiance faces start over.
+    pub first: bool,
     /// What the irradiance pass multiplies the local lights by
     /// (LLReflectionMapManager::mLightScale).
     pub light_scale: f32,
+}
+
+/// The probe face a frame captured (`AURORA_PROFILE`): its cube slot (0:
+/// the default probe), its face, what it drew of it, and whether it was
+/// the first capture of the cube (its shadow map) or its last (the
+/// filtering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeFaceTag {
+    pub slot: u32,
+    pub face: u32,
+    pub pass: CapturePass,
+    pub first: bool,
+    pub finish: bool,
+}
+
+/// GPU times of a probe capture (ms): the probe's shadow map (drawn with
+/// its first capture), the radiance face, the irradiance face (a sky with
+/// a probe ambiance), the filtering (after its last capture).
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeFaceTimes {
+    pub tag: ProbeFaceTag,
+    pub ms: [f32; 4],
+}
+
+/// What a probe capture draws (`AURORA_PROFILE`, the GPU culling's
+/// counts): the draws and triangles of each of its passes (radiance,
+/// irradiance: a capture drawing both draws them twice), the draws of its
+/// shadow map.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProbeCounts {
+    pub draws: u32,
+    pub shadow_draws: u32,
+    pub triangles: u32,
 }
 
 /// Reflection probes for one frame (LLReflectionMapManager).
@@ -2606,6 +2987,43 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The captures draw one pass a frame (`CapturePass`), as by default,
+    /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
+    /// this frame's GPU time with.
+    pub split: bool,
+}
+
+/// What a frame draws of a probe's cube face. The Legacy Viewer draws one
+/// pass a frame, the six irradiance faces then the six radiance faces
+/// (LLReflectionMapManager::doProbeUpdate); the default probe, which sees
+/// the sky and the terrain only, draws both together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CapturePass {
+    /// The radiance face, then (a sky with a probe ambiance) the
+    /// irradiance face.
+    #[default]
+    Both,
+    Irradiance,
+    Radiance,
+}
+
+impl CapturePass {
+    pub fn radiance(self) -> bool {
+        self != CapturePass::Irradiance
+    }
+
+    pub fn irradiance(self) -> bool {
+        self != CapturePass::Radiance
+    }
+
+    /// Its name in the profile lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            CapturePass::Both => "both",
+            CapturePass::Irradiance => "irradiance",
+            CapturePass::Radiance => "radiance",
+        }
+    }
 }
 
 /// The shadow pass of a frame, by cascade (near to far).
@@ -2626,6 +3044,30 @@ pub struct ShadowStats {
     pub gpu_ms: Option<[f32; 5]>,
 }
 
+/// What the renderer's workers do with the pipelines a change of the
+/// settings asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderWork {
+    /// The driver compiles at least one of the sets.
+    Compiling,
+    /// Every set is in the viewer's pipeline cache (pipeline_cache.rs): the
+    /// driver loads it.
+    Loading,
+}
+
+impl ShaderWork {
+    /// From the sets being made, each said to be in the cache or not.
+    pub fn of(cached: impl IntoIterator<Item = bool>) -> Option<Self> {
+        cached.into_iter().fold(None, |work, cached| {
+            Some(if cached && work != Some(Self::Compiling) {
+                Self::Loading
+            } else {
+                Self::Compiling
+            })
+        })
+    }
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
@@ -2639,6 +3081,11 @@ pub struct RenderStats {
     /// None until the backend has answered a frame, and while pipelines
     /// compile (a set for another G-buffer format leaves them as asked).
     pub settings: Option<RenderSettings>,
+    /// Pipelines are being made on a worker for a change of the settings
+    /// (the scene's set, the ray tracer's), and whether the driver compiles
+    /// them or loads them from the viewer's cache: the interface says so.
+    /// None when none is.
+    pub shader_work: Option<ShaderWork>,
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
@@ -2688,8 +3135,12 @@ pub struct RenderStats {
     /// GPU draw lists: objects in view (a frame or two late).
     pub visible_objects: Option<u32>,
     /// GPU time by kind of element (ms), in [`GpuElement::ALL`] order;
-    /// None without in-pass timestamps.
+    /// None without timestamps between passes.
     pub gpu_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// `gpu_elements` are timed pass by pass (Apple GPUs: no timestamps
+    /// inside a pass): the terrain and sky are in the objects' time, the
+    /// water surface, glow and wet ground in the blended faces'.
+    pub gpu_by_pass: bool,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
@@ -2713,9 +3164,21 @@ pub struct RenderStats {
     /// GPU time of the contact shadows alone (ms), part of
     /// [`GpuElement::Effects`].
     pub gpu_contact: Option<f32>,
+    /// GPU time of the ray-traced passes (ms), part of
+    /// [`GpuElement::Effects`]: their depth layer, the levels' builds, the
+    /// traced shadows and lights and the indirect light; None while nothing
+    /// is traced (ray tracing off, or the Shadows switch off). The traced
+    /// reflections are not in it (drawn later, with the scene copy).
+    pub gpu_traced: Option<f32>,
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
+    /// GPU time of the far terrain's draws (ms), part of
+    /// [`GpuElement::Objects`]; None while off.
+    pub gpu_far: Option<f32>,
+    /// Far terrain: patches handed to the GPU, triangles of those in view
+    /// (under `AURORA_PROFILE`), video memory held (bytes).
+    pub far_terrain: (u32, u32, u64),
     /// GPU time of the soft sun shadows alone (ms), part of
     /// [`GpuElement::Effects`] (0 while off).
     pub gpu_soft: Option<f32>,
@@ -2734,9 +3197,16 @@ pub struct RenderStats {
     pub gpu_effects: Option<[f32; 4]>,
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
-    /// lying), the drops and flakes with the distant layers, the fog's
-    /// volume.
-    pub gpu_weather: Option<[f32; 5]>,
+    /// lying), the drops and flakes with the distant layers and the debris
+    /// drawn, the fog's volume, the debris' canopy map and simulation, deep
+    /// snow's surface (its depth in the prepass and its colour).
+    pub gpu_weather: Option<[f32; 7]>,
+    /// GPU times of the probe face of the frame measured last (None in a
+    /// frame that captured none): part of the probe's effect time.
+    pub gpu_probe: Option<ProbeFaceTimes>,
+    /// What the probe capture of the frame the GPU culling's counts come
+    /// from drew (None when it drew none, or the counts are not new).
+    pub probe_counts: Option<ProbeCounts>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
@@ -2792,11 +3262,93 @@ pub struct RenderStats {
     pub pace_ms: f32,
     /// Bytes of the frame's write journal (writes.rs).
     pub journal_bytes: u64,
+    /// Video memory work the frame carried besides its passes (main thread).
+    pub memory_work: MemoryWork,
+    /// GPU time outside the timed passes of the frames measured since the
+    /// last result (gpu_outside.rs; AURORA_PROFILE).
+    pub gpu_outside: Option<crate::gpu_outside::GpuOutside>,
+}
+
+/// Video memory work a frame carried besides its passes: what can keep the
+/// GPU or its driver busy where the pass timestamps do not look
+/// (AURORA_PROFILE).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MemoryWork {
+    /// Bytes the upload encoder copied from the staging chunks: streamed
+    /// textures and meshes (upload.rs).
+    pub staged_bytes: u64,
+    /// Texture bytes moved from one page to another: compaction and
+    /// reductions (textures.rs).
+    pub moved_bytes: u64,
+    /// Texture pages that entered the table, fresh video memory this frame
+    /// writes first, and their bytes.
+    pub pages_new: u32,
+    pub pages_new_bytes: u64,
+    /// Texture pages handed to the page thread to be destroyed, and their
+    /// bytes.
+    pub pages_freed: u32,
+    pub pages_freed_bytes: u64,
+    /// The textures' bind group was made again.
+    pub rebuilt: bool,
+    /// Bytes of the buffers made larger this frame (geometry arena, draw
+    /// records): the new buffers whole, fresh video memory.
+    pub grown_bytes: u64,
+    /// Bytes of the interface's own textures written (egui's fonts and
+    /// images).
+    pub ui_texture_bytes: u64,
+}
+
+impl MemoryWork {
+    /// Sum another frame's work into this one (`rebuilt`: either did).
+    pub fn add(&mut self, other: &MemoryWork) {
+        self.staged_bytes += other.staged_bytes;
+        self.moved_bytes += other.moved_bytes;
+        self.pages_new += other.pages_new;
+        self.pages_new_bytes += other.pages_new_bytes;
+        self.pages_freed += other.pages_freed;
+        self.pages_freed_bytes += other.pages_freed_bytes;
+        self.rebuilt |= other.rebuilt;
+        self.grown_bytes += other.grown_bytes;
+        self.ui_texture_bytes += other.ui_texture_bytes;
+    }
+
+    /// Short text for a log line: only what the frame did.
+    pub fn text(&self) -> String {
+        let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+        let mut out = Vec::new();
+        if self.staged_bytes > 0 {
+            out.push(format!("staged {:.1} MB", mb(self.staged_bytes)));
+        }
+        if self.moved_bytes > 0 {
+            out.push(format!("moved {:.1} MB", mb(self.moved_bytes)));
+        }
+        if self.pages_new > 0 {
+            out.push(format!("{} new pages {:.0} MB", self.pages_new, mb(self.pages_new_bytes)));
+        }
+        if self.pages_freed > 0 {
+            out.push(format!("{} pages freed {:.0} MB", self.pages_freed, mb(self.pages_freed_bytes)));
+        }
+        if self.rebuilt {
+            out.push("bind group rebuilt".to_string());
+        }
+        if self.grown_bytes > 0 {
+            out.push(format!("buffers grown {:.0} MB", mb(self.grown_bytes)));
+        }
+        if self.ui_texture_bytes > 0 {
+            out.push(format!("interface textures {:.0} KB", self.ui_texture_bytes as f64 / 1024.0));
+        }
+        if out.is_empty() {
+            return "nothing".to_string();
+        }
+        out.join(", ")
+    }
 }
 
 /// Steps of the renderer's frame (`Backend::render`), in frame order
-/// (AURORA_PROFILE).
-pub const RENDER_PHASES: [&str; 17] = [
+/// (AURORA_PROFILE). `poll` is the device's poll after the present, where
+/// wgpu cleans up the frames the GPU finished: the texture pages emptied
+/// meanwhile give their memory back to the driver there (dedicated.rs).
+pub const RENDER_PHASES: [&str; 18] = [
     "acquire",
     "tessellate",
     "resources",
@@ -2814,6 +3366,7 @@ pub const RENDER_PHASES: [&str; 17] = [
     "finish",
     "submit",
     "present",
+    "poll",
 ];
 
 /// What the GPU time of a frame goes to (performance panel). Each one
@@ -2831,7 +3384,8 @@ pub enum GpuElement {
     /// Blended faces and particles.
     Transparent,
     /// Aurora Weather: the shelter map, the memories, the wet ground and
-    /// the snow lying, the drops and flakes, the fog's volume
+    /// the snow lying, the drops and flakes and the debris drawn, the fog's
+    /// volume, the debris' canopy map and simulation
     /// (`RenderStats::gpu_weather`).
     Weather,
     /// Glow, TAA, tone mapping, SMAA.
@@ -2868,6 +3422,43 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// The line of a long GPU wait names only what a frame did.
+    #[test]
+    fn memory_work_names_what_the_frame_did() {
+        use super::MemoryWork;
+        assert_eq!(MemoryWork::default().text(), "nothing");
+        let w = MemoryWork {
+            staged_bytes: 3 << 20,
+            pages_new: 2,
+            pages_new_bytes: 60 << 20,
+            rebuilt: true,
+            ..Default::default()
+        };
+        assert_eq!(w.text(), "staged 3.0 MB, 2 new pages 60 MB, bind group rebuilt");
+        let mut sum = w;
+        sum.add(&MemoryWork {
+            grown_bytes: 1 << 30,
+            ..Default::default()
+        });
+        assert_eq!(
+            sum.text(),
+            "staged 3.0 MB, 2 new pages 60 MB, bind group rebuilt, buffers grown 1024 MB"
+        );
+    }
+
+    /// The interface says "loading" only when every set being made is in
+    /// the cache: one the driver compiles is what takes the time.
+    #[test]
+    fn shader_work_is_compiling_as_soon_as_one_set_is_not_cached() {
+        use super::ShaderWork::{self, Compiling, Loading};
+        assert_eq!(ShaderWork::of([]), None);
+        assert_eq!(ShaderWork::of([true]), Some(Loading));
+        assert_eq!(ShaderWork::of([false]), Some(Compiling));
+        assert_eq!(ShaderWork::of([true, true]), Some(Loading));
+        assert_eq!(ShaderWork::of([true, false]), Some(Compiling));
+        assert_eq!(ShaderWork::of([false, true]), Some(Compiling));
+    }
+
     /// Frame generation raises Reflex Off to On and leaves the user's On or
     /// Boost; without it the choice holds, Off included.
     #[test]
@@ -2931,9 +3522,28 @@ mod tests {
         assert_eq!(super::gi_quality_named(" Medium "), Some(1));
         assert_eq!(super::gi_quality_named("low"), Some(0));
         assert_eq!(super::gi_quality_named("ultra"), None);
+        assert_eq!(super::softness_named(" 2.95 "), Some(2.95));
+        assert_eq!(super::softness_named("0"), Some(0.0));
+        assert_eq!(super::softness_named("-1"), None);
+        assert_eq!(super::softness_named("soft"), None);
+        assert_eq!(super::softness_named("NaN"), None);
     }
 
     use super::*;
+
+    #[test]
+    fn packed_skin_weights_match_float_round_at_every_half_step() {
+        let check = |w: f32| assert_eq!(pack_skin_weight(w), (w.clamp(0.0, 1.0) * 65535.0).round() as u16, "{w:?}");
+        for step in 0..u16::MAX {
+            let tie = (f32::from(step) + 0.5) / 65535.0;
+            for w in [tie.next_down(), tie, tie.next_up()] {
+                check(w);
+            }
+        }
+        for w in [0.0, 1.0, -0.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(w);
+        }
+    }
 
     #[test]
     fn small_weights_on_long_bone_offsets_deform_smoothly() {
@@ -3106,6 +3716,7 @@ mod tests {
         scene.blend_glow.extend([false, true, false]);
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
+        scene.blend_coverage.push(RiggedCoverage::Half);
         scene.glow.push(cmd(4));
         scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
@@ -3142,6 +3753,7 @@ mod tests {
             planes: [Vec4::ZERO; 6],
             eye: Vec3::ONE,
             draw_distance: 128.0,
+            edge: [0.0; 2],
             shadow_distance: 64.0,
             reflection_distance: 128.0,
             pixel_scale: 900.0,
@@ -3168,6 +3780,7 @@ mod tests {
         assert_eq!(packet.blend_glow, [false, true, false]);
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
+        assert_eq!(packet.blend_coverage, [RiggedCoverage::Half]);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
         assert!(packet.selection_occlusion);
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
@@ -3243,7 +3856,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(DrawRecord, rez), 64 + 12 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, portal_clip), 64 + 13 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, identity), 64 + 14 * 16);
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         let start = wgsl.find("struct DrawRecord {").expect("DrawRecord in common.wgsl");
         let body = &wgsl[start..start + wgsl[start..].find("};").expect("end of DrawRecord")];
         let fields: Vec<&str> = body
@@ -3298,7 +3911,7 @@ mod tests {
         let record = DrawRecord::default();
         assert_eq!(record.portal_clip, [0.0; 4]);
         assert_eq!(record.flags[0] & flags::PORTAL_CLIP, 0);
-        assert!(include_str!("shaders/common.wgsl").contains(&format!("const FLAG_PORTAL_CLIP: u32 = {}u;", flags::PORTAL_CLIP)));
+        assert!(crate::common_wgsl().contains(&format!("const FLAG_PORTAL_CLIP: u32 = {}u;", flags::PORTAL_CLIP)));
         let source = DrawLists {
             portal_clipping: true,
             ..Default::default()
@@ -3331,7 +3944,7 @@ mod tests {
 
     #[test]
     fn portal_aperture_keeps_geometry_outside_the_oval_for_both_sides_and_rotated_centers() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const PORTAL_HALF_WIDTH: f32 = {PORTAL_HALF_WIDTH:.1};")));
         assert!(wgsl.contains(&format!("const PORTAL_HALF_HEIGHT: f32 = {PORTAL_HALF_HEIGHT:.1};")));
         assert!(wgsl.contains(&format!("const PORTAL_SURFACE_SCALE: f32 = {PORTAL_SURFACE_SCALE:.2};")));
@@ -3365,7 +3978,7 @@ mod tests {
 
     #[test]
     fn anchored_flag_matches_wgsl_and_spares_skinned_records() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const FLAG_ANCHORED: u32 = {}u;", flags::ANCHORED)));
         assert!(wgsl.contains(&format!("const FLAG_SKINNED: u32 = {}u;", flags::SKINNED)));
         assert!(wgsl.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
@@ -3381,6 +3994,11 @@ mod tests {
         // skeleton's
         assert!(wgsl.contains(&format!("const SKELETON_ANCHOR: u32 = {SKELETON_ANCHOR}u;")));
         assert!(wgsl.contains(&format!("const LIVE_MORPH_WEIGHTS: u32 = {LIVE_MORPH_WEIGHTS}u;")));
+        // the snow block's place and size, as the shaders read it
+        assert!(wgsl.contains(&format!("const AVATAR_SNOW: u32 = {AVATAR_SNOW}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
+        assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
         let mut skinned = DrawRecord {
             flags: [flags::SKINNED, 208, 7, 0],
             ..Default::default()
@@ -3456,7 +4074,7 @@ mod tests {
     /// The shaders read the rank with the same bits, in the same flags word.
     #[test]
     fn layer_rank_bits_match_wgsl() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const LAYER_RANK_SHIFT: u32 = {}u;", flags::LAYER_RANK_SHIFT)));
         assert!(wgsl.contains(&format!("const LAYER_RANK_MAX: u32 = {}u;", flags::LAYER_RANK_MAX)));
         let mask = flags::LAYER_RANK_MAX << flags::LAYER_RANK_SHIFT;
@@ -3466,12 +4084,12 @@ mod tests {
             0,
             "clear of the pick bits"
         );
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         assert!(object.contains("(rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX"));
         // every eye view of a face goes through eye_clip, or the prepass and
         // the scene pass would disagree on a ranked face's depth (the terrain
         // too: the prepass draws it with vs_depth)
-        for src in [object, include_str!("shaders/env.wgsl")] {
+        for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
         }
     }
@@ -3489,7 +4107,7 @@ mod tests {
             | 0x00ff_ffff;
         assert_eq!(flags::PICK_IGNORES_ALPHA & others, 0);
         assert_eq!(flags::IGNORE_OBJECT_PICK & (others | flags::PICK_IGNORES_ALPHA), 0);
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains(&format!("const FLAG_IGNORE_OBJECT_PICK: u32 = {}u;", flags::IGNORE_OBJECT_PICK)));
     }
 
@@ -3497,19 +4115,69 @@ mod tests {
     /// same flags word, instead of the emissive mask flag.
     #[test]
     fn pick_ignores_alpha_bit_matches_wgsl() {
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains(&format!("const FLAG_PICK_IGNORES_ALPHA: u32 = {}u;", flags::PICK_IGNORES_ALPHA)));
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let start = object.find("fn fs_pick_visible(").expect("fs_pick_visible");
         let body = &object[start..start + object[start..].find("\n}").expect("end")];
         assert!(body.contains("(rec.flags.w & FLAG_PICK_IGNORES_ALPHA) == 0u"));
         assert!(!body.contains("FLAG_EMISSIVE_MASK"));
     }
 
-    /// The flags the shaders test in `frame.light_mode.z`, by name, with
-    /// their value. The low byte is a number, not a flag: left out.
+    /// A change of level of detail keeps its mode in the two low bits and
+    /// its start, to 4 ms, above them; none is 0.
+    #[test]
+    fn a_lod_fade_value_holds_its_mode_and_start() {
+        assert_eq!(lod_fade_value(0, 1234), 0);
+        let fade_in = lod_fade_value(DrawRecord::LOD_FADE_IN, 1237);
+        assert_eq!((fade_in & 3, fade_in & !3), (DrawRecord::LOD_FADE_IN, 1236));
+        let fade_out = lod_fade_value(DrawRecord::LOD_FADE_OUT, u32::MAX);
+        assert_eq!((fade_out & 3, fade_out & !3), (DrawRecord::LOD_FADE_OUT, !3));
+        // (a start that wraps to 0 still marks the record)
+        assert_ne!(lod_fade_value(DrawRecord::LOD_FADE_IN, 0), 0);
+        let mut rec = DrawRecord::default();
+        assert_eq!(rec.lod_fade(), 0);
+        rec.identity[3] = fade_in;
+        assert_eq!(rec.lod_fade(), fade_in);
+    }
+
+    /// The shader fades for the same time, with the modes of the records,
+    /// in every masked pass the GPU lists draw a fading face with, and
+    /// reads the temporal anti-aliasing bit the renderer writes.
+    #[test]
+    fn the_shader_fades_like_the_records() {
+        let common = crate::common_wgsl().replace("\r\n", "\n");
+        let temporal = crate::renderer::FEATURE_TEMPORAL_AA;
+        assert!(common.contains(&format!("const FEATURE_TEMPORAL_AA: u32 = {temporal}u;")));
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        assert!(object.contains(&format!("const LOD_FADE_MS: f32 = {LOD_FADE_MS}.0;")));
+        assert!(object.contains(&format!("return select((d < t), (d >= t), mode == {}u);", DrawRecord::LOD_FADE_IN)));
+        assert_eq!(DrawRecord::LOD_FADE_OUT, 2);
+        let body = |name: &str| {
+            let start = object.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            object[start..start + object[start..].find("\n}").expect("end")].to_string()
+        };
+        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_mask", "fs_mask_g", "fs_reflect"] {
+            assert!(body(name).contains("lod_fade_clip(rec, in.clip.xy);"), "{name}");
+        }
+        assert!(body("fs_shadow").contains("lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)"));
+        // an opaque face drawn masked for its fade ignores its texture alpha
+        assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
+        assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
+        // the glow of both levels, each over its own pixels; a blended face's
+        // shows at once, as its colour
+        let glow = body("glow_amount");
+        let fade = glow
+            .find("if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {\n        lod_fade_clip(rec, in.clip.xy);")
+            .expect("glow_amount fades a level's glow, blended faces left out");
+        assert!(fade < glow.find("let base = sample_tex(").expect("the glow's texel"));
+    }
+
+    /// The flags the shaders test in `frame.light_mode.z` (read through
+    /// `frame_light_mode_z()`, common.wgsl), by name, with their value. The
+    /// low byte is a number, not a flag: left out.
     fn light_mode_flags(sources: &[&str]) -> Vec<(String, u32)> {
-        const READ: &str = "light_mode.z & ";
+        const READ: &str = "light_mode_z() & ";
         let mut names: Vec<&str> = Vec::new();
         for src in sources {
             for (at, _) in src.match_indices(READ) {
@@ -3574,7 +4242,7 @@ mod tests {
         assert_eq!(sharing_a_bit(&flags), []);
         // the traced lights' count, a number in the word's top bits, takes
         // none of theirs either (common.wgsl `light_traced`)
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let number = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");
             let rest = &common[common.find(&declared).expect(name) + declared.len()..];
@@ -3588,8 +4256,8 @@ mod tests {
         }
 
         let clash = "const A: u32 = 0x800000u;\nconst B: u32 = 0x800000u;\nconst C: u32 = 0x400u;\n\
-                     if ((frame.light_mode.z & A) != 0u && (frame.light_mode.z & 0xffu) == 1u) {}\n\
-                     if ((frame.light_mode.z & B) != 0u || (frame.light_mode.z & C) != 0u) {}";
+                     if ((frame_light_mode_z() & A) != 0u && (frame_light_mode_z() & 0xffu) == 1u) {}\n\
+                     if ((frame_light_mode_z() & B) != 0u || (frame_light_mode_z() & C) != 0u) {}";
         assert_eq!(sharing_a_bit(&light_mode_flags(&[clash])), [("A", "B")]);
     }
 }

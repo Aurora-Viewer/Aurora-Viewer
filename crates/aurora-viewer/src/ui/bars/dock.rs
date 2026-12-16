@@ -136,7 +136,20 @@ pub fn geometry_styled(
     // centred-gap probe only: 0 when a lone "+N" should shove instead
     centred_gap: impl Fn(f32, f32, f32) -> f32,
 ) -> Geometry {
-    geometry_fixed(screen, chat_width, style, natural, thumbs, centred_gap, &[], &[], false, &[], true)
+    geometry_fixed(
+        screen,
+        chat_width,
+        style,
+        natural,
+        |_, _| {},
+        thumbs,
+        centred_gap,
+        &[],
+        &[],
+        false,
+        &[],
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -145,6 +158,7 @@ fn geometry_fixed(
     chat_width: f32,
     style: Style,
     natural: impl Fn(f32) -> Vec<f32>,
+    grow: impl Fn(&mut [f32], f32),
     thumbs: impl Fn(f32, f32, f32) -> f32,
     centred_gap: impl Fn(f32, f32, f32) -> f32,
     fixed: &[bool],
@@ -189,7 +203,10 @@ fn geometry_fixed(
         style.sizing
     };
     let row = |button: f32| {
-        let natural = natural(button);
+        let mut natural = natural(button);
+        // (the navigation block grown before stretch spaces share the
+        // rest: `sizing::grow_navigation`, #5338)
+        grow(&mut natural, room - PAD * 2.0);
         if scopes.is_empty() {
             sizing::fit_fixed(&natural, fixed, sizing, labelled, room - PAD * 2.0, GAP, MIN_BUTTON)
         } else {
@@ -292,6 +309,7 @@ pub fn bottom(
                 .map(|b| natural_width(&ctx, b, style.mode, square, BUTTON_ICON.min(square - 6.0), DOCK_MIC_W))
                 .collect()
         },
+        |natural, room| sizing::grow_navigation(&ctx, buttons, natural, room, GAP),
         |room, button, height| chat.thumbnails.bar_width(thumb(button), (height - thumb(button)) / 2.0, room),
         |room, button, height| chat.thumbnails.dock_gap_width(thumb(button), (height - thumb(button)) / 2.0, room),
         &fixed,
@@ -326,7 +344,7 @@ pub fn bottom(
 
     // the conversations' thumbnails between the chat island and the dock
     // (#1134), drawn after the bars (none here: at the top right)
-    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true);
+    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true, None);
 
     // Autohidden (#1009), the island shows while the chat is used, without
     // its button when any toolbar holds Conversations (#2993); out of use it
@@ -509,17 +527,31 @@ pub(super) fn chat_island(
     let on_smile = smile_resp.contains_pointer();
     let hot = smile_resp.hovered() || chat.bar_emoji_open;
     paint_icon(ui, icons, "mood-smile-filled", smile, EMOJI_ICON, slot_ink(p, hot, true));
-    if smile_resp.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+    // the tooltip says what the right click does where the bar has a row,
+    // as the arrow is only drawn there
+    let smile_resp = smile_resp.on_hover_text(if emoji.is_some() {
+        chat.recent_emojis.emoji_tip()
+    } else {
+        aurora_i18n::tr!("ui-chat-emoji").to_owned()
+    });
+    if smile_resp.clicked() {
         chat.bar_emoji_open = !chat.bar_emoji_open;
+    }
+    // its right click turns the recent emojis' row when Preferences › Chat
+    // chooses it over the arrow
+    if emoji.is_some() && smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
+        chat.recent_emojis.ask_toggle();
+        chat.focus_request = true;
     }
     if super::demo::get().open == Some(super::demo::Open::Emoji) && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
         chat.bar_emoji_open = true;
     }
 
     // the recent emojis' arrow, before the emoji (the human's request,
-    // 2026-11-27; `emoji::recent`): up shows the row, down hides it
+    // 2026-11-27; `emoji::recent`): up shows the row, down hides it; none
+    // when Preferences › Chat chooses the right click or neither
     let mut text_right = smile.left();
-    if emoji.is_some() {
+    if emoji.is_some() && chat.recent_emojis.arrow_shown() {
         let arrow = Rect::from_center_size(
             Pos2::new(smile.left() - 8.0 - EMOJI_ICON / 2.0, smile.center().y),
             Vec2::splat(EMOJI_ICON),
@@ -640,7 +672,12 @@ fn emoji_picker(
     let mut close = false;
     let mut escape = false;
     let mut starred = false;
+    crate::ui::bar_scale::mark_local(
+        ui.ctx(),
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
+    );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(match bar {
@@ -814,6 +851,47 @@ impl DockLayout {
 mod tests {
     use super::*;
 
+    /// #5338 on the bottom islands: the growth gets the room the dock
+    /// has once the chat island is placed, and the block it grows keeps
+    /// that width in the dock's layout.
+    #[test]
+    fn the_bottom_dock_grows_the_navigation_block_within_its_room() {
+        let screen = screen(1600.0);
+        let natural = |_| vec![120.0, 12.0, 34.0];
+        let fixed = [false, true, false];
+        let stretch = [false, true, false];
+        let plain = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |_, _| {},
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        let grown = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |natural, room| sizing::grow_within(natural, 0, 300.0, room, GAP),
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        assert!(grown.widths[0] > plain.widths[0], "{:?} against {:?}", grown.widths, plain.widths);
+        assert!(grown.widths[0] <= 300.0 + 0.5);
+    }
+
     #[test]
     fn elastic_separators_leave_the_conversation_thumbnails_their_room() {
         let screen = screen(1600.0);
@@ -822,6 +900,7 @@ mod tests {
             0.0,
             Style::default(),
             |_| vec![34.0, 12.0, 34.0],
+            |_, _| {},
             |room, _, _| room.clamp(0.0, 80.0),
             |_, _, _| 0.0,
             &[false, true, false],
@@ -853,6 +932,7 @@ mod tests {
             0.0,
             style,
             natural,
+            |_, _| {},
             thumbs,
             probe,
             &[false, true, false, false],
@@ -868,6 +948,7 @@ mod tests {
             0.0,
             style,
             natural,
+            |_, _| {},
             thumbs,
             probe,
             &[false, true, false, false],

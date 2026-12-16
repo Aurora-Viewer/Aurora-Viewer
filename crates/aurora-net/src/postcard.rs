@@ -20,6 +20,7 @@
 //! are POSTed to the capability, which answers with an uploader; the JPEG
 //! goes there, three tries at most, until its state is "complete".
 
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use std::time::Duration;
 
@@ -145,7 +146,9 @@ async fn llsd_reply(r: reqwest::Response) -> Result<Llsd, Error> {
     if !status.is_success() {
         return Err(Error::Failed(format!("status {}", status.as_u16())));
     }
-    let bytes = r.bytes().await.map_err(|e| Error::Failed(e.without_url().to_string()))?;
+    let bytes = http_body::read(r, http_body::SMALL_REPLY)
+        .await
+        .map_err(|e| Error::Failed(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }

@@ -20,7 +20,7 @@ instead of asking for a whole log.
    nothing else).
 3. Press the tool you were asked for. Its text appears in **Send a
    diagnostic** on the right.
-4. Keep **Hide residents' names** on (it is on by default): the names and
+4. Keep **Hide residents’ names** on (it is on by default): the names and
    ids of the residents in the text become "Avatar 1", "Avatar 2"…, yours
    "Me".
    Asset ids (textures, materials, meshes, animations) are written in full
@@ -61,6 +61,7 @@ English.
 | Disconnects or rubber-banding | Open N1, reproduce, press N2 then J3 | N1, N2, J3 | The region summary, the warnings | losses, last packet, simulator version |
 | The inventory stops loading (the count stops rising, "loading folders…" stays) | Wait a minute, press N4, then J3 | N4, J3 | The loader's state, the warnings | `reading` and `not read yet` folders, reads in flight and the oldest's age, last answer, retries |
 | Media or sound does not play | Turn M1 on, retry, press J3 | M1, J3 | The media lines and warnings | plugin and media state |
+| Voice does not connect or drops ("voice connection timed out", "voice connection lost") | Wait until voice gives up (about 30 s), press J3 | J3 | The warnings | the `voice: not connected` / `connection failed` / `connection lost` line: the ICE state and whether DTLS connected, the kinds of local addresses offered, the address pair ICE selected (none when no check got through), and its verdict |
 | Any report, first message | Press J4 once | J4 | Version, hardware, settings | build, GPU vendor and driver, settings |
 | A worn animesh, or a rigged attachment that should move, is bent, stretched, misplaced or stays still | Stand within 3 m of the wearer, or choose My avatar when you wear it (or select the item), press J9, then Copy | J9, J2 | The worn animesh's skin joints, overrides, control skeleton and animations | joints `unknown to the skeleton`, an override that wins over the expected mesh, `rest` vs `now` on keyed joints, position keys far from the rest, animations `signalled, not playing` |
 | The viewer crashed | In the crash window, press Copy trace | — | The crash trace | top frames, panic message |
@@ -111,7 +112,7 @@ Message templates:
   et colle ici le texte. »
 - GitHub issue: "To help us find the cause, could you open the Dev Toolbox
   (Advanced › Dev Toolbox, or Ctrl+Alt+D), stand within 3 m of the avatar,
-  press **J2** and then **Copy** (keep "Hide residents' names" on), and
+  press **J2** and then **Copy** (keep "Hide residents’ names" on), and
   paste the text in a reply? If it says it does not fit in a comment, use
   **Save as .txt** and attach the file. Please don't attach your full log."
 
@@ -119,14 +120,14 @@ Message templates:
 
 Kinds: **toggle** (on until pressed again, not saved), **copy** (builds a
 text in Send a diagnostic), **live** (a text kept up to date there),
-**window** (opens a window or a menu).
+**window** (opens a window or a menu), **action** (does one thing at once).
 
 | ID | Tool | Kind | What it gives |
 |---|---|---|---|
 | J1 | Debug to log | copy | The same text as J2, also written to the session log |
 | J2 | Debug to clipboard | copy | The target's worn items (yours with My avatar, or the selection) face by face, and the worn objects the simulator lists that never came; with no avatar within 3 m and nothing selected, the objects within 12 m and the worn items around instead. Copied as soon as the names of the worn items came (3 s) |
-| J3 | Copy the warnings | copy | The last 50 warnings and errors of the session |
-| J4 | Copy the system configuration | copy | Version, commit, OS, CPU, memory, GPU and driver, screen, graphics settings |
+| J3 | Copy warnings | copy | The last 50 warnings and errors of the session |
+| J4 | Copy system configuration | copy | Version, commit, OS, CPU, memory, GPU and driver, screen, graphics settings |
 | J5 | Copy a tool's output | copy | What P3, P4, P5, P6, O9 and M1 wrote in the last 60 s |
 | J6 | Open the logs folder | window | The folder of `aurora.log` |
 | J7 | Script errors | window | The script debug window |
@@ -170,6 +171,7 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | P6 | Profile in the log | toggle | `perf summary:` and `net summary:` lines |
 | M1 | Media debug | toggle | `media objects:` lines |
 | T1 | RLVa self-test | window | Development builds only: a pass / fail report of RLVa on the grid the human is logged in to ([below](#the-rlva-self-test)) |
+| T2 | Reload shaders | action | Development builds only: the scene and water WGSL read again from the source checkout and their pipelines rebuilt in place, keeping the session; a file that does not validate keeps the old look and says why in nearby chat (docs/TESTING.md, `AURORA_SHADER_RELOAD`) |
 
 A tool that goes away leaves its identifier unused; a new tool takes a new
 identifier.

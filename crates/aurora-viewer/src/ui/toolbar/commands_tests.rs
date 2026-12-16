@@ -732,15 +732,19 @@ fn customize_interface_closes_the_right_click_and_the_next_one_has_its_customiza
     }
 }
 
+/// `menu_shifts_ids`: the bell's menu stays open when what the app draws
+/// before the bars changes once a menu is open (the bell's id was automatic:
+/// its menu, keyed on it, was lost the next frame).
 #[test]
 fn bug_and_notification_context_actions_remain_explicit_and_functional() {
-    for classic in [false, true] {
+    for (classic, menu_shifts_ids) in [(false, false), (true, false), (false, true), (true, true)] {
         for (command, key) in [("report_bug", "bug-copy-version"), ("bar_notifications", "common-do-not-disturb")] {
             let mut bench = Bench {
                 native_top: true,
                 menu_open: false,
                 classic,
                 screen: Vec2::new(1920.0, 1080.0),
+                menu_shifts_ids,
                 ..Default::default()
             };
             bench.settings.compose_top();
@@ -767,6 +771,10 @@ fn bug_and_notification_context_actions_remain_explicit_and_functional() {
             for _ in 0..3 {
                 bench.frame(Vec::new());
             }
+            assert!(
+                egui::Popup::is_any_open(&bench.ctx),
+                "{command}'s menu stays open (classic {classic}, shifted ids {menu_shifts_ids})"
+            );
             let choice = menu_point(&bench, aurora_i18n::text(key));
             bench.pointer(choice, Some(true));
             bench.pointer(choice, Some(false));
@@ -2327,6 +2335,9 @@ struct Bench {
     /// import controls added, the gaps made one (`App::ui` before the
     /// toolbar).
     compose: bool,
+    /// While a menu is open, something is drawn before the bars, as in the
+    /// app: the automatic ids of what follows shift.
+    menu_shifts_ids: bool,
 }
 
 impl Default for Bench {
@@ -2362,6 +2373,7 @@ impl Default for Bench {
             save_to_contents: false,
             balance_hidden: false,
             compose: false,
+            menu_shifts_ids: false,
         }
     }
 }
@@ -2440,6 +2452,9 @@ impl Bench {
                 ..Default::default()
             },
             |ui| {
+                if self.menu_shifts_ids && egui::Popup::is_any_open(ui.ctx()) {
+                    ui.new_child(egui::UiBuilder::new());
+                }
                 bars::collect_menu(ui, &p, &mut self.panels, &status);
                 self.state.prepare(&ctx, &self.settings);
                 self.state.islands = !self.classic;
@@ -5285,7 +5300,7 @@ fn the_interfaces_tile_sits_before_the_separator_and_rests_once_placed() {
 /// or a floating block, and its "Edit block…" changes only its name and
 /// its icon (human request, 2026-11-26).
 #[test]
-fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
+fn the_interfaces_block_can_be_removed_directly_and_stays_a_drawer_when_placed() {
     let mut bench = Bench {
         native_top: true,
         screen: Vec2::new(1600.0, 900.0),
@@ -5299,11 +5314,10 @@ fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
         icon: drawers::INTERFACES_ICON.into(),
         tooltip: String::new(),
     };
-    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle, 1));
+    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle.clone(), 1));
     assert!(bench.state.commit(&Layout::default(), &mut bench.settings));
     let layout = Layout::default();
     for edit in [
-        Edit::Remove(drawers::INTERFACES.into()),
         Edit::Unfold(Bar::Top, drawers::INTERFACES.into()),
         Edit::Float(Bar::Top, drawers::INTERFACES.into(), Pos2::new(400.0, 400.0)),
     ] {
@@ -5315,6 +5329,12 @@ fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
     assert!(bench.state.commit(&layout, &mut bench.settings));
     assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), Some(Bar::Top));
     assert_eq!(bench.settings.location("inventory", &layout), None);
+    bench.state.pending = Some(Edit::Remove(drawers::INTERFACES.into()));
+    assert!(bench.state.commit(&layout, &mut bench.settings));
+    assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), None);
+    bench.state.pending = Some(Edit::Insert(Bar::Top, toggle, 0));
+    assert!(bench.state.commit(&layout, &mut bench.settings));
+    assert_eq!(bench.settings.location(drawers::INTERFACES, &layout), Some(Bar::Top));
     let before = bench.settings.drawers[drawers::INTERFACES].clone();
     bench.state.pending = Some(block_window::edit_of(
         &bench.settings,
