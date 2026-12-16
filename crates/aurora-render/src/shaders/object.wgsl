@@ -5472,7 +5472,8 @@ struct PartOut {
 @vertex
 fn vs_particle(in: PartIn) -> PartOut {
     let p_dist = distance(in.pos.xyz, frame.camera_pos.xyz);
-    let p_size = max(in.size.x, in.size.y);
+    var p_size = max(in.size.x, in.size.y);
+    if ((in.flags & PART_RIBBON) != 0u) { p_size = max(p_size, length(in.prev_axis)); }
     if (WBOIT_MACOS && p_size < p_dist * 0.0022) {
         var culled: PartOut;
         culled.clip = vec4<f32>(0.0, 0.0, -2.0, 1.0);
