@@ -5977,8 +5977,10 @@ both open states and the selection count. Capture at frame 620.
   giving way to the far one in a dither, with no gap, about 96 m away;
   `5:flat:290d:0p`, the shore from sea level; `120:flat:6p:60v`, the land
   refining as the camera comes; with `AURORA_SNOW=1`,
-  `1500:15p:300d:18o`, no snow falling around the camera nor grey veil
-  over the horizon so far from my avatar (`g_drops=` near 0). With `AURORA_PROFILE=1`, `perf summary`
+  `1500:15p:300d:18o` and a capture (the camera is only placed for one:
+  `AURORA_CAPTURE=<file.png>`, `AURORA_CAPTURE_FRAMES=1500`), no snow
+  falling around the camera nor grey veil over the horizon so far from my
+  avatar (`g_drops=` near 0). With `AURORA_PROFILE=1`, `perf summary`
   prints `g_far=` (GPU time of its draws), `far_patches=`, `far_tris=` (in
   view) and `far_vram_mb=`, and the log a `far terrain:` line every 10 s.
   With `objects`: `40:flat:90d:6p:128w:4:objects`, no block under a house,

@@ -7779,6 +7779,15 @@ impl App {
 
     /// Where the footprints' map is centred: my avatar (zooming the camera
     /// out keeps them), the camera when I have none.
+    /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
+    /// its height is taken over my avatar or the ground under it, the
+    /// terrain or the water there, the higher.
+    fn fall_seen_at(&self, eye: Vec3) -> f32 {
+        let water = self.world.main_water_height();
+        let ground = self.world.ground_height(eye).map_or(water, |g| g.max(water));
+        crate::weather::fall_seen(eye, self.trail_centre(), ground)
+    }
+
     fn trail_centre(&self) -> Vec3 {
         if self.in_world() && self.world.agent.position.is_finite() && self.world.agent.position != Vec3::ZERO {
             self.world.agent.position
@@ -14935,10 +14944,8 @@ impl App {
                         look.tint.snow = crate::weather::tint::SAND_LINEAR;
                     }
                     // what falls fades as the camera leaves my avatar's
-                    // weather (the ground under it: the terrain or the water)
-                    let water = self.world.main_water_height();
-                    let ground = self.world.ground_height(render_eye).map_or(water, |g| g.max(water));
-                    look.fall_seen = crate::weather::fall_seen(render_eye, self.trail_centre(), ground);
+                    // weather
+                    look.fall_seen = self.fall_seen_at(render_eye);
                     look
                 }
             },
