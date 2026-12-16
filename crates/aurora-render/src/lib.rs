@@ -379,10 +379,17 @@ pub fn dlss_rr_refused() -> bool {
     dlss::rr_refused_here()
 }
 /// DLSS Ray Reconstruction refused for a photo or film frame on this device:
-/// the captures draw super resolution, the window keeps it, until
-/// [`dlss_retry`], another model or the next device (dlss.rs).
+/// the captures as large draw super resolution, the window keeps it, until
+/// one draws with it again ([`dlss_rr_snapshot_waits`]), [`dlss_retry`],
+/// another model or the next device (dlss.rs).
 pub fn dlss_rr_snapshot_refused() -> bool {
     dlss::snapshot_rr_refused_here()
+}
+/// That refusal is tried again by itself, at a photo or film that begins
+/// with enough more video memory free; if not, only [`dlss_retry`] or
+/// another model does.
+pub fn dlss_rr_snapshot_waits() -> bool {
+    dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;

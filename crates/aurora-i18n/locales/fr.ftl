@@ -2524,6 +2524,7 @@ ui-options-dlss-rr-unavailable = Cette carte graphique ou son pilote n'a pas DLS
 ui-options-dlss-rr-refused = La bibliothèque de NVIDIA a refusé Ray Reconstruction pendant cette session : DLSS dessine sans.
 ui-options-dlss-rr-idle = Inactif pour l'instant : Ray Reconstruction nettoie ce qui est tracé, il dessine donc quand le lancer de rayons et les ombres sont activés. En attendant, DLSS dessine comme d'habitude.
 ui-options-dlss-rr-snapshot-refused = Ray Reconstruction a été refusé pour une photo ou un film : les photos et les films utilisent DLSS sans lui jusqu'à un nouvel essai ; la vue le garde.
+ui-options-dlss-rr-snapshot-waits = Ray Reconstruction a été refusé pour une photo ou un film : les photos et les films utilisent DLSS sans lui, jusqu'à ce que vous en fassiez un avec assez de mémoire vidéo libre : il est alors réessayé tout seul. La vue le garde.
 ui-options-dlss-rr-model = Modèle Ray Reconstruction
 ui-options-dlss-rr-model-help = Le réseau de neurones avec lequel Ray Reconstruction débruite et agrandit l'image. Automatique laisse NVIDIA choisir, et une mise à jour du pilote peut le changer. F est Ray Reconstruction 2, le choix actuel de NVIDIA. D et E sont les premiers modèles transformer.
 ui-options-dlss-rr-model-d = D (premier transformer)

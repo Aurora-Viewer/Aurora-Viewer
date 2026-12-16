@@ -2518,6 +2518,7 @@ ui-options-dlss-rr-unavailable = DLSS Ray Reconstruction is unavailable on this 
 ui-options-dlss-rr-refused = NVIDIA’s library refused Ray Reconstruction while the viewer runs: DLSS draws without it.
 ui-options-dlss-rr-idle = Not drawing now: Ray Reconstruction cleans up what is ray traced, so it draws while ray tracing and the shadows are on. DLSS draws as usual meanwhile.
 ui-options-dlss-rr-snapshot-refused = Could not use Ray Reconstruction for a photo or a film: photos and films use DLSS without it until you try again; the view keeps it.
+ui-options-dlss-rr-snapshot-waits = Could not use Ray Reconstruction for a photo or a film: photos and films use DLSS without it until you take one with enough video memory free, which tries it again by itself. The view keeps it.
 ui-options-dlss-rr-model = Ray Reconstruction model
 ui-options-dlss-rr-model-help = Choose the neural network Ray Reconstruction denoises and upscales with. Automatic lets NVIDIA choose, and a driver update may change it. F is Ray Reconstruction 2, NVIDIA’s current choice. D and E are the first transformer models.
 ui-options-dlss-rr-model-d = D (first transformer)
