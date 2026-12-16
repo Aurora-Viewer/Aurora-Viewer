@@ -1007,6 +1007,28 @@ pub fn demo_thread_death() {
         .spawn(|| panic!("Offline thread death demonstration"));
 }
 
+/// `AURORA_DEMO_CRASH`'s mode in the offline demo.
+fn demo_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        std::env::var_os("AURORA_DEMO")?;
+        std::env::var("AURORA_DEMO_CRASH").ok()
+    })
+    .as_deref()
+}
+
+/// `AURORA_DEMO_CRASH=start-hang`, just before the renderer is made: the
+/// start stops there, its window never shown, the watchdog saves its
+/// stacks after 10 s (`watchdog::START_STACKS_AFTER` for a real start),
+/// then the process is ended from outside, as Task Manager's End task
+/// would (exit code 1).
+pub fn demo_start_hang() {
+    if demo_mode() == Some("start-hang") {
+        std::thread::sleep(std::time::Duration::from_secs(14));
+        demo_end(1);
+    }
+}
+
 /// `AURORA_DEMO_CRASH=freeze`, once the window shows: the main thread stops
 /// answering, the watchdog saves its stacks, then the process is ended
 /// from outside like Task Manager's End task (exit code 1).
@@ -1035,7 +1057,7 @@ pub fn demo_freeze() {
 }
 
 /// Ends this process with that exit code, as another program would: 1 for
-/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// the `freeze` and `start-hang` demos, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
 /// Unix, which keeps only the low byte).
 fn demo_end(code: u32) -> ! {
     #[cfg(windows)]

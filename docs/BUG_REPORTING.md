@@ -145,6 +145,13 @@ What each part tells the one who fixes it:
   watcher (Linux) it is the viewer's last note, written every 5 s, so M
   can read up to 5 s low (0 for a session ended within 5 s of the window
   answering again).
+- **Startup step** (window never shown only): how far the start went
+  before the session ended: before the renderer, opening the graphics
+  card, making the render pipelines (with the count made, of about as
+  many as the last start on that card made), or renderer ready with no
+  frame shown yet. A start that showed no window for 90 s also has its
+  main and render threads' stacks saved, read again every 15 s while it
+  waits; the report gives the last ones under `### Stack`.
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
