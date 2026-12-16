@@ -273,7 +273,16 @@ pub struct LoginRead {
 /// A result of the worker, collected by the app each frame.
 pub enum Done {
     Read(LoginRead),
-    Stored { id: u64, kept: bool },
+    Stored {
+        id: u64,
+        kept: bool,
+    },
+    /// A removal that is done (`removed`), or that the store refused and
+    /// that stays pending for the exit (`finish_for_exit`).
+    Removed {
+        id: u64,
+        removed: bool,
+    },
 }
 
 /// Reads the remembered hash (when `password`) and the second-factor
@@ -305,20 +314,24 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
         return true;
     };
     let end = std::time::Instant::now() + limit;
+    let mut done = true;
     while worker.queued.load(std::sync::atomic::Ordering::Acquire) > 0 {
         if std::time::Instant::now() >= end {
             log::warn!("credential store still busy at exit");
-            save_pending_removals(&crate::settings::config_dir().join(REMOVALS_FILE));
-            return false;
+            done = false;
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    true
+    // the removals not done (still waiting, or refused) wait for the next start
+    save_pending_removals(&crate::settings::config_dir().join(REMOVALS_FILE), pending_removals());
+    done
 }
 
 /// The removals the store had not done when the viewer closed (a store
-/// still waiting on its unlock dialog): their entries' names only, never
-/// a secret. The next start queues them again (`resume_removals`).
+/// still waiting on its unlock dialog, or one that refused them): their
+/// entries' names only, never a secret. The next start queues them again
+/// (`resume_removals`); a refused one is kept until the store does it.
 const REMOVALS_FILE: &str = "credential_removals.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -338,10 +351,16 @@ fn pending_removals() -> Vec<Removal> {
         .unwrap_or_default()
 }
 
-fn save_pending_removals(path: &std::path::Path) {
-    let removals = pending_removals();
+/// Adds `removals` to the file (another viewer of this computer may have
+/// left its own there since this one started).
+fn save_pending_removals(path: &std::path::Path, mut removals: Vec<Removal>) {
     if removals.is_empty() {
         return;
+    }
+    for saved in read_saved_removals(path) {
+        if !removals.contains(&saved) {
+            removals.push(saved);
+        }
     }
     match serde_json::to_vec(&removals) {
         Ok(bytes) => {
@@ -371,17 +390,23 @@ pub fn resume_removals() {
     }
 }
 
+/// The saved removals, taken from the file: they are this session's now,
+/// and its exit saves those still not done.
 fn take_saved_removals(path: &std::path::Path) -> Vec<Removal> {
-    let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
-    };
-    if let Err(err) = std::fs::remove_file(path) {
+    let removals = read_saved_removals(path);
+    if path.exists()
+        && let Err(err) = std::fs::remove_file(path)
+    {
         log::warn!("credential removals file not removed: {err}");
     }
-    if bytes.len() > 256 * 1024 {
-        return Vec::new();
+    removals
+}
+
+fn read_saved_removals(path: &std::path::Path) -> Vec<Removal> {
+    match std::fs::read(path) {
+        Ok(bytes) if bytes.len() <= 256 * 1024 => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(_) | Err(_) => Vec::new(),
     }
-    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 enum Job {
@@ -438,17 +463,17 @@ fn queue(job: Job) {
                 batch.extend(job_rx.try_iter());
                 let total = batch.len();
                 for job in coalesce(batch) {
-                    let removal = match &job {
-                        Job::Remove { id, .. } => Some(*id),
-                        _ => None,
-                    };
-                    if let Some(done) = run(&KeyringBackend, job, now()) {
-                        let _ = done_tx.send(done);
-                    }
-                    if let Some(id) = removal
-                        && let Ok(mut removals) = REMOVALS.lock()
-                    {
-                        removals.retain(|(pending, _)| *pending != id);
+                    match run(&KeyringBackend, job, now()) {
+                        // a refused removal stays listed, for the next start
+                        Some(Done::Removed { id, removed: true }) => {
+                            if let Ok(mut removals) = REMOVALS.lock() {
+                                removals.retain(|(pending, _)| *pending != id);
+                            }
+                        }
+                        Some(Done::Removed { removed: false, .. }) | None => {}
+                        Some(done) => {
+                            let _ = done_tx.send(done);
+                        }
                     }
                 }
                 count.fetch_sub(total, std::sync::atomic::Ordering::AcqRel);
@@ -501,7 +526,8 @@ fn coalesce(batch: Vec<Job>) -> Vec<Job> {
 trait Backend {
     fn get(&self, service: &str, grid: &str, username: &str) -> Read<String>;
     fn set(&self, service: &str, grid: &str, username: &str, value: &str) -> bool;
-    fn delete(&self, service: &str, grid: &str, username: &str);
+    /// True once nothing is kept for the entry any more.
+    fn delete(&self, service: &str, grid: &str, username: &str) -> bool;
 }
 
 struct KeyringBackend;
@@ -536,11 +562,17 @@ impl Backend for KeyringBackend {
         }
     }
 
-    fn delete(&self, service: &str, grid: &str, username: &str) {
-        if let Some(entry) = service_entry(service, grid, username) {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(err) => log::warn!("{service}: remembered credential not removed: {err}"),
+    fn delete(&self, service: &str, grid: &str, username: &str) -> bool {
+        let entry = match service_entry_or_refused(service, grid, username) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return true,
+            Err(()) => return false,
+        };
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => true,
+            Err(err) => {
+                log::warn!("{service}: remembered credential not removed: {err}");
+                false
             }
         }
     }
@@ -577,11 +609,14 @@ fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
             None
         }
         Job::Remove {
-            service, grid, username, ..
-        } => {
-            backend.delete(service, &grid, &username);
-            None
-        }
+            id,
+            service,
+            grid,
+            username,
+        } => Some(Done::Removed {
+            id,
+            removed: backend.delete(service, &grid, &username),
+        }),
     }
 }
 
@@ -769,9 +804,13 @@ mod tests {
                 .insert((service.to_owned(), account(grid, username)), value.to_owned());
             true
         }
-        fn delete(&self, service: &str, grid: &str, username: &str) {
+        fn delete(&self, service: &str, grid: &str, username: &str) -> bool {
             self.calls.borrow_mut().push(format!("delete {service}"));
+            if self.refuse {
+                return false;
+            }
             self.kept.borrow_mut().remove(&(service.to_owned(), account(grid, username)));
+            true
         }
     }
 
@@ -857,7 +896,7 @@ mod tests {
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
         };
-        assert!(run(&store, remove, 0).is_none());
+        assert!(matches!(run(&store, remove, 0), Some(Done::Removed { id: 4, removed: true })));
         assert_eq!(login_read(&store, true, false).password, Some(Read::Missing));
     }
 
@@ -906,6 +945,14 @@ mod tests {
         // an unreadable file gives nothing
         std::fs::write(&path, b"not json").expect("write");
         assert!(take_saved_removals(&path).is_empty());
+        // two viewers' removals are kept together, once each
+        let other = Removal {
+            service: MFA_SERVICE.into(),
+            ..removal.clone()
+        };
+        save_pending_removals(&path, vec![removal.clone()]);
+        save_pending_removals(&path, vec![other.clone(), removal.clone()]);
+        assert_eq!(take_saved_removals(&path), [other, removal]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

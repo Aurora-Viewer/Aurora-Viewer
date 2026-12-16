@@ -20131,6 +20131,7 @@ impl App {
         let retry = std::mem::take(&mut self.login_form.store_retry);
         if changed || retry {
             self.login_form.store_refused = false;
+            self.login_form.store_dismissed = false;
         }
         if retry {
             self.login_form.mfa_for = None;
@@ -20214,6 +20215,8 @@ impl App {
         for done in crate::credentials::poll() {
             match done {
                 crate::credentials::Done::Read(read) => self.apply_store_read(read),
+                // the worker keeps the removals for itself
+                crate::credentials::Done::Removed { .. } => {}
                 crate::credentials::Done::Stored { id, kept } => {
                     let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
                         continue;
@@ -20248,6 +20251,7 @@ impl App {
             return;
         };
         use crate::credentials::Read;
+        self.login_form.store_dismissed = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
         if let Some(password) = read.password
             && self.settings.remember_password
         {
@@ -28726,7 +28730,7 @@ impl ApplicationHandler for App {
                     // read again, unless the store is still answering or
                     // just refused: the focus comes back from its unlock
                     // dialog, which must not open again until Try again
-                    if self.login_form.store_read.is_none() && !self.login_form.store_refused {
+                    if self.login_form.store_read.is_none() && !self.login_form.store_dismissed {
                         self.login_form.mfa_for = None;
                         self.login_form.stored = None;
                         self.login_form.stored_for = None;

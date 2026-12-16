@@ -137,6 +137,10 @@ pub struct LoginForm {
     /// unlock dismissed, access refused, no store running): the form says
     /// so, and the account keeps Remember password.
     pub store_refused: bool,
+    /// The last read of the shown account was refused, for its password or
+    /// its authorization: the focus coming back from the store's dialog
+    /// does not read again (it would open the dialog again).
+    pub store_dismissed: bool,
     /// "Try again" was pressed under that message.
     pub store_retry: bool,
     /// The saves of the passwords typed for the logins, until the store
