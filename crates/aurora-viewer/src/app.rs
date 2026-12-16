@@ -15030,6 +15030,7 @@ impl App {
             self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
             // floating objects ride the same sea (scene/water_ride.rs)
             let held = self.held_for_water();
+            self.scene.parts.lap(Part::ParamsWater, t_part);
             crate::scene::water_ride::update(
                 &mut self.world,
                 self.settings.water_effects.render(),
@@ -15038,9 +15039,14 @@ impl App {
                 world_clock(),
                 self.camera.position,
                 &held,
+                &mut self.scene.parts,
             );
+            // the ride measured its own parts inside (the scan, the
+            // carrying); the app's chain resumes here
+            t_part = Instant::now();
+        } else {
+            t_part = self.scene.parts.lap(Part::ParamsWater, t_part);
         }
-        t_part = self.scene.parts.lap(Part::ParamsWater, t_part);
         // particles
         if in_world {
             let max_particles = self.settings.max_particles as usize;

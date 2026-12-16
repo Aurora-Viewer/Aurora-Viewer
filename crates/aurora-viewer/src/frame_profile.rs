@@ -198,9 +198,15 @@ pub enum Part {
     ParamsEnv,
     /// `Scene::find_mirror`: the nearest visible mirror.
     ParamsMirror,
-    /// Water effects: the sea grid and its shore maps, wet avatars,
-    /// floating objects (`Scene::update_water_effects`, `water_ride`).
+    /// Water effects: the sea grid and its shore maps, wet avatars
+    /// (`Scene::update_water_effects`).
     ParamsWater,
+    /// Floating objects: the periodic scan for candidates, a walk
+    /// over every object of the scene (`scene/water_ride.rs`).
+    ParamsWaterScan,
+    /// Floating objects: the candidates carried afloat this frame,
+    /// the sea under their hulls (`scene/water_ride.rs`).
+    ParamsWaterRide,
     /// Particles: systems set or stopped by object updates.
     ParamsPartSources,
     /// Particles: simulation of every source.
@@ -263,7 +269,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 47] = [
+    pub const ALL: [Part; 49] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -286,6 +292,8 @@ impl Part {
         Part::ParamsEnv,
         Part::ParamsMirror,
         Part::ParamsWater,
+        Part::ParamsWaterScan,
+        Part::ParamsWaterRide,
         Part::ParamsPartSources,
         Part::ParamsPartSim,
         Part::ParamsPartList,
@@ -347,6 +355,8 @@ impl Part {
             Part::ParamsEnv => "env",
             Part::ParamsMirror => "mirror",
             Part::ParamsWater => "water",
+            Part::ParamsWaterScan => "water_scan",
+            Part::ParamsWaterRide => "water_ride",
             Part::ParamsPartSources => "part_sources",
             Part::ParamsPartSim => "part_sim",
             Part::ParamsPartList => "part_list",
@@ -403,6 +413,8 @@ impl Part {
             Part::ParamsEnv => "p_env",
             Part::ParamsMirror => "p_mirror",
             Part::ParamsWater => "p_water",
+            Part::ParamsWaterScan => "p_water_scan",
+            Part::ParamsWaterRide => "p_water_ride",
             Part::ParamsPartSources => "p_part_sources",
             Part::ParamsPartSim => "p_part_sim",
             Part::ParamsPartList => "p_part_list",
@@ -448,6 +460,8 @@ impl Part {
             | Part::ParamsEnv
             | Part::ParamsMirror
             | Part::ParamsWater
+            | Part::ParamsWaterScan
+            | Part::ParamsWaterRide
             | Part::ParamsPartSources
             | Part::ParamsPartSim
             | Part::ParamsPartList
@@ -749,6 +763,10 @@ pub struct FrameProfile {
     /// at exit); a manual dump is collected by `take_finished_trace`
     /// so the toggle can show where the trace went.
     trace_writer: Option<std::thread::JoinHandle<Result<(usize, std::path::PathBuf), String>>>,
+    /// Finished dumps whose results the frame-end poll has not shown
+    /// yet, oldest first: starting a new dump queues a finished
+    /// dump's result here instead of consuming it.
+    trace_results: std::collections::VecDeque<Result<(usize, std::path::PathBuf), String>>,
 }
 
 // (the laps of a frame are bits of a u32)
@@ -840,6 +858,9 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
         return 0;
     };
     let protect_name = protect.and_then(|path| path.file_name());
+    // the protected trace counts toward the limit: `keep` traces in
+    // the folder in all, not `keep` besides the one just written
+    let keep = if protect_name.is_some() { keep.saturating_sub(1) } else { keep };
     let mut names: Vec<std::ffi::OsString> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name())
@@ -884,6 +905,11 @@ fn write_trace_json(tmp: &std::path::Path, json: &str, gzip: bool) -> std::io::R
 /// temp file is hard-linked into place, failing instead of
 /// overwriting a trace another viewer wrote in the same second.
 /// Returns the path actually written.
+/// Each writer's temp file is its own: a dump detached at the exit
+/// bound can still be writing while the next dump starts, and the
+/// two must not truncate one another's temp file.
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn write_trace_file(
     rec: &crate::profile_trace::Recorder,
     path: &std::path::Path,
@@ -896,7 +922,11 @@ fn write_trace_file(
         return Err(format!("creating {}: {e}", parent.display()));
     }
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    tmp_name.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let tmp = path.with_file_name(tmp_name);
     // a final name ending in .gz is written gzipped (Perfetto opens
     // .json.gz directly); a plain .json name stays plain JSON: the
@@ -955,6 +985,7 @@ impl FrameProfile {
             trace_path: None,
             trace_dumped: false,
             trace_writer: None,
+            trace_results: std::collections::VecDeque::new(),
         }
     }
 
@@ -992,6 +1023,25 @@ impl FrameProfile {
         }
     }
 
+    /// Forget the frame being measured: its start, its lap and cycle
+    /// accumulators, the baseline the next lap is timed from, and its
+    /// named steps. When the last measuring mode stops, the abandoned
+    /// frame would otherwise lend its partial laps to the next frame
+    /// measured, and its stale baseline would stretch the next lap
+    /// over the whole stopped interval.
+    fn abandon_frame(&mut self) {
+        self.frame_began = None;
+        self.last = None;
+        self.last_cycles = 0;
+        self.frame = [0.0; LAPS];
+        self.frame_cycles = [0; LAPS];
+        self.frame_sampled = 0;
+        self.frame_efficient = 0;
+        self.frame_reserve_sampled = 0;
+        self.frame_off_reserved = 0;
+        STEPS.with_borrow_mut(Vec::clear);
+    }
+
     /// Start or stop recording the timeline. Turning it on also turns
     /// measuring on (without the log summaries, unless they already run);
     /// turning it off forgets the ring, so dump first when it matters.
@@ -1008,9 +1058,8 @@ impl FrameProfile {
             self.trace = None;
             if !self.measuring() {
                 // the frame being measured is abandoned with the
-                // recording; a stale began would lay the next
-                // recording's first frame at this moment
-                self.frame_began = None;
+                // recording, baseline and all (see `abandon_frame`)
+                self.abandon_frame();
             }
         }
         // named steps follow measuring, from any of its three switches
@@ -1036,10 +1085,12 @@ impl FrameProfile {
         // caller can retry) rather than block this frame on its join;
         // the exit dump joins first and so is never refused
         if self.trace_writer.is_some() {
-            match self.take_finished_trace() {
-                Some(Ok(_)) => {}
-                Some(Err(e)) => log::warn!("profile trace: {e}"),
-                None => return Err("profile trace is still writing".to_string()),
+            // a finished dump's result is queued for the frame-end
+            // poll, which shows it; starting this dump must not
+            // swallow it (its success or its write error)
+            self.queue_finished_writer();
+            if self.trace_writer.is_some() {
+                return Err("profile trace is still writing".to_string());
             }
         }
         let Some(rec) = self.trace.take() else {
@@ -1090,7 +1141,7 @@ impl FrameProfile {
         self.trace_writer = Some(handle);
         self.trace_dumped = true;
         if !self.measuring() {
-            self.frame_began = None;
+            self.abandon_frame();
         }
         Ok(shown)
     }
@@ -1133,13 +1184,25 @@ impl FrameProfile {
     /// app shows it in the viewer; `None` while it still writes, and
     /// after the exit dump has joined it.
     pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
-        if self.trace_writer.as_ref().is_none_or(|handle| !handle.is_finished()) {
-            return None;
+        self.queue_finished_writer();
+        self.trace_results.pop_front()
+    }
+
+    /// A finished dump worker's result, queued for the frame-end poll
+    /// instead of being consumed here, so starting the next dump
+    /// cannot swallow the previous one's outcome.
+    fn queue_finished_writer(&mut self) {
+        if let Some(handle) = self.trace_writer.take() {
+            if handle.is_finished() {
+                let result = match handle.join() {
+                    Ok(result) => result,
+                    Err(_) => Err("profile trace writer panicked".to_string()),
+                };
+                self.trace_results.push_back(result);
+            } else {
+                self.trace_writer = Some(handle);
+            }
         }
-        self.trace_writer.take().map(|handle| match handle.join() {
-            Ok(result) => result,
-            Err(_) => Err("profile trace writer panicked".to_string()),
-        })
     }
 
     /// Recording is on (`AURORA_PROFILE_TRACE` or the P7 switch): write
@@ -1150,18 +1213,21 @@ impl FrameProfile {
     /// and joined here, so the process cannot go out mid-write; joining
     /// blocks only these shutdown frames, never a measured one.
     pub fn dump_trace_on_exit(&mut self) {
-        // one bound for both waits: a stopped filesystem must not
-        // hold shutdown (and the saves after it) indefinitely
-        let deadline = Instant::now() + EXIT_DUMP_WAIT;
+        // each wait bounded on its own: the still-writing dump gets
+        // one bound, and the active recording's dump a full bound of
+        // its own started after it, so the first cannot eat the
+        // second's time and leave it detached at the deadline; a
+        // stopped filesystem still cannot hold shutdown indefinitely
+        // (the waits are at most two bounds in the worst case)
         if self.trace.is_some() && !self.trace_dumped {
             // finish a manual dump still writing first, so this dump
             // is never refused for it
-            self.join_writer(Some(deadline));
+            self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
             if let Err(e) = self.dump_trace_async(false) {
                 log::warn!("profile trace: {e}");
             }
         }
-        self.join_writer(Some(deadline));
+        self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
     }
 
     /// Measure the frames without AURORA_PROFILE (the resource monitor
@@ -1174,12 +1240,9 @@ impl FrameProfile {
         self.live = live;
         if !self.measuring() {
             self.averages = None;
-            self.last = None;
             self.started = None;
             self.period = Period::default();
-            self.frame = [0.0; LAPS];
-            self.frame_cycles = [0; LAPS];
-            self.frame_began = None;
+            self.abandon_frame();
         }
         // named steps follow measuring, from any of its three switches
         COLLECTING.store(
@@ -1196,9 +1259,28 @@ impl FrameProfile {
         self.trace = other.trace.take();
         self.trace_path = other.trace_path.take();
         self.trace_writer = other.trace_writer.take();
+        self.trace_results = std::mem::take(&mut other.trace_results);
         self.trace_dumped = other.trace_dumped;
         self.live = other.live;
         self.frame_began = other.frame_began.take();
+        if self.measuring() {
+            // the frame being measured crosses with its accumulators
+            // and its timing baseline: the toggle runs mid-frame, and
+            // keeping only its start would export a frame shorter
+            // than measured
+            self.frame = other.frame;
+            self.frame_cycles = other.frame_cycles;
+            self.frame_sampled = other.frame_sampled;
+            self.frame_efficient = other.frame_efficient;
+            self.frame_reserve_sampled = other.frame_reserve_sampled;
+            self.frame_off_reserved = other.frame_off_reserved;
+            self.last = other.last.take();
+            self.last_cycles = other.last_cycles;
+        } else {
+            // nothing will measure the rest of this frame: forget it
+            // with its baseline instead of lending it to the next
+            self.abandon_frame();
+        }
         COLLECTING.store(
             self.enabled || self.live || self.trace.is_some(),
             std::sync::atomic::Ordering::Relaxed,
@@ -2482,7 +2564,7 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_scan=0.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
         assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
@@ -2589,12 +2671,12 @@ mod tests {
         std::fs::write(dir.join("aurora-trace-2026-12-16_000014.json.gz"), "").expect("a gz trace file");
         std::fs::write(dir.join("aurora-trace.json"), "").expect("the fixed file");
         std::fs::write(dir.join("aurora.log"), "").expect("the log file");
-        // 14 timestamped traces, one protected: 13 candidates, keep
-        // 10, so the three oldest unprotected (.json.gz counted too)
-        // are deleted
+        // 14 timestamped traces, one protected and counted toward
+        // the ten kept: 13 candidates, keep 9, so the four oldest
+        // unprotected (.json.gz counted too) are deleted
         assert_eq!(
             prune_old_traces(&dir, 10, Some(&dir.join("aurora-trace-2026-12-16_000001.json"))),
-            3
+            4
         );
         assert!(
             dir.join("aurora-trace-2026-12-16_000001.json").exists(),
@@ -2602,7 +2684,8 @@ mod tests {
         );
         assert!(!dir.join("aurora-trace-2026-12-16_000002.json").exists());
         assert!(!dir.join("aurora-trace-2026-12-16_000003.json").exists());
-        assert!(dir.join("aurora-trace-2026-12-16_000005.json").exists());
+        assert!(!dir.join("aurora-trace-2026-12-16_000005.json").exists());
+        assert!(dir.join("aurora-trace-2026-12-16_000006.json").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000012.json").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000013.json.gz").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000014.json.gz").exists());
@@ -2668,9 +2751,13 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.set_trace(true);
         p.trace_path = Some(dir.join("trace.json"));
+        p.frame[Lap::Ui as usize] = 3.0;
+        p.frame_cycles[Lap::Ui as usize] = 7;
         let mut replacement = FrameProfile::new(true);
         replacement.adopt_recording_from(&mut p);
         assert!(replacement.trace_on(), "the recording carried over");
+        assert_eq!(replacement.frame[Lap::Ui as usize], 3.0, "the in-progress frame's laps cross too");
+        assert_eq!(replacement.frame_cycles[Lap::Ui as usize], 7);
         assert!(!p.trace_on(), "the old profile no longer records");
         let path = replacement.dump_trace_async(false).expect("the dump starts");
         assert_eq!(path, dir.join("trace.json"));
@@ -2685,9 +2772,19 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.set_trace(true);
         p.lap(Lap::Ui);
+        p.frame[Lap::Ui as usize] = 5.0;
         assert!(p.frame_began.is_some());
+        assert!(p.last.is_some());
         p.set_trace(false);
         assert!(p.frame_began.is_none(), "no stale began for the next recording");
+        assert!(
+            p.last.is_none(),
+            "no stale baseline to stretch the next lap over the stopped interval"
+        );
+        assert!(
+            p.frame.iter().all(|&ms| ms == 0.0),
+            "the abandoned frame's laps do not lend themselves to the next frame"
+        );
     }
 
     #[test]
@@ -2710,6 +2807,38 @@ mod tests {
         p.dump_trace_async(false).expect("the retry dumps");
         p.join_trace_writer();
         assert!(dir.join("trace.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_finished_dump_result_survives_the_next_dump_attempt() {
+        // dump A finished but the frame-end poll has not shown it
+        // yet; starting recording B and dumping must queue A's
+        // result, not swallow it
+        let mut p = FrameProfile::new(false);
+        p.trace_writer = Some(std::thread::spawn(|| Ok((7, std::path::PathBuf::from("a.json")))));
+        while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.set_trace(true);
+        let dir = std::env::temp_dir().join(format!("aurora-trace-queued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        p.trace_path = Some(dir.join("b.json"));
+        p.dump_trace_async(false).expect("the dump of B starts");
+        assert_eq!(
+            p.take_finished_trace(),
+            Some(Ok((7, std::path::PathBuf::from("a.json")))),
+            "A's result is shown first"
+        );
+        let mut shown_b = None;
+        for _ in 0..2000 {
+            if let Some(result) = p.take_finished_trace() {
+                shown_b = Some(result);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(shown_b.expect("B's result follows").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
