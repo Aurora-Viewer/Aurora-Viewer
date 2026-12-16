@@ -4116,6 +4116,7 @@ impl App {
         } else {
             crate::world::chat_log::grid_name(&s.grid, &s.custom_login_uri, self.demo)
         });
+        log.set_grid_labels(crate::world::chat_log::grid_labels(s, self.demo));
         // the chosen folder (InstantMessageLogPath) and the yes to sharing
         // a Legacy Viewer's
         bind_chat_log_folder(log, s);
@@ -27040,6 +27041,7 @@ impl ApplicationHandler for App {
                             first: l.first_name.clone(),
                             last: l.last_name.clone(),
                             grid: "demo".into(),
+                            labels: Vec::new(),
                         });
                         let place = self.world.chat_log.dir().map(chatlog::legacy_root).and_then(|root| {
                             let folder = account.as_ref()?.chat_folder(&root)?;

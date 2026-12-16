@@ -1624,6 +1624,7 @@ mod tests {
             first: "Jane".into(),
             last: "Doe".into(),
             grid: "agni".into(),
+            labels: Vec::new(),
         };
         let apps = vec![root.join("legacy")];
         let mut storage = HistoryStorage::load(path.clone());
