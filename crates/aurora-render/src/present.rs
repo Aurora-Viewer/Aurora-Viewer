@@ -453,6 +453,7 @@ pub(crate) fn main_size() -> (u32, u32) {
 }
 
 /// The main window's swapchain recreations since the start.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn main_recreations() -> u64 {
     MAIN_RECREATIONS.load(Ordering::Relaxed)
 }

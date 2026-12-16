@@ -33,6 +33,7 @@
 
 /// Who opens `secondlife:` links.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub enum Handler {
     /// This viewer's executable.
     This,

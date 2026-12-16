@@ -87,6 +87,7 @@ pub(crate) fn set_wanted(on: bool) {
 /// generation on at the start, or `AURORA_FG_PROTO=present`; not with
 /// `AURORA_FG_PRESENT_QUEUE=0`, nor on macOS. Turned on later, frame
 /// generation presents on wgpu's queue until the next start.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn present_queue() -> bool {
     cfg!(not(target_os = "macos")) && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents()) && queue_allowed()
 }
@@ -754,6 +755,7 @@ fn stats_logged() -> bool {
 /// all, seen once in a few minutes on Wayland) held the render thread
 /// behind it: one frame of 110 ms on the grid. The frame is let go
 /// instead.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn acquire_timeout(mode: wgpu::PresentMode) -> Duration {
     match mode {
         wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed => Duration::from_millis(100),

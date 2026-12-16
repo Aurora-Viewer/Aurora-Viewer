@@ -197,7 +197,13 @@ fn main() -> anyhow::Result<()> {
     let vulkan_layers_off = unsafe { aurora_render::vulkan_layers::disable(allow_overlays) };
     // SAFETY: as above, no other thread yet.
     let dozen_off = unsafe { aurora_render::vulkan_drivers::disable() };
-    if std::env::var_os("AURORA_FRAME_PACING").is_none() { unsafe { std::env::set_var("AURORA_FRAME_PACING", "0"); } }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("AURORA_FRAME_PACING").is_none() {
+        // SAFETY: single-threaded startup before worker threads or concurrent env reads.
+        unsafe {
+            std::env::set_var("AURORA_FRAME_PACING", "0");
+        }
+    }
     // the switch to a new version shows the startup splash's window
     // throughout (splash/), handed to the new viewer's own splash
     let mut update_window = splash::UpdateWindow::default();

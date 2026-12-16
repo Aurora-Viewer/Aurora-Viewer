@@ -966,6 +966,7 @@ impl OptionsUi {
 #[derive(Default)]
 pub struct OptionsResult {
     /// "Restart now" after DLSS was installed.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,

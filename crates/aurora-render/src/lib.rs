@@ -517,11 +517,7 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
 /// (fog, the stochastic transparency's): without their tests, as before
 /// the paths (`ShaderPaths::apply`).
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    let src: std::borrow::Cow<'static, str> = shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into();
-    #[cfg(not(target_os = "macos"))]
-    return std::borrow::Cow::Owned(src.replace("const WBOIT_MACOS: bool = true;", "const WBOIT_MACOS: bool = false;"));
-    #[cfg(target_os = "macos")]
-    src
+    crate::renderer::common_shader_for(shader_paths::ShaderPaths::ALL)
 }
 
 /// object.wgsl as the device takes it: without the attributes of the early
@@ -533,6 +529,12 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
 /// takes it from here (#3751).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
+    #[cfg(target_os = "macos")]
+    let source: std::borrow::Cow<'static, str> = std::borrow::Cow::Owned(
+        source
+            .replace("const BLEND_PAGES: u32 = 6u;", "const BLEND_PAGES: u32 = 1u;")
+            .replace("const BLEND_MOST: u32 = 42u;", "const BLEND_MOST: u32 = 12u;"),
+    );
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -571,6 +573,10 @@ pub fn set_fsr_fg_wanted(on: bool) {
 pub fn fsr_fg_rates() -> Option<(f32, f32)> {
     frame_gen_present::rates()
 }
+
+pub static DISTANT_CULL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+pub static DISTANT_CULL_DIST_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(25.0_f32.to_bits());
+pub static DISTANT_CULL_RATIO_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0.0025_f32.to_bits());
 
 #[cfg(test)]
 mod shader_tests {
@@ -1793,7 +1799,3 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(include_str!("shaders/taa.wgsl"));
     }
 }
-
-pub static DISTANT_CULL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-pub static DISTANT_CULL_DIST_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(25.0_f32.to_bits());
-pub static DISTANT_CULL_RATIO_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0.0025_f32.to_bits());

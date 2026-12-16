@@ -3128,8 +3128,11 @@ mod tests {
             format: TexelFormat::Rgba8,
         }
         .layer_bytes();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(growth(big, 12), vec![1, 1, 1, 1, 2, 3, 4, 6, 6, 6, 6, 6]);
-        // 64² with mips (21 KB a layer): 2 MB pages, then half the total
+        #[cfg(target_os = "macos")]
+        assert_eq!(growth(big, 12), vec![3, 3, 3, 4, 6, 9, 14, 21, 31, 47, 48, 48]);
+        // 64² with mips (21 KB a layer): 2 MB pages (16 MB on macOS), then half the total
         let small = PageKey {
             width: 64,
             height: 64,
@@ -3137,7 +3140,10 @@ mod tests {
             format: TexelFormat::Rgba8,
         }
         .layer_bytes();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(growth(small, 6), vec![96, 96, 96, 144, 216, 324]);
+        #[cfg(target_os = "macos")]
+        assert_eq!(growth(small, 6), vec![768, 768, 768, 1152, 1728, 2048]);
         // the free layers of a new page stay under a third of the size's memory
         let mut allocated = 0u64;
         for _ in 0..40 {
@@ -3148,9 +3154,12 @@ mod tests {
         // tiny textures are bounded by the layer limit, huge ones get one
         assert_eq!(page_layers(4, 0, 2048), 2048);
         assert_eq!(page_layers(4, 0, 256), 256);
-        assert_eq!(page_layers(small, 1 << 40, 2048), (PAGE_MAX_BYTES / small) as u32);
+        assert_eq!(page_layers(small, 1 << 40, 2048), ((PAGE_MAX_BYTES / small) as u32).min(2048));
         assert_eq!(page_layers(small, 1 << 40, 1024), 1024);
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 1);
+        #[cfg(target_os = "macos")]
+        assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 2);
     }
 
     #[test]

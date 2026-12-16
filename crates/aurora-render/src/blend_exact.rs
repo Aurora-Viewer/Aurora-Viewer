@@ -119,7 +119,10 @@ pub(crate) fn order_source() -> String {
     ];
     debug_assert!(parts.iter().all(Option::is_some), "object.wgsl keeps its parts (a test)");
     let parts: Vec<&str> = parts.into_iter().flatten().collect();
-    format!("const HDR_MAX: f32 = 65504.0;\n{}", parts.join("\n"))
+    format!(
+        "const HDR_MAX: f32 = 65504.0;\nconst WBOIT_MACOS: bool = false;\n{}",
+        parts.join("\n")
+    )
 }
 
 /// The blend of the one draw over the screen: its first output over what
@@ -205,6 +208,19 @@ pub(crate) fn once_blend() -> wgpu::BlendState {
     wgpu::BlendState { color: add, alpha: add }
 }
 
+/// Exact OIT second-target blend: greatest place (`Max`) and summed stops (`Add`).
+pub(crate) fn exact_range_blend() -> wgpu::BlendState {
+    let component = |operation| wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation,
+    };
+    wgpu::BlendState {
+        color: component(wgpu::BlendOperation::Max),
+        alpha: component(wgpu::BlendOperation::Add),
+    }
+}
+
 /// And into its second: the greatest of the places, the sum of what is
 /// stopped.
 pub(crate) fn range_blend() -> wgpu::BlendState {
@@ -283,11 +299,13 @@ pub(crate) fn fronts_size(pixels: u64, pages: u64, max_binding: u64) -> Option<u
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
 /// 28 in a busy region) where a fourth gains nothing more.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const CUTS: u32 = 3;
 
 /// Ends of the runs of `n` blended faces, nearest first, between which the
 /// cut of the pixels goes into the depth of the pass: each run twice the
 /// one before, the nearest faces being those that hide the most.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn runs(n: u32) -> Vec<u32> {
     let mut ends: Vec<u32> = (1..=CUTS)
         .map(|k| n.checked_shr(CUTS + 1 - k).unwrap_or(0))
@@ -635,7 +653,15 @@ mod tests {
             1,
             "the pass of the blended faces alone"
         );
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(crate::object_shader_source(EARLY_TEST), source);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            crate::object_shader_source(EARLY_TEST),
+            source
+                .replace("const BLEND_PAGES: u32 = 6u;", "const BLEND_PAGES: u32 = 1u;")
+                .replace("const BLEND_MOST: u32 = 42u;", "const BLEND_MOST: u32 = 12u;")
+        );
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // env.wgsl's: deep snow's surface alone
         let env = crate::env_wgsl();
@@ -721,7 +747,7 @@ mod tests {
 
     #[test]
     fn the_shader_agrees_on_the_fronts() {
-        let source = crate::object_wgsl();
+        let source = crate::object_shader_source(EARLY_TEST);
         let at = source.find("struct BlendOrderInfo").expect("the struct");
         let body = &source[at..at + source[at..].find("};").expect("its end")];
         let fields: Vec<_> = body.lines().filter_map(|line| line.trim().strip_suffix(": u32,")).collect();

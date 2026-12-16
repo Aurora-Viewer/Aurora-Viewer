@@ -1031,6 +1031,12 @@ pub struct Settings {
     /// founder's decision, 2026-12-08); no graphics level sets it, as
     /// `smooth_lod`.
     pub object_fade: bool,
+    #[serde(default = "default_distant_cull")]
+    pub distant_cull: bool,
+    #[serde(default = "default_distant_cull_distance")]
+    pub distant_cull_distance: f32,
+    #[serde(default = "default_distant_cull_ratio")]
+    pub distant_cull_ratio: f32,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -3052,6 +3058,9 @@ impl Default for Settings {
             smooth_lod: true,
             tree_lod_factor: 0.5,
             object_fade: true,
+            distant_cull: default_distant_cull(),
+            distant_cull_distance: default_distant_cull_distance(),
+            distant_cull_ratio: default_distant_cull_ratio(),
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
@@ -4346,6 +4355,14 @@ impl Settings {
             self.water_effects.enabled = false;
             self.colored_sky_ambient = false;
         }
+        if !self.distant_cull_distance.is_finite() {
+            self.distant_cull_distance = default_distant_cull_distance();
+        }
+        self.distant_cull_distance = self.distant_cull_distance.clamp(5.0, 150.0);
+        if !self.distant_cull_ratio.is_finite() {
+            self.distant_cull_ratio = default_distant_cull_ratio();
+        }
+        self.distant_cull_ratio = self.distant_cull_ratio.clamp(0.0005, 0.015);
         if self.settings_version < 49 {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
@@ -8524,5 +8541,47 @@ mod tests {
         let loaded = file.sanitized();
         assert!(!loaded.render_scale_auto);
         assert_eq!(loaded.render_scale_percent, 67);
+    }
+}
+
+fn default_distant_cull() -> bool {
+    cfg!(target_os = "macos")
+}
+fn default_distant_cull_distance() -> f32 {
+    25.0
+}
+fn default_distant_cull_ratio() -> f32 {
+    0.0025
+}
+
+impl Settings {
+    pub fn apply_distant_cull(&self) {
+        use std::sync::atomic::Ordering;
+        aurora_render::DISTANT_CULL_ENABLED.store(self.distant_cull, Ordering::Relaxed);
+        aurora_render::DISTANT_CULL_DIST_BITS.store(self.distant_cull_distance.to_bits(), Ordering::Relaxed);
+        aurora_render::DISTANT_CULL_RATIO_BITS.store(self.distant_cull_ratio.to_bits(), Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod distant_cull_settings_tests {
+    use super::*;
+
+    #[test]
+    fn distant_cull_defaults_and_sanitizes() {
+        let mut s = Settings::default();
+        assert_eq!(s.distant_cull, cfg!(target_os = "macos"));
+        assert_eq!(s.distant_cull_distance, 25.0);
+        assert_eq!(s.distant_cull_ratio, 0.0025);
+        s.distant_cull_distance = 500.0;
+        s.distant_cull_ratio = -1.0;
+        let s = s.sanitized();
+        assert_eq!(s.distant_cull_distance, 150.0);
+        assert_eq!(s.distant_cull_ratio, 0.0005);
+        s.apply_distant_cull();
+        assert_eq!(
+            f32::from_bits(aurora_render::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed)),
+            150.0
+        );
     }
 }

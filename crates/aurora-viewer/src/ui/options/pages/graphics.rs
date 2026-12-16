@@ -896,45 +896,43 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-object-fade-help"),
             &field!(object_fade),
         );
-        cx.keywords("distant small object subpixel cull performance").row(
-            "Distant small-object culling",
-            "Skip drawing tiny sub-pixel objects beyond the cull start distance to boost FPS in busy sims.",
-            &Nothing,
-
-            |ui, _| {
-                let mut on = aurora_render::DISTANT_CULL_ENABLED.load(std::sync::atomic::Ordering::Relaxed);
-                if ui.checkbox(&mut on, "").changed() {
-                    aurora_render::DISTANT_CULL_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
-                    true
-                } else {
-                    false
-                }
-            },
+        cx.keywords("distant small object subpixel cull performance").toggle(
+            tr!("ui-options-distant-cull"),
+            tr!("ui-options-distant-cull-hint"),
+            &field!(distant_cull),
         );
         cx.keywords("distant small object cull start distance meters").row(
-            "Distant cull start distance",
-            "Distance (in meters) beyond which tiny objects are culled.",
-            &Nothing,
-
-            |ui, _| {
-                let mut d = f32::from_bits(aurora_render::DISTANT_CULL_DIST_BITS.load(std::sync::atomic::Ordering::Relaxed));
-                if ui.add(egui::Slider::new(&mut d, 5.0..=150.0).step_by(1.0).suffix(" m").trailing_fill(true)).changed() {
-                    aurora_render::DISTANT_CULL_DIST_BITS.store(d.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                    true
-                } else {
-                    false
-                }
+            tr!("ui-options-distant-cull-distance"),
+            tr!("ui-options-distant-cull-distance-hint"),
+            &field!(distant_cull_distance),
+            |ui, s| {
+                ui.add(
+                    egui::Slider::new(&mut s.distant_cull_distance, 5.0..=150.0)
+                        .custom_parser(aurora_i18n::parse_number)
+                        .step_by(1.0)
+                        .suffix(" m")
+                        .trailing_fill(true),
+                )
+                .changed()
             },
         );
         cx.keywords("distant small object cull threshold size ratio").row(
-            "Distant small-object threshold",
-            "Minimum object radius-to-distance ratio kept visible (higher culls larger distant props).",
-            &Nothing,
-
-            |ui, _| {
-                let mut pct = f32::from_bits(aurora_render::DISTANT_CULL_RATIO_BITS.load(std::sync::atomic::Ordering::Relaxed)) * 100.0;
-                if ui.add(egui::Slider::new(&mut pct, 0.05..=1.50).step_by(0.05).suffix("%").trailing_fill(true)).changed() {
-                    aurora_render::DISTANT_CULL_RATIO_BITS.store((pct / 100.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+            tr!("ui-options-distant-cull-ratio"),
+            tr!("ui-options-distant-cull-ratio-hint"),
+            &field!(distant_cull_ratio),
+            |ui, s| {
+                let mut pct = s.distant_cull_ratio * 100.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut pct, 0.05..=1.50)
+                            .custom_parser(aurora_i18n::parse_number)
+                            .step_by(0.05)
+                            .suffix("%")
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                {
+                    s.distant_cull_ratio = (pct / 100.0).clamp(0.0005, 0.015);
                     true
                 } else {
                     false
