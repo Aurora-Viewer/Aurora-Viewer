@@ -1970,6 +1970,9 @@ pub(super) fn setting_link_label(path: &str) -> String {
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
     let busy = st.game_control_busy() && st.pending_setting.take().is_some();
+    // (read before the rows: a table kept during the count was not the one
+    // they were matched with)
+    let exact = setting_links_exact();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
@@ -1977,9 +1980,13 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
     // no row took the link while the table of a new language or money is
-    // built: it stays, and the pages are counted again for it next frame
-    // (`counting`) until that table is kept
-    let waiting = st.pending_setting.is_some() && !setting_links_exact();
+    // built: it stays, the table is asked for (whether or not a row read
+    // it), and the pages are counted again for it next frame (`counting`)
+    // until it is kept
+    let waiting = st.pending_setting.is_some() && !exact;
+    if waiting {
+        prepare_setting_links();
+    }
     let refused = busy || (!waiting && st.pending_setting.take().is_some());
     if refused {
         r.setting_unavailable = true;
