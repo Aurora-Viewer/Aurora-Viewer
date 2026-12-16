@@ -3182,6 +3182,13 @@ mod tests {
             None
         );
         assert_eq!(installed_driver_in(""), None);
+        // only digits and points are published, at most 24 of them
+        let line = |version: &str| {
+            format!("[t INFO  aurora_viewer::app::driver_check] graphics driver: x, installed 2024-03-12 as {version}: recent enough\n")
+        };
+        assert_eq!(installed_driver_in(&line("31.0.x")), None);
+        assert_eq!(installed_driver_in(&line("...")), None);
+        assert_eq!(installed_driver_in(&line(&"1.".repeat(13))), None);
     }
 
     #[test]
