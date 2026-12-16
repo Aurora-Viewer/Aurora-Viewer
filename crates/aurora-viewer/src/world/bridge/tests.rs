@@ -2601,6 +2601,54 @@ fn an_outage_allows_one_explicit_unlock_even_with_a_pending_lock() {
 }
 
 #[test]
+fn an_outage_retries_a_failed_unlock_until_the_matching_acknowledgement() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    sim.prefs.enabled = false;
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    let (first, sequence, _) = sim.bridge.pending.unwrap();
+    sim.bridge.commands.clear();
+    sim.event(NetEvent::BridgeReply {
+        request: first,
+        result: Err("timeout".into()),
+    });
+    sim.now += MODE_RETRY_INTERVAL - Duration::from_millis(1);
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    assert!(sim.bridge.commands.is_empty());
+    sim.now += Duration::from_millis(1);
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    let (retry, next, _) = sim.bridge.pending.unwrap();
+    assert!(next > sequence);
+    assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
+        if !command.enabled && command.motion == Motion::default()));
+    sim.bridge.commands.clear();
+    sim.event(NetEvent::BridgeReply {
+        request: first,
+        result: Ok(Ack {
+            sequence,
+            enabled: false,
+            ..Default::default()
+        }),
+    });
+    sim.now += MODE_RETRY_INTERVAL;
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    assert!(sim.bridge.commands.is_empty());
+    assert_eq!(sim.bridge.pending.unwrap().0, retry);
+    sim.event(NetEvent::BridgeReply {
+        request: retry,
+        result: Ok(Ack {
+            sequence: next,
+            enabled: false,
+            ..Default::default()
+        }),
+    });
+    sim.now += MODE_RETRY_INTERVAL;
+    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    assert!(sim.bridge.commands.is_empty() && sim.bridge.pending.is_none());
+    assert!(!sim.bridge.locked());
+}
+
+#[test]
 fn general_outage_does_not_trigger_script_reinstallation() {
     let mut sim = Simulator::new();
     sim.ready();
