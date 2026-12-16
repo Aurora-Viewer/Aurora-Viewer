@@ -664,6 +664,18 @@ impl AvatarNames {
         self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
     }
 
+    /// `find_id_by_name` among `ids` only: the names a reply has just
+    /// cached (`World::resolve_history_senders`), without going through the
+    /// whole cache. Queues nothing either.
+    pub fn find_id_by_name_among(&self, name: &str, ids: &[Uuid]) -> Option<Uuid> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        ids.iter()
+            .copied()
+            .find(|id| self.cache.get(id).is_some_and(|n| n.has_user_name(name)))
+    }
+
     /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
     /// without its username: the display name alone, as chat shows it while
     /// Preferences › Chat hides usernames (`World::chat_name`). None when

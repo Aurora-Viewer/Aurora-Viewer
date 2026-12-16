@@ -71,6 +71,10 @@ pub struct HistoryUi {
     /// None for the nearby chat, a group or a conference, whose lines keep
     /// the names the file gives.
     peer: Option<uuid::Uuid>,
+    /// The name cache's `generation` the page's senders were last looked
+    /// up at: a group member's name cached since gives their lines a sender
+    /// (`resolve_log_senders`, #6539).
+    names_seen: u64,
 }
 
 struct Stitched {
@@ -296,6 +300,14 @@ impl HistoryUi {
     }
 
     fn poll(&mut self, world: &World) {
+        // the senders a page loaded without: their names may be cached now
+        let names = &world.social.avatar_names;
+        if self.names_seen != names.generation {
+            self.names_seen = names.generation;
+            if crate::world::transcripts::resolve_log_senders(names, None, self.lines.iter_mut()) > 0 {
+                self.clock.edited();
+            }
+        }
         if let Some(entries) = self.stitched.as_ref().and_then(|s| s.entries.as_ref())
             && self.loaded != Some(self.page)
         {
