@@ -26,11 +26,14 @@
 //! wants extended range content, in `rgba16Float`, with an extended linear
 //! colour space, where 1.0 is the white of the interface and the screen
 //! shows values up to `NSScreen`'s
-//! `maximumExtendedDynamicRangeColorComponentValue`, its headroom. That
-//! value moves with the brightness, the battery and Low Power Mode, and is
-//! 1 until a layer asks for the range: the host reads it on every frame
-//! ([`ScreenHeadroom`]). wgpu configures the layer that way for
-//! `SurfaceColorSpace::ExtendedSrgbLinear` ([`FORMAT`], [`COLOR_SPACE`]).
+//! `maximumExtendedDynamicRangeColorComponentValue`, its headroom. Per
+//! Apple's documentation, that value moves with the display's brightness
+//! setting ("Displaying HDR content in a Metal layer") and is 1 while no
+//! content on screen provides extended values (that property's page), so
+//! a screen is told capable by the value it can reach, not this one: the
+//! host reads both on every frame ([`ScreenHeadroom`]). wgpu configures
+//! the layer that way for `SurfaceColorSpace::ExtendedSrgbLinear`
+//! ([`FORMAT`], [`COLOR_SPACE`]).
 //!
 //! The frame itself is not drawn any differently. Every pass after the tone
 //! mapping (anti-aliasing, photo looks, outlines, the HUD attachments, the
@@ -81,14 +84,15 @@ const KNEE: f32 = 0.8 - 0.04;
 #[cfg(test)]
 const DESATURATION: f32 = 0.15;
 /// The largest headroom taken from a screen: past it the numbers are not
-/// a screen's (the XDR screens report up to 16).
+/// a screen's (an external HDR monitor reported 10.15 at most).
 const HEADROOM_MAX: f32 = 32.0;
 /// Under this headroom the frame is shown as it is: nothing to add that an
 /// eye would see, and the cheaper pass.
 const HEADROOM_SHOWN: f32 = 1.02;
 /// How fast the headroom drawn with rises to the screen's (seconds to
-/// cover about two thirds of a step): the system ramps it by itself when
-/// the brightness moves, a window dragged to another screen is a step.
+/// cover about two thirds of a step): the screen's value comes in steps
+/// (1.20 to 4.76 within a few frames on an external HDR monitor), and a
+/// window dragged to another screen is one too.
 const FOLLOW_SECONDS: f32 = 0.2;
 /// How many steps of the frame's 8 bits a pixel may differ from the
 /// world's image before its highlight is hidden entirely (`kept`).

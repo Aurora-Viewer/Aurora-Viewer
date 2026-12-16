@@ -16565,11 +16565,13 @@ What the inventory must show with these scenarios:
   images in Rgba16Float (ExtendedSrgbLinear), the frame drawn in
   Bgra8Unorm as before`, then `HDR screen output: highlights up to 1.20
   times white (the screen offers 1.20 now, 10.15 at most)` each time the
-  headroom drawn with moves by a tenth (the numbers of an HDR monitor; an
-  XDR screen offers up to 16). The screen's value is `NSScreen`'s: it
-  moves with the brightness (the lower the brightness, the more
-  headroom), the battery and Low Power Mode, and an XDR screen gives 1
-  until a window asks for the range.
+  headroom drawn with moves by a tenth (the numbers of an external HDR
+  monitor, the only kind of screen run so far; a built-in XDR screen has
+  not been tried). The screen's value is `NSScreen`'s: per Apple's
+  documentation ("Displaying HDR content in a Metal layer"), it moves
+  with the display's brightness setting (lowered, the range usually
+  increases). On that monitor it was 1.20 in most runs and 4.76 at the
+  end of one.
   `AURORA_EDR_HEADROOM=4` draws as for a screen that offers 4 whites now
   and at most (capped at 32), on any Mac screen: it tests the pass on a
   screen without the range (which cuts what it cannot show) and makes

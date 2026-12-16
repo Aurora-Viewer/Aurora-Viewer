@@ -4,10 +4,12 @@
 //! On a Mac, `NSScreen` says it: the value the screen can reach
 //! (`maximumPotentialExtendedDynamicRangeColorComponentValue`, 1 for a
 //! standard screen) and the one it shows now
-//! (`maximumExtendedDynamicRangeColorComponentValue`), which moves with the
-//! brightness, the battery and Low Power Mode, and stays at 1 until a
-//! window asks for the range. It is read on every frame, on the main
-//! thread: the window may also have been dragged to another screen.
+//! (`maximumExtendedDynamicRangeColorComponentValue`). Per Apple's
+//! documentation, the second moves with the display's brightness setting
+//! ("Displaying HDR content in a Metal layer") and is 1 while no content
+//! on screen provides extended values (that property's page). It is read
+//! on every frame, on the main thread: the window may also have been
+//! dragged to another screen.
 //! Elsewhere nothing is read, and the output stays standard.
 
 use winit::window::Window;

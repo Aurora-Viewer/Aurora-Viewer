@@ -15908,7 +15908,7 @@ impl App {
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
         // HDR screen output: what the screen under the window offers above
-        // white now (it moves with the brightness and the battery, and the
+        // white now (it moves with the display's brightness setting, and the
         // window between screens), and whether Preferences shows its switch
         let screen = aurora_render::edr_screen(crate::screen_headroom::read(&gfx.window));
         gfx.renderer.set_screen_headroom(screen);
