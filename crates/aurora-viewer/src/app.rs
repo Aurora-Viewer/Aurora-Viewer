@@ -16677,7 +16677,7 @@ impl App {
             let wait = self.quit_at.is_some() || self.exit_prompt.open;
             let pixels = std::sync::Arc::new(px);
             if let Some((account, region)) = self.scene_capture_place.take() {
-                self.login_form.places.capture(account, region, w, h, pixels.clone(), wait);
+                self.login_form.places.capture(account, region, w, h, pixels.clone());
             }
             if self.settings.loading_backdrop {
                 self.backdrop.set_capture(w, h, pixels, wait);
@@ -26023,6 +26023,11 @@ impl ApplicationHandler for App {
                     // and two meshes, drawn as the ground they cover
                     for event in crate::demo::map_meshes::events(&mut self.scene, start) {
                         self.world.apply(event);
+                    }
+                    // mini,prims,surround: and a region surround of old,
+                    // which the maps leave out
+                    if scenario.split(',').any(|word| word.trim() == "surround") {
+                        self.world.apply(crate::demo::minimap_surround_event(start));
                     }
                 }
                 // mini,zoom:<px>: both mini-maps at that many pixels per
