@@ -853,3 +853,27 @@ fn the_toolbar_import_buttons_do_what_the_bar_does() {
     assert!(!f.imports.open_folder_import(&f.ctx));
     assert_eq!(f.imports.tab, Tab::Permissions, "left where it was");
 }
+
+#[test]
+fn an_unreadable_file_in_the_batch_stays_unchecked_and_lets_the_others_upload() {
+    let mut f = Fixture::new();
+    let texture = Entry::new(
+        "a.png".into(),
+        Ok(Source::Texture(crate::imports::tests::image(16, 16))),
+        Default::default(),
+    );
+    let mut unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    // checked by hand before it was read, or by an older queue
+    unreadable.selected = true;
+    f.imports.choice = Choice::Bulk;
+    f.imports.entries = vec![texture, unreadable];
+    f.imports.demo_started = true;
+    f.settle();
+    assert!(!f.imports.entries[1].selected, "nothing to upload: it cannot stay checked");
+    assert!(f.imports.entries[0].selected);
+    assert_ne!(
+        price_label(&f.imports, &Prices::default(), true, Uuid::nil()),
+        aurora_i18n::tr!("import-fix-errors-before-upload"),
+        "the unreadable file does not hold the batch back"
+    );
+}
