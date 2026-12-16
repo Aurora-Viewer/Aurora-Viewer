@@ -796,16 +796,25 @@ fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
     matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
 }
 
+/// What a GPU loss leaves in the session, from its first moment on, even
+/// empty: the first loss's overlay snapshot (`overlay-hooks-loss.txt`)
+/// and the state that began a run of losses ([`STATE_AT_LOSS`]), both written
+/// before any recovery; a loss for good (`gpu-lost.txt`, with `failed`); a
+/// recovery that succeeded (`gpu-recoveries.txt`).
+#[cfg_attr(not(windows), allow(dead_code))]
+const GPU_LOSS_SIGNS: [&str; 4] = ["overlay-hooks-loss.txt", STATE_AT_LOSS, "gpu-lost.txt", "gpu-recoveries.txt"];
+
 /// No sign that the viewer had a problem before it ended: no record of its
 /// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
 /// viewer that never showed a window is a startup hang, not a test's end),
 /// it never stopped answering for 5 s or more, even if it answered again
 /// (`answered_at`: the freeze's stacks are gone, the report still tells it),
-/// and no GPU loss was recovered from (`gpu-recoveries.txt`). A missing or
+/// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
+/// including a loss whose recovery the harness ended halfway. A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn healthy_until_ended(dir: &Path) -> bool {
-    if own_record(dir) || std::fs::metadata(dir.join("gpu-recoveries.txt")).is_ok_and(|m| m.len() > 0) {
+    if own_record(dir) || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists()) {
         return false;
     }
     let Ok(alive) = read_limited(&dir.join("alive.txt"), MAX_TRACE) else {
@@ -1869,10 +1878,13 @@ mod tests {
         .unwrap();
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze it came out of");
         std::fs::write(dir.join("alive.txt"), ALIVE_HEALTHY).unwrap();
-        // a GPU loss it recovered from
-        std::fs::write(dir.join("gpu-recoveries.txt"), "1 900 same\n").unwrap();
-        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "recovered GPU loss");
-        std::fs::remove_file(dir.join("gpu-recoveries.txt")).unwrap();
+        // a GPU loss, from its first moment (killed while it recovers),
+        // lost for good or recovered from: each sign alone, even empty
+        for name in GPU_LOSS_SIGNS {
+            std::fs::write(dir.join(name), []).unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
         // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
         for code in [1, 0xFFFF_FFFF] {
             assert!(killed_by_test_harness(&dir, code), "{code:#X}");
