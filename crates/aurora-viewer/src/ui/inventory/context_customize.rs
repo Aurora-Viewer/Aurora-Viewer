@@ -173,6 +173,9 @@ pub(crate) struct State {
     redo: Vec<Layout>,
     regions: Vec<egui::Rect>,
     submenus: Vec<egui::LayerId>,
+    /// Last drawn height of a submenu body. A short cascade that opens
+    /// another horizontal menu stays out of the scroll; a taller one keeps it.
+    submenu_body_height: std::collections::BTreeMap<String, f32>,
     /// Offline capture fixture: the first pointer frame of a held drag.
     demo_drag: Option<u64>,
     pub(crate) notecard: Option<super::context_notecards::Mode>,
@@ -197,6 +200,7 @@ impl State {
         self.keep_open_frame = None;
         self.regions.clear();
         self.submenus.clear();
+        self.submenu_body_height.clear();
         self.demo_drag = None;
         self.queries.clear();
     }
@@ -269,6 +273,37 @@ impl State {
             focus: true,
         });
     }
+}
+
+/// A further horizontal sub-menu opened from inside this zone.
+///
+/// egui 0.37's `SubMenu::show` anchors the next popup on `interact_rect`,
+/// which a [`egui::ScrollArea`] clips, so Wear › Attach to › a body part
+/// stack. Inventory's New › New clothes uses the same menus. A vertical
+/// group draws its children in that same scroll, and an icon bar opens a
+/// group from a cell: both count. The caller still passes the row's full
+/// rectangle as the anchor, so a body that has to scroll does not stack.
+fn skip_submenu_scroll(resolved: &Resolved, zone: &str) -> bool {
+    fn nested(resolved: &Resolved, zone: &str, depth: u8) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        resolved.get(zone).is_some_and(|entries| {
+            entries.iter().any(|entry| match entry.kind {
+                Kind::Group {
+                    direction: Direction::Horizontal,
+                    ..
+                } => true,
+                Kind::Group {
+                    direction: Direction::Vertical,
+                    ..
+                } => nested(resolved, &children(&entry.id), depth + 1),
+                Kind::IconBar => nested(resolved, &icon_zone(&entry.id), depth + 1),
+                Kind::Action(_) | Kind::Lock | Kind::Separator => false,
+            })
+        })
+    }
+    nested(resolved, zone, 0)
 }
 
 pub(crate) fn show(
@@ -793,6 +828,18 @@ impl View<'_> {
                     self.query.clear();
                 }
                 let child = children(&entry.id);
+                let max_submenu = (ui.ctx().content_rect().height() - 40.0).min(550.0);
+                // Short cascades that open another menu stay out of the
+                // scroll. Once last frame's body was taller than the limit,
+                // the scroll stays, so those rows remain reachable. This is
+                // `ScrollArea::max_height`, which scrolls; `Ui::set_max_height`
+                // does not clip.
+                let scroll_submenu_body = !skip_submenu_scroll(self.resolved, &child)
+                    || self
+                        .state
+                        .submenu_body_height
+                        .get(&child)
+                        .is_some_and(|height| *height > max_submenu);
                 let mut bottom = response.rect.bottom();
                 let inside = !icon
                     && ui
@@ -800,10 +847,8 @@ impl View<'_> {
                         .is_some_and(|p| (p.y - response.rect.center().y).abs() < response.rect.height() * 0.25);
                 if direction == Direction::Horizontal || icon {
                     if entry.enabled || !self.profile.locked {
-                        // egui 0.37's SubMenu anchors on interact_rect, which a
-                        // ScrollArea clips. Wear › Attach to › a body part then
-                        // stack. The full row rect is the unclipped anchor.
-                        // The scroll stays, so rows past 550 px remain reachable.
+                        // egui anchors on interact_rect. Give it the full row,
+                        // so a submenu that does scroll still lines up.
                         let mut anchored = response.clone();
                         anchored.interact_rect = anchored.rect;
                         menu::editable_submenu(
@@ -817,10 +862,16 @@ impl View<'_> {
                                 self.state.submenus.push(ui.layer_id());
                                 menu::distinct_surface(ui);
                                 ui.set_min_width(WIDTH);
-                                let max_height = (ui.ctx().content_rect().height() - 40.0).min(550.0);
-                                egui::ScrollArea::vertical()
-                                    .max_height(max_height)
-                                    .show(ui, |ui| self.zone(ui, &child, depth + 1));
+                                let measured = if scroll_submenu_body {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(max_submenu)
+                                        .show(ui, |ui| self.zone(ui, &child, depth + 1))
+                                        .content_size
+                                        .y
+                                } else {
+                                    ui.scope(|ui| self.zone(ui, &child, depth + 1)).response.rect.height()
+                                };
+                                self.state.submenu_body_height.insert(child.clone(), measured);
                                 self.state.regions.push(ui.min_rect().expand(4.0));
                             },
                         );
@@ -1333,6 +1384,7 @@ fn keyboard(ui: &Ui, available: &[Entry], profile: &mut Profile, state: &mut Sta
 mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton};
+    use std::collections::BTreeMap;
 
     #[test]
     fn empty_vertical_horizontal_and_icon_groups_only_appear_while_customizing_and_return_when_populated() {
@@ -2587,6 +2639,50 @@ mod tests {
             zone,
             slot: None,
         }
+    }
+
+    #[test]
+    fn skip_submenu_scroll_detects_nested_horizontal_groups() {
+        let nested = BTreeMap::from([(children("wear"), vec![group_row("attach", children("wear"), Direction::Horizontal)])]);
+        assert!(super::skip_submenu_scroll(&nested, &children("wear")));
+        let flat = BTreeMap::from([(
+            children("wear"),
+            vec![Entry {
+                id: "point".into(),
+                label: "Head".into(),
+                icon: "man-filled".into(),
+                enabled: true,
+                checked: None,
+                kind: Kind::Action(0),
+                zone: children("wear"),
+                slot: None,
+            }],
+        )]);
+        assert!(!super::skip_submenu_scroll(&flat, &children("wear")));
+        let vertical = BTreeMap::from([(children("wear"), vec![group_row("list", children("wear"), Direction::Vertical)])]);
+        assert!(!super::skip_submenu_scroll(&vertical, &children("wear")));
+        let buried = BTreeMap::from([
+            (children("wear"), vec![group_row("list", children("wear"), Direction::Vertical)]),
+            (children("list"), vec![group_row("attach", children("list"), Direction::Horizontal)]),
+        ]);
+        assert!(super::skip_submenu_scroll(&buried, &children("wear")));
+        let icons = BTreeMap::from([
+            (
+                children("wear"),
+                vec![Entry {
+                    id: "bar".into(),
+                    label: String::new(),
+                    icon: String::new(),
+                    enabled: true,
+                    checked: None,
+                    kind: Kind::IconBar,
+                    zone: children("wear"),
+                    slot: None,
+                }],
+            ),
+            (icon_zone("bar"), vec![group_row("attach", icon_zone("bar"), Direction::Horizontal)]),
+        ]);
+        assert!(super::skip_submenu_scroll(&icons, &children("wear")));
     }
 
     #[test]
