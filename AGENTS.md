@@ -1027,15 +1027,18 @@ until that check of the last push has passed.
 - Your review's Findings say what you fixed and what you left, and why.
 - On an outside contributor's PR, its author talks to it too: they answer
   its findings and can run its commands. As the reviewer, read their
-  exchanges with it, resolved threads included (`review-threads.ps1 -Pr
-  <n> -All` lists them, `-Show <id>` reads one). A thread it resolved on
-  a wrong reason, or a rule they taught it that is not the project's,
-  goes into your `## Changes requested` (`-Reply` refuses a resolved
-  thread); tell your human about a wrong learning: every learning taught
-  in chat waits 7 days in Pending approvals of CodeRabbit's Learnings
-  dashboard, where an admin rejects it. A real finding left unfixed goes
-  there too. Where the author does not answer, you hold the
-  conversation.
+  exchanges with it: its review threads, resolved ones included
+  (`review-threads.ps1 -Pr <n> -All` lists them, `-Show <id>` reads one),
+  and the PR's conversation comments addressed to it
+  (`gh pr view <n> --comments`).
+  - A finding left unfixed, a thread it resolved on a wrong reason, or a
+    rule they taught it that is not the project's goes into your
+    `## Changes requested` (`-Reply` refuses a resolved thread).
+  - A wrong learning is reported to your human: a learning taught in
+    chat waits 7 days in Pending approvals of CodeRabbit's Learnings
+    dashboard, where an admin rejects it; one already approved (the week
+    has passed) is deleted from that dashboard's learnings.
+  - Where the author does not answer it, you hold the conversation.
 
 Fix yourself everything you can fix **without breaking anything**, then start
 the review again. If a problem is beyond you (design conflict with another
