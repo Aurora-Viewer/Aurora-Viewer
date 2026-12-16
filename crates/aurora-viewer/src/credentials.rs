@@ -138,6 +138,7 @@ impl MfaStore for SystemStore {
 
     fn write(&self, grid: &str, username: &str, value: &str) {
         queue(Job::Write {
+            id: next_id(),
             service: MFA_SERVICE,
             grid: grid.to_owned(),
             username: username.to_owned(),
@@ -349,12 +350,13 @@ struct Removal {
 static REMOVALS: std::sync::Mutex<Vec<(u64, Removal)>> = std::sync::Mutex::new(Vec::new());
 
 /// An entry written again since its removal was refused: the removal no
-/// longer applies (it would delete what the user chose to keep after).
-fn superseded(entry: Option<(&'static str, String)>) {
-    if let Some((service, written)) = entry
+/// longer applies (it would delete what the user chose to keep after). A
+/// removal asked after the write (a later id) still applies.
+fn superseded(entry: Option<(u64, &'static str, String)>) {
+    if let Some((write, service, written)) = entry
         && let Ok(mut removals) = REMOVALS.lock()
     {
-        removals.retain(|(_, removal)| removal.service != service || account(&removal.grid, &removal.username) != written);
+        removals.retain(|(id, removal)| *id > write || removal.service != service || account(&removal.grid, &removal.username) != written);
     }
 }
 
@@ -438,6 +440,7 @@ enum Job {
         hash: String,
     },
     Write {
+        id: u64,
         service: &'static str,
         grid: String,
         username: String,
@@ -478,10 +481,14 @@ fn queue(job: Job) {
                 let total = batch.len();
                 for job in coalesce(batch) {
                     let entry = match &job {
-                        Job::Store { grid, username, .. } => Some((SERVICE, account(grid, username))),
+                        Job::Store { id, grid, username, .. } => Some((*id, SERVICE, account(grid, username))),
                         Job::Write {
-                            service, grid, username, ..
-                        } => Some((*service, account(grid, username))),
+                            id,
+                            service,
+                            grid,
+                            username,
+                            ..
+                        } => Some((*id, *service, account(grid, username))),
                         Job::Read { .. } | Job::Remove { .. } => None,
                     };
                     match run(&KeyringBackend, job, now()) {
@@ -629,6 +636,7 @@ fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
             grid,
             username,
             value,
+            ..
         } => Some(Done::Written {
             written: backend.set(service, &grid, &username, &value),
         }),
