@@ -273,6 +273,23 @@ pub use renderer::{CASCADES, RenderError, eye_view_proj};
 pub fn dlss_fg_ready() -> bool {
     dlss::fg_ready()
 }
+/// Frames generated per frame drawn as chosen for one launch
+/// (`RenderSettings::dlss_fg_frames`): `AURORA_DLSS_FG_FRAMES` wins over
+/// it, so that Preferences shows what runs; before the card's most caps
+/// it (dlss.rs).
+pub fn dlss_fg_frames_wanted(setting: u32) -> u32 {
+    dlss::fg_frames_wanted(setting)
+}
+/// The most frames per frame drawn this card can be asked for, as
+/// Streamline reported it (0 before it was read): what Preferences
+/// greys the multiplier choices by.
+pub fn dlss_fg_max() -> u32 {
+    dlss::fg_max()
+}
+/// The most frames per frame drawn Preferences offers: [`dlss_fg_max`].
+pub fn dlss_fg_limit() -> u32 {
+    dlss::fg_limit_offered()
+}
 /// Why DLSS frame generation cannot be chosen, when Streamline said why
 /// (dlss.rs): what Preferences says under it. None while it can, and in a
 /// build or start where Streamline was not asked.
