@@ -147,6 +147,7 @@ impl MfaStore for SystemStore {
 
     fn remove(&self, grid: &str, username: &str) {
         queue(Job::Remove {
+            id: next_id(),
             service: MFA_SERVICE,
             grid: grid.to_owned(),
             username: username.to_owned(),
@@ -219,6 +220,7 @@ pub fn store(grid: &str, username: &str, hash: &str) -> u64 {
 /// Removes the remembered hash, on the worker.
 pub fn forget(grid: &str, username: &str) {
     queue(Job::Remove {
+        id: next_id(),
         service: SERVICE,
         grid: grid.to_owned(),
         username: username.to_owned(),
@@ -306,11 +308,80 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
     while worker.queued.load(std::sync::atomic::Ordering::Acquire) > 0 {
         if std::time::Instant::now() >= end {
             log::warn!("credential store still busy at exit");
+            save_pending_removals(&crate::settings::config_dir().join(REMOVALS_FILE));
             return false;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     true
+}
+
+/// The removals the store had not done when the viewer closed (a store
+/// still waiting on its unlock dialog): their entries' names only, never
+/// a secret. The next start queues them again (`resume_removals`).
+const REMOVALS_FILE: &str = "credential_removals.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Removal {
+    service: String,
+    grid: String,
+    username: String,
+}
+
+/// The removals queued and not done yet, by job id.
+static REMOVALS: std::sync::Mutex<Vec<(u64, Removal)>> = std::sync::Mutex::new(Vec::new());
+
+fn pending_removals() -> Vec<Removal> {
+    REMOVALS
+        .lock()
+        .map(|removals| removals.iter().map(|(_, removal)| removal.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn save_pending_removals(path: &std::path::Path) {
+    let removals = pending_removals();
+    if removals.is_empty() {
+        return;
+    }
+    match serde_json::to_vec(&removals) {
+        Ok(bytes) => {
+            if let Err(err) = std::fs::write(path, bytes) {
+                log::warn!("credential removals not kept for the next start: {err}");
+            }
+        }
+        Err(err) => log::warn!("credential removals not kept for the next start: {err}"),
+    }
+}
+
+/// The removals the last session could not finish, queued again (once,
+/// at the login screen's first frame).
+pub fn resume_removals() {
+    for removal in take_saved_removals(&crate::settings::config_dir().join(REMOVALS_FILE)) {
+        let service = match removal.service.as_str() {
+            SERVICE => SERVICE,
+            MFA_SERVICE => MFA_SERVICE,
+            _ => continue,
+        };
+        queue(Job::Remove {
+            id: next_id(),
+            service,
+            grid: removal.grid,
+            username: removal.username,
+        });
+    }
+}
+
+fn take_saved_removals(path: &std::path::Path) -> Vec<Removal> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    if let Err(err) = std::fs::remove_file(path) {
+        log::warn!("credential removals file not removed: {err}");
+    }
+    if bytes.len() > 256 * 1024 {
+        return Vec::new();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 enum Job {
@@ -334,6 +405,7 @@ enum Job {
         value: String,
     },
     Remove {
+        id: u64,
         service: &'static str,
         grid: String,
         username: String,
@@ -366,8 +438,17 @@ fn queue(job: Job) {
                 batch.extend(job_rx.try_iter());
                 let total = batch.len();
                 for job in coalesce(batch) {
+                    let removal = match &job {
+                        Job::Remove { id, .. } => Some(*id),
+                        _ => None,
+                    };
                     if let Some(done) = run(&KeyringBackend, job, now()) {
                         let _ = done_tx.send(done);
+                    }
+                    if let Some(id) = removal
+                        && let Ok(mut removals) = REMOVALS.lock()
+                    {
+                        removals.retain(|(pending, _)| *pending != id);
                     }
                 }
                 count.fetch_sub(total, std::sync::atomic::Ordering::AcqRel);
@@ -378,6 +459,23 @@ fn queue(job: Job) {
         }
         Worker { jobs, done, queued }
     });
+    if let Job::Remove {
+        id,
+        service,
+        grid,
+        username,
+    } = &job
+        && let Ok(mut removals) = REMOVALS.lock()
+    {
+        removals.push((
+            *id,
+            Removal {
+                service: (*service).to_owned(),
+                grid: grid.clone(),
+                username: username.clone(),
+            },
+        ));
+    }
     worker.queued.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if worker.jobs.send(job).is_err() {
         worker.queued.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
@@ -478,7 +576,9 @@ fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
             backend.set(service, &grid, &username, &value);
             None
         }
-        Job::Remove { service, grid, username } => {
+        Job::Remove {
+            service, grid, username, ..
+        } => {
             backend.delete(service, &grid, &username);
             None
         }
@@ -752,6 +852,7 @@ mod tests {
         };
         assert!(matches!(run(&locked, job(HASH), 0), Some(Done::Stored { kept: false, .. })));
         let remove = Job::Remove {
+            id: 4,
             service: SERVICE,
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
@@ -763,6 +864,7 @@ mod tests {
     #[test]
     fn only_the_last_waiting_read_runs_and_every_write_stays_in_order() {
         let remove = |service| Job::Remove {
+            id: 5,
             service,
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
@@ -784,6 +886,27 @@ mod tests {
             .collect();
         assert_eq!(kept, ["remove Aurora Viewer", "remove Aurora Viewer MFA", "read 3"]);
         assert!(coalesce(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn removals_left_at_exit_come_back_once_at_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("aurora-credential-removals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(REMOVALS_FILE);
+        let removal = Removal {
+            service: SERVICE.into(),
+            grid: "test-grid".into(),
+            username: "synthetic.resident".into(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&[removal.clone()]).expect("json")).expect("write");
+        assert_eq!(take_saved_removals(&path), [removal]);
+        // taken once: the file is gone
+        assert!(!path.exists());
+        assert!(take_saved_removals(&path).is_empty());
+        // an unreadable file gives nothing
+        std::fs::write(&path, b"not json").expect("write");
+        assert!(take_saved_removals(&path).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Real round trip through the system store (run by hand:

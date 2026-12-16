@@ -5390,6 +5390,9 @@ impl App {
                 self.login_form.password.clear();
                 self.login_form.stored = None;
                 self.login_form.stored_for = None;
+                // a read still waiting predates this login's save: the
+                // login screen reads again, after it
+                self.login_form.store_read = None;
                 self.login_form.password.clear();
                 self.login_form.mfa_token.clear();
                 self.login_form.agree_tos = false;
@@ -20040,6 +20043,8 @@ impl App {
         ui::login::manager::disk_answer(&self.egui_ctx, &mut self.settings, &mut self.login_form);
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
         if !self.login_form.accounts_loaded && !self.demo {
+            // the removals the last session's store could not finish
+            crate::credentials::resume_removals();
             self.login_form.accounts = crate::login_accounts::load();
             if !crate::settings::config_dir().join("login_accounts.json").exists()
                 && self.settings.remember_username
@@ -28718,9 +28723,14 @@ impl ApplicationHandler for App {
                     && self.login_form.transition.is_none()
                 {
                     self.login_form.accounts_loaded = false;
-                    self.login_form.mfa_for = None;
-                    self.login_form.stored = None;
-                    self.login_form.stored_for = None;
+                    // read again, unless the store is still answering or
+                    // just refused: the focus comes back from its unlock
+                    // dialog, which must not open again until Try again
+                    if self.login_form.store_read.is_none() && !self.login_form.store_refused {
+                        self.login_form.mfa_for = None;
+                        self.login_form.stored = None;
+                        self.login_form.stored_for = None;
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
