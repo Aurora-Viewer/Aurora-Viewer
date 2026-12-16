@@ -103,6 +103,16 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                     number_block(ui, p, "?", true, None);
                     ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("import-li-not-yet")).small().color(p.muted)).wrap());
                 });
+                // a reply without the weights (no new fix is offered on it):
+                // the fix still on keeps its Undo
+                if let Some(done) = applied.last().copied() {
+                    ui.add_space(4.0);
+                    let words = applied_words(done);
+                    if fix_line(ui, p, &words, &words, None, None, true).1 {
+                        changed |= undo_last(draft, &mut applied);
+                    }
+                    remember(ui, memory, &applied);
+                }
                 return;
             };
             let radius = land_impact::radius(draft);
@@ -248,15 +258,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                     true,
                 );
                 if undo_pressed {
-                    applied.pop();
-                    changed |= undo(draft, done);
-                    if applied.is_empty() {
-                        draft.one_press_undo();
-                    } else {
-                        // the fixes still on keep the figures from before
-                        // the first one
-                        draft.auto_quote = true;
-                    }
+                    changed |= undo_last(draft, &mut applied);
                 } else if more_pressed {
                     pressed = again;
                 }
@@ -285,16 +287,61 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
                 changed |= matches!(done, Applied::Level { .. });
                 applied.push(done);
             }
-            ui.ctx().data_mut(|data| {
-                if applied.is_empty() {
-                    data.remove::<Vec<Applied>>(memory);
-                } else {
-                    data.insert_temp(memory, applied.clone());
-                }
-            });
+            remember(ui, memory, &applied);
         },
     );
     changed
+}
+
+/// The fixes still on, kept for the next frame.
+fn remember(ui: &egui::Ui, memory: egui::Id, applied: &[Applied]) {
+    ui.ctx().data_mut(|data| {
+        if applied.is_empty() {
+            data.remove::<Vec<Applied>>(memory);
+        } else {
+            data.insert_temp(memory, applied.to_vec());
+        }
+    });
+}
+
+/// Undo of the last fix still on. True when a level changed.
+fn undo_last(draft: &mut mesh::Draft, applied: &mut Vec<Applied>) -> bool {
+    let Some(done) = applied.pop() else { return false };
+    let changed = undo(draft, done);
+    // the limits Undo put back may be capped under the levels as they are
+    // now: the fixes still on are checked against those
+    rebase_limits(draft, applied);
+    if applied.is_empty() {
+        draft.one_press_undo();
+    } else {
+        // the fixes still on keep the figures from before the first one
+        draft.auto_quote = true;
+    }
+    changed
+}
+
+/// After an Undo: each triangle limit the fixes still on last wrote takes
+/// the value the level has now. Undo may have put a limit back lower than
+/// a fix left it (under a level above set lower by hand since), and that
+/// is not a change by hand that ends the history. The values before each
+/// fix stay, and the source and criterion are still checked as they were.
+fn rebase_limits(draft: &mut mesh::Draft, applied: &mut [Applied]) {
+    let mut seen = [false; 4];
+    for done in applied.iter_mut().rev() {
+        if let Applied::Level { level, left, pulled, .. } = done {
+            let level = (*level).min(3);
+            if !std::mem::replace(&mut seen[level], true) {
+                left.1 = draft.lods[level].triangles;
+            }
+            for (lower, pulled) in pulled.iter_mut().enumerate() {
+                if let Some((_, after)) = pulled
+                    && !std::mem::replace(&mut seen[lower], true)
+                {
+                    *after = draft.lods[lower].triangles;
+                }
+            }
+        }
+    }
 }
 
 /// The land impact as the parcel counts it, large and alone (human
@@ -962,6 +1009,50 @@ mod tests {
         assert!(!still_left(&draft, &applied), "a hand change to Low's criterion ends them");
         draft.lods[1].error_mode = false;
         assert!(still_left(&draft, &applied), "Low as the fixes left it again");
+    }
+
+    /// An Undo that puts a pulled level back under a level above set lower
+    /// by hand since leaves the earlier fix on that level undoable: its
+    /// limit is the one Undo put back, its source and criterion still its.
+    #[test]
+    fn an_undo_capped_by_a_lower_level_above_keeps_the_earlier_undo() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let whole = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
+        assert!(whole >= 8, "a fixture with room for the levels: {whole}");
+        let (high, low_fix, medium_fix, capped) = (whole, whole - 1, whole / 4, whole / 2);
+        generated(&mut draft, 3, high);
+        generated(&mut draft, 2, high);
+        generated(&mut draft, 1, low_fix);
+        let low = Applied::Level {
+            level: 1,
+            source: mesh::LodSource::File,
+            triangles: high,
+            error_mode: false,
+            kept: None,
+            left: (mesh::LodSource::Legacy, low_fix, false),
+            pulled: [None; 4],
+        };
+        generated(&mut draft, 2, medium_fix);
+        draft.lods[1].triangles = medium_fix;
+        let medium = Applied::Level {
+            level: 2,
+            source: mesh::LodSource::Legacy,
+            triangles: high,
+            error_mode: false,
+            kept: None,
+            left: (mesh::LodSource::Legacy, medium_fix, false),
+            pulled: [None, Some((low_fix, medium_fix)), None, None],
+        };
+        let mut applied = vec![low, medium];
+        // High set lower by hand, above both fixed levels
+        draft.lods[3].triangles = capped;
+        assert!(still_left(&draft, &applied));
+        assert!(undo_last(&mut draft, &mut applied));
+        assert_eq!(draft.lods[2].triangles, capped, "Medium back under High");
+        assert_eq!(draft.lods[1].triangles, capped, "Low back under Medium");
+        assert!(still_left(&draft, &applied), "Low's own fix stays undoable");
+        assert!(undo_last(&mut draft, &mut applied));
+        assert_eq!(draft.lods[1].source, mesh::LodSource::File, "Low's file again");
     }
 
     /// Undo puts a level back under the levels as they are now: a level

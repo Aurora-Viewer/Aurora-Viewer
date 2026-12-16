@@ -18111,6 +18111,7 @@ import-size-axes = wide × deep × tall, as it goes up
 import-adv-shading = Shading
 import-adv-loading = When a file loads
 import-adv-names = File names
+import-adv-not-looked-for = Not looked for
 import-adv-no-joints = No avatar joints in this model
 import-reset-settings-help = Puts this mesh's settings back as they were when it loaded
 import-alpha-says-empty = Its alpha channel is almost all opaque: it hides nothing.

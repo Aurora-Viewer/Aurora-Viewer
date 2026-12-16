@@ -1705,3 +1705,146 @@ fn a_fix_asks_for_its_price_when_another_row_is_shown() {
         "the mesh's price is asked for"
     );
 }
+
+/// A fix's Undo stays when the new price comes back without the weights
+/// (no physics cost): the card shows "?", and Undo still takes the fix back.
+#[test]
+fn a_fix_keeps_its_undo_when_the_reply_has_no_weights() {
+    let mut f = Fixture::new();
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.options.physics_source = 3;
+        draft.options.decompose = true;
+        draft.quote = Some(quote_with(2.31));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let pos = text_position(&output, aurora_i18n::tr!("import-li-fix-physics-action")) + Vec2::new(5.0, 5.0);
+    for pressed in [true, false] {
+        f.frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        assert_ne!(draft.options.physics_source, 3, "the fix is on");
+        // Second Life answers with a price and no physics cost
+        let mut quote = quote_with(0.4);
+        if let aurora_llsd::Llsd::Map(map) = &mut quote.data {
+            map.remove("physics_cost");
+        }
+        draft.quote = Some(quote);
+        draft.pending = None;
+        draft.auto_quote = false;
+    }
+    f.imports.entries[0].preview_not_before = None;
+    let output = f.settle();
+    assert!(has_text(&output, "?"), "no figures without the weights");
+    assert!(has_text(&output, aurora_i18n::tr!("import-check-undo")), "Undo stays");
+}
+
+/// Calculate price pressed in the frame a fix's own request goes out asks
+/// once for that mesh: a second request would retire the first.
+#[test]
+fn calculate_price_with_a_fix_s_request_asks_once() {
+    let mut f = Fixture::new();
+    f.world.inventory.root = Uuid::from_u128(1);
+    f.world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: f.world.inventory.root,
+        name: "Inventory".into(),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    f.imports.demo_started = true;
+    f.prefs.use_default_folders = false;
+    f.prefs.folder_layout = Some(folders::Layout::Mirror);
+    let id = f.imports.entries[0].id;
+    f.imports.active = Some(f.imports.entries[1].id);
+    let output = f.settle();
+    let pos = text_position(&output, aurora_i18n::tr!("import-calculate-price")) + Vec2::new(5.0, 5.0);
+    let press = |pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    f.frame(press(true));
+    // the fix's own request comes due in the frame of the click
+    if let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source {
+        draft.auto_quote = true;
+    }
+    let actions = f.frame(press(false)).1;
+    let quotes = actions.iter().filter(|a| matches!(a, Action::Quote(e) if *e == id)).count();
+    assert_eq!(quotes, 1, "one request for the mesh");
+}
+
+/// The footer's spinner is for work under way: a mesh off screen whose
+/// preview's delay will never run (no preview job for it) is not being
+/// checked; the shown row's delay is.
+#[test]
+fn an_unshown_mesh_s_preview_delay_is_not_work_under_way() {
+    let mut f = Fixture::new();
+    f.settle();
+    let id = f.imports.entries[0].id;
+    f.imports.entries[0].preview_not_before = Some(std::time::Instant::now());
+    f.imports.entries[0].preview_pending = false;
+    if let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source {
+        draft.prepared = None;
+        draft.pending = None;
+        draft.quote = None;
+    }
+    let work = |f: &Fixture| {
+        let selected: Vec<&Entry> = f.imports.entries.iter().filter(|e| e.id == id).collect();
+        super::studio::mesh_work(&f.imports, &selected)
+    };
+    f.imports.active = Some(f.imports.entries[1].id);
+    assert_eq!(work(&f), (false, false, false), "nothing runs for it");
+    f.imports.active = Some(id);
+    assert_eq!(work(&f), (false, true, false), "its shape is on its way");
+}
+
+/// A row shown in the world through its twin carries the queue's dot; the
+/// queue finds the shown rows once (`Imports::shown_rows`).
+#[test]
+fn a_row_shown_in_the_world_carries_its_dot_in_the_queue() {
+    let mut f = Fixture::new();
+    let violet = f.theme.palette().violet_light;
+    let dots = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if (c.radius - 3.5).abs() < 0.01 && c.fill == violet))
+            .count()
+    };
+    let before = dots(&f.settle());
+    let row = f.imports.entries[0].id;
+    let twin = f.imports.ensure_twin(row).expect("twin");
+    f.imports.local_targets.insert(
+        Uuid::from_u128(1),
+        crate::imports::local::Target {
+            entry: twin,
+            model: 0,
+            use_scale: false,
+            scene: false,
+        },
+    );
+    assert_eq!(dots(&f.settle()), before + 1, "its dot");
+}

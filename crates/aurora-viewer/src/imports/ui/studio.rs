@@ -415,7 +415,7 @@ pub(super) fn figures(imports: &Imports, entry: &Entry, prices: &Prices) -> [(St
         }
         Some(Source::Material { value, images }) => [
             (
-                images.iter().flatten().count().to_string(),
+                crate::imports::maps::assigned(value, images).to_string(),
                 aurora_i18n::tr!("import-figure-maps").to_owned(),
                 false,
             ),
@@ -1650,6 +1650,8 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
         .min_scrolled_height(0.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // the rows shown in the world, found once for the whole list
+            let shown = imports.shown_rows();
             for group in &groups {
                 if rail {
                     rail_heading(ui, p, group);
@@ -1657,7 +1659,8 @@ fn queue(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prices: &Prices,
                     group_heading(ui, p, group);
                 }
                 for &index in &group.rows {
-                    queue_row(ui, p, imports, index, prices, busy, rail, actions);
+                    let shown = shown.contains(&imports.entries[index].id);
+                    queue_row(ui, p, imports, index, prices, busy, rail, shown, actions);
                 }
                 for &index in &group.streamed {
                     streamed_row(ui, p, imports, index, busy, rail, actions);
@@ -2183,8 +2186,8 @@ pub(super) fn row_detail(entry: &Entry, options: import_texture::Options) -> Str
                 )
             }
         }
-        Some(Source::Material { images, .. }) => {
-            aurora_i18n::tr!("import-row-material", count = images.iter().flatten().count())
+        Some(Source::Material { value, images }) => {
+            aurora_i18n::tr!("import-row-material", count = crate::imports::maps::assigned(value, images))
         }
         Some(Source::Sound(sound)) => aurora_i18n::tr!("import-row-sound", seconds = format!("{:.1}", sound.duration())),
         Some(Source::Animation { animation, bvh, .. }) => aurora_i18n::tr!(
@@ -2205,11 +2208,11 @@ fn queue_row(
     prices: &Prices,
     busy: bool,
     rail: bool,
+    shown: bool,
     actions: &mut Vec<Action>,
 ) {
     let cost = imports.entry_cost(&imports.entries[index], prices);
     let options = imports.options(&imports.entries[index]);
-    let shown = imports.shown_on(imports.entries[index].id) > 0 || imports.placing(imports.entries[index].id);
     let entry = &imports.entries[index];
     let id = entry.id;
     let local = entry.local;
@@ -2414,6 +2417,35 @@ pub(super) fn paint_icon(ui: &egui::Ui, name: &str, rect: egui::Rect, color: egu
 /// the entry not reloading. A shape Second Life would refuse (bad
 /// triangles) drops the request: its tip says why. Signed out, nothing can
 /// ask: the requests are dropped and the card says to press Calculate price.
+/// The rows the preview scheduler gives jobs: the active row and the quick
+/// preview's. Another row's `preview_not_before` waits for nothing.
+fn previewed(imports: &Imports) -> [Option<Uuid>; 2] {
+    [imports.active_ids().next(), imports.quick_preview().map(|(_, shown)| shown)]
+}
+
+/// What the footer says is under way for the selected meshes: a price
+/// asked, a shape being made (its bad triangles checked), and either for
+/// a row not shown (the shown row's cards spin for their own work). A
+/// preview's delay counts only for a row that gets preview jobs.
+pub(super) fn mesh_work(imports: &Imports, selected: &[&Entry]) -> (bool, bool, bool) {
+    let previewed = previewed(imports);
+    let waits = |e: &Entry| e.preview_pending || e.preview_not_before.is_some() && previewed.contains(&Some(e.id));
+    let calculating = selected
+        .iter()
+        .any(|e| matches!(&e.source, Some(Source::Mesh(draft)) if draft.quote.is_none() && draft.pending.is_some()));
+    let checking = selected.iter().any(|e| {
+        matches!(&e.source, Some(Source::Mesh(draft))
+            if draft.quote.is_none() && draft.prepared.is_none() && (draft.pending.is_some() || waits(e)))
+    });
+    let shown = imports.active.filter(|_| imports.tab != Tab::Permissions);
+    let busy_elsewhere = selected.iter().any(|e| {
+        Some(e.id) != shown
+            && matches!(&e.source, Some(Source::Mesh(draft))
+                if draft.quote.is_none() && (draft.pending.is_some() || draft.prepared.is_none() && waits(e)))
+    });
+    (calculating, checking, busy_elsewhere)
+}
+
 fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut Vec<Action>) {
     let connected = imports.demo_started || world.login.is_some();
     if !connected {
@@ -2441,9 +2473,7 @@ fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut
     // a row not shown gets no preview job, so its preview's delay never
     // ends: the quote worker prepares its geometry itself (and keeps the
     // bad-triangle check), so it waits only for a job already running
-    let active = imports.active_ids().next();
-    let quick = imports.quick_preview().map(|(_, shown)| shown);
-    let shown = [active, quick];
+    let shown = previewed(imports);
     for entry in &mut imports.entries {
         let waiting = entry.preview_not_before.is_some() && shown.contains(&Some(entry.id));
         let settled = !entry.reloading && !entry.preview_pending && !waiting;
@@ -2501,29 +2531,13 @@ fn footer_bar(
             _ => None,
         })
         .collect();
-    let calculating = selected
-        .iter()
-        .any(|e| matches!(&e.source, Some(Source::Mesh(draft)) if draft.quote.is_none() && draft.pending.is_some()));
     // a selected mesh whose shape is still being made (its bad triangles
-    // checked): the price waits for it
-    let checking = selected.iter().any(|e| {
-        matches!(&e.source, Some(Source::Mesh(draft))
-            if draft.quote.is_none()
-                && draft.prepared.is_none()
-                && (draft.pending.is_some() || e.preview_pending || e.preview_not_before.is_some()))
-    });
+    // checked): the price waits for it; the shown item's cards already spin
+    // for its work (Land impact for its price, "Checked for you" for its
+    // shape): the footer spins only for an item off screen, a batch's (one
+    // spinner per job, round 14 grid test)
+    let (calculating, checking, busy_elsewhere) = mesh_work(imports, &selected);
     let checking = checking || demo_checks(imports).as_deref() == Some("analyzing");
-    // the shown item's cards already spin for its work (Land impact for its
-    // price, "Checked for you" for its shape): the footer spins only for an
-    // item off screen, a batch's (one spinner per job, round 14 grid test)
-    let shown = imports.active.filter(|_| imports.tab != Tab::Permissions);
-    let busy_elsewhere = selected.iter().any(|e| {
-        Some(e.id) != shown
-            && matches!(&e.source, Some(Source::Mesh(draft))
-                if draft.quote.is_none()
-                    && (draft.pending.is_some()
-                        || draft.prepared.is_none() && (e.preview_pending || e.preview_not_before.is_some())))
-    });
     // checked drafts the category strip hides: Upload all takes them too,
     // so it always asks first and says how many
     // (one pass: a folder can queue thousands of rows)
@@ -2713,7 +2727,17 @@ fn footer_bar(
                             draft.auto_quote = false;
                         }
                     }
-                    actions.extend(unquoted.iter().map(|id| Action::Quote(*id)));
+                    // a price already asked this frame (a fix's own,
+                    // `auto_quotes`) is asked once: a second request would
+                    // retire the first
+                    let asked: std::collections::HashSet<Uuid> = actions
+                        .iter()
+                        .filter_map(|action| match action {
+                            Action::Quote(id) => Some(*id),
+                            _ => None,
+                        })
+                        .collect();
+                    actions.extend(unquoted.iter().filter(|id| !asked.contains(id)).map(|id| Action::Quote(*id)));
                 }
                 // something is happening: a spinner beside it while the
                 // shape is checked or the price asked (human request,

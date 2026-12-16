@@ -206,9 +206,23 @@ pub(in crate::imports::ui) fn recess(p: &Palette, surface: egui::Color32) -> egu
     surface.lerp_to_gamma(p.bar, 0.45)
 }
 
-/// The hairline round each card (round 14, board 2 "A").
+/// The hairline round each card (round 14, board 2 "A"); in high contrast
+/// the light border every island takes (`widgets::border_stroke`).
 pub(in crate::imports::ui) fn card_stroke(p: &Palette) -> egui::Stroke {
-    egui::Stroke::new(1.0, p.raised.lerp_to_gamma(p.muted_dim, 0.18))
+    crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised.lerp_to_gamma(p.muted_dim, 0.18)))
+}
+
+/// A surface painted over `rect` rather than a Frame (the try band's dock
+/// and live tile): its `fill` at the cards' radius, with no line, or in high
+/// contrast the light border every island takes (`widgets::border_stroke`).
+pub(in crate::imports::ui) fn paint_surface(ui: &egui::Ui, p: &Palette, rect: egui::Rect, fill: egui::Color32) {
+    ui.painter().rect(
+        rect,
+        ui.visuals().window_corner_radius,
+        fill,
+        crate::ui::widgets::border_stroke(p, egui::Stroke::NONE),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// A card that is only its header, with a control at its right end (the
@@ -1295,4 +1309,38 @@ fn left_words(kind: crate::imports::checks::Kind) -> String {
         Kind::JointPositions => aurora_i18n::tr!("import-check-joints-left"),
     };
     aurora_i18n::tr!("import-check-left", head = head)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The try band's surfaces take the light border of high contrast, and
+    /// no line otherwise.
+    #[test]
+    fn painted_surfaces_take_the_high_contrast_border() {
+        for high_contrast in [false, true] {
+            let mut p = crate::theme::Theme::default().palette();
+            p.high_contrast = high_contrast;
+            let ctx = egui::Context::default();
+            let output = ctx.run_ui(Default::default(), |ui| {
+                paint_surface(
+                    ui,
+                    &p,
+                    egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(80.0, 30.0)),
+                    card_face(&p),
+                );
+            });
+            let stroke = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) => Some(rect.stroke),
+                _ => None,
+            });
+            crate::ui::login::test_output(output);
+            let stroke = stroke.expect("the surface");
+            assert_eq!(stroke.width > 0.0, high_contrast, "high contrast: {high_contrast}");
+            if high_contrast {
+                assert_eq!(stroke.color, p.muted_dim);
+            }
+        }
+    }
 }

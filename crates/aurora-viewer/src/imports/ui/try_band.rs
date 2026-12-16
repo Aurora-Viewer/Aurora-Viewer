@@ -43,7 +43,6 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     let now = ui.input(|i| i.time);
     // the settings cards' side margin (`studio::show`)
     let inner = rect.shrink2(Vec2::new(8.0, 4.0));
-    let radius = ui.visuals().window_corner_radius;
 
     // the live tile: how many objects show it, and Remove Preview
     let live = shown > 0 && !placing;
@@ -55,7 +54,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         let width = 12.0 + 8.0 + 8.0 + galley.size().x + 6.0 + 30.0 + 5.0;
         let tile = egui::Rect::from_min_max(egui::pos2(inner.right() - width, inner.top()), inner.max);
         dock.max.x = tile.left() - 6.0;
-        ui.painter().rect_filled(tile, radius, p.teal.gamma_multiply(0.1));
+        super::type_cards::paint_surface(ui, p, tile, p.teal.gamma_multiply(0.1));
         let dot = egui::pos2(tile.left() + 16.0, tile.center().y);
         pulse(ui, dot, p.teal, now, reduced);
         let text_at = egui::pos2(dot.x + 12.0, tile.center().y - galley.size().y / 2.0);
@@ -87,7 +86,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     // the dock on the cards' face (a darker one hid the look switch's
     // track, human check, 2026-12-05), and the light that sweeps across it
     // while placing
-    ui.painter().rect_filled(dock, radius, super::type_cards::card_face(p));
+    super::type_cards::paint_surface(ui, p, dock, super::type_cards::card_face(p));
     if placing && !reduced {
         sweep(ui, dock, p.violet_light, now);
     }

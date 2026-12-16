@@ -183,12 +183,13 @@ fn caption_top(rect: egui::Rect, height: f32) -> f32 {
     rect.bottom() - EDGE - STAGE_BAR - if height > 0.0 { height + 8.0 } else { 0.0 }
 }
 
-/// The lowest point of a model, for the studio's floor; kept per model.
+/// The lowest point of a model, for the studio's floor; kept for the last
+/// model shown, under one key, so a replaced model leaves nothing behind.
 /// The entry holds the model weakly, so its address is never another
 /// model's while the entry lives.
 fn floor(ui: &egui::Ui, model: &Arc<aurora_render::preview::Model>) -> f32 {
     type Kept = (std::sync::Weak<aurora_render::preview::Model>, f32);
-    let key = egui::Id::unique(("import_stage_floor", Arc::as_ptr(model) as usize));
+    let key = egui::Id::unique("import_stage_floor");
     if let Some((kept, floor)) = ui.data(|data| data.get_temp::<Kept>(key))
         && std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model))
         && kept.strong_count() > 0

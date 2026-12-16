@@ -391,12 +391,23 @@ pub(super) fn transport(
             (a, b)
         }
     };
+    // the loop's ends the same way: typed to one time, they stand at one
+    // place, and each is grabbed on its own side of it (the times shown stay)
+    let (loop_a, loop_b) = {
+        let (a, b) = (x_of(timing.loop_in), x_of(timing.loop_out));
+        if b - a < 10.0 {
+            let middle = (a + b) * 0.5;
+            (a.min(middle - 5.0), b.max(middle + 5.0))
+        } else {
+            (a, b)
+        }
+    };
     for handle in handles {
         let (x, center, height) = match handle {
             Handle::EaseIn => (ease_a, lane.center().y, EASE_LANE),
             Handle::EaseOut => (ease_b, lane.center().y, EASE_LANE),
-            Handle::LoopIn => (x_of(timing.loop_in), track_y, track_zone.height()),
-            Handle::LoopOut => (x_of(timing.loop_out), track_y, track_zone.height()),
+            Handle::LoopIn => (loop_a, track_y, track_zone.height()),
+            Handle::LoopOut => (loop_b, track_y, track_zone.height()),
         };
         let hit = egui::Rect::from_center_size(egui::pos2(x, center), Vec2::new(14.0, height));
         let grab = ui.interact(
@@ -822,6 +833,45 @@ mod tests {
         let (ease_in, ease_out) = (rect(Handle::EaseIn).center().x, rect(Handle::EaseOut).center().x);
         assert!(ease_in < ease_out, "each on its side: {ease_in} {ease_out}");
         assert!(ease_out - ease_in < 14.0, "both at the meeting point: {ease_in} {ease_out}");
+    }
+
+    /// The loop's two ends typed to one time are grabbed each on its own
+    /// side of where they stand.
+    #[test]
+    fn coincident_loop_ends_are_grabbed_each_on_its_side() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut animation = crate::imports::demo::tail_animation();
+        animation.duration = 2.0;
+        animation.looping = true;
+        animation.loop_in = 1.0;
+        animation.loop_out = 1.0;
+        let mut player = crate::imports::animation::Player::default();
+        let mut prefs = Preferences::default();
+        let id = Uuid::new_v4();
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+            let mut actions = Vec::new();
+            let _ = transport(
+                ui,
+                &p,
+                id,
+                &mut player,
+                &animation,
+                None,
+                true,
+                &mut prefs,
+                false,
+                p.raised,
+                &mut actions,
+            );
+        }));
+        let rect = |handle: Handle| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("import_animation_handle", id, handle))))
+                .expect("handle")
+        };
+        let (start, end) = (rect(Handle::LoopIn).center().x, rect(Handle::LoopOut).center().x);
+        assert!(end - start >= 10.0, "two targets: {start} {end}");
+        assert!(end - start < 14.0, "both where the ends stand: {start} {end}");
     }
 
     /// A paused animation stays paused when its timing is dragged.

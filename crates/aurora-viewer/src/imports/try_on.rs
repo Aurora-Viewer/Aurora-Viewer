@@ -181,6 +181,28 @@ impl Imports {
         objects.len()
     }
 
+    /// The rows shown in the world or being placed (`shown_on` above zero,
+    /// or `placing`), found once for a whole queue: only local previews
+    /// show anything, so the walk is over them and the world's targets,
+    /// never the queue once per row.
+    pub fn shown_rows(&self) -> HashSet<Uuid> {
+        let mut showing: HashSet<Uuid> = self.local_targets.values().map(|target| target.entry).collect();
+        showing.extend(self.local_rez.as_ref().map(|rez| rez.entry));
+        let mut rows = HashSet::new();
+        for entry in self.entries.iter().filter(|entry| entry.local) {
+            let shows = showing.contains(&entry.id)
+                || self
+                    .local_appearance_targets
+                    .values()
+                    .any(|appearance| appearance.contains(entry.id));
+            if shows {
+                // a local preview's own row, or the row its twin shows
+                rows.insert(entry.twin_of.unwrap_or(entry.id));
+            }
+        }
+        rows
+    }
+
     /// Whether the preview anchor being created (or the next prim rezzed
     /// with the Create tool) takes this row.
     pub fn placing(&self, id: Uuid) -> bool {
@@ -198,6 +220,52 @@ impl Imports {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The rows shown in the world, found once for the queue, are the rows
+    /// `shown_on` and `placing` name one by one: a row through its twin
+    /// (on an object, as an appearance, or being placed), a local preview
+    /// through itself, and no row that is not shown.
+    #[test]
+    fn the_shown_rows_are_those_each_row_s_test_names() {
+        let mut imports = Imports::default();
+        let worn = mesh_row(&mut imports);
+        let painted = mesh_row(&mut imports);
+        let placed = mesh_row(&mut imports);
+        let idle = mesh_row(&mut imports);
+        let own = mesh_row(&mut imports);
+        let tried = mesh_row(&mut imports);
+        let twin = |imports: &mut Imports, row| imports.ensure_twin(row).expect("twin");
+        let worn_twin = twin(&mut imports, worn);
+        let painted_twin = twin(&mut imports, painted);
+        let placed_twin = twin(&mut imports, placed);
+        twin(&mut imports, tried);
+        imports.entries.iter_mut().find(|e| e.id == own).expect("own").local = true;
+        let target = |entry| local::Target {
+            entry,
+            model: 0,
+            use_scale: false,
+            scene: false,
+        };
+        imports.local_targets.insert(Uuid::from_u128(1), target(worn_twin));
+        imports.local_targets.insert(Uuid::from_u128(2), target(own));
+        imports.local_appearance_targets.insert(
+            (Uuid::from_u128(3), None),
+            crate::world::objects::LocalAppearance::Texture(painted_twin),
+        );
+        imports.local_rez = Some(local::Rez {
+            entry: placed_twin,
+            known: Default::default(),
+            anchor: None,
+            scale: None,
+            point: None,
+        });
+        let rows = imports.shown_rows();
+        for row in [worn, painted, placed, idle, own, tried] {
+            let one_by_one = imports.shown_on(row) > 0 || imports.placing(row);
+            assert_eq!(rows.contains(&row), one_by_one, "row {row}");
+        }
+        assert_eq!(rows.len(), 4, "worn, painted, placed and the local preview");
+    }
 
     fn mesh_row(imports: &mut Imports) -> Uuid {
         let draft = super::super::tests::mesh_fixture();

@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
 mod folder;
-mod lods;
+pub(crate) mod lods;
 mod loose_material;
 pub(super) mod texture_names;
 pub(super) use folder::load as load_folder;

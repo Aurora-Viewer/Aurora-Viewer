@@ -17840,6 +17840,7 @@ import-size-axes = 幅 × 奥行き × 高さ（アップロード時）
 import-adv-shading = シェーディング
 import-adv-loading = ファイル読み込み時
 import-adv-names = ファイル名
+import-adv-not-looked-for = 探しません
 import-adv-no-joints = このモデルにはアバターのジョイントがありません
 import-reset-settings-help = このメッシュの設定を読み込み時の状態に戻します
 import-alpha-says-empty = アルファチャンネルはほぼ不透明で、何も隠していません。

@@ -916,8 +916,7 @@ fn physics(
                         ui.set_min_width(180.0);
                         for (choice, name) in others {
                             if menu::check(ui, p, "", name, draft.options.physics_source == choice, true) {
-                                draft.options.physics_source = choice;
-                                draft.options.decompose = false;
+                                pick_shape(draft, choice);
                             }
                         }
                     });
@@ -1175,6 +1174,16 @@ fn physics(
     }
     super::super::studio::hold_place(ui, egui::Id::unique(("import_collision_place", id)), row_rect.top(), pressed);
     changed
+}
+
+/// Collision shape `choice` picked from the menu: Exact fit is for one
+/// shape, so it goes off only when the shape changes, as with the tiles; a
+/// click on the checked shape changes nothing.
+fn pick_shape(draft: &mut mesh::Draft, choice: i32) {
+    if draft.options.physics_source != choice {
+        draft.options.physics_source = choice;
+        draft.options.decompose = false;
+    }
 }
 
 /// What choosing collision shape `draft.options.physics_source` asks for:
@@ -1807,11 +1816,14 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
             }
             ui.add_space(6.0);
             // one line per role: its name, its ending, the file it would find
-            let base = draft.lods[3]
-                .path
-                .as_ref()
-                .and_then(|path| path.file_stem())
-                .map_or_else(|| "Model".to_owned(), |stem| stem.to_string_lossy().into_owned());
+            // the High file's name, or one it could have
+            let base = draft.lods[3].path.as_ref().and_then(|path| path.file_stem()).map_or_else(
+                || match prefs.mesh_suffixes[3].as_str() {
+                    "" => "Model".to_owned(),
+                    high => format!("Model_{high}"),
+                },
+                |stem| stem.to_string_lossy().into_owned(),
+            );
             let extension = draft.lods[3]
                 .path
                 .as_ref()
@@ -1836,12 +1848,15 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
                                 .char_limit(32)
                                 .hint_text(aurora_i18n::tr!("import-adv-no-ending")),
                         );
-                        let suffix = &prefs.mesh_suffixes[slot];
-                        let example = if suffix.is_empty() {
-                            format!("{base}.{extension}")
+                        // the names discovery looks for (files::lods): High
+                        // is the file loaded; a slot with no ending is not
+                        // looked for
+                        let example = if slot == 3 {
+                            Some(format!("{base}.{extension}"))
                         } else {
-                            format!("{base}_{suffix}.{extension}")
+                            crate::imports::files::lods::companion_name(&base, &extension, &prefs.mesh_suffixes, slot)
                         };
+                        let example = example.unwrap_or_else(|| aurora_i18n::tr!("import-adv-not-looked-for").to_owned());
                         ui.add(egui::Label::new(RichText::new(example).size(12.0).color(p.muted)).truncate());
                         ui.end_row();
                     }
@@ -1937,5 +1952,19 @@ mod tests {
         assert!(draft.quote.is_none(), "no price for the old limits");
         assert!(draft.previous_quote.is_some(), "its figures dimmed, as for any change");
         assert!(draft.lods_moved, "the old levels are stale");
+    }
+
+    /// The checked shape clicked again in the menu keeps Exact fit; another
+    /// shape turns it off.
+    #[test]
+    fn the_checked_shape_picked_again_keeps_exact_fit() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.options.physics_source = 5;
+        draft.options.decompose = true;
+        pick_shape(&mut draft, 5);
+        assert!(draft.options.decompose, "the same shape: Exact fit stays");
+        pick_shape(&mut draft, 6);
+        assert_eq!(draft.options.physics_source, 6);
+        assert!(!draft.options.decompose, "another shape: Exact fit goes");
     }
 }

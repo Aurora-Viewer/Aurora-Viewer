@@ -18117,6 +18117,7 @@ import-size-axes = largeur × profondeur × hauteur, telle qu’envoyée
 import-adv-shading = Ombrage
 import-adv-loading = Au chargement d’un fichier
 import-adv-names = Noms de fichiers
+import-adv-not-looked-for = Non recherché
 import-adv-no-joints = Aucune articulation d’avatar dans ce modèle
 import-reset-settings-help = Remet les réglages de ce mesh comme à son chargement
 import-alpha-says-empty = Son canal alpha est presque entièrement opaque : il ne cache rien.
