@@ -45,16 +45,27 @@ pub(crate) struct PathEdit {
     pub text: String,
     /// The completion chosen with the arrows, if any.
     pick: Option<usize>,
+    /// A slash inside a name can make the completed text ambiguous.
+    completed: Option<Uuid>,
     focus: bool,
     /// The typed path leads nowhere (shown until the text changes).
     missing: bool,
 }
 
 impl PathEdit {
+    fn complete(&mut self, inv: &Inventory, base: Uuid, folder: Uuid) {
+        self.text = format!("{}{SEPARATOR}", path_text(inv, base, folder));
+        self.completed = Some(folder);
+        self.pick = None;
+        self.focus = true;
+        self.missing = false;
+    }
+
     pub(crate) fn new(text: String) -> Self {
         Self {
             text,
             pick: None,
+            completed: None,
             focus: true,
             missing: false,
         }
@@ -101,13 +112,15 @@ pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     names.join(&SEPARATOR.to_string())
 }
 
-fn breadcrumb_label(inv: &Inventory, id: Uuid) -> String {
-    folder_choice(folder_name(inv, id), &path_component(inv, id))
+/// Keep the path spelling separate from resident-controlled label text.
+fn path_detail(inv: &Inventory, id: Uuid, label: &str) -> String {
+    let component = path_component(inv, id);
+    if component == label { String::new() } else { component }
 }
 
 /// The subfolders of `folder` in natural order of their names.
 pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
-    subfolders_with(inv, folder, breadcrumb_label)
+    subfolders_with(inv, folder, folder_name)
 }
 
 fn subfolders_with(inv: &Inventory, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<(Uuid, String)> {
@@ -391,7 +404,8 @@ pub(super) fn show(
         let mut chosen = None;
         menu::dropdown(&more, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for folder in path[..start].iter().rev() {
-                if menu::item(ui, p, "folder-filled", &breadcrumb_label(inv, *folder)) {
+                let name = folder_name(inv, *folder);
+                if menu::item_keys(ui, p, "folder-filled", &name, &path_detail(inv, *folder, &name)) {
                     chosen = Some(*folder);
                 }
             }
@@ -404,7 +418,11 @@ pub(super) fn show(
     for (n, folder) in path[start..].iter().enumerate() {
         let index = start + n;
         let last = index + 1 == path.len();
-        let name = breadcrumb_label(inv, *folder);
+        let name = folder_name(inv, *folder);
+        let detail = path_detail(inv, *folder, &name);
+        if !detail.is_empty() {
+            ui.add(egui::Label::new(egui::RichText::new(detail).monospace().size(11.0).color(p.muted)).extend());
+        }
         let link = if last {
             ui.add(
                 egui::Label::new(sheet::semibold(ui, &name, 13.0, p.ink))
@@ -434,7 +452,7 @@ pub(super) fn show(
         menu::dropdown(&chevron, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (id, name) in &children {
-                    if menu::check(ui, p, "folder-filled", name, Some(*id) == next, true) {
+                    if menu::check_keys(ui, p, "folder-filled", name, Some(*id) == next, true, &path_detail(inv, *id, name)) {
                         chosen = Some(*id);
                     }
                 }
@@ -533,9 +551,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         }
     }
     if tab && let Some((id, _)) = options.get(edit.pick.unwrap_or(0)) {
-        edit.text = format!("{}{SEPARATOR}", path_text(inv, base, *id));
-        edit.pick = None;
-        edit.focus = true;
+        edit.complete(inv, base, *id);
     }
     let field = egui::TextEdit::singleline(&mut edit.text)
         .id(ui.scope_id().with("inventory_path_field"))
@@ -552,6 +568,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         }
     }
     if r.changed() {
+        edit.completed = None;
         edit.missing = false;
         edit.pick = None;
     }
@@ -564,9 +581,10 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             .fixed_pos(below)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(420.0);
                     ui.set_min_width(r.rect.width().min(420.0));
                     for (n, (id, name)) in options.iter().enumerate() {
-                        if menu::check(ui, p, "folder-filled", name, edit.pick == Some(n), true) {
+                        if ui.add(egui::Button::selectable(edit.pick == Some(n), name).wrap()).clicked() {
                             chosen = Some(*id);
                         }
                     }
@@ -582,6 +600,13 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
     if enter_key {
         if let Some((id, _)) = edit.pick.and_then(|n| options.get(n)) {
             chosen = Some(*id);
+        } else if let Some(id) = edit.completed {
+            if !chain(inv, base, id).is_empty() {
+                chosen = Some(id);
+            } else {
+                edit.missing = true;
+                edit.focus = true;
+            }
         } else if let Some(matched) = resolve_match(inv, base, &edit.text, folder_name) {
             if let Some((parent, name)) = duplicates(inv, matched) {
                 st.path_edit = None;
@@ -954,6 +979,19 @@ mod tests {
         assert_eq!(ids("Habits/Shi"), [absolute]);
         assert_eq!(ids("Habits/Sho"), [relative, Uuid::from_u128(4)]);
         assert_eq!(ids("Habits/Ar"), [archive]);
+    }
+
+    #[test]
+    fn tab_keeps_the_selected_folder_when_a_literal_slash_shadows_its_path() {
+        let (mut inv, root) = tree();
+        let literal = folder(&mut inv, 20, 1, "Clothing/Shirts");
+        let nested = Uuid::from_u128(3);
+        let mut edit = PathEdit::new("~/Clothing/Sh".into());
+        edit.complete(&inv, root, nested);
+        assert_eq!(resolve(&inv, root, &edit.text), Some(literal));
+        assert_eq!(edit.completed, Some(nested));
+        assert_eq!(path_detail(&inv, Uuid::from_u128(2), "Habits"), "Clothing");
+        assert!(path_detail(&inv, literal, "Clothing/Shirts").is_empty());
     }
 
     #[test]
