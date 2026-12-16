@@ -14208,28 +14208,31 @@ impl Backend {
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
         if !self.external {
-            let drawn = match &wanted {
-                Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) => u64::from(s.width) * u64::from(s.height),
-                _ => 0,
+            let pixels = |s: &SnapshotSpec| Some(u64::from(s.width) * u64::from(s.height)).filter(|pixels| *pixels > 0);
+            let (drawn, film) = match &wanted {
+                Some(Capture::Snapshot(s)) => (pixels(s), None),
+                Some(Capture::Film(_, Some(s), _)) => (None, pixels(s)),
+                _ => (None, None),
             };
+            // (a photo's job gives its largest part with each of its frames)
+            let photo = params.photo_job.max(drawn);
             // (nor while the window's pipelines are still compiled back: it
             // would draw without the guides)
-            let pixels = params.photo_job.unwrap_or(0).max(drawn);
             let follows =
                 !self.rr_compiled || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
-            let film = params.film_job && matches!(&wanted, Some(Capture::Film(_, Some(_), _)));
-            let aside = self.capture_open.aside();
-            match self.capture_open.turn(self.capturing.then_some(pixels), film, params.film_job) {
-                Some(crate::dlss::CaptureTurn::Begins) => crate::dlss::snapshot_begins(memory_free, pixels, follows),
-                Some(crate::dlss::CaptureTurn::Ends) => {
+            let was = self.capture_open.drawing();
+            let turn = self
+                .capture_open
+                .turn(photo, film, params.film_job, memory_free.map(|(room, _)| room));
+            let now = self.capture_open.drawing();
+            match (turn, now) {
+                (Some(crate::dlss::CaptureTurn::Begins), Some(now)) => crate::dlss::snapshot_begins(memory_free, now.pixels, follows),
+                (Some(crate::dlss::CaptureTurn::Ends), _) => {
                     crate::dlss::snapshot_ends();
                     self.capture_ended = Some(Instant::now());
                 }
-                None => {}
-            }
-            if self.capture_open.aside() != aside {
-                let room = memory_free.map(|(room, _)| room);
-                crate::dlss::snapshot_aside(self.capture_open.aside().map(|pixels| (room, pixels)));
+                (None, Some(now)) if was != Some(now) => crate::dlss::snapshot_draws(now),
+                _ => {}
             }
         }
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();

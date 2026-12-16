@@ -2598,11 +2598,11 @@ mod imp {
         }
     }
 
-    /// A photo in the middle of a film, with `room` and `pixels` as for
-    /// [`snapshot_begins`] (none: the film's frames again): nothing is
-    /// decided, but what it is refused is counted by them.
-    pub(crate) fn snapshot_aside(photo: Option<(Option<i64>, u64)>) {
-        snapshot_rr().aside = photo;
+    /// Another photo or film is drawn now, under the decision of the last
+    /// [`snapshot_begins`]: what it is refused is counted by its own size
+    /// and the video memory free as it began.
+    pub(crate) fn snapshot_draws(drawing: super::Drawing) {
+        snapshot_rr().draws(drawing);
     }
 
     /// The capture that began is over.
@@ -3504,7 +3504,7 @@ mod imp {
             if !rr.refuse(std::time::Instant::now()) {
                 return;
             }
-            (rr.waits(), rr.drawing().0)
+            (rr.waits(), rr.drawing.room)
         };
         let until = match room.filter(|_| waits) {
             Some(room) => format!("until enough video memory is free ({} MB now), or Try again", room >> 20),
@@ -8293,7 +8293,7 @@ mod imp {
 
     pub(crate) fn snapshot_begins(_: Option<(i64, std::time::Instant)>, _: u64, _: bool) {}
 
-    pub(crate) fn snapshot_aside(_: Option<(Option<i64>, u64)>) {}
+    pub(crate) fn snapshot_draws(_: super::Drawing) {}
 
     pub(crate) fn snapshot_ends() {}
 
@@ -8767,14 +8767,9 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
     allow(dead_code, reason = "builds with DLSS only")
 )]
 struct SnapshotRr {
-    /// The video memory free as the capture under way began, in bytes,
-    /// negative past the budget (none without a reading), and the pixels of
-    /// its largest part.
-    room: Option<i64>,
-    pixels: u64,
-    /// The same for the photo taken in the middle of the film under way: it
-    /// draws as the film does, but what it is refused is its own size.
-    aside: Option<(Option<i64>, u64)>,
+    /// What is drawn now, and refused when it is: a photo and a film under
+    /// way at once, one decision for both, take turns.
+    drawing: Drawing,
     /// The largest part the capture under way drew with Ray
     /// Reconstruction, 0 for none.
     drew: u64,
@@ -8811,9 +8806,7 @@ enum SnapshotRrChange {
 )]
 impl SnapshotRr {
     const NEW: Self = Self {
-        room: None,
-        pixels: 0,
-        aside: None,
+        drawing: Drawing { room: None, pixels: 0 },
         drew: 0,
         refused: None,
         held: false,
@@ -8862,7 +8855,7 @@ impl SnapshotRr {
     /// after a refusal ([`Self::need`]) is counted to it, not to now.
     fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool, read: std::time::Instant) -> Option<SnapshotRrChange> {
         self.ends();
-        (self.room, self.pixels) = (room, pixels);
+        self.drawing = Drawing { room, pixels };
         self.refused?;
         let fits = self.need(pixels, read).zip(room);
         let was = self.held;
@@ -8884,10 +8877,9 @@ impl SnapshotRr {
         self.held = true;
         self.drew = 0;
         let (before, times) = self.refused.map_or((0, 0), |r| (r.pixels, r.times));
-        let (room, drawing) = self.drawing();
-        let pixels = before.max(drawing);
+        let pixels = before.max(self.drawing.pixels);
         self.refused = Some(SnapshotRefused {
-            room: room.map(|room| scaled(room, pixels, drawing)),
+            room: self.drawing.room.map(|room| scaled(room, pixels, self.drawing.pixels)),
             pixels,
             times: times + 1,
             at: now,
@@ -8895,10 +8887,9 @@ impl SnapshotRr {
         true
     }
 
-    /// The video memory what is drawn now began with, and the pixels of its
-    /// largest part.
-    fn drawing(&self) -> (Option<i64>, u64) {
-        self.aside.unwrap_or((self.room, self.pixels))
+    /// Another photo or film under the same decision (`snapshot_draws`).
+    fn draws(&mut self, drawing: Drawing) {
+        self.drawing = drawing;
     }
 
     /// A part of `pixels` drew with Ray Reconstruction.
@@ -8912,7 +8903,6 @@ impl SnapshotRr {
     /// later one refused would count from one again ([`Self::TRIES`]).
     fn ends(&mut self) {
         let drew = std::mem::take(&mut self.drew);
-        self.aside = None;
         if !self.held && drew > 0 && self.refused.is_some_and(|r| drew >= r.pixels) {
             self.refused = None;
         }
@@ -8927,9 +8917,27 @@ impl SnapshotRr {
     }
 }
 
+/// A photo or a film, for the captures' Ray Reconstruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Drawing {
+    /// The video memory free as it began, in bytes, negative past the
+    /// budget (none without a reading).
+    pub room: Option<i64>,
+    /// The pixels of its largest part.
+    pub pixels: u64,
+}
+
+impl Drawing {
+    /// `before` while it has the same pixels, else one that begins now.
+    fn goes_on(before: Option<Self>, pixels: u64, room: Option<i64>) -> Self {
+        before.filter(|d| d.pixels == pixels).unwrap_or(Self { room, pixels })
+    }
+}
+
 /// The photo, film or 360° capture under way, for the captures' Ray
-/// Reconstruction: what begins a new decision ([`snapshot_begins`]) and
-/// what ends it ([`snapshot_ends`]).
+/// Reconstruction: what begins a new decision ([`snapshot_begins`]), what
+/// ends it ([`snapshot_ends`]), and what is drawn under it
+/// ([`snapshot_draws`]).
 #[derive(Default)]
 pub(crate) struct CaptureOpen(Option<OpenCapture>);
 
@@ -8939,9 +8947,12 @@ struct OpenCapture {
     /// a film rendered to files: one decision from its first frame to its
     /// last, the window's frames and the photos between them included
     film: bool,
-    /// the largest part's pixels of the photos in the middle of that film,
-    /// while they are what is drawn now
-    aside: Option<u64>,
+    /// the photo under way, the film's frames between its parts included
+    photo: Option<Drawing>,
+    /// the film's frames, the photos between them included
+    frames: Option<Drawing>,
+    /// the one of the two drawn now
+    drawing: Drawing,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -8955,32 +8966,47 @@ impl CaptureOpen {
         self.0.is_some()
     }
 
-    /// The pixels of the photo in the middle of a film, were it the last
-    /// capture drawn (`snapshot_aside`).
-    pub(crate) fn aside(&self) -> Option<u64> {
-        self.0.as_ref().and_then(|open| open.aside)
+    /// What is drawn now, what a refusal counts by.
+    pub(crate) fn drawing(&self) -> Option<Drawing> {
+        self.0.as_ref().map(|open| open.drawing)
     }
 
-    /// A frame: `capture`, the pixels of the largest part of what it
-    /// captures offscreen (none: the window's), `film` when that is a
-    /// frame of the film rendered to files, `film_job` while one is.
-    pub(crate) fn turn(&mut self, capture: Option<u64>, film: bool, film_job: bool) -> Option<CaptureTurn> {
-        match (capture, &mut self.0) {
-            // (larger than what is under way: a photo saved as its preview
-            // ends, with no window frame between them; not one taken in the
-            // middle of a film, which goes on as its first frame began)
-            (Some(pixels), Some(open)) if pixels <= open.pixels || (open.film && film_job) => {
-                open.aside = (open.film && film_job && !film).then(|| pixels.max(open.aside.unwrap_or(0)));
-                open.film |= film;
-                None
+    /// A frame, with `room` bytes of video memory free: `photo`, the pixels
+    /// of the largest part of the photo under way (its job, from one part to
+    /// the next), `film`, those of the film's frame it captures (neither:
+    /// the window's), `film_job` while a film is rendered to files.
+    pub(crate) fn turn(&mut self, photo: Option<u64>, film: Option<u64>, film_job: bool, room: Option<i64>) -> Option<CaptureTurn> {
+        let Some(pixels) = film.or(photo) else {
+            if !film_job {
+                return self.0.take().map(|_| CaptureTurn::Ends);
             }
-            (Some(pixels), open) => {
-                *open = Some(OpenCapture { pixels, film, aside: None });
-                Some(CaptureTurn::Begins)
+            // (between two of the film's frames: the photo there was is over)
+            if let Some(open) = &mut self.0 {
+                open.photo = None;
             }
-            (None, open) if !film_job => open.take().map(|_| CaptureTurn::Ends),
-            (None, _) => None,
-        }
+            return None;
+        };
+        let before = self.0.take();
+        let was_photo = before.as_ref().and_then(|open| open.photo);
+        // (larger than what is under way begins anew: a photo saved as its
+        // preview ends, with no window frame between them; not one taken in
+        // the middle of a film, which goes on as its first frame began)
+        let before = before.filter(|open| pixels <= open.pixels || (open.film && film_job));
+        let begins = before.is_none();
+        let goes_on = |before: Option<Drawing>, pixels| Drawing::goes_on(before, pixels, room);
+        // (what begins anew is read anew; a photo a larger film begins in
+        // the middle of is the one it was)
+        let photo = photo.map(|pixels| goes_on(was_photo.filter(|_| !begins || film.is_some()), pixels));
+        let was_frames = before.as_ref().and_then(|open| open.frames);
+        let frames = film.map(|pixels| goes_on(was_frames, pixels)).or(was_frames);
+        self.0 = Some(OpenCapture {
+            pixels: before.as_ref().map_or(pixels, |open| open.pixels),
+            film: before.is_some_and(|open| open.film) || (film.is_some() && film_job),
+            photo,
+            frames,
+            drawing: film.and(frames).or(photo).unwrap_or(Drawing { room, pixels }),
+        });
+        begins.then_some(CaptureTurn::Begins)
     }
 }
 
@@ -8999,7 +9025,7 @@ pub(crate) use imp::{
     Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_aside, snapshot_begins, snapshot_ends,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_draws, snapshot_ends,
     snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -9194,7 +9220,7 @@ impl DlssExposure {
 
 #[cfg(test)]
 mod snapshot_rr_tests {
-    use super::{CaptureOpen, CaptureTurn, SnapshotRr, SnapshotRrChange};
+    use super::{CaptureOpen, CaptureTurn, Drawing, SnapshotRr, SnapshotRrChange};
     use std::time::{Duration, Instant};
 
     const MB: i64 = 1 << 20;
@@ -9398,18 +9424,32 @@ mod snapshot_rr_tests {
         assert!(!rr.held);
     }
 
+    /// A frame that captures `capture` pixels, `film` when they are the
+    /// film's.
+    fn turn(open: &mut CaptureOpen, capture: Option<u64>, film: bool, film_job: bool) -> Option<CaptureTurn> {
+        let (photo, frame) = if film { (None, capture) } else { (capture, None) };
+        open.turn(photo, frame, film_job, None)
+    }
+
+    fn drawing(mb: i64, pixels: u64) -> Drawing {
+        Drawing {
+            room: Some(mb * MB),
+            pixels,
+        }
+    }
+
     #[test]
     fn a_photo_in_the_middle_of_a_film_decides_nothing() {
         let mut open = CaptureOpen::default();
-        assert_eq!(open.turn(Some(PREVIEW), true, true), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PREVIEW), true, true), Some(CaptureTurn::Begins));
         // the window's frame, a larger photo, the film's next frame
-        assert_eq!(open.turn(None, false, true), None);
-        assert_eq!(open.turn(Some(PHOTO), false, true), None);
-        assert_eq!(open.turn(Some(PREVIEW), true, true), None);
+        assert_eq!(turn(&mut open, None, false, true), None);
+        assert_eq!(turn(&mut open, Some(PHOTO), false, true), None);
+        assert_eq!(turn(&mut open, Some(PREVIEW), true, true), None);
         // the film over, it ends with the window's frame
-        assert_eq!(open.turn(None, false, false), Some(CaptureTurn::Ends));
+        assert_eq!(turn(&mut open, None, false, false), Some(CaptureTurn::Ends));
         assert!(!open.is_open());
-        assert_eq!(open.turn(None, false, false), None);
+        assert_eq!(turn(&mut open, None, false, false), None);
     }
 
     /// Refused at its own size, a smaller film drawn since does not end it.
@@ -9417,24 +9457,25 @@ mod snapshot_rr_tests {
     fn a_photo_refused_in_the_middle_of_a_film_counts_by_its_own_size() {
         let now = Instant::now();
         let mut open = CaptureOpen::default();
-        open.turn(Some(PREVIEW), true, true);
-        assert_eq!(open.aside(), None);
+        turn(&mut open, Some(PREVIEW), true, true);
+        assert_eq!(open.drawing().map(|d| d.pixels), Some(PREVIEW));
         // a photo's preview, the photo itself, a smaller last part of it
         // and the film's next frame
-        for (pixels, film, aside) in [
-            (PREVIEW, false, Some(PREVIEW)),
-            (PHOTO, false, Some(PHOTO)),
-            (PREVIEW, false, Some(PHOTO)),
-            (PREVIEW, true, None),
+        // (a photo's job gives its largest part with each of them)
+        for (photo, film, drawing) in [
+            (Some(PREVIEW), None, PREVIEW),
+            (Some(PHOTO), None, PHOTO),
+            (Some(PHOTO), None, PHOTO),
+            (None, Some(PREVIEW), PREVIEW),
         ] {
-            assert_eq!(open.turn(Some(pixels), film, true), None);
-            assert_eq!(open.aside(), aside);
+            assert_eq!(open.turn(photo, film, true, None), None);
+            assert_eq!(open.drawing().map(|d| d.pixels), Some(drawing));
         }
 
         let mut rr = SnapshotRr::NEW;
         rr.begins(Some(8000 * MB), PREVIEW, false, now);
         rr.drawn(PREVIEW);
-        rr.aside = Some((Some(7000 * MB), PHOTO));
+        rr.draws(drawing(7000, PHOTO));
         assert!(rr.refuse(now));
         rr.ends();
         assert_eq!(rr.refused.map(|r| (r.pixels, r.room)), Some((PHOTO, Some(7000 * MB))));
@@ -9448,8 +9489,8 @@ mod snapshot_rr_tests {
         // and a film's own refusal after its photo is the film's
         let mut rr = SnapshotRr::NEW;
         rr.begins(Some(8000 * MB), PREVIEW, false, now);
-        rr.aside = Some((Some(7000 * MB), PHOTO));
-        rr.aside = None;
+        rr.draws(drawing(7000, PHOTO));
+        rr.draws(drawing(8000, PREVIEW));
         assert!(rr.refuse(now));
         assert_eq!(rr.refused.map(|r| (r.pixels, r.room)), Some((PREVIEW, Some(8000 * MB))));
     }
@@ -9472,16 +9513,71 @@ mod snapshot_rr_tests {
     fn a_larger_capture_decides_anew() {
         let mut open = CaptureOpen::default();
         // a photo saved as its preview ends, its parts, then the window
-        assert_eq!(open.turn(Some(PREVIEW), false, false), Some(CaptureTurn::Begins));
-        assert_eq!(open.turn(Some(PHOTO), false, false), Some(CaptureTurn::Begins));
-        assert_eq!(open.turn(Some(PHOTO), false, false), None);
-        assert_eq!(open.turn(None, false, false), Some(CaptureTurn::Ends));
+        assert_eq!(turn(&mut open, Some(PREVIEW), false, false), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PHOTO), false, false), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PHOTO), false, false), None);
+        assert_eq!(turn(&mut open, None, false, false), Some(CaptureTurn::Ends));
         // a film that starts under a smaller photo, and a larger photo
         // right after the film
-        assert_eq!(open.turn(Some(PREVIEW), false, true), Some(CaptureTurn::Begins));
-        assert_eq!(open.turn(Some(PHOTO), true, true), Some(CaptureTurn::Begins));
-        assert_eq!(open.turn(Some(PHOTO + 1), false, true), None);
-        assert_eq!(open.turn(Some(PHOTO + 1), false, false), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PREVIEW), false, true), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PHOTO), true, true), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some(PHOTO + 1), false, true), None);
+        assert_eq!(turn(&mut open, Some(PHOTO + 1), false, false), Some(CaptureTurn::Begins));
+    }
+    /// Each photo between two of a film's frames counts by its own size and
+    /// the video memory it began with, the smaller one after the larger too,
+    /// with the window's frame between them or none.
+    #[test]
+    fn two_photos_between_a_films_frames_count_each_by_its_own() {
+        for window_between in [true, false] {
+            let mut open = CaptureOpen::default();
+            open.turn(None, Some(PREVIEW), true, Some(300 * MB));
+            open.turn(Some(PHOTO), None, true, Some(7000 * MB));
+            assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+            if window_between {
+                open.turn(None, None, true, Some(400 * MB));
+            }
+            assert_eq!(open.turn(Some(PREVIEW), None, true, Some(310 * MB)), None);
+            assert_eq!(open.drawing(), Some(drawing(310, PREVIEW)));
+        }
+        // the same size again is another photo after the window's frame
+        let mut open = CaptureOpen::default();
+        open.turn(None, Some(PREVIEW), true, Some(300 * MB));
+        open.turn(Some(PHOTO), None, true, Some(7000 * MB));
+        open.turn(None, None, true, Some(400 * MB));
+        open.turn(Some(PHOTO), None, true, Some(6000 * MB));
+        assert_eq!(open.drawing(), Some(drawing(6000, PHOTO)));
+    }
+
+    /// A film started between the parts of a larger photo draws as the photo
+    /// does, and counts by its own size and start; the photo's next parts
+    /// count by the photo's.
+    #[test]
+    fn a_film_started_during_a_photo_counts_by_its_own_size() {
+        let mut open = CaptureOpen::default();
+        assert_eq!(open.turn(Some(PHOTO), None, false, Some(7000 * MB)), Some(CaptureTurn::Begins));
+        for _ in 0..2 {
+            assert_eq!(open.turn(Some(PHOTO), Some(PREVIEW), true, Some(3000 * MB)), None);
+            assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
+            assert_eq!(open.turn(Some(PHOTO), None, true, Some(2000 * MB)), None);
+            assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+        }
+        // the photo over, the film's frames go on as they began
+        assert_eq!(open.turn(None, None, true, Some(5000 * MB)), None);
+        assert_eq!(open.turn(None, Some(PREVIEW), true, Some(5000 * MB)), None);
+        assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
+        assert_eq!(open.turn(None, None, false, None), Some(CaptureTurn::Ends));
+
+        // a film larger than the photo decides anew, the photo stays its own
+        let mut open = CaptureOpen::default();
+        open.turn(Some(PREVIEW), None, false, Some(7000 * MB));
+        assert_eq!(
+            open.turn(Some(PREVIEW), Some(PHOTO), true, Some(6000 * MB)),
+            Some(CaptureTurn::Begins)
+        );
+        assert_eq!(open.drawing(), Some(drawing(6000, PHOTO)));
+        open.turn(Some(PREVIEW), None, true, Some(2000 * MB));
+        assert_eq!(open.drawing(), Some(drawing(7000, PREVIEW)));
     }
 }
 
