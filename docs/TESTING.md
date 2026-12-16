@@ -16007,10 +16007,11 @@ What the inventory must show with these scenarios:
   super resolution and Preferences shows the refusal and Try again.
   `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos and
   films alone, as full video memory does: the features made for them are
-  counted from 1 (a line in the log each, the preview's and each part's), and
-  those from `<from>` to `<to>` are refused. The window keeps Ray
+  counted from 1 (a line in the log each, the preview's too; the equal parts
+  of a photo share one), and those from `<from>` to `<to>` are refused. The window keeps Ray
   Reconstruction; the log says what the refusal waits for, and then
-  `tried again` or `not tried` as a photo begins.
+  `tried again` or `not tried` as a photo begins. Memory another program
+  lets go counts 60 s later (the budget is the lowest of that long).
   `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` takes the demo's photo again and
   again, to see a later one.
 - **DLSS's exposure: `AURORA_DLSS_EXPOSURE=dlss`** (`dlss` feature,

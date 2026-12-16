@@ -2578,7 +2578,7 @@ mod imp {
     /// largest part's; `follows`: it came right after another, whose
     /// super resolution it keeps ([`super::SnapshotRr::begins`]).
     pub(crate) fn snapshot_begins(room: Option<i64>, pixels: u64, follows: bool) {
-        let change = snapshot_rr().begins(room, pixels, follows);
+        let change = snapshot_rr().begins(room, pixels, follows, std::time::Instant::now());
         let mb = |bytes: i64| bytes >> 20;
         match change {
             Some(super::SnapshotRrChange::Tried { room, need }) => log::info!(
@@ -3488,13 +3488,13 @@ mod imp {
     fn snapshot_refusal(why: &str) {
         let (waits, room) = {
             let mut rr = snapshot_rr();
-            if !rr.refuse() {
+            if !rr.refuse(std::time::Instant::now()) {
                 return;
             }
             (rr.waits(), rr.room)
         };
         let until = match room.filter(|_| waits) {
-            Some(room) => format!("until more than the {} MB of video memory of now is free, or Try again", room >> 20),
+            Some(room) => format!("until enough video memory is free ({} MB now), or Try again", room >> 20),
             None => String::from("until Try again"),
         };
         log::warn!("DLSS: Ray Reconstruction for a snapshot: {why}: super resolution draws the snapshots from here, {until}");
@@ -8741,7 +8741,8 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 /// Ray Reconstruction for the photos, films and 360° captures once it was
 /// refused for one (its render targets, its guides, its feature or its
 /// evaluate): they draw super resolution, then try it again by themselves as
-/// one begins with enough more video memory free. Decided as a capture
+/// one begins with enough more video memory free, or once, a minute later,
+/// with three quarters as much. Decided as a capture
 /// begins and never during one: its parts all draw the same way.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -8770,6 +8771,8 @@ struct SnapshotRefused {
     /// The largest part refused.
     pixels: u64,
     times: u32,
+    /// When it was refused, the last time.
+    at: std::time::Instant,
 }
 
 /// What a capture's start changed, for the log, in bytes.
@@ -8801,23 +8804,33 @@ impl SnapshotRr {
     const TRIES: u32 = 3;
 
     /// The video memory a capture whose largest part has `pixels` waits
-    /// for: the refused one's by the pixels, and the margin. None: nothing
-    /// to wait for, only Try again or another model ends the refusal.
-    fn need(&self, pixels: u64) -> Option<i64> {
+    /// for at `now`: the refused one's by the pixels, and the margin. The
+    /// first refusal, once its readings have left the sampler's window, asks
+    /// for three quarters of what there was: another program may have taken
+    /// the memory for a moment, between a reading and the refusal, and what
+    /// comes back is then never more than before, less what the viewer took
+    /// since (a photo leaves it 1 to 2 GB larger). None: nothing to wait
+    /// for, only Try again or another model ends the refusal.
+    fn need(&self, pixels: u64, now: std::time::Instant) -> Option<i64> {
         let refused = self.refused.filter(|r| r.times < Self::TRIES)?;
         let room = scaled(refused.room?, pixels, refused.pixels);
-        Some(room.saturating_add(Self::MARGIN))
+        let settled = refused.times == 1 && now.saturating_duration_since(refused.at) > crate::vram::BUDGET_WINDOW;
+        Some(if settled {
+            (room / 4 * 3).max(Self::MARGIN)
+        } else {
+            room.saturating_add(Self::MARGIN)
+        })
     }
 
     fn waits(&self) -> bool {
-        self.need(1).is_some()
+        self.refused.is_some_and(|r| r.times < Self::TRIES && r.room.is_some())
     }
 
     /// A capture begins (`snapshot_begins`).
-    fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool) -> Option<SnapshotRrChange> {
+    fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool, now: std::time::Instant) -> Option<SnapshotRrChange> {
         (self.room, self.pixels) = (room, pixels);
         self.refused?;
-        let fits = self.need(pixels).zip(room);
+        let fits = self.need(pixels, now).zip(room);
         let was = self.held;
         self.held = fits.is_none_or(|(need, room)| room < need) || (was && follows);
         let (need, room) = fits.filter(|_| was != self.held)?;
@@ -8830,7 +8843,7 @@ impl SnapshotRr {
 
     /// Ray Reconstruction refused for the capture under way: super
     /// resolution draws the rest of it. Whether this is news.
-    fn refuse(&mut self) -> bool {
+    fn refuse(&mut self, now: std::time::Instant) -> bool {
         if self.held {
             return false;
         }
@@ -8841,6 +8854,7 @@ impl SnapshotRr {
             room: self.room.map(|room| scaled(room, pixels, self.pixels)),
             pixels,
             times: times + 1,
+            at: now,
         });
         true
     }
@@ -9072,6 +9086,7 @@ impl DlssExposure {
 #[cfg(test)]
 mod snapshot_rr_tests {
     use super::{SnapshotRr, SnapshotRrChange};
+    use std::time::{Duration, Instant};
 
     const MB: i64 = 1 << 20;
     /// The Photo window's preview, and a large photo's part.
@@ -9079,25 +9094,26 @@ mod snapshot_rr_tests {
     const PHOTO: u64 = 2688 * 2048;
 
     /// A photo refused with `room` MB free.
-    fn refused_photo(room: Option<i64>) -> SnapshotRr {
+    fn refused_photo(room: Option<i64>, now: Instant) -> SnapshotRr {
         let mut rr = SnapshotRr::NEW;
-        assert_eq!(rr.begins(room.map(|r| r * MB), PHOTO, false), None);
+        assert_eq!(rr.begins(room.map(|r| r * MB), PHOTO, false, now), None);
         assert!(!rr.held, "nothing is held before a refusal");
-        assert!(rr.refuse());
-        assert!(rr.held && !rr.refuse(), "the photo's next parts are refused no second time");
+        assert!(rr.refuse(now));
+        assert!(rr.held && !rr.refuse(now), "the photo's next parts are refused no second time");
         rr
     }
 
     #[test]
     fn a_refused_photo_is_tried_again_with_more_memory_free() {
-        let mut rr = refused_photo(Some(300));
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
         assert!(rr.waits());
         // the same room, and one short of the margin: not tried
-        rr.begins(Some(300 * MB), PHOTO, false);
+        rr.begins(Some(300 * MB), PHOTO, false, now);
         assert!(rr.held);
-        rr.begins(Some(556 * MB - 1), PHOTO, false);
+        rr.begins(Some(556 * MB - 1), PHOTO, false, now);
         assert!(rr.held);
-        let tried = rr.begins(Some(556 * MB), PHOTO, false);
+        let tried = rr.begins(Some(556 * MB), PHOTO, false, now);
         assert_eq!(
             tried,
             Some(SnapshotRrChange::Tried {
@@ -9109,20 +9125,21 @@ mod snapshot_rr_tests {
         // drawn at that size, the refusal is over
         rr.drawn(PHOTO);
         assert_eq!(rr.refused, None);
-        rr.begins(Some(10 * MB), PHOTO, false);
+        rr.begins(Some(10 * MB), PHOTO, false, now);
         assert!(!rr.held);
     }
 
     #[test]
     fn a_previews_success_leaves_the_photos_refusal() {
-        let mut rr = refused_photo(Some(1000));
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(1000), now);
         // a seventh of the pixels, a seventh of the room, and the margin
-        rr.begins(Some(1000 * MB), PREVIEW, false);
+        rr.begins(Some(1000 * MB), PREVIEW, false, now);
         assert!(!rr.held);
         rr.drawn(PREVIEW);
         assert!(rr.refused.is_some(), "a preview says nothing of a photo");
         // the next photo, with the same room, is held before it starts
-        let held = rr.begins(Some(1000 * MB), PHOTO, false);
+        let held = rr.begins(Some(1000 * MB), PHOTO, false, now);
         assert_eq!(
             held,
             Some(SnapshotRrChange::Held {
@@ -9135,60 +9152,90 @@ mod snapshot_rr_tests {
 
     #[test]
     fn a_capture_right_after_another_is_not_tried_again() {
+        let now = Instant::now();
         // a film's frames, a burst of photos: no compile between them
-        let mut rr = refused_photo(Some(300));
-        rr.begins(Some(9000 * MB), PHOTO, true);
+        let mut rr = refused_photo(Some(300), now);
+        rr.begins(Some(9000 * MB), PHOTO, true, now);
         assert!(rr.held);
-        rr.begins(Some(9000 * MB), PHOTO, false);
+        rr.begins(Some(9000 * MB), PHOTO, false, now);
         assert!(!rr.held);
         // but one that does not fit is held at once
-        rr.begins(Some(300 * MB), PHOTO, true);
+        rr.begins(Some(300 * MB), PHOTO, true, now);
         assert!(rr.held);
     }
 
     #[test]
     fn each_refusal_asks_for_more_and_the_third_waits_for_try_again() {
-        let mut rr = refused_photo(Some(300));
-        rr.begins(Some(600 * MB), PHOTO, false);
-        assert!(rr.refuse());
-        assert_eq!(rr.need(PHOTO), Some(856 * MB));
-        rr.begins(Some(900 * MB), PHOTO, false);
-        assert!(rr.refuse());
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        rr.begins(Some(600 * MB), PHOTO, false, now);
+        assert!(rr.refuse(now));
+        assert_eq!(rr.need(PHOTO, now), Some(856 * MB));
+        rr.begins(Some(900 * MB), PHOTO, false, now);
+        assert!(rr.refuse(now));
         assert!(!rr.waits());
-        rr.begins(Some(90_000 * MB), PREVIEW, false);
+        rr.begins(Some(90_000 * MB), PREVIEW, false, now);
         assert!(rr.held);
         assert!(rr.forget());
         assert!(!rr.held && !rr.forget());
-        rr.begins(Some(0), PHOTO, false);
+        rr.begins(Some(0), PHOTO, false, now);
         assert!(!rr.held);
     }
 
     #[test]
     fn a_refused_preview_keeps_the_photos_size() {
-        let mut rr = refused_photo(Some(0));
-        rr.begins(Some(256 * MB), PREVIEW, false);
-        assert!(rr.refuse());
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(0), now);
+        rr.begins(Some(256 * MB), PREVIEW, false, now);
+        assert!(rr.refuse(now));
         let refused = rr.refused.expect("refused twice");
         assert_eq!((refused.pixels, refused.times), (PHOTO, 2));
-        assert_eq!(rr.need(PREVIEW), Some(512 * MB));
-        assert_eq!(rr.need(PHOTO), Some(2048 * MB));
+        assert_eq!(rr.need(PREVIEW, now), Some(512 * MB));
+        assert_eq!(rr.need(PHOTO, now), Some(2048 * MB));
         // (and a preview drawn does not end it)
-        rr.begins(Some(512 * MB), PREVIEW, false);
+        rr.begins(Some(512 * MB), PREVIEW, false, now);
         rr.drawn(PREVIEW);
         assert!(rr.refused.is_some());
     }
 
     #[test]
     fn without_a_reading_a_refusal_stays() {
-        let mut rr = refused_photo(None);
+        let now = Instant::now();
+        let mut rr = refused_photo(None, now);
         assert!(!rr.waits());
-        rr.begins(Some(90_000 * MB), PHOTO, false);
+        rr.begins(Some(90_000 * MB), PHOTO, false, now);
         assert!(rr.held);
         // and one lost later leaves it too
-        let mut rr = refused_photo(Some(-200));
-        assert_eq!(rr.need(PHOTO), Some(256 * MB), "past the budget counts as none free");
-        rr.begins(None, PHOTO, false);
+        let mut rr = refused_photo(Some(-200), now);
+        assert_eq!(rr.need(PHOTO, now), Some(256 * MB), "past the budget counts as none free");
+        rr.begins(None, PHOTO, false, now);
         assert!(rr.held && rr.waits());
+    }
+
+    /// Memory taken for a moment by another program: free again, it is
+    /// what it was before the refusal, less what the viewer took since.
+    #[test]
+    fn a_minute_later_three_quarters_of_the_memory_is_enough_once() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(61);
+        let mut rr = refused_photo(Some(8000), now);
+        rr.begins(Some(7900 * MB), PHOTO, false, now + Duration::from_secs(59));
+        assert!(rr.held, "the readings of the refusal still count");
+        rr.begins(Some(5900 * MB), PHOTO, false, later);
+        assert!(rr.held, "much less than before");
+        rr.begins(Some(6000 * MB), PHOTO, false, later);
+        assert!(!rr.held);
+        // refused again, time alone tries it no more
+        assert!(rr.refuse(later));
+        let much_later = later + Duration::from_secs(3600);
+        rr.begins(Some(6200 * MB), PHOTO, false, much_later);
+        assert!(rr.held && rr.waits());
+        rr.begins(Some(6256 * MB), PHOTO, false, much_later);
+        assert!(!rr.held);
+        // and never on a card with next to nothing free
+        let mut rr = refused_photo(Some(100), now);
+        rr.begins(Some(200 * MB), PHOTO, false, later);
+        assert!(rr.held);
     }
 }
 

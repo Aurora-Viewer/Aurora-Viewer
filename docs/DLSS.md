@@ -281,7 +281,10 @@ face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
 draws super resolution until one begins with enough more video memory
 free: 256 MB more than the refused one began with, that room counted by the
-pixels of each one's largest part. Ray Reconstruction is then tried again by itself,
+pixels of each one's largest part. A minute after a first refusal, three quarters
+of what was free then is enough, once: another program may have taken the
+memory for a moment. (Memory another program lets go counts after 60 seconds: the viewer
+goes by the lowest budget of that long.) Ray Reconstruction is then tried again by itself,
 for the whole photo, film or 360° capture, never from one of its parts to
 the next, nor for one that begins within two seconds of the last. A smaller
 capture that draws with it (the Photo window's preview) leaves the larger
