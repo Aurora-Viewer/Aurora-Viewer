@@ -64,7 +64,7 @@ const ROLLOFF: f32 = 1.0;
 const UNDERWATER_ROLLOFF: f32 = 5.0;
 /// A one-shot sound not loaded by then is dropped (a late sound would be
 /// out of place).
-const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const ONE_SHOT_PATIENCE: Duration = Duration::from_secs(10);
 /// Decoded sounds kept in memory besides the interface ones: the oldest
 /// unused goes first past this count (LL_MAX_AUDIO_BUFFERS and
 /// LLAudioEngine::getFreeBuffer, llaudio/llaudioengine.cpp)...
@@ -591,6 +591,21 @@ impl SoundManager {
             && s.flags & FLAG_LOOP != 0
             && s.sound == sound
             && (s.playing.is_some() || s.pending.is_some())
+        {
+            s.gain = gain;
+            return;
+        }
+        // a pending one-shot re-applied unchanged (every object update
+        // re-applies its sound): only the volume changes, so its
+        // deadline stays the first ask instead of sliding with each
+        // re-send across a string of crossings
+        if flags & FLAG_LOOP == 0
+            && let Some(s) = self.sources.get_mut(&object)
+            && s.flags & FLAG_LOOP == 0
+            && s.sound == sound
+            && s.flags == flags
+            && s.playing.is_none()
+            && s.pending.is_some()
         {
             s.gain = gain;
             return;
@@ -1123,12 +1138,11 @@ impl SoundManager {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
                 if waiting && s.pending.is_none() {
-                    s.pending = Some(now);
-                    if was_playing && s.flags & FLAG_LOOP == 0 {
-                        // an interrupted one-shot restarts within a fresh
-                        // patience from here (not from its first request)
-                        s.asked = now;
-                    }
+                    // a one-shot keeps its first ask as its deadline: an
+                    // interrupted restart expires with the original
+                    // request instead of gaining a fresh patience here
+                    // (and again at the next crossing)
+                    s.pending = Some(if s.flags & FLAG_LOOP != 0 { now } else { s.asked });
                 }
                 continue;
             };
@@ -2460,6 +2474,45 @@ mod tests {
         sounds.reconcile_dropped(&[loop_voice], now + Duration::from_secs(60));
         sounds.update(None, &world, &listener, now + Duration::from_secs(60));
         assert!(sounds.sources[&root].playing.is_some(), "the loop restarted");
+    }
+
+    /// A pending one-shot re-applied unchanged (every object update
+    /// re-applies its sound while its object is unplaced at a crossing)
+    /// keeps its first deadline: placed again after the patience, it
+    /// does not start late.
+    #[test]
+    fn a_pending_oneshot_reapplied_unchanged_keeps_its_deadline() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        // the parent has not arrived: the child stays unplaced
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let oneshot = Uuid::from_u128(53);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
+        // re-applied unchanged, as the next object updates do
+        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        sounds.update(None, &world, &listener, now + Duration::from_secs(9));
+        assert!(sounds.sources[&child].pending.is_some(), "still pending inside its patience");
+        // the parent arrives after the original deadline: no late start,
+        // however often the sound was re-applied meanwhile
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        sounds.update(None, &world, &listener, now + Duration::from_secs(11));
+        assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
+        assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
     }
 
     /// A one-shot that already ended while its object was missing is not
