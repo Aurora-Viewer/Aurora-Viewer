@@ -787,9 +787,10 @@ fn env_snow() -> Option<f32> {
 
 /// How high over my avatar (or the ground under the camera, the higher of
 /// the two) the camera may go before what falls starts to fade, and where
-/// it is gone (m). The camera's own reach (496 m from what it looks at,
-/// camera/mod.rs) stays under it: only a camera freed of its constraints,
-/// the flycam or a far-off view leaves the weather.
+/// it is gone (m). The camera's own reach around my avatar (496 m,
+/// camera/mod.rs) stays under it: a camera freed of its constraints, the
+/// flycam, or one zoomed out from something high above me leaves the
+/// weather.
 const FALL_SEEN_HEIGHT: (f32, f32) = (500.0, 1000.0);
 /// The same across (m): past every draw distance (1,024 m at most), where
 /// nothing of my avatar's surroundings is drawn but the far terrain.
@@ -920,6 +921,8 @@ fn env_rain() -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn what_falls_fades_as_the_camera_leaves_my_avatar_s_weather() {
         use glam::Vec3;
@@ -953,8 +956,6 @@ mod tests {
         assert_eq!(fall_seen(Vec3::NAN, me, 21.0), 1.0);
         assert_eq!(fall_seen(me + Vec3::Z * 10.0, me, f32::NAN), 1.0);
     }
-
-    use super::*;
 
     #[test]
     fn a_teleport_cleans_up_unless_rain_or_snow_is_falling() {
