@@ -4203,6 +4203,10 @@ impl App {
                 .login_form
                 .mfa_authorization
                 .as_ref()
+                // only this account's (one read for another may still be shown)
+                .filter(|_| {
+                    self.login_form.mfa_for.as_ref() == Some(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
+                })
                 .filter(|authorization| self.login_form.remember_mfa && authorization.valid_at(crate::credentials::now()))
                 .map_or_else(String::new, |authorization| authorization.hash.clone()),
             mac,
@@ -5130,7 +5134,8 @@ impl App {
                 }
                 if mfa_required {
                     // A server challenge invalidates this account's authorization only.
-                    self.login_form.mfa_authorization = None;
+                    let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    self.login_form.mfa_forgotten(key);
                     if !self.demo {
                         crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
                     }
@@ -5356,7 +5361,7 @@ impl App {
                         // the store answers on its own thread (`poll_credentials`)
                         let hash = aurora_net::login::login_hash(&uri, &self.login_form.password);
                         let id = crate::credentials::store(&uri, &user, &hash);
-                        self.login_form.store_save = Some((id, (uri.clone(), user.trim().to_lowercase())));
+                        self.login_form.store_saves.push((id, (uri.clone(), user.trim().to_lowercase())));
                     }
                 } else {
                     crate::credentials::forget(&uri, &user);
@@ -20128,6 +20133,11 @@ impl App {
                 self.settings.mfa_hash.clear();
             }
             self.login_form.stored = None;
+            // the other account's authorization goes at once, before its
+            // own is read
+            if self.login_form.mfa_for.as_ref() != Some(&key) {
+                self.login_form.mfa_authorization = None;
+            }
             if !self.login_form.editing
                 && let Some(account) = self.login_form.accounts.iter().find(|a| a.key() == key)
             {
@@ -20138,7 +20148,8 @@ impl App {
         self.login_form.remember_checked = self.settings.remember_password;
         if !self.settings.remember_password {
             self.login_form.store_refused = false;
-            if self.login_form.stored.take().is_some() {
+            // switched off: forgotten even while its read still waits
+            if self.login_form.stored.take().is_some() || (was_checked && !changed) {
                 crate::credentials::forget(&key.0, &key.1);
                 if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
                     account.remember_password = false;
@@ -20160,25 +20171,16 @@ impl App {
     /// this account and covering both is left to finish; otherwise a new one
     /// takes its place, and the old answer is dropped (`apply_store_read`).
     fn request_store_read(&mut self, key: &(String, String), password: bool) {
-        let mfa = self.login_form.mfa_for.as_ref() != Some(key);
-        let waiting = self.login_form.store_read.as_ref().filter(|read| read.key == *key);
-        let (password, mfa) = match waiting {
-            Some(read) if (read.password || !password) && (read.mfa || !mfa) => return,
-            Some(read) => (password || read.password, mfa || read.mfa),
-            None if !password && !mfa => {
-                self.login_form.store_read = None;
-                return;
-            }
-            None => (password, mfa),
-        };
-        let id = crate::credentials::request_read(&key.0, &key.1, password, mfa);
-        self.login_form.stored_for = Some(key.clone());
-        self.login_form.store_read = Some(ui::login::StoreRead {
-            id,
-            key: key.clone(),
-            password,
-            mfa,
-        });
+        if let Some((password, mfa)) = self.login_form.store_read_needed(key, password) {
+            let id = crate::credentials::request_read(&key.0, &key.1, password, mfa);
+            self.login_form.stored_for = Some(key.clone());
+            self.login_form.store_read = Some(ui::login::StoreRead {
+                id,
+                key: key.clone(),
+                password,
+                mfa,
+            });
+        }
     }
 
     /// The store did not keep the password typed for the login: Remember
@@ -20203,16 +20205,27 @@ impl App {
             match done {
                 crate::credentials::Done::Read(read) => self.apply_store_read(read),
                 crate::credentials::Done::Stored { id, kept } => {
-                    let Some((_, key)) = self.login_form.store_save.take_if(|(save, _)| *save == id) else {
+                    let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
                         continue;
                     };
-                    if !kept {
+                    let (_, key) = self.login_form.store_saves.remove(index);
+                    if kept {
+                        continue;
+                    }
+                    // the account was saved with the login: it no longer
+                    // claims the password; the settings only when it is
+                    // still the one shown
+                    if key == (self.settings.login_uri(), self.settings.username.trim().to_lowercase()) {
                         self.password_not_remembered();
-                        // the account was saved with the login: it no longer claims the password
-                        if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
-                            account.remember_password = false;
-                            crate::login_accounts::save(&mut self.login_form.accounts, account);
-                        }
+                    } else {
+                        self.world.system_notice(
+                            aurora_i18n::tr!("app-password-not-remembered"),
+                            crate::world::notice_topics::Topic::Warning,
+                        );
+                    }
+                    if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+                        account.remember_password = false;
+                        crate::login_accounts::save(&mut self.login_form.accounts, account);
                     }
                 }
             }
@@ -20221,12 +20234,9 @@ impl App {
 
     fn apply_store_read(&mut self, read: crate::credentials::LoginRead) {
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-        let Some(request) = self.login_form.store_read.take_if(|request| request.id == read.id) else {
+        let Some(request) = self.login_form.take_store_read(read.id, &key) else {
             return;
         };
-        if request.key != key {
-            return;
-        }
         use crate::credentials::Read;
         if let Some(password) = read.password
             && self.settings.remember_password

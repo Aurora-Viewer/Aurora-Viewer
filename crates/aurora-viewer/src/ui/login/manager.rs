@@ -545,7 +545,7 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
             if current {
                 if pending.action == Action::Mfa {
                     form.remember_mfa = false;
-                    form.mfa_authorization = None;
+                    form.mfa_forgotten(account.key());
                     form.mfa_token.clear();
                 } else {
                     settings.remember_password = false;

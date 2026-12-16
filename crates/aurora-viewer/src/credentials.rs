@@ -31,10 +31,19 @@ const MFA_LIFETIME: u64 = 30 * 24 * 60 * 60;
 
 /// Firestorm LLLoginInstance::saveMFAHash: separate protected map per user/grid.
 /// The authorization is not an OTP and never belongs in the settings JSON.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MfaAuthorization {
     pub hash: String,
     expires_at: u64,
+}
+
+/// Never the hash itself: a debug print must not carry it into a log.
+impl std::fmt::Debug for MfaAuthorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MfaAuthorization")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MfaAuthorization {
@@ -71,15 +80,20 @@ pub fn store_entries(grid: &str, username: &str) -> [(&'static str, String); 2] 
 }
 
 fn service_entry(service: &str, grid: &str, username: &str) -> Option<keyring::Entry> {
-    if aurora_updater::test_environment().is_some() {
-        return None;
-    }
-    if username.trim().is_empty() {
-        return None;
+    service_entry_or_refused(service, grid, username).ok().flatten()
+}
+
+/// The entry, none when nothing may be kept (the tests, no user name), or
+/// `Err` when the store cannot be reached (on Linux, a Secret Service that
+/// does not start): a read then says the store refused, not that nothing
+/// is kept.
+fn service_entry_or_refused(service: &str, grid: &str, username: &str) -> Result<Option<keyring::Entry>, ()> {
+    if aurora_updater::test_environment().is_some() || username.trim().is_empty() {
+        return Ok(None);
     }
     keyring::Entry::new(service, &account(grid, username))
+        .map(Some)
         .map_err(|e| log::warn!("credential store unavailable: {e}"))
-        .ok()
 }
 
 pub fn store_mfa(grid: &str, username: &str, authorization: &MfaAuthorization) {
@@ -212,7 +226,7 @@ pub fn forget(grid: &str, username: &str) {
 }
 
 /// What one read of the store gave.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Read<T> {
     Found(T),
     /// Nothing kept for this account (or something that is not ours).
@@ -220,6 +234,17 @@ pub enum Read<T> {
     /// The store did not answer: a locked collection whose unlock was
     /// dismissed, a refused access, no store running.
     Refused,
+}
+
+/// Never the value: what the store gave is a secret.
+impl<T> std::fmt::Debug for Read<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Read::Found(_) => "Found(..)",
+            Read::Missing => "Missing",
+            Read::Refused => "Refused",
+        })
+    }
 }
 
 impl<T> Read<T> {
@@ -233,7 +258,6 @@ impl<T> Read<T> {
 }
 
 /// The reads of one login screen account, as `request_read` asked for them.
-#[derive(Debug)]
 pub struct LoginRead {
     pub id: u64,
     /// The remembered hash, when it was asked for.
@@ -245,7 +269,6 @@ pub struct LoginRead {
 }
 
 /// A result of the worker, collected by the app each frame.
-#[derive(Debug)]
 pub enum Done {
     Read(LoginRead),
     Stored { id: u64, kept: bool },
@@ -387,8 +410,10 @@ struct KeyringBackend;
 
 impl Backend for KeyringBackend {
     fn get(&self, service: &str, grid: &str, username: &str) -> Read<String> {
-        let Some(entry) = service_entry(service, grid, username) else {
-            return Read::Missing;
+        let entry = match service_entry_or_refused(service, grid, username) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return Read::Missing,
+            Err(()) => return Read::Refused,
         };
         match entry.get_password() {
             Ok(value) => Read::Found(value),
@@ -665,7 +690,7 @@ mod tests {
     fn login_read(backend: &MemoryBackend, password: bool, mfa: bool) -> LoginRead {
         match run(backend, read(7, password, mfa), 1_000_000) {
             Some(Done::Read(read)) => read,
-            other => panic!("not a read: {other:?}"),
+            _ => panic!("not a read"),
         }
     }
 
