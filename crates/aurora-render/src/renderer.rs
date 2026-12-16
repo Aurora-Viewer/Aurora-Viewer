@@ -365,6 +365,10 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// The sand snakes' wind frame (env.wgsl `sand_snakes`, types.rs
+    /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
+    /// (m), w the angle of the wind's steady way (rad).
+    wind_frame: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -13097,6 +13101,14 @@ impl Backend {
             .rain_look
             .tint
             .uniform(f.rain_look.gust, f.rain_look.fall_speed, f.rain_look.flutter, f.rain_look.sand);
+        // (the ribbons run at an eighth of the wind)
+        let run = if f.rain_look.run.is_finite() {
+            f.rain_look.run * 0.125
+        } else {
+            0.0
+        };
+        let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
+        u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
