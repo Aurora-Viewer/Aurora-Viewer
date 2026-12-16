@@ -81,25 +81,35 @@ fn step(state: LoginCancel, event: &NetEvent) -> Step {
 }
 
 impl App {
-    /// The login screen's Cancel while a login is under way.
-    pub(super) fn cancel_login(&mut self) {
+    /// The login screen's Cancel while a login is under way. True when it
+    /// came before the login was sent (the transition's first tenth of a
+    /// second, `derez.rs`): the caller drops a `LoginAction::Login` of the
+    /// same frame.
+    pub(super) fn cancel_login(&mut self) -> bool {
         if self.relogin_waiting() {
             self.cancel_login_wait();
-            return;
+            return false;
+        }
+        if !self.login_form.busy && self.login_form.transition.is_some() {
+            // nothing sent yet: the transition stops, and its login with it
+            log::info!("login cancelled by the user before it was sent");
+            self.end_login_cancel();
+            return true;
         }
         if !self.login_form.busy || self.login_cancel.state != LoginCancel::None {
-            return;
+            return false;
         }
         log::info!("login cancelled by the user");
         if self.demo {
             // the demo's logins never reach the network side
             self.demo_mfa_challenge = None;
             self.end_login_cancel();
-            return;
+            return false;
         }
         self.login_cancel.state = LoginCancel::Asked;
         self.login_form.cancelling = true;
         self.net.cancel_login();
+        false
     }
 
     /// The loading screen's Cancel: the session is logged out and the login
@@ -152,6 +162,10 @@ impl App {
     fn end_login_cancel(&mut self) {
         let was_logging_out = matches!(self.login_cancel.state, LoginCancel::LoggingOut);
         self.login_cancel.state = LoginCancel::None;
+        // a cancelled attempt spends its code as a refused one does (the
+        // LoginFailed of app.rs, which a cancel takes instead): the next
+        // login sends none, and the grid asks for a new one
+        self.login_form.mfa_token.clear();
         let canceled = aurora_i18n::tr!("app-login-canceled").into();
         if was_logging_out {
             self.back_to_login(Some(canceled));
