@@ -2788,6 +2788,8 @@ fn a_rebound_animation_goes_on_from_where_it_stood() {
 /// reload its first save started: the next save is seen too.
 #[test]
 fn refresh_stays_on_after_an_ordinary_row_reloads() {
+    // the reload runs at once: its reply is handled in the same poll
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     let ctx = egui::Context::default();
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -2806,12 +2808,11 @@ fn refresh_stays_on_after_an_ordinary_row_reloads() {
     let saved = vec![(path, Some((std::time::SystemTime::UNIX_EPOCH, 1)))];
     imports.tx.send(Worker::Watch(id, saved.clone())).expect("answer");
     imports.poll(&ctx, &jobs, &world, &Default::default());
-    assert!(imports.entries[0].reloading, "the save reloads it");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while imports.entries[0].reloading && std::time::Instant::now() < deadline {
-        imports.poll(&ctx, &jobs, &world, &Default::default());
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    assert!(!imports.entries[0].reloading);
+    assert!(
+        matches!(&imports.entries[0].source, Some(Source::Texture(image)) if (image.width, image.height) != (4, 4)),
+        "the save reloaded the file"
+    );
     let watch = imports.entries[0].watch.as_ref().expect("Refresh still watches the file");
     assert_eq!(watch.stamp, saved, "the save that started the reload, so a later one differs");
     let _ = std::fs::remove_dir_all(root);

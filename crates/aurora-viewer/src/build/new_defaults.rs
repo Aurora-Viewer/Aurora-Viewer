@@ -184,6 +184,10 @@ impl BuildTool {
     pub fn late_unsure_near(&mut self, scale: Vec3, point: Vec3, now: std::time::Instant) -> bool {
         self.expire(now);
         self.late.iter().any(|late| Self::late_overlaps(late, scale, point))
+            || self
+                .late_evicted
+                .iter()
+                .any(|evicted| (*evicted - scale).abs().max_element() < 0.001)
     }
 
     /// The person placed the anchor where earlier requests' prims could
@@ -191,6 +195,7 @@ impl BuildTool {
     /// anchor's own prim is not taken for one of theirs.
     pub fn forget_late_near(&mut self, scale: Vec3, point: Vec3) {
         self.late.retain(|late| !Self::late_overlaps(late, scale, point));
+        self.late_evicted.retain(|evicted| (*evicted - scale).abs().max_element() >= 0.001);
     }
 
     /// A prim of the anchor's `scale` placed at `point` could stand within
@@ -324,8 +329,17 @@ impl BuildTool {
         self.late.extend(late.collect::<Vec<_>>());
         self.new_asked.retain(|asked| young(&asked.at));
         self.copies_asked.retain(young);
+        // past the limit the oldest goes, its size kept: an anchor of that
+        // size asks first anywhere, since its place is no longer known
         while self.late.len() > LATE_KEPT {
-            self.late.pop_front();
+            if let Some(evicted) = self.late.pop_front()
+                && !self
+                    .late_evicted
+                    .iter()
+                    .any(|scale| (*scale - evicted.scale).abs().max_element() < 0.001)
+            {
+                self.late_evicted.push(evicted.scale);
+            }
         }
     }
 

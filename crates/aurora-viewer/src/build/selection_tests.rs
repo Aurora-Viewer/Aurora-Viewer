@@ -1296,6 +1296,59 @@ fn a_late_create_request_keeps_the_preview_from_its_place() {
     assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, elsewhere, None, (0.0, 0.0), later));
 }
 
+/// More late requests than are remembered: the oldest one's place is
+/// gone, but not its size, so an anchor of that size asks first wherever it
+/// goes, and a confirmed one takes its own prim; another size is placed at
+/// once.
+#[test]
+fn an_evicted_late_request_still_asks_before_the_preview() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    // the oldest at the anchor's place, sixteen more far from it
+    for n in 0..17u64 {
+        tool.expect_new_defaults(None);
+        tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point + Vec3::new(0.0, 40.0 * n as f32, 0.0));
+        asked_ago(&mut tool, 200 - n);
+    }
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World, size, at| {
+        imports.send_anchor(tool, world, &settings, size, point, None, (0.0, 0.0), at)
+    };
+    assert!(
+        !click(&mut imports, &mut tool, &mut world, size, now),
+        "its place is gone: asks first"
+    );
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+    assert!(!tool.late.iter().any(|late| late.point.distance(point) < 1.0), "evicted");
+    // another size is placed at once
+    let mut other = armed_preview(&world);
+    let bigger = Some(Vec3::new(0.6, 0.6, 0.6));
+    assert!(click(&mut other, &mut tool, &mut world, bigger, now));
+    let other_scale = sent_scale(&other);
+    let other_prim = arrive_at(&mut world, 99970, other_scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let other_id = world.objects.get(other_prim).unwrap().full_id;
+    assert_eq!(
+        other.poll_rez(&mut tool, &mut world, &settings, false, now).map(|(_, t)| t),
+        Some(other_id)
+    );
+    // the evicted size, confirmed: sent, its own prim taken
+    let second = now + std::time::Duration::from_secs(2);
+    assert!(click(&mut imports, &mut tool, &mut world, size, second), "confirmed");
+    let scale = sent_scale(&imports);
+    let own = arrive_at(&mut world, 99971, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let own_id = world.objects.get(own).unwrap().full_id;
+    assert_eq!(
+        imports.poll_rez(&mut tool, &mut world, &settings, false, second).map(|(_, t)| t),
+        Some(own_id)
+    );
+    assert!(!tool.late_unsure_near(Vec3::new(0.3, 0.4, 0.5), point, second), "acknowledged");
+}
+
 /// The frame's order through the app's calls: an anchor dropped while its
 /// prim is on its way, then a rez dropped selected, which gives the anchor
 /// up (`BuildTool::expect_copies`), then a prim of the anchor's size and
