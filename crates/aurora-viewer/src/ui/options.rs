@@ -543,8 +543,9 @@ pub struct OptionsUi {
     /// the very row receives it).
     #[cfg(test)]
     flashed_row: Option<String>,
-    /// The cog to open with a row taken from the search.
-    open_parent: Option<egui::Id>,
+    /// The cogs to open with a row taken from the search or a link: its own
+    /// and every cog around it.
+    open_parent: Vec<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
     flash: Option<(RowFlash, f64)>,
     flash_scroll: bool,
@@ -822,7 +823,7 @@ impl OptionsUi {
             self.game_control_mode = Some(mode);
         }
         self.pending_setting = Some(path);
-        self.open_parent = None;
+        self.open_parent.clear();
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
@@ -852,7 +853,7 @@ impl OptionsUi {
         self.pending_setting = None;
         if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
             self.go_to = None;
-            self.open_parent = None;
+            self.open_parent.clear();
         }
         self.undo_link_mode();
     }
@@ -2497,9 +2498,8 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let full = ui.available_rect_before_wrap();
     let now = ui.input(|i| i.time);
     // the rows behind a cog shown by "Go to"
-    if let Some(parent) = st.open_parent.take() {
-        st.open_subs.insert(parent);
-    }
+    let cogs = std::mem::take(&mut st.open_parent);
+    st.open_subs.extend(cogs);
     if let Some((page, tab, row)) = st.go_to.take() {
         // a link's row opens: the game-control mode it showed stays
         st.link_restore = None;

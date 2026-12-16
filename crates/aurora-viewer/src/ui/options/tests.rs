@@ -99,7 +99,7 @@ fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
-    assert!(st.open_parent.is_some());
+    assert!(!st.open_parent.is_empty());
 }
 
 #[test]
@@ -3129,10 +3129,10 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     });
     assert!(st.go_to.is_some());
     // the folded section the link would unfold is dropped with it
-    st.open_parent = Some(egui::Id::unique("folded section of the link"));
+    st.open_parent = vec![egui::Id::unique("folded section of the link")];
     st.open_videos();
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
-    assert!(st.open_parent.is_none());
+    assert!(st.open_parent.is_empty());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
     // the same for a page opened plainly (the sound panel's cog), and the
@@ -3154,6 +3154,20 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
 /// A link to a row behind a folded cog unfolds it and lights that very row.
 #[test]
 fn a_folded_row_link_unfolds_and_lights_that_row() {
+    folded_row_link_lights("name_tag_show_seconds", Page::Avatars, 1);
+}
+
+/// A row behind two folded cogs (a cog's row inside another cog) opens
+/// both: with its own cog only, it stayed hidden behind the outer one.
+#[test]
+fn a_row_behind_two_folded_cogs_opens_both() {
+    folded_row_link_lights("script_editor.include_directory", Page::Build, 2);
+    folded_row_link_lights("camera.mouselook_iff_range", Page::Camera, 2);
+}
+
+/// Opens the link to `path` with every cog closed, and checks it opens its
+/// `cogs` cogs, shows `page` and lights that very row.
+fn folded_row_link_lights(path: &str, page: Page, cogs: usize) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
@@ -3161,21 +3175,22 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
     let mut close = false;
     let mut st = OptionsUi::default();
     let mut result = OptionsResult::default();
-    st.open_setting("name_tag_show_seconds".to_owned());
+    st.open_setting(path.to_owned());
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
-    let parent = st.open_parent.expect("the row sits behind a cog");
+    let parents = st.open_parent.clone();
+    assert_eq!(parents.len(), cogs, "`{path}`: the cogs around its row");
     let row = st.link_row.clone().expect("the link found its row");
     for _ in 0..2 {
         run_ui(&ctx, egui::RawInput::default(), |ui| {
             body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
         });
     }
-    assert!(st.open_subs.contains(&parent));
+    assert!(parents.iter().all(|cog| st.open_subs.contains(cog)), "`{path}`: every cog open");
     assert!(!result.setting_unavailable);
-    assert_eq!(st.page, Page::Avatars);
-    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+    assert_eq!(st.page, page);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()), "`{path}`: its row lit");
 }
 
 /// Closing Preferences drops a link found but not opened yet: the next
