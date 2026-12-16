@@ -12557,6 +12557,12 @@ impl Backend {
         if !self.fg_presenter_left_ended() {
             return;
         }
+        // (nor while a VR start waits for the window it was given back for:
+        // taken again each frame, a window wgpu refuses would never be
+        // given up)
+        if self.fg_presenter.is_none() && self.vr_takes_window() {
+            return;
+        }
         let alone = self.reflex_alone();
         // (a presenter running for Reflex alone whose Reflex failed only
         // forces Fifo and copies each frame: stopped below, Reflex off
@@ -12634,6 +12640,17 @@ impl Backend {
                 self.configure_first();
             }
         }
+    }
+
+    /// Linux: a VR session is asked for and not made yet, with no try of it
+    /// put off (`xr_retry`): `render_xr` has the window given back for its
+    /// mirror.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn vr_takes_window(&self) -> bool {
+        self.vr.wanted()
+            && self.xr_world.is_none()
+            && self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some())
+            && self.xr_retry.1.is_none_or(|at| Instant::now() >= at)
     }
 
     /// Linux: sl-ngx's presenter stopped (with the reason it failed, if
