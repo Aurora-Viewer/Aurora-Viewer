@@ -225,6 +225,11 @@ impl Popped {
     }
 
     #[cfg(test)]
+    pub(super) fn raise_pending(&self, conversation: Option<Uuid>) -> bool {
+        self.windows.iter().any(|w| w.conversation == conversation && w.raise)
+    }
+
+    #[cfg(test)]
     pub(super) fn focus_requested(&self, conversation: Option<Uuid>) -> bool {
         self.windows
             .iter()
@@ -1132,6 +1137,30 @@ mod tests {
             pointer_drag(&mut frames, &mut kit, from, to);
             assert!(kit.st.popped.contains(Some(JANE)), "{mode} must leave the conversation detached");
         }
+    }
+
+    #[test]
+    fn closing_a_conversation_leaves_a_torn_off_nearby_chat_alone() {
+        let mut st = ChatUi::default();
+        st.popped.pop_out(None, false, false, false);
+        // the user put the nearby chat away (the same state as minimizing it)
+        assert!(st.popped.set_hidden(None, true));
+        st.popped.windows.iter_mut().for_each(|w| w.raise = false);
+        st.selected = Some(JANE);
+        // the last conversation closes: the nearby chat is what is left
+        st.select_after_close(None);
+        assert_eq!(
+            st.selected,
+            Some(JANE),
+            "the window does not show the nearby chat, which has its own"
+        );
+        assert!(!st.popped.shown(None), "the torn-off nearby chat stays put away");
+        assert!(!st.popped.raise_pending(None), "it is not asked to come to the front");
+        // a conversation in its own window still comes forward when it is the next one
+        st.popped.pop_out(Some(JANE), false, false, false);
+        st.popped.windows.iter_mut().for_each(|w| w.raise = false);
+        st.select_after_close(Some(JANE));
+        assert!(st.popped.raise_pending(Some(JANE)));
     }
 
     #[test]

@@ -2076,8 +2076,8 @@ mod imp {
     /// locked, once given back. Never from a renderer on a lost device.
     /// A hold for video memory goes with it, but for a resize
     /// ([`super::FG_RESIZED`]). False when Streamline's lock was busy:
-    /// nothing was done, and the caller asks again next frame (a resize,
-    /// renderer.rs `fg_resize_owed`).
+    /// nothing was done, and the caller asks again next frame (renderer.rs
+    /// `fg_release_owed`).
     pub(crate) fn fg_let_go(device: &wgpu::Device, queue: &wgpu::Queue, why: &'static str) -> bool {
         // (a hold for video memory kept through a resize, `fg_hold_kept`)
         let keep_hold = super::fg_hold_kept(why);
@@ -5605,6 +5605,18 @@ mod imp {
         .contains(&evaluate)
     }
 
+    /// Debug: `AURORA_DLSS_FG_FAIL` ([`super::fg_fail_range`]) fails this
+    /// frame generation, counted from the program's first, to see it turned
+    /// off after failures in a row and tried again (dlss_fg.rs `GaveUp`).
+    fn fg_fails() -> bool {
+        static AT: std::sync::OnceLock<Option<std::ops::RangeInclusive<u64>>> = std::sync::OnceLock::new();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let Some(at) = AT.get_or_init(|| super::fg_fail_range(&std::env::var("AURORA_DLSS_FG_FAIL").ok()?)) else {
+            return false;
+        };
+        at.contains(&(COUNT.fetch_add(1, Ordering::Relaxed) + 1))
+    }
+
     /// Debug: `AURORA_DLSS_RR_TRANSPOSED=1` hands Ray Reconstruction its
     /// matrices transposed ([`Dlss::evaluate`]), read once.
     fn rr_transposed() -> bool {
@@ -7843,6 +7855,11 @@ mod imp {
                 // `fg_made_after` reads it; `None` for a failure before it)
                 let ran = own.as_hal_mut::<Vulkan, _, _>(|e| -> Result<(), (Option<i32>, String)> {
                     let cmd = e.ok_or((None, String::from("not a Vulkan encoder")))?.raw_handle();
+                    // (past the gate: a frame held for video memory is no
+                    // generation; before NGX, whose feature stays as it was)
+                    if fg_fails() {
+                        return Err((None, String::from("AURORA_DLSS_FG_FAIL")));
+                    }
                     let token = token as sl::FrameToken;
                     sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| (None, format!("slSetConstants: {e}")))?;
                     let tags = [
@@ -8475,6 +8492,17 @@ fn fg_made_after<S: Copy>(code: Option<i32>, shape: S, before: Option<S>) -> Opt
     }
 }
 
+/// `AURORA_DLSS_FG_FAIL`'s generations to fail (and the configurations of
+/// `AURORA_SURFACE_REFUSE`, present.rs): `<from>` every one from that one
+/// on, `<from>-<to>` those two and what is between.
+pub(crate) fn fg_fail_range(value: &str) -> Option<std::ops::RangeInclusive<u64>> {
+    let (from, to) = match value.split_once('-') {
+        Some((from, to)) => (from, to.trim().parse().ok()?),
+        None => (value, u64::MAX),
+    };
+    Some(from.trim().parse().ok()?..=to)
+}
+
 /// The room for frame generation's feature, as its gate reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FgRoom {
@@ -8827,10 +8855,22 @@ impl DlssExposure {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded, fg_fits,
-        fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused, render_size, unavailable_of,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
+        fg_fail_range, fg_fits, fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused,
+        render_size, unavailable_of,
     };
     use crate::DlssFgUnavailable as U;
+
+    /// One number fails every generation from it on, two what is between
+    /// them, anything else none.
+    #[test]
+    fn fg_fail_range_read() {
+        assert_eq!(fg_fail_range("300"), Some(300..=u64::MAX));
+        assert_eq!(fg_fail_range(" 300 - 309 "), Some(300..=309));
+        for none in ["", "x", "300-", "-300"] {
+            assert_eq!(fg_fail_range(none), None, "{none}");
+        }
+    }
 
     /// After frame generation's evaluate, sl-ngx holds this shape's
     /// feature on `eOk` and `eErrorComputeFailed` (22, the frame refused),

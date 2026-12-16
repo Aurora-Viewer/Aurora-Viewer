@@ -331,6 +331,22 @@ second camera holds the window: the presenter starts once it closes. A
 presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
 
+**Turned off after failures in a row.** Ten frames in a row that frame
+generation fails on turn it off, as if its setting were: NGX's feature is
+let go, the presenter stops, its images are let go and the vsync setting's
+mode comes back. When Reflex is chosen, the presenter keeps running for
+Reflex alone, with its images and under Fifo. It is tried once more, at
+least 5 seconds later and with the window in front (a capture or
+`AURORA_PROFILE` lets it run behind, the try included). Another ten
+failures in a row turn it off again, and it then stays off until the window
+takes another size, or its setting is turned off and on. 600 generations in
+a row without a failure, while it runs, give it one more such try should it
+fail again later.
+Preferences says so under the switch, and whether the viewer will try again
+by itself; the log says why. Under `AURORA_DLSS_FG=1` the switch changes only
+the saved setting, so another window size or another launch starts it again.
+A frame held for want of video memory is not a failure.
+
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is
 not running. The top bar counts the frames shown, marked FG, with both
@@ -652,7 +668,8 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
