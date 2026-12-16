@@ -15085,7 +15085,6 @@ debug-settings-warning-ignore = 不再显示此警告
 debug-settings-type-color = 颜色
 ui-options-trees = 树木
 ui-options-trees-hint = 距离较远时林登树木的细节度（默认为 0.5）。设置为 0 时，将不绘制树木和草地。
-ui-options-about-build = 使用“创建”工具制作的基本体的初始设置。
 ui-options-build-new-objects = 新物件
 ui-options-build-new-objects-note = 使用“创建”工具制作的基本体生成时会应用这些设置。
 ui-options-build-size-hint = 宽度、深度与高度（单位：米，范围 0.01 至 10）
