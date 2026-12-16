@@ -14501,6 +14501,9 @@ impl App {
         // particles
         if in_world {
             let max_particles = self.settings.max_particles as usize;
+            // LLViewerCamera's ratio uses the window's height and the
+            // default field of view (CameraAngle), not a zoomed one
+            let pixel_meter_ratio = crate::scene::particles::pixel_meter_ratio(gfx.renderer.size().1 as f32, self.settings.camera.fov);
             let mut out = std::mem::take(&mut self.scene.lists.particles);
             let scene = &mut self.scene;
             scene.particles.set_preview(self.particle_editor.preview());
@@ -14512,6 +14515,9 @@ impl App {
                 frozen,
                 scene_paused,
                 self.camera.position,
+                self.second_camera_job
+                    .map(|job| (job.eye, crate::scene::particles::pixel_meter_ratio(job.size[1] as f32, job.fov_y))),
+                pixel_meter_ratio,
                 max_particles,
                 self.settings.draw_distance,
                 self.settings.attached_particles,
@@ -14520,6 +14526,17 @@ impl App {
                 &mut scene.parts,
             );
             self.scene.lists.particles = out;
+            // AURORA_DEMO_PARTICLES=crowd: the aura's particles amid more
+            // fountains than the limit allows, every 5 s (#4558)
+            if self.demo && self.frame_count.is_multiple_of(300) && std::env::var("AURORA_DEMO_PARTICLES").is_ok_and(|mode| mode == "crowd")
+            {
+                let (worn, share) = self.scene.particles.worn_particles(&self.world, self.world.agent_id);
+                log::info!(
+                    "demo particle crowd: frame {}, {} particles drawn (limit {max_particles}), {worn} from what we wear, burst share {share:.3}",
+                    self.frame_count,
+                    self.scene.particles.live
+                );
+            }
             if self.settings.world_overlays.hide_particles {
                 self.scene.lists.particles.clear();
             }
