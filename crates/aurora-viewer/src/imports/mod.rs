@@ -1696,15 +1696,16 @@ impl Imports {
                                 entry.model = None;
                                 entry.player = Default::default();
                                 entry.empty_alpha = updated.empty_alpha;
+                                // the files the source reads now (a map
+                                // renamed in the document)
+                                entry.dependencies = std::mem::take(&mut updated.dependencies);
                                 let old = entry.watch.take();
                                 let seen = old.as_ref().map(|watch| watch.stamp.clone());
                                 // an ordinary row's loader gives no watch:
-                                // Refresh keeps the one it had (stamped
-                                // again after a manual reload)
-                                entry.watch = updated
-                                    .watch
-                                    .take()
-                                    .or_else(|| old.map(|watch| if auto { watch } else { local::Watch::new(watch.paths) }));
+                                // Refresh keeps one, over the files the
+                                // reloaded source reads (stamped below)
+                                let paths = files::watch_paths(entry);
+                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths)));
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
                                 // files were read: never one taken after,
@@ -2001,6 +2002,9 @@ impl Imports {
                                     let live = entry.local_live;
                                     files::localize(std::slice::from_mut(entry), &self.load_preferences);
                                     entry.local_live = live;
+                                } else {
+                                    // a queued row's Refresh watches the new file too
+                                    files::rewatch(entry);
                                 }
                             }
                             Err(error) => {

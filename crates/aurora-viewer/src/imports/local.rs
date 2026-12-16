@@ -329,6 +329,31 @@ impl Imports {
         }
     }
 
+    /// The size of the mesh an armed preview anchor will carry, as it is
+    /// uploaded (the model's size times the window's scale; the whole
+    /// scene's for a scene preview): the anchor's cube takes it, so the
+    /// mesh, which fills its prim, keeps its proportions (human report,
+    /// 2026-12-04: a cube stretched it). A scene's size is the one its
+    /// current preparation gave: a size kept from before a reload with
+    /// other bounds is not used, and the click waits (`send_anchor`).
+    pub fn anchor_size(&self) -> Option<glam::Vec3> {
+        let rez = self.local_rez.as_ref()?;
+        rez.anchor?;
+        let entry = self.entries.iter().find(|entry| entry.id == rez.entry)?;
+        if entry.local_scene {
+            return entry
+                .local_scene_size
+                .filter(|_| entry.local_published && entry.local_generation == entry.preview_generation);
+        }
+        let Some(Source::Mesh(draft)) = &entry.source else { return None };
+        draft
+            .scene
+            .instances
+            .iter()
+            .find(|i| i.model == entry.local_model)
+            .map(|i| i.transform.to_scale_rotation_translation().0.abs() * draft.options.scale)
+    }
+
     /// Whether the next world click places a preview anchor: only while the
     /// import window is open. Closed by a shortcut before its close is run
     /// (Ctrl+U), the click is the world's again; an anchor already sent is

@@ -2441,14 +2441,11 @@ fn auto_quotes(imports: &mut Imports, world: &crate::world::World, actions: &mut
     // a row not shown gets no preview job, so its preview's delay never
     // ends: the quote worker prepares its geometry itself (and keeps the
     // bad-triangle check), so it waits only for a job already running
-    let shown: Vec<Uuid> = imports
-        .entries
-        .iter()
-        .filter(|e| imports.entry_visible(e.id))
-        .map(|e| e.id)
-        .collect();
+    let active = imports.active_ids().next();
+    let quick = imports.quick_preview().map(|(_, shown)| shown);
+    let shown = [active, quick];
     for entry in &mut imports.entries {
-        let waiting = entry.preview_not_before.is_some() && shown.contains(&entry.id);
+        let waiting = entry.preview_not_before.is_some() && shown.contains(&Some(entry.id));
         let settled = !entry.reloading && !entry.preview_pending && !waiting;
         let id = entry.id;
         let Some(Source::Mesh(draft)) = &mut entry.source else {

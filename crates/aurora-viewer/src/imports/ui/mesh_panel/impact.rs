@@ -749,22 +749,27 @@ fn apply(draft: &mut mesh::Draft, fix: Fix, model_triangles: usize) -> Applied {
 /// Whether what each fix set (the last one per level, and the collision)
 /// is still as it left it.
 fn still_left(draft: &mesh::Draft, applied: &[Applied]) -> bool {
-    let mut seen = [false; 4];
+    // each field of a level against the latest fix that wrote it: a pull
+    // writes the triangle limit only, so the source and the criterion stay
+    // checked against the fix that set them
+    let mut seen_limit = [false; 4];
+    let mut seen_rest = [false; 4];
     let mut physics = false;
     for done in applied.iter().rev() {
         match *done {
             Applied::Level { level, left, pulled, .. } => {
-                // each level against the latest fix that wrote it: the one
-                // that set it, or a later one that pulled it down
-                if !std::mem::replace(&mut seen[level.min(3)], true) {
-                    let lod = &draft.lods[level.min(3)];
-                    if (lod.source, lod.triangles, lod.error_mode) != left {
-                        return false;
-                    }
+                let level = level.min(3);
+                let lod = &draft.lods[level];
+                let (source, triangles, error_mode) = left;
+                if !std::mem::replace(&mut seen_limit[level], true) && lod.triangles != triangles {
+                    return false;
+                }
+                if !std::mem::replace(&mut seen_rest[level], true) && (lod.source, lod.error_mode) != (source, error_mode) {
+                    return false;
                 }
                 for (lower, pulled) in pulled.iter().enumerate() {
                     if let Some((_, after)) = pulled
-                        && !std::mem::replace(&mut seen[lower], true)
+                        && !std::mem::replace(&mut seen_limit[lower], true)
                         && draft.lods[lower].triangles != *after
                     {
                         return false;
@@ -949,6 +954,14 @@ mod tests {
         assert!(still_left(&draft, &applied), "Low is as the Medium fix left it");
         draft.lods[1].triangles = 9;
         assert!(!still_left(&draft, &applied), "a hand change to Low ends them");
+        draft.lods[1].triangles = 10;
+        draft.lods[1].source = mesh::LodSource::Above;
+        assert!(!still_left(&draft, &applied), "a hand change to Low's source ends them");
+        draft.lods[1].source = mesh::LodSource::Legacy;
+        draft.lods[1].error_mode = true;
+        assert!(!still_left(&draft, &applied), "a hand change to Low's criterion ends them");
+        draft.lods[1].error_mode = false;
+        assert!(still_left(&draft, &applied), "Low as the fixes left it again");
     }
 
     /// Undo puts a level back under the levels as they are now: a level

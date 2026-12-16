@@ -658,6 +658,20 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
     }
 }
 
+/// A row whose source changed (reloaded, a level or collision file
+/// replaced) watches the files it reads now, if it is watched at all: the
+/// stamps of the files it already watched are kept, so a save made before
+/// is still noticed, and a file it no longer reads is left out.
+pub fn rewatch(entry: &mut Entry) {
+    if let Some(old) = entry.watch.take() {
+        let mut watch = local::Watch::new(watch_paths(entry));
+        watch.reloaded(&old.stamp);
+        watch.failures = old.failures;
+        watch.auto = old.auto;
+        entry.watch = Some(watch);
+    }
+}
+
 /// Every file a row's preview is made from: its own, the files its source
 /// reads (`Entry::dependencies`), its meshes' textures, its level and
 /// collision files, its material's map files. What a refresh watches, for

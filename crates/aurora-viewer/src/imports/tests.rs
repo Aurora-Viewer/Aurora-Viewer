@@ -2948,3 +2948,41 @@ fn a_refresh_of_a_queued_row_watches_the_files_its_source_reads() {
         "a texture: its file"
     );
 }
+
+/// A watched row of the queue reloaded with a source that reads other
+/// files (a map renamed in the document) watches those files after it, and
+/// keeps the stamp of a file it already watched.
+#[test]
+fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.dependencies = vec!["look.gltf".into(), "A.png".into()];
+    entry.watch = Some(local::Watch::new(files::watch_paths(&entry)));
+    entry.local_live = true;
+    let kept = (PathBuf::from("look.gltf"), Some((std::time::SystemTime::UNIX_EPOCH, 7)));
+    if let Some(watch) = &mut entry.watch {
+        watch.stamp = vec![kept.clone(), (PathBuf::from("A.png"), None)];
+    }
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let mut reloaded = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    reloaded.dependencies = vec!["look.gltf".into(), "B.png".into()];
+    imports.tx.send(Worker::Reloaded(id, Ok(vec![reloaded]))).expect("reload");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let watch = imports.entries[0].watch.as_ref().expect("still watched");
+    assert!(watch.paths.contains(&PathBuf::from("B.png")), "the new map");
+    assert!(!watch.paths.contains(&PathBuf::from("A.png")), "not the old one");
+    // the rule a replaced level or collision file goes through
+    let entry = &mut imports.entries[0];
+    entry.watch.as_mut().expect("watched").stamp = vec![kept.clone()];
+    entry.dependencies.push("C.png".into());
+    files::rewatch(entry);
+    let watch = entry.watch.as_ref().expect("watched");
+    assert!(watch.paths.contains(&PathBuf::from("C.png")));
+    assert!(watch.stamp.contains(&kept), "a file already watched keeps its stamp");
+}

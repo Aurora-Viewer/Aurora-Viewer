@@ -3607,3 +3607,42 @@ fn a_late_copy_holds_the_preview_back_like_a_late_create() {
     tool.forget_late_near(size, point);
     assert!(!tool.late_unsure_near(size, point, past), "then forgotten");
 }
+
+/// A scene preview's cube takes the size its current preparation gave: a
+/// size kept from before a reload with other bounds makes the click wait.
+#[test]
+fn a_scene_preview_waits_for_the_size_of_its_current_preparation() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    let entry = &mut imports.entries[0];
+    entry.local_scene = true;
+    entry.local_scene_size = Some(Vec3::new(1.0, 2.0, 3.0));
+    entry.local_published = true;
+    entry.local_generation = entry.preview_generation;
+    assert_eq!(imports.anchor_size(), Some(Vec3::new(1.0, 2.0, 3.0)));
+    imports.entries[0].preview_generation += 1;
+    assert_eq!(imports.anchor_size(), None, "reloaded: the old size is not used");
+}
+
+/// A Create placed where a given-up anchor's prim could stand, of its
+/// size, takes no look nor place: either prim may answer either request.
+/// One of another size is told apart by its size and keeps both.
+#[test]
+fn a_create_beside_a_given_up_preview_takes_no_look_of_its_own() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, Some(size), point, None, (0.0, 0.0), now));
+    let region = world.objects.get(object(&world, 99610)).unwrap().key.region;
+    let pose = Some((region, Vec3::ONE, glam::Quat::IDENTITY));
+    tool.expect_new_defaults(pose);
+    tool.note_placed(size, point + Vec3::X);
+    let last = tool.new_asked.back().unwrap();
+    assert!(last.no_defaults && last.pose.is_none(), "ambiguous: nothing of its own");
+    tool.expect_new_defaults(pose);
+    tool.note_placed(Vec3::splat(2.0), point + Vec3::X);
+    let last = tool.new_asked.back().unwrap();
+    assert!(!last.no_defaults && last.pose.is_some(), "another size: its look and place");
+}

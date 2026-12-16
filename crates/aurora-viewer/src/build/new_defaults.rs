@@ -168,14 +168,36 @@ impl BuildTool {
             anchor: false,
             placed: None,
             no_defaults: false,
+            abandoned: false,
         });
     }
 
     /// The prim just asked for is of `scale`, placed at `point` (world
     /// frame): what tells its reply apart (`created_fits`).
     pub(super) fn note_placed(&mut self, scale: Vec3, point: Vec3) {
+        // a given-up anchor of this size within reach: either prim may
+        // answer either request, so this one takes no look nor place
+        // either, and neither prim gets the other's
+        let ambiguous = self.new_asked.iter().any(|asked| {
+            asked.abandoned
+                && asked.placed.is_some_and(|(size, at)| {
+                    Self::late_overlaps(
+                        &Late {
+                            at: asked.at,
+                            scale: size,
+                            point: at,
+                        },
+                        scale,
+                        point,
+                    )
+                })
+        });
         if let Some(last) = self.new_asked.back_mut() {
             last.placed = Some((scale, point));
+            if ambiguous {
+                last.no_defaults = true;
+                last.pose = None;
+            }
         }
     }
 
@@ -337,6 +359,7 @@ impl BuildTool {
             for asked in self.new_asked.iter_mut().filter(|asked| asked.anchor) {
                 asked.anchor = false;
                 asked.no_defaults = true;
+                asked.abandoned = true;
             }
             self.anchor_abandoned = true;
         }
@@ -578,6 +601,10 @@ pub(super) struct Asked {
     /// An inventory rez called its look off (`forget_new_defaults`): its
     /// prim is still awaited, and takes nothing.
     pub(super) no_defaults: bool,
+    /// A preview anchor given up while on its way (`give_up_anchors`): a
+    /// Create placed where its prim could stand takes no look nor place
+    /// (`note_placed`), since the two replies cannot be told apart.
+    pub(super) abandoned: bool,
 }
 
 /// A prim asked with its size and place that the build tools stopped

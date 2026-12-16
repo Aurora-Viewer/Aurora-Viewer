@@ -1231,19 +1231,7 @@ impl App {
     /// mesh, which fills its prim, keeps its proportions (human report,
     /// 2026-12-04: a cube stretched it).
     pub(super) fn anchor_size(&self) -> Option<glam::Vec3> {
-        let rez = self.imports.local_rez.as_ref()?;
-        rez.anchor?;
-        let entry = self.imports.entries.iter().find(|entry| entry.id == rez.entry)?;
-        if entry.local_scene {
-            return entry.local_scene_size;
-        }
-        let Some(Source::Mesh(draft)) = &entry.source else { return None };
-        draft
-            .scene
-            .instances
-            .iter()
-            .find(|i| i.model == entry.local_model)
-            .map(|i| i.transform.to_scale_rotation_translation().0.abs() * draft.options.scale)
+        self.imports.anchor_size()
     }
 
     /// Whether the next world click places a preview anchor.
