@@ -398,11 +398,14 @@ impl Ord for Node {
 /// the best ones, `LLMeshRepository::notifyLoadedMeshes`, and its texture
 /// fetch follows each texture's current priority), and a cancelled one
 /// leaves, answered at once so that its caller knows it will not come.
-/// Once sent, a request runs to its end and its result comes back: like
-/// the Legacy Viewer, nothing in flight is cancelled.
+/// In-flight transfers run to completion. Only the newest request under
+/// a key may publish its result or return to the queue for another try.
 #[derive(Default)]
 struct FetchQueue {
     heap: BinaryHeap<Node>,
+    // JoinSet IDs distinguish concurrent attempts for the same key. Retain
+    // only live owners, never a generation history of downloaded assets.
+    owners: HashMap<u64, tokio::task::Id>,
     // No sleeping worker per failed request. Keep delayed requests indexed
     // both by deadline and by key for cancellation and priority changes.
     deadlines: std::collections::BTreeSet<(Deadline, u64)>,
@@ -416,7 +419,30 @@ struct FetchQueue {
     queued_at: HashMap<u64, Instant>,
 }
 
+enum WorkerResult {
+    Done(FetchResult),
+    Retry(FetchRequest, Deadline, u32),
+}
+
 impl FetchQueue {
+    fn finish(&mut self, id: tokio::task::Id, result: WorkerResult) -> Option<FetchResult> {
+        let key = match &result {
+            WorkerResult::Done(result) => result.key,
+            WorkerResult::Retry(req, ..) => req.key,
+        };
+        if self.owners.get(&key) != Some(&id) {
+            return None;
+        }
+        self.owners.remove(&key);
+        match result {
+            WorkerResult::Done(result) => Some(result),
+            WorkerResult::Retry(req, due, retry) => {
+                self.park(req, due, retry);
+                None
+            }
+        }
+    }
+
     fn len(&self) -> usize {
         self.waiting.len() + self.delayed.len()
     }
@@ -521,6 +547,9 @@ impl FetchQueue {
     fn apply(&mut self, msg: Msg) -> Option<FetchResult> {
         match msg {
             Msg::Request(r) => {
+                // Invalidate the previous worker even if the replacement
+                // waits through an outage or is itself cancelled.
+                self.owners.remove(&r.key);
                 self.cancel(r.key);
                 self.push(r);
             }
@@ -578,7 +607,7 @@ impl Fetcher {
         (Fetcher { tx }, res_rx)
     }
 
-    /// Queue a request (one still waiting under the same key is replaced).
+    /// Queue a request, superseding any older request under the same key.
     pub fn request(&self, r: FetchRequest) {
         let _ = self.tx.send(Msg::Request(r));
     }
@@ -612,7 +641,7 @@ async fn dispatcher(
         logged: parking_lot::Mutex::new((Instant::now(), fixed.unwrap_or(fetch_pace::MIN))),
     });
     let mut link = stats.connectivity.subscribe();
-    let mut jobs: tokio::task::JoinSet<Option<(FetchRequest, Deadline, u32)>> = tokio::task::JoinSet::new();
+    let mut jobs = tokio::task::JoinSet::new();
     let mut queue = FetchQueue::default();
     let mut recovery = None;
     let mut next = Deadline::now();
@@ -655,11 +684,17 @@ async fn dispatcher(
                     let Some(msg)=m else{return;};
                     if let Some(r)=queue.apply(msg){let _=res_tx.send(r);}
                 }
-                done=jobs.join_next(),if !jobs.is_empty()=>{
+                Some(done) = jobs.join_next_with_id(), if !jobs.is_empty() => {
                     match done {
-                        Some(Ok(Some((req,due,retry))))=>queue.park(req,due,retry),
-                        Some(Err(_))=>log::warn!("asset worker stopped unexpectedly"),
-                        _=>{}
+                        Ok((id, result)) => {
+                            if let Some(result) = queue.finish(id, result) {
+                                let _ = res_tx.send(result);
+                            }
+                        }
+                        Err(error) => {
+                            queue.owners.retain(|_, id| *id != error.id());
+                            log::warn!("asset worker stopped unexpectedly");
+                        }
                     }
                 }
                 _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
@@ -689,10 +724,10 @@ async fn dispatcher(
             probe::http_waited(kind, waited);
         }
         let http = http.clone();
-        let res_tx = res_tx.clone();
+        let key = req.key;
         let stats = stats.clone();
         let paced = paced.clone();
-        jobs.spawn(async move {
+        let worker = jobs.spawn(async move {
             let _bake = bake;
             let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
@@ -703,7 +738,7 @@ async fn dispatcher(
                     if let Some(kind) = kind {
                         probe::http_retry(kind);
                     }
-                    return Some((req, Deadline::now() + policy.delay(retry, retry_after), retry + 1));
+                    return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1);
                 }
                 Attempt::Retry { status, why, .. } => FetchResult {
                     key: req.key,
@@ -733,9 +768,9 @@ async fn dispatcher(
                     stats.http_failed.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            let _ = res_tx.send(result);
-            None
+            WorkerResult::Done(result)
         });
+        queue.owners.insert(key, worker.id());
     }
 }
 
@@ -1117,6 +1152,34 @@ mod tests {
         // once sent, nothing more happens to it
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
+    }
+
+    #[tokio::test]
+    async fn stale_workers_cannot_replace_a_new_request_or_its_retry() {
+        let mut q = FetchQueue::default();
+        let old = tokio::spawn(async {});
+        let new = tokio::spawn(async {});
+        let now = Deadline::now();
+        let stale = || WorkerResult::Retry(request(7, 1.0, Lane::Bulk), now, 3);
+        q.owners.insert(7, old.id());
+        q.apply(Msg::Request(request(7, 8.0, Lane::Urgent)));
+        assert!(q.finish(old.id(), stale()).is_none());
+        assert_eq!(q.len(), 1);
+        assert!(q.deadlines.is_empty() && q.retries.is_empty());
+        let replacement = q.pop().unwrap();
+        assert_eq!(replacement.lane, Lane::Urgent);
+        q.owners.insert(7, new.id());
+        assert!(q.finish(old.id(), WorkerResult::Done(FetchResult::cancelled(7))).is_none());
+        let due = now + Duration::from_secs(2);
+        q.finish(new.id(), WorkerResult::Retry(replacement, due, 1));
+        q.finish(old.id(), stale());
+        assert_eq!(q.due(now), Some(due));
+        assert_eq!(q.retries[&7], 1);
+        assert!(q.owners.is_empty());
+        assert!(q.cancel(7));
+        q.finish(old.id(), stale());
+        assert_eq!(q.due(due), None);
+        assert_eq!(q.len(), 0);
     }
 
     #[test]

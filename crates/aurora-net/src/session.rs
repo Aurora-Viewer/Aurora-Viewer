@@ -1844,8 +1844,9 @@ impl Session<'_> {
 
     fn observe_connectivity(&self, now: Instant) {
         // last_recv is initialized when a circuit is created. During a
-        // handoff, only an actual packet can end an interruption.
-        if (self.agent_moved || self.sh.stats.connectivity.interrupted())
+        // handoff agent_moved resets, but monitoring continues after the
+        // first login arrival. Only an actual packet ends an interruption.
+        if !self.login_arrival
             && let Some(last) = self
                 .sims
                 .values()
@@ -8040,14 +8041,17 @@ mod event_queue_tests {
         let (events, _received) = crossbeam_channel::unbounded();
         let sh = shared(crate::EventSender(events));
         let mut session = two_regions(&sh, sock, main, other);
-        session.agent_moved = true;
+        session.agent_moved = false;
+        session.login_arrival = true;
         let now = Instant::now();
         let region = session.sims.get_mut(&main).unwrap();
         region.packets_in = 1;
-        region.circuit.last_recv = now - Duration::from_secs(45);
+        region.circuit.last_recv = now - Duration::from_secs(12);
         session.observe_connectivity(now);
-        assert!(sh.stats.connectivity.interrupted());
-        session.agent_moved = false;
+        assert!(!sh.stats.connectivity.interrupted(), "initial login is still pending");
+        session.login_arrival = false;
+        session.observe_connectivity(now - Duration::from_millis(1));
+        assert!(!sh.stats.connectivity.interrupted());
         session.observe_connectivity(now);
         assert!(sh.stats.connectivity.interrupted());
         session.sims.get_mut(&other).unwrap().packets_in = 1;
