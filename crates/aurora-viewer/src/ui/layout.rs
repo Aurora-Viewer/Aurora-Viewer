@@ -13,7 +13,9 @@
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
-//! restored at startup. Which panels are open lives in the settings.
+//! restored at startup. Which panels are open lives in the settings. The
+//! layers egui keeps for every tooltip and popup it showed are left out of
+//! it, and out of the session once there are many (`layers`).
 //!
 //! Each window retains one of eight invisible perimeter anchors and its
 //! signed offset in the room where windows may move. Existing default rects
@@ -29,6 +31,9 @@
 
 mod anchor;
 mod gesture;
+mod layers;
+
+pub(crate) use layers::keep_all as keep_all_layers;
 
 use super::snap;
 use crate::theme::Palette;
@@ -62,6 +67,8 @@ pub fn load(ctx: &egui::Context) {
 
 fn restore(ctx: &egui::Context, saved: &str) -> Result<(), String> {
     let mem = ron::from_str::<egui::Memory>(saved).map_err(|e| e.to_string())?;
+    // without the tooltips and popups egui kept from earlier sessions
+    let mem = layers::restored(mem, saved);
     let options = ctx.options(|o| o.clone());
     ctx.memory_mut(|m| *m = mem);
     ctx.options_mut(|o| *o = options);
@@ -78,6 +85,9 @@ pub fn save(ctx: &egui::Context) {
 /// Hands the snapshot's write to a save thread: one after the other, a
 /// snapshot not written yet replaced by the newer one.
 fn queue(generation: u64, mem: egui::Memory) {
+    if layers::saves_off() {
+        return;
+    }
     crate::saves::replace(path(), move || write(generation, &mem));
 }
 
@@ -161,11 +171,14 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 pub struct Autosave {
     due: Option<Instant>,
     room: Option<Rect>,
+    layers: layers::Pruner,
 }
 
 impl Autosave {
     /// Call it after each egui pass.
     pub fn after_pass(&mut self, ctx: &egui::Context, now: Instant) {
+        // first: the layout saved below leaves the tooltips and popups out
+        self.layers.after_pass(ctx);
         let room = move_area(ctx);
         let released = ctx.input(|i| i.pointer.any_released()) && (ctx.is_pointer_over_egui() || ctx.egui_is_using_pointer());
         let resized = self.room.is_some_and(|r| r != room);
@@ -768,8 +781,12 @@ impl Windows {
     }
 }
 
+fn windows_id() -> Id {
+    Id::unique("window_layout")
+}
+
 fn windows<R>(ctx: &egui::Context, read: impl FnOnce(&mut Windows) -> R) -> R {
-    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(Id::unique("window_layout"))))
+    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(windows_id())))
 }
 
 /// One window of the layout for one frame: ask for it before the window is
