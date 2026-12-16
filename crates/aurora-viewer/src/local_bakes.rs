@@ -182,6 +182,12 @@ impl LocalBakes {
             self.fresh_grid = fresh;
             self.cancel();
             self.restart();
+            if self.rebake_pending {
+                // a forced rebake is still owed: keep composing every bake
+                // fresh across this restart, as `rebake` asked, rather than
+                // letting a same-grid crossing query the cache instead
+                self.queried = true;
+            }
             self.dirty = Some(Instant::now());
             if fresh {
                 log::info!("local bake: a new grid, baking every bake fresh");
@@ -479,6 +485,9 @@ impl LocalBakes {
         }
         if gone {
             self.cancel();
+            // the round ended without a send: a later RebakeAvatarTextures may
+            // try again, past the cooldown, instead of staying refused
+            self.rebake_pending = false;
             return;
         }
         if self.uploads.is_empty()
