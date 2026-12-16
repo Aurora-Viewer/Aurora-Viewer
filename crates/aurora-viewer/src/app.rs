@@ -14934,6 +14934,11 @@ impl App {
                     if self.lying_sand {
                         look.tint.snow = crate::weather::tint::SAND_LINEAR;
                     }
+                    // what falls fades as the camera leaves my avatar's
+                    // weather (the ground under it: the terrain or the water)
+                    let water = self.world.main_water_height();
+                    let ground = self.world.ground_height(render_eye).map_or(water, |g| g.max(water));
+                    look.fall_seen = crate::weather::fall_seen(render_eye, self.trail_centre(), ground);
                     look
                 }
             },

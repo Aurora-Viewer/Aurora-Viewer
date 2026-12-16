@@ -233,7 +233,9 @@ struct Frame {
     // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
     // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
     // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
-    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    // [3] x how fast what falls falls, y how far flakes swing (scales), z
+    // how much of what falls the camera sees (`fall_seen`, set with or
+    // without a tint)
     weather_tint: array<vec4<f32>, 4>,
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
@@ -259,6 +261,12 @@ fn fall_speed_scale() -> f32 {
 fn flutter_scale() -> f32 {
     if (frame.weather_tint[2].z < 0.5) { return 1.0; }
     return frame.weather_tint[3].y;
+}
+
+// How much of what falls the camera sees (types.rs `RainLook::fall_seen`):
+// 1 near my avatar, 0 far above it or far away.
+fn fall_seen() -> f32 {
+    return frame.weather_tint[3].z;
 }
 
 // The rain's colour and opacity: white and 1 when no tint is set.
