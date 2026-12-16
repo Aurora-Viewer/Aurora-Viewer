@@ -236,6 +236,32 @@ pub enum Part {
     ExtrasLostTextures,
     /// Ban lines, portals and the other animated markers (`Extras`).
     ExtrasLines,
+    /// Land overlays, first-person choice, portal clipping (`Lists`).
+    ListsOverlays,
+    /// `Scene::build_lists`: culling and the draw lists (`Lists`).
+    ListsBuild,
+    /// What the build tools and the weather add to the lists:
+    /// creation preview, holograms, physics-shape selection (`Lists`).
+    ListsPreview,
+    /// Aurora Weather's tumbleweeds, rolled and listed (`Lists`).
+    ListsWeeds,
+    /// Mesh physics applied, the build HUDs rebuilt (`Lists`).
+    ListsHuds,
+    /// The frame's setup before the agent moves: pipettes, VR pose,
+    /// local imports and bakes, the worn/photo frame helpers
+    /// (`AgentCamera`).
+    AgentSetup,
+    /// The agent's movement and the small per-frame updates around
+    /// it: input, autopilot, weather choice, voice, radar (`AgentCamera`).
+    AgentMove,
+    /// Studio view, the view and projection matrices, texture motion
+    /// (`AgentCamera`).
+    AgentMatrices,
+    /// The culling view (and the second camera's planes, the frozen
+    /// debug view) (`AgentCamera`).
+    AgentCull,
+    /// The still-frame check (`AgentCamera`).
+    AgentStill,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -269,7 +295,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 49] = [
+    pub const ALL: [Part; 59] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -306,6 +332,16 @@ impl Part {
         Part::ExtrasClouds,
         Part::ExtrasLostTextures,
         Part::ExtrasLines,
+        Part::ListsOverlays,
+        Part::ListsBuild,
+        Part::ListsPreview,
+        Part::ListsWeeds,
+        Part::ListsHuds,
+        Part::AgentSetup,
+        Part::AgentMove,
+        Part::AgentMatrices,
+        Part::AgentCull,
+        Part::AgentStill,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -326,7 +362,9 @@ impl Part {
         match self as usize {
             i if i < Part::ParamsScreen as usize => "s_",
             i if i < Part::ExtrasLoading as usize => "p_",
-            i if i < Part::UiBars as usize => "e_",
+            i if i < Part::ListsOverlays as usize => "e_",
+            i if i < Part::AgentSetup as usize => "l_",
+            i if i < Part::UiBars as usize => "a_",
             _ => "u_",
         }
     }
@@ -369,6 +407,16 @@ impl Part {
             Part::ExtrasClouds => "clouds",
             Part::ExtrasLostTextures => "lost_textures",
             Part::ExtrasLines => "lines",
+            Part::ListsOverlays => "overlays",
+            Part::ListsBuild => "build",
+            Part::ListsPreview => "preview",
+            Part::ListsWeeds => "weeds",
+            Part::ListsHuds => "huds",
+            Part::AgentSetup => "setup",
+            Part::AgentMove => "move",
+            Part::AgentMatrices => "matrices",
+            Part::AgentCull => "cull",
+            Part::AgentStill => "still",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -427,6 +475,16 @@ impl Part {
             Part::ExtrasClouds => "e_clouds",
             Part::ExtrasLostTextures => "e_lost_textures",
             Part::ExtrasLines => "e_lines",
+            Part::ListsOverlays => "l_overlays",
+            Part::ListsBuild => "l_build",
+            Part::ListsPreview => "l_preview",
+            Part::ListsWeeds => "l_weeds",
+            Part::ListsHuds => "l_huds",
+            Part::AgentSetup => "a_setup",
+            Part::AgentMove => "a_move",
+            Part::AgentMatrices => "a_matrices",
+            Part::AgentCull => "a_cull",
+            Part::AgentStill => "a_still",
             Part::UiBars => "u_bars",
             Part::UiTags => "u_tags",
             Part::UiOverlays => "u_overlays",
@@ -474,6 +532,8 @@ impl Part {
             | Part::ExtrasClouds
             | Part::ExtrasLostTextures
             | Part::ExtrasLines => Lap::Extras,
+            Part::ListsOverlays | Part::ListsBuild | Part::ListsPreview | Part::ListsWeeds | Part::ListsHuds => Lap::Lists,
+            Part::AgentSetup | Part::AgentMove | Part::AgentMatrices | Part::AgentCull | Part::AgentStill => Lap::AgentCamera,
             Part::UiBars
             | Part::UiTags
             | Part::UiOverlays
@@ -2567,7 +2627,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_scan=0.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_huds=0.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
