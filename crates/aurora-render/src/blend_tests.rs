@@ -57,6 +57,7 @@ fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -1530,6 +1531,7 @@ struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));

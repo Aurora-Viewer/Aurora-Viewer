@@ -3345,7 +3345,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
-        let color = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos);
+        let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
@@ -3380,8 +3380,8 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if (c.a < 0.004) {
         discard;
     }
-    // premultiplied alpha
-    return vec4<f32>(c.rgb * c.a, c.a);
+    // premultiplied alpha, behind the distant rain's veil in front of it
+    return vec4<f32>(rain_veiled(c.rgb, in.world_pos) * c.a, c.a);
 }
 
 // ST_BEGIN
@@ -4027,11 +4027,11 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         if (portal) {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
-            light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
+            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
-            light = c.rgb * lit;
+            light = rain_veiled(c.rgb, in.world_pos) * lit;
             a8 = u32(lit * 255.0 + 0.5);
         }
     }
