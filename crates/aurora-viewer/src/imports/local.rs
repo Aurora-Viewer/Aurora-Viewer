@@ -346,12 +346,29 @@ impl Imports {
                 .filter(|_| entry.local_published && entry.local_generation == entry.preview_generation);
         }
         let Some(Source::Mesh(draft)) = &entry.source else { return None };
+        // `local_model` is the instance chosen in the list, not its model
         draft
             .scene
             .instances
-            .iter()
-            .find(|i| i.model == entry.local_model)
+            .get(entry.local_model)
             .map(|i| i.transform.to_scale_rotation_translation().0.abs() * draft.options.scale)
+    }
+
+    /// The local mesh an armed preview anchor will carry: what the
+    /// placement hologram draws in place of the cube.
+    pub fn anchor_mesh(&self) -> Option<Uuid> {
+        if !self.anchor_armed() {
+            return None;
+        }
+        let rez = self.local_rez.as_ref()?;
+        let entry = self.entries.iter().find(|entry| entry.id == rez.entry)?;
+        let target = Target {
+            entry: entry.id,
+            model: instance_model(entry),
+            use_scale: entry.local_use_scale,
+            scene: entry.local_scene,
+        };
+        target.mesh(entry).map(|(asset, _)| asset)
     }
 
     /// Whether the next world click places a preview anchor: only while the
@@ -636,6 +653,14 @@ impl Imports {
         self.save_local_registry(true);
     }
 }
+/// The model of the instance a row's preview shows (`Entry::local_model`
+/// is the instance chosen in the list, several of which can share a model).
+pub fn instance_model(entry: &Entry) -> usize {
+    match &entry.source {
+        Some(Source::Mesh(draft)) => draft.scene.instances.get(entry.local_model).map_or(0, |instance| instance.model),
+        _ => 0,
+    }
+}
 pub type Stamp = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 pub fn stamp(paths: &[PathBuf]) -> Stamp {
     paths
@@ -691,30 +716,15 @@ impl Watch {
             auto: false,
         }
     }
-    /// For a watch rebuilt over the files a row reads now, after a read that
-    /// started at `started`: a file the old watch knew keeps its stamp in
-    /// `kept` (noticed by the watch, or taken before the read), and a file
-    /// new to it that was written since the read started gets no stamp, so
-    /// the next check loads it again. Its stamp now could be of a save the
-    /// read never saw.
-    pub fn baseline(&mut self, kept: &Stamp, started: SystemTime) {
+    /// For a watch rebuilt over the files a row reads now: a stamp describes
+    /// a read, never a later save. A file keeps its stamp in `kept` (the
+    /// one the watch noticed, or one taken before its read); a file with no
+    /// such stamp gets none, so the next check loads it again. Its stamp now
+    /// could be of a save the read never saw, even one with an older time.
+    /// The read succeeded: its retries start over.
+    pub fn baseline(&mut self, kept: &Stamp) {
         for (path, value) in &mut self.stamp {
-            if let Some((_, before)) = kept.iter().find(|(seen, _)| seen == path) {
-                *value = *before;
-            } else if value.is_some_and(|(time, _)| time >= started) {
-                *value = None;
-            }
-        }
-    }
-    /// After a successful reload: the stamp seen when the change was noticed
-    /// (`seen`) replaces the one taken after the files were read, path by
-    /// path, so a write that landed during the read is reloaded at the next
-    /// check instead of being taken as already loaded.
-    pub fn reloaded(&mut self, seen: &Stamp) {
-        for (path, value) in &mut self.stamp {
-            if let Some((_, before)) = seen.iter().find(|(seen, _)| seen == path) {
-                *value = *before;
-            }
+            *value = kept.iter().find(|(seen, _)| seen == path).and_then(|(_, before)| *before);
         }
         self.failures = 0;
     }
@@ -1014,7 +1024,7 @@ impl Imports {
                     object,
                     Target {
                         entry: entry_id,
-                        model: draft.scene.instances.get(entry.local_model).map_or(0, |instance| instance.model),
+                        model: instance_model(entry),
                         use_scale,
                         scene: entry.local_scene && scene::supported(draft),
                     },

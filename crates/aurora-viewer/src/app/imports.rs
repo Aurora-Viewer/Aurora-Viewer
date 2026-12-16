@@ -1211,18 +1211,7 @@ impl App {
     /// The local mesh an armed preview anchor will carry: what the
     /// placement hologram draws in place of the cube.
     pub(super) fn anchor_mesh(&self) -> Option<uuid::Uuid> {
-        if !self.anchor_armed() {
-            return None;
-        }
-        let rez = self.imports.local_rez.as_ref()?;
-        let entry = self.imports.entries.iter().find(|entry| entry.id == rez.entry)?;
-        let target = crate::imports::local::Target {
-            entry: entry.id,
-            model: entry.local_model,
-            use_scale: entry.local_use_scale,
-            scene: entry.local_scene,
-        };
-        target.mesh(entry).map(|(asset, _)| asset)
+        self.imports.anchor_mesh()
     }
 
     /// The size of the mesh an armed preview anchor will carry, as it is

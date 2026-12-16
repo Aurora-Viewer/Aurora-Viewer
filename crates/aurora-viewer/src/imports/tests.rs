@@ -1898,7 +1898,7 @@ fn a_high_file_chosen_on_a_live_row_detaches_it_from_blender() {
             id,
             3,
             1,
-            Ok((replacement, HashMap::new(), "dress.dae".into(), std::time::SystemTime::now())),
+            Ok((replacement, HashMap::new(), "dress.dae".into(), Vec::new())),
         ))
         .expect("file result");
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -1936,7 +1936,7 @@ fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stal
             id,
             2,
             1,
-            Ok((replacement, HashMap::new(), "replacement.dae".into(), std::time::SystemTime::now())),
+            Ok((replacement, HashMap::new(), "replacement.dae".into(), Vec::new())),
         ))
         .expect("file result");
     imports.tx.send(Worker::PreviewFailed(id, 0, error)).expect("stale result");
@@ -2722,12 +2722,7 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
                 id,
                 level,
                 request,
-                Ok((
-                    scene.clone(),
-                    Default::default(),
-                    PathBuf::from("preset.dae"),
-                    std::time::SystemTime::now(),
-                )),
+                Ok((scene.clone(), Default::default(), PathBuf::from("preset.dae"), Vec::new())),
             ))
             .expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2747,7 +2742,7 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
             id,
             8,
             3,
-            Ok((scene, Default::default(), PathBuf::from("preset.dae"), std::time::SystemTime::now())),
+            Ok((scene, Default::default(), PathBuf::from("preset.dae"), Vec::new())),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2864,16 +2859,13 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             0,
-            Ok((
-                scene.clone(),
-                Default::default(),
-                PathBuf::from("B.dae"),
-                std::time::SystemTime::now(),
-            )),
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"), Vec::new())),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
-    assert_eq!(draft(&imports), (false, true, true), "the earlier load is left");
+    // the new file's own reply may already have come in the same poll
+    let after = draft(&imports);
+    assert_eq!((after.0, after.2), (false, true), "the earlier load is left");
     // the new file fails to load
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while draft(&imports).1 && std::time::Instant::now() < deadline {
@@ -2888,12 +2880,7 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             0,
-            Ok((
-                scene.clone(),
-                Default::default(),
-                PathBuf::from("B.dae"),
-                std::time::SystemTime::now(),
-            )),
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"), Vec::new())),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2914,7 +2901,7 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             newer,
-            Ok((scene, Default::default(), PathBuf::from("D.dae"), std::time::SystemTime::now())),
+            Ok((scene, Default::default(), PathBuf::from("D.dae"), Vec::new())),
         ))
         .expect("send");
     imports
@@ -3001,7 +2988,7 @@ fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
     let entry = &mut imports.entries[0];
     entry.watch.as_mut().expect("watched").stamp = vec![kept.clone()];
     entry.dependencies.push("C.png".into());
-    files::rewatch(entry, std::time::SystemTime::now());
+    files::rewatch(entry, &Vec::new());
     let watch = entry.watch.as_ref().expect("watched");
     assert!(watch.paths.contains(&PathBuf::from("C.png")));
     assert!(watch.stamp.contains(&kept), "a file already watched keeps its stamp");

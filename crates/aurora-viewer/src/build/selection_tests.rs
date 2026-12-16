@@ -3624,6 +3624,37 @@ fn a_scene_preview_waits_for_the_size_of_its_current_preparation() {
     assert_eq!(imports.anchor_size(), None, "reloaded: the old size is not used");
 }
 
+/// `local_model` is the instance chosen in the list: with two instances of
+/// one model, the second gives the anchor its own size and the hologram
+/// that model's mesh.
+#[test]
+fn a_preview_anchor_follows_the_instance_chosen() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    imports.open = true;
+    let mesh = uuid::Uuid::from_u128(7);
+    let entry = &mut imports.entries[0];
+    entry.local_mesh_ids = vec![mesh];
+    entry.local_model = 1;
+    entry.local_scene = false;
+    let Some(crate::imports::Source::Mesh(draft)) = &mut entry.source else {
+        panic!("mesh")
+    };
+    let scene = std::sync::Arc::make_mut(&mut draft.scene);
+    scene.instances.truncate(1);
+    scene.instances[0].model = 0;
+    let mut second = scene.instances[0].clone();
+    second.transform = glam::Mat4::from_scale(Vec3::new(2.0, 3.0, 4.0));
+    scene.instances.push(second);
+    let scale = draft.options.scale;
+    assert_eq!(
+        imports.anchor_size(),
+        Some(Vec3::new(2.0, 3.0, 4.0) * scale),
+        "the second instance's size"
+    );
+    assert_eq!(imports.anchor_mesh(), Some(mesh), "its model's mesh");
+}
+
 /// A Create placed where a given-up anchor's prim could stand, of its
 /// size, takes no look nor place: either prim may answer either request.
 /// One of another size is told apart by its size and keeps both.

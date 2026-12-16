@@ -317,6 +317,9 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
         return Ok(());
     };
     draft.options = options.clone();
+    // a scale kept over a High file that grew stays within its limit, as
+    // the Model card keeps the row it shows
+    draft.clamp_scale();
     for (level, saved) in lods.iter().enumerate() {
         let file = if level != 3 && saved.source == mesh::LodSource::File {
             let path = saved
@@ -326,7 +329,13 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
             let (scene, _) = files::read(path)
                 .and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit))
                 .map_err(|error| error.to_string())?;
-            Some(Arc::new(scene))
+            let scene = Arc::new(scene);
+            // its own joints in the joint panel, as when the file is chosen
+            draft
+                .inspector
+                .lod_avatars
+                .insert(level, Arc::new(mesh::inspector::Avatar::new(&scene)));
+            Some(scene)
         } else {
             None
         };

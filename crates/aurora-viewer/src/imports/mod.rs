@@ -673,7 +673,7 @@ pub(super) enum Worker {
                 Arc<aurora_assets::import_mesh::Scene>,
                 HashMap<usize, LocalImage>,
                 PathBuf,
-                std::time::SystemTime,
+                local::Stamp,
             ),
             String,
         >,
@@ -835,8 +835,7 @@ pub struct Imports {
     /// The watched files' stamps taken as a reload started, before they are
     /// read: what that reload loaded (a save during the reload is then
     /// still seen as a change).
-    /// The files' stamps before a reload's read, and when it started.
-    reload_stamps: HashMap<Uuid, (local::Stamp, std::time::SystemTime)>,
+    reload_stamps: HashMap<Uuid, local::Stamp>,
     pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
@@ -1719,17 +1718,12 @@ impl Imports {
                                 // a manual one the stamp taken before its
                                 // files were read: never one taken after,
                                 // which would hide a save made meanwhile. A
-                                // file new to the watch is checked against
-                                // the read's start (Watch::baseline).
-                                let kept = if auto {
-                                    seen
-                                } else {
-                                    read.as_ref().map(|(stamp, _)| stamp.clone())
-                                };
-                                if let (Some(watch), Some(kept), Some((_, started))) = (&mut entry.watch, &kept, &read) {
-                                    watch.baseline(kept, *started);
-                                } else if let (Some(watch), Some(kept)) = (&mut entry.watch, &kept) {
-                                    watch.reloaded(kept);
+                                // file new to the watch has no stamp of its
+                                // read: the next check loads it again
+                                // (Watch::baseline).
+                                let kept = if auto { seen } else { read };
+                                if let (Some(watch), Some(kept)) = (&mut entry.watch, &kept) {
+                                    watch.baseline(kept);
                                 }
                                 entry.sync_image_size(self.load_preferences.limit_texture_size);
                             }
@@ -1964,7 +1958,7 @@ impl Imports {
                             Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
                                 log::info!("import: collision file dropped, another shape is chosen now");
                             }
-                            Ok((scene, images, path, started)) => {
+                            Ok((scene, images, path, read)) => {
                                 draft.invalidate();
                                 if level == 3 {
                                     let triangles = scene.models.iter().map(aurora_assets::import_mesh::Model::triangles).sum::<usize>();
@@ -2020,14 +2014,15 @@ impl Imports {
                                     files::localize(std::slice::from_mut(entry), &self.load_preferences);
                                     entry.local_live = live;
                                     // the files watched before keep their
-                                    // stamps, the new one is checked against
-                                    // its read
-                                    if let (Some(watch), Some(kept)) = (&mut entry.watch, &kept) {
-                                        watch.baseline(kept, started);
+                                    // stamps, the new one the stamp taken
+                                    // before its read
+                                    if let (Some(watch), Some(mut kept)) = (&mut entry.watch, kept) {
+                                        kept.extend(read);
+                                        watch.baseline(&kept);
                                     }
                                 } else {
                                     // a queued row's Refresh watches the new file too
-                                    files::rewatch(entry, started);
+                                    files::rewatch(entry, &read);
                                 }
                             }
                             Err(error) => {
