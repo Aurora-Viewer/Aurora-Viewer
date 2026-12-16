@@ -361,11 +361,13 @@ impl App {
             fp.dof = None;
             fp.cutout = false;
         }
-        // VTuber mode's key colour: the avatar alone on a flat colour
-        if let Some(key) = self.vtuber_key() {
+        // VTuber mode's key colour: the avatar alone on a flat colour. A
+        // transparent recording the Director asked for keeps its alpha.
+        if let Some(key) = self.vtuber_key()
+            && !fp.cutout_alpha
+        {
             fp.cutout = true;
             fp.cutout_key = Some(key);
-            fp.cutout_alpha = false;
         }
         let particle_floor = self.studio_root().with_z(view.floor.z);
         let lists = &mut self.scene.lists;
@@ -525,6 +527,9 @@ impl App {
                         {
                             self.avatar_studio.animation_editor = !self.avatar_studio.animation_editor;
                             if self.avatar_studio.animation_editor {
+                                // the editor and VTuber tracking both pose the avatar: the
+                                // editor takes over and the tracking stops
+                                self.vtuber.stop();
                                 self.ik_editor.open_animation_editor_from_studio(&self.world);
                             } else {
                                 self.ik_editor.close_animation_editor_from_studio();

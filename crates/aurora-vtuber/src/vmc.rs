@@ -128,23 +128,38 @@ impl State {
             "/VMC/Ext/Bone/Pos" => {
                 if let (Some(Arg::Text(name)), Some(x), Some(y), Some(z), Some(w)) = (args.first(), f(4), f(5), f(6), f(7)) {
                     let q = Quat::from_xyzw(x, y, z, w);
-                    if q.length_squared() > 0.5 && self.bones.len() < 128 {
-                        self.bones.insert(name.clone(), q.normalize());
+                    if q.length_squared() > 0.5 {
+                        bounded_insert(&mut self.bones, MAX_BONES, name, q.normalize());
                     }
                 }
             }
             "/VMC/Ext/Blend/Val" => {
-                if let (Some(Arg::Text(name)), Some(v)) = (args.first(), f(1))
-                    && pending.len() < 256
-                {
-                    pending.insert(name.clone(), v.clamp(0.0, 1.0));
+                if let (Some(Arg::Text(name)), Some(v)) = (args.first(), f(1)) {
+                    bounded_insert(pending, MAX_SHAPES, name, v.clamp(0.0, 1.0));
                 }
             }
             "/VMC/Ext/Blend/Apply" => {
-                self.shapes.extend(pending.drain());
+                for (name, v) in pending.drain() {
+                    bounded_insert(&mut self.shapes, MAX_SHAPES, &name, v);
+                }
             }
             _ => {}
         }
+    }
+}
+
+/// A humanoid has 55 bones, and ARKit's 52 expressions with the VRM presets
+/// stay well under 256: the caps only stop a sender (anyone on the network
+/// can reach the port) from growing the maps without end.
+const MAX_BONES: usize = 128;
+const MAX_SHAPES: usize = 256;
+
+/// Updates a name already known, and adds a new one only while under `cap`.
+fn bounded_insert<V>(map: &mut HashMap<String, V>, cap: usize, name: &str, value: V) {
+    if let Some(slot) = map.get_mut(name) {
+        *slot = value;
+    } else if map.len() < cap {
+        map.insert(name.to_owned(), value);
     }
 }
 
@@ -276,6 +291,21 @@ mod tests {
         }
         assert_eq!(state.bones.get("Head"), Some(&Quat::IDENTITY));
         assert_eq!(state.shapes.get("Blink_L"), Some(&0.8));
+    }
+
+    #[test]
+    fn the_expressions_stay_bounded_and_known_ones_keep_updating() {
+        let mut state = State::default();
+        let mut pending = HashMap::new();
+        for i in 0..1000 {
+            state.take("/VMC/Ext/Blend/Val", &[Arg::Text(format!("x{i}")), Arg::Float(0.5)], &mut pending);
+            state.take("/VMC/Ext/Blend/Apply", &[], &mut pending);
+        }
+        assert_eq!(state.shapes.len(), MAX_SHAPES);
+        let known = state.shapes.keys().next().cloned().expect("a shape");
+        state.take("/VMC/Ext/Blend/Val", &[Arg::Text(known.clone()), Arg::Float(0.9)], &mut pending);
+        state.take("/VMC/Ext/Blend/Apply", &[], &mut pending);
+        assert_eq!(state.shapes.get(&known), Some(&0.9));
     }
 
     #[test]

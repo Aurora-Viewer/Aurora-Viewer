@@ -18,6 +18,11 @@ impl App {
         if !self.vtuber.running() || !self.avatar_studio.active {
             return;
         }
+        if self.avatar_studio.animation_editor {
+            // the editor poses the avatar; the tracking gives way to it
+            self.vtuber.stop();
+            return;
+        }
         let settings = self.settings.vtuber.clone();
         if !self.vtuber.update(&settings, dt) {
             return;
@@ -71,7 +76,18 @@ impl App {
         let before = self.settings.vtuber.clone();
         let mut open = self.panels.vtuber;
         let microphone = self.settings.audio.input_device.clone();
-        let actions = crate::vtuber::ui::show(&mut self.vtuber, &mut self.settings.vtuber, &microphone, ctx, p, &mut open);
+        let restore_keys = self.settings.keybinds.get(crate::keybinds::Action::ToggleUiFeature)[0]
+            .as_ref()
+            .map(|b| b.label());
+        let actions = crate::vtuber::ui::show(
+            &mut self.vtuber,
+            &mut self.settings.vtuber,
+            &microphone,
+            restore_keys.as_deref(),
+            ctx,
+            p,
+            &mut open,
+        );
         if !open {
             self.panels.vtuber = false;
             self.vtuber_studio_asked = false;
@@ -80,11 +96,13 @@ impl App {
             match action {
                 Action::Start => {
                     self.panels.avatar_studio = true;
+                    self.vtuber_close_animation_editor();
                     self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
                 }
                 Action::Stop => self.vtuber.stop(),
                 Action::Restart => {
                     self.vtuber.stop();
+                    self.vtuber_close_animation_editor();
                     self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
                 }
                 Action::Recenter => self.vtuber.recenter(),
@@ -94,6 +112,16 @@ impl App {
         }
         if self.settings.vtuber != before && !ctx.input(|i| i.pointer.any_down()) {
             self.settings.save();
+        }
+    }
+
+    /// The tracking takes the avatar over from the Studio's animation
+    /// editor: the editor closes, its animation kept, as its own button
+    /// closes it.
+    fn vtuber_close_animation_editor(&mut self) {
+        if self.avatar_studio.animation_editor {
+            self.avatar_studio.animation_editor = false;
+            self.ik_editor.close_animation_editor_from_studio();
         }
     }
 

@@ -64,10 +64,15 @@ pub fn decode(boxes: &[f32], scores: &[f32], anchors: &[Vec2], keypoints: usize,
             })
         })
         .collect();
+    // A box with no area, or with a non-finite value, overlaps nothing, not even
+    // itself: it would never leave the list below.
+    found.retain(|d| d.center.is_finite() && d.extent.is_finite() && d.extent.x > 0.0 && d.extent.y > 0.0);
     found.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut merged = Vec::new();
-    while let Some(best) = found.first().cloned() {
-        let (same, rest): (Vec<_>, Vec<_>) = found.into_iter().partition(|d| overlap(&best, d) > 0.3);
+    while !found.is_empty() {
+        let best = found.remove(0);
+        let (mut same, rest): (Vec<_>, Vec<_>) = found.into_iter().partition(|d| overlap(&best, d) > 0.3);
+        same.insert(0, best.clone());
         found = rest;
         let total: f32 = same.iter().map(|d| d.score).sum();
         let mut out = best.clone();
@@ -108,5 +113,14 @@ mod tests {
         let found = decode(&boxes, &[5.0, 5.0, -5.0], &anchors, 0, 100.0, 0.5);
         assert_eq!(found.len(), 1);
         assert!((found[0].center.x - 0.505).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_box_with_no_area_is_dropped_instead_of_looping() {
+        let anchors = [Vec2::splat(0.5), Vec2::splat(0.5), Vec2::splat(0.2)];
+        let boxes = [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, f32::NAN, 10.0, 0.0, 0.0, 10.0, 10.0];
+        let found = decode(&boxes, &[5.0, 5.0, 5.0], &anchors, 0, 100.0, 0.5);
+        assert_eq!(found.len(), 1);
+        assert!((found[0].center.x - 0.2).abs() < 1e-4);
     }
 }

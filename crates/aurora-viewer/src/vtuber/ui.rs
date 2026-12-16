@@ -23,7 +23,17 @@ pub enum Action {
 const WIDTH: f32 = 340.0;
 
 /// `microphone`: the voice settings' input device, for teaching the voice.
-pub fn show(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ctx: &egui::Context, p: &Palette, open: &mut bool) -> Vec<Action> {
+/// `restore_keys`: the shortcut that brings the interface back, if one is
+/// bound (the user can change or clear it).
+pub fn show(
+    v: &mut Vtuber,
+    settings: &mut Settings,
+    microphone: &str,
+    restore_keys: Option<&str>,
+    ctx: &egui::Context,
+    p: &Palette,
+    open: &mut bool,
+) -> Vec<Action> {
     let mut actions = Vec::new();
     if let Some(profile) = v.teach() {
         settings.voice_profile = Some(profile);
@@ -215,20 +225,28 @@ pub fn show(v: &mut Vtuber, settings: &mut Settings, microphone: &str, ctx: &egu
                 }
             });
             widgets::divider(ui, p);
-            if widgets::action_button(
-                ui,
-                p,
-                "eye-off",
-                aurora_i18n::tr!("vtuber-hide-interface"),
-                ActionKind::Flat,
-                Vec2::new(0.0, 28.0),
-            )
-            .on_hover_text(aurora_i18n::tr!("vtuber-hide-interface-tip"))
-            .clicked()
-            {
+            // without a shortcut the interface could not come back
+            let tip = match restore_keys {
+                Some(keys) => aurora_i18n::tr!("vtuber-hide-interface-keys-tip", keys = keys.to_owned()),
+                None => aurora_i18n::tr!(
+                    "vtuber-hide-interface-no-keys-tip",
+                    action = aurora_i18n::tr!("keybinds-ui-feature").to_string()
+                ),
+            };
+            let hide = ui.add_enabled_ui(restore_keys.is_some(), |ui| {
+                widgets::action_button(
+                    ui,
+                    p,
+                    "eye-off",
+                    aurora_i18n::tr!("vtuber-hide-interface"),
+                    ActionKind::Flat,
+                    Vec2::new(0.0, 28.0),
+                )
+            });
+            if hide.inner.on_hover_text(tip.clone()).on_disabled_hover_text(tip).clicked() {
                 actions.push(Action::HideInterface);
             }
-            ui.label(egui::RichText::new(aurora_i18n::tr!("vtuber-local-note")).small().color(p.muted));
+            ui.label(egui::RichText::new(aurora_i18n::tr!("vtuber-preview-note")).small().color(p.muted));
         });
     });
     actions
@@ -288,6 +306,7 @@ fn vmc(settings: &mut Settings, ui: &mut egui::Ui, p: &Palette) {
         ui.add(egui::DragValue::new(&mut settings.vmc_port).range(1024..=65535));
     });
     ui.label(egui::RichText::new(aurora_i18n::tr!("vtuber-vmc-help", port = settings.vmc_port.to_string())).color(p.muted));
+    ui.label(egui::RichText::new(aurora_i18n::tr!("vtuber-vmc-bones")).small().color(p.muted));
 }
 
 fn camera(v: &mut Vtuber, settings: &mut Settings, ui: &mut egui::Ui, p: &Palette, actions: &mut Vec<Action>) {
@@ -411,6 +430,7 @@ fn preview(v: &mut Vtuber, tracked: &Tracked, ui: &mut egui::Ui, p: &Palette) {
         texture.id(),
         rect,
         egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        // theme-guard: content — the camera's picture, drawn untinted
         Color32::WHITE,
     );
     let at = |x: f32, y: f32| rect.min + Vec2::new(x * scale, y * scale);

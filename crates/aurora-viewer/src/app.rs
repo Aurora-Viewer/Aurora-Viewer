@@ -4443,6 +4443,10 @@ impl App {
         self.animation_explorer_ui = Default::default();
         self.animation_explorer = Default::default();
         self.avatar_render_settings_ui = Default::default();
+        // the webcam and the microphone are let go with the session: the
+        // login screen skips the frame step that would stop them
+        self.vtuber.stop();
+        self.panels.vtuber = false;
         self.blender_live.stop();
         self.clear_blender_preview();
         self.blender_live.reset();

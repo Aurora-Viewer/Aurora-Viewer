@@ -261,6 +261,10 @@ pub struct Vtuber {
     pub arms_message: Option<String>,
     /// The microphone, for the mouth.
     voice: Option<voice::Voice>,
+    /// The microphone opening on its own thread: a stalled audio driver can
+    /// take seconds to answer, and the window must not wait for it. Dropped
+    /// (stop, a new start) it is not used, and the thread closes it.
+    voice_opening: Option<mpsc::Receiver<Result<voice::Voice, String>>>,
     pub voice_error: Option<String>,
     /// The voice's level, for the window's meter.
     pub voice_level: f32,
@@ -311,18 +315,10 @@ impl Vtuber {
     /// `microphone`: the voice settings' input device (empty: the system's).
     pub fn start(&mut self, settings: &Settings, microphone: &str) {
         self.voice = None;
+        self.voice_opening = None;
         self.voice_error = None;
         if settings.mouth != MouthSource::Camera {
-            match voice::Voice::open(microphone) {
-                Ok(mut v) => {
-                    v.analysis.profile = settings.voice_profile.clone();
-                    self.voice = Some(v);
-                }
-                Err(e) => {
-                    log::warn!("vtuber: microphone: {e}");
-                    self.voice_error = Some(e);
-                }
-            }
+            self.open_voice(microphone, settings.voice_profile.clone());
         }
         self.shown = retarget::Shown::default();
         self.smoother = Default::default();
@@ -371,6 +367,7 @@ impl Vtuber {
 
     pub fn stop(&mut self) {
         self.voice = None;
+        self.voice_opening = None;
         self.voice_level = 0.0;
         if self.tracker.take().is_some() | self.vmc.take().is_some() {
             log::info!("vtuber: tracking stopped");
@@ -426,6 +423,7 @@ impl Vtuber {
     /// One frame: a new reading filtered (One Euro), the recenter when it
     /// is due, then the drawn pose eased toward it. False with no source.
     pub fn update(&mut self, settings: &Settings, dt: f32) -> bool {
+        self.poll_voice();
         let now = Instant::now();
         let reading = if let Some(r) = &self.vmc {
             let state = r.latest();
@@ -546,15 +544,9 @@ impl Vtuber {
     /// "Teach it my voice": the microphone (the tracking's, or its own for
     /// the teaching) records the quiet, then each vowel.
     pub fn start_teaching(&mut self, microphone: &str) {
-        let own_microphone = self.voice.is_none();
+        let own_microphone = self.voice.is_none() && self.voice_opening.is_none();
         if own_microphone {
-            match voice::Voice::open(microphone) {
-                Ok(v) => self.voice = Some(v),
-                Err(e) => {
-                    self.voice_error = Some(e);
-                    return;
-                }
-            }
+            self.open_voice(microphone, None);
         }
         self.voice_error = None;
         self.teaching = Some(Teaching {
@@ -573,6 +565,56 @@ impl Vtuber {
             }
             if t.own_microphone {
                 self.voice = None;
+                self.voice_opening = None;
+            }
+        }
+    }
+
+    /// Opens the microphone on a thread; `poll_voice` takes it once open.
+    fn open_voice(&mut self, microphone: &str, profile: Option<voice::VoiceProfile>) {
+        let (tx, rx) = mpsc::channel();
+        let microphone = microphone.to_owned();
+        let spawned = std::thread::Builder::new().name("vtuber-microphone".into()).spawn(move || {
+            let opened = voice::Voice::open(&microphone).map(|mut v| {
+                v.analysis.profile = profile;
+                v
+            });
+            // the receiver gone (stopped meanwhile): the microphone closes here
+            let _ = tx.send(opened);
+        });
+        match spawned {
+            Ok(_) => self.voice_opening = Some(rx),
+            Err(e) => self.voice_error = Some(e.to_string()),
+        }
+    }
+
+    /// The microphone, once its thread has opened it (or why not).
+    fn poll_voice(&mut self) {
+        let Some(rx) = &self.voice_opening else {
+            return;
+        };
+        let opened = match rx.try_recv() {
+            Ok(opened) => opened,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("the microphone thread stopped".into()),
+        };
+        self.voice_opening = None;
+        match opened {
+            Ok(v) => {
+                self.voice = Some(v);
+                // the teaching's quiet is measured from when it can listen
+                if let Some(t) = &mut self.teaching
+                    && t.step == 0
+                {
+                    t.since = Instant::now();
+                }
+            }
+            Err(e) => {
+                log::warn!("vtuber: microphone: {e}");
+                self.voice_error = Some(e);
+                if self.teaching.as_ref().is_some_and(|t| t.own_microphone) {
+                    self.teaching = None;
+                }
             }
         }
     }
@@ -580,6 +622,7 @@ impl Vtuber {
     /// One frame of the teaching: the steps move on with time; at the end,
     /// the voice's profile to keep.
     pub fn teach(&mut self) -> Option<voice::VoiceProfile> {
+        self.poll_voice();
         let teaching = self.teaching.as_mut()?;
         let v = self.voice.as_mut()?;
         if teaching.own_microphone {

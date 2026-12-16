@@ -1,11 +1,36 @@
 // Ports OpenSeeFace's tracker (tracker.py: Tracker.detect_faces,
 // Tracker.landmarks, Tracker.preprocess, Tracker.get_eye_state,
-// FeatureExtractor, Feature), Copyright (c) 2019, Emiliana
-// (https://github.com/emilianavt/OpenSeeFace), BSD 2-Clause License; the
-// notice is in NOTICE.md ("OpenSeeFace"). Its models (lm_model3,
-// mnv3_detection, mnv3_gaze32_split) come under the same licence, with
-// ONNX Runtime's fused convolutions written back as Conv and their
-// activation (the weights unchanged).
+// FeatureExtractor, Feature), from https://github.com/emilianavt/OpenSeeFace.
+// Its models (lm_model3, mnv3_detection, mnv3_gaze32_split) come under the
+// same licence, with ONNX Runtime's fused convolutions written back as Conv
+// and their activation (the weights unchanged). Its notice, as it stands in
+// OpenSeeFace's LICENSE (also in NOTICE.md, "OpenSeeFace"):
+//
+// BSD 2-Clause License
+//
+// Copyright (c) 2019, Emiliana (https://twitter.com/Emiliana_vt / https://github.com/emilianavt/)
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright notice,
+//    this list of conditions and the following disclaimer.
+//
+// 2. Redistributions in binary form must reproduce the above copyright
+//    notice, this list of conditions and the following disclaimer in the
+//    documentation and/or other materials provided with the distribution.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
 
 //! The face as OpenSeeFace tracks it (VSeeFace's tracker): 66 points from
 //! a 224×224 crop, the pupils from two 32×32 eye crops, and the
@@ -224,9 +249,13 @@ impl Extractor {
         let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
         let norm_x = mean(&[p[0].x - p[16].x, p[1].x - p[15].x]);
         let norm_y = mean(&[p[27].y - p[28].y, p[28].y - p[29].y, p[29].y - p[30].y]);
+        // The ratios that keep their sign divide by the signed nose length; an
+        // aperture is a size, so it divides by its length alone: with y down the
+        // signed one is negative, and a closing eye would read as opening.
+        let size_y = norm_y.abs().max(1e-6);
         let eye = |outer: usize, inner: usize, idx: [usize; 4]| {
             let f = align(p[outer], p[inner], &idx.map(|i| p[i]));
-            ((f[0].y + f[1].y) * 0.5 - (f[2].y + f[3].y) * 0.5).abs() / norm_y
+            ((f[0].y + f[1].y) * 0.5 - (f[2].y + f[3].y) * 0.5).abs() / size_y
         };
         let eye_l = eye(42, 45, [43, 44, 47, 46]);
         let eye_r = eye(36, 39, [37, 38, 41, 40]);
@@ -235,7 +264,7 @@ impl Extractor {
         let upper = mean(&[p[49].y, p[50].y, p[51].y]);
         let corner_l = (upper - p[62].y) / norm_y;
         let corner_r = (upper - p[58].y) / norm_y;
-        let open = (mean(&[p[59].y, p[60].y, p[61].y]) - mean(&[p[63].y, p[64].y, p[65].y])).abs() / norm_y;
+        let open = (mean(&[p[59].y, p[60].y, p[61].y]) - mean(&[p[63].y, p[64].y, p[65].y])).abs() / size_y;
         let wide = (p[58].x - p[62].x).abs() / norm_x.abs().max(1e-6);
         Features {
             eye_left: self.eye_l.update(eye_l),
