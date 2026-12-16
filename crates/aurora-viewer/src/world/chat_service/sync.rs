@@ -16,6 +16,7 @@
 //! 2.1).
 
 use super::manager::{Discovery, Flow, MetaState, PassWait, Phase, Step};
+use super::masks::rlva_reply;
 use super::{Action, Context, Env, LIST_INTERVAL, Manager, PreparedArchive, RATE_LIMIT_DELAY, REQUEST_SPACING, RETRY_DELAY};
 use crate::world::chat_log::service::csv::{ArchiveScan, ArchiveState};
 use aurora_llsd::Llsd;
@@ -346,13 +347,18 @@ impl Manager {
         }
         // A rejected page is not retried.
         let body = body.unwrap_or_default();
-        let page = match validate_history_page_checked(&body, self.rt.agent_id, id, &pass.cursor, self.rt.deleted_before_ticks) {
+        let mut page = match validate_history_page_checked(&body, self.rt.agent_id, id, &pass.cursor, self.rt.deleted_before_ticks) {
             Ok(page) => page,
             Err(refusal) => {
                 log::warn!("Chat Service history: history page refused: resident_id={id}, {refusal}");
                 return self.finish_pass(id);
             }
         };
+        // RLVa's @recvim (masks.rs): a masked IM's row takes the masked
+        // text before anything shows or keeps it
+        if self.rt.masks.apply(id, &mut page.rows) {
+            self.save_masks();
+        }
 
         // Priority changes apply only once the whole page validated.
         self.activate_due_activity_refreshes(now, env);
@@ -360,7 +366,9 @@ impl Manager {
             return self.finish_pass(id);
         }
         if !pass.exposed_preview && !page.rows.is_empty() {
-            self.resident_mut(id).head_preview = page.rows.clone();
+            // never RLVa's own busy replies (masks.rs)
+            let agent = self.rt.agent_id;
+            self.resident_mut(id).head_preview = page.rows.iter().filter(|row| !rlva_reply(row, agent)).cloned().collect();
             pass.exposed_preview = true;
             self.publish_snapshot(id);
         }
@@ -413,6 +421,10 @@ impl Manager {
             if pass.had_boundary && pass.stored_newest.is_some_and(|newest| row.key <= newest) {
                 pass.complete = true;
                 break;
+            }
+            // counted, never kept: RLVa's own busy replies (masks.rs)
+            if rlva_reply(&row, self.rt.agent_id) {
+                continue;
             }
             let bytes = row.staged_bytes();
             if pass.staged_bytes + bytes > MAX_PASS_BYTES {

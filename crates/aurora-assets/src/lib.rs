@@ -42,6 +42,7 @@ pub mod j2k;
 pub mod llm;
 pub mod material;
 pub mod mesh;
+pub mod mesh_lod;
 pub mod mesh_physics;
 pub mod sealed;
 pub mod skeleton;

@@ -554,7 +554,10 @@ mod tests {
     fn copy_uuid_is_computed_again_only_when_its_inputs_change() {
         use aurora_net::inventory::InvItem;
         let asset = uuid::Uuid::from_u128(77);
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let mut view = ImageView::default();
         assert!(view.copy_uuid_allowed(&inventory, asset, true), "a god sees it");
         assert!(!view.copy_uuid_allowed(&inventory, asset, false), "not held");
@@ -700,7 +703,10 @@ mod tests {
     fn toolbar_gates(held: u32, panorama: bool) -> (bool, bool) {
         use crate::ui::widgets::elide_tests::Frames;
         let p = crate::theme::Theme::default().palette();
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let item = aurora_net::inventory::InvItem {
             id: Uuid::from_u128(4),
             asset_id: Uuid::from_u128(5),

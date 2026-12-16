@@ -44,7 +44,11 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, phase2: &mut bool, rlva: bool) 
             tr!("rlva-selftest-confirm-rules"),
             tr!("rlva-selftest-confirm-end"),
         ] {
-            ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.ink)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
+                    .wrap()
+                    .selectable(true),
+            );
             ui.add_space(4.0);
         }
         ui.add_space(4.0);

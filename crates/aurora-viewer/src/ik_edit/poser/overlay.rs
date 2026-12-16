@@ -79,11 +79,15 @@ impl Editor {
         self.poser.marker_hover = false;
         self.poser.part_overlay = None;
         self.poser.pick_wanted = false;
-        if !ctx.input(|i| i.pointer.primary_down()) {
+        let (down, pressed, released) =
+            ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.primary_released()));
+        if !down {
             self.drag = None;
-            if !ctx.input(|i| i.pointer.primary_released()) {
-                self.poser.drag_checkpoint = false;
-            }
+        }
+        if drag_state_ends(down, pressed, released) {
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
         }
         let Some(frame) = self.editor_frame(world) else {
             self.poser.ctrl_hint = false;
@@ -358,6 +362,15 @@ impl Editor {
         }
         response.on_hover_text(&rig.canonical_names[bone]);
     }
+}
+
+/// Whether what a drag keeps between its steps (its undo step, its start
+/// pose, the shift of its move) ends this frame. It lasts through the frame
+/// of the release, whose last step still reads it, and never into the next
+/// press: a press right after a release, with no idle frame between them,
+/// begins a drag of its own.
+pub(super) fn drag_state_ends(down: bool, pressed: bool, released: bool) -> bool {
+    pressed || (!down && !released)
 }
 
 /// How far inside the silhouette of `body`'s joints of `frame` `at` is

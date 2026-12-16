@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagent.cpp, newview/llagent.h, llui/llbutton.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h, llui/llbutton.cpp,
 //   llui/llbutton.h, llui/lldraghandle.cpp, llui/lldraghandle.h,
 //   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterpreference.cpp,
 //   newview/llfloaterpreference.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
@@ -10,6 +10,10 @@
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
 //   llui/lltabcontainer.cpp, llui/lltabcontainer.h
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llui/llfolderviewitem.cpp
+//   [Firestorm] llui/llfolderviewitem.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -46,6 +50,9 @@ mod auto_height_tests;
 pub mod color;
 mod copy_on_click;
 pub mod demo;
+mod drag_autoscroll;
+#[cfg(test)]
+mod drag_autoscroll_tests;
 #[cfg(test)]
 pub(crate) mod elide_tests;
 pub(crate) mod hero;
@@ -76,11 +83,12 @@ mod volume;
 mod workspace;
 pub use color::color_button;
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
+pub(crate) use drag_autoscroll::{drag_autoscroll, text_drag_autoscroll, text_edit, text_edit_output};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
-    chip_row, clearable_search_box, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at, filter_pill_width, pill_tab,
-    pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item, search_scroll_to_column, search_scroll_to_row,
-    search_text_edit, search_text_edit_with_margin, select_on_focus,
+    chip_row, clearable_search_box, clearable_search_box_with_id, dot_pill, dot_pill_width, filter_field, filter_pill, filter_pill_at,
+    filter_pill_width, pill_tab, pill_tab_wide, reveal_search_selection, search_box, search_cleared, search_list_item,
+    search_scroll_to_column, search_scroll_to_row, search_text_edit, search_text_edit_with_margin, select_on_focus,
 };
 pub use text_field::text_field;
 pub use tracks::{
@@ -154,6 +162,12 @@ fn solid_background_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 /// A floater edge or corner grip contains `pos` (LLResizeBar / LLResizeHandle).
 pub(crate) fn pointer_on_floater_edge(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     resize::contains_pointer(ctx, pos)
+}
+
+/// The window whose edge or corner grip holds `pos`, its part outside the
+/// window included (LLResizeBar / LLResizeHandle).
+pub(crate) fn floater_edge_owner_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<egui::LayerId> {
+    resize::owner_at(ctx, pos)
 }
 
 /// Any floater/bare window is moving or resizing, independently of drawing
@@ -805,8 +819,11 @@ pub struct Floater<'a> {
     /// Extra title bar buttons: (Tabler icon, tooltip, set when clicked),
     /// the first one nearest "Collapse". Always shown (only the standard
     /// buttons can be hidden, `title_buttons`), and in the title bar's
-    /// right-click menu too.
+    /// right-click menu too, except the size buttons on the minimized bar.
     pub actions: Vec<(&'a str, &'a str, &'a mut bool)>,
+    /// The places in `actions` of the buttons that widen or narrow the
+    /// window (`size_action`).
+    pub size_actions: Vec<usize>,
     /// No open / close sounds (sound_flags="0", e.g. floater_tools).
     pub silent: bool,
     /// An inset dark title bar and edge-to-edge body for inspector layouts.
@@ -854,6 +871,10 @@ pub struct Floater<'a> {
     /// A window without a title bar shows no close cross, and Ctrl+W passes
     /// over it (`without_close`).
     pub closable: bool,
+    /// A shape slot over its glass and under its title bar, which its body
+    /// fills (`floater_backdrop`): a picture laid behind the title (About
+    /// Land's parcel picture).
+    pub backdrop: bool,
     cascade: Option<CascadeGroup>,
     partial_outside: bool,
     /// A chat window: it stays in immersive mode (`hide_windows`).
@@ -884,6 +905,7 @@ impl<'a> Floater<'a> {
             width_only: false,
             help: None,
             actions: Vec::new(),
+            size_actions: Vec::new(),
             silent: false,
             framed_header: None,
             auto_height: false,
@@ -899,10 +921,17 @@ impl<'a> Floater<'a> {
             bar_glass: false,
             margin: None,
             closable: true,
+            backdrop: false,
             cascade: None,
             partial_outside: false,
             chat: false,
         }
+    }
+
+    /// A slot behind the title bar for the body to fill (`backdrop`).
+    pub fn backdrop(mut self) -> Self {
+        self.backdrop = true;
+        self
     }
 
     /// Only document editors opt in. A read-only document still reserves its
@@ -966,6 +995,15 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// A title bar button that widens or narrows the window (Compact view,
+    /// Widen the window): the minimized bar leaves it out, as it leaves out
+    /// help and reset, since the window stays minimized after it.
+    pub fn size_action(mut self, icon: &'a str, tip: &'a str, clicked: &'a mut bool) -> Self {
+        self.size_actions.push(self.actions.len());
+        self.actions.push((icon, tip, clicked));
+        self
+    }
+
     /// The title bar's right-click menu's view of this window (`at_outside`:
     /// drawn in its own window outside the viewer's).
     fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool) -> title_buttons::MenuWindow<'_> {
@@ -983,7 +1021,11 @@ impl<'a> Floater<'a> {
             id: self.id,
             collapse,
             outside: (at_outside || self.goes_outside()).then_some(at_outside),
-            actions: self.actions.iter().map(|(icon, tip, _)| (*icon, *tip)).collect(),
+            // the bar (minimized, no compact body) leaves the size buttons out
+            actions: (self.actions.iter().enumerate())
+                .filter(|(i, _)| !(minimized && !compact && !at_outside && self.size_actions.contains(i)))
+                .map(|(i, (icon, tip, _))| (i, *icon, *tip))
+                .collect(),
             help: self.help,
             closable: self.closable,
         }
@@ -1003,7 +1045,8 @@ impl<'a> Floater<'a> {
     /// The user may send this window to a window of the system, outside
     /// the viewer's, and bring it back (outside.rs): its title bar has the
     /// button for it, and dragging its title bar beyond the viewer's edge
-    /// tears it off. Not in the Legacy Viewer. Every window may, but those
+    /// tears it off when `Settings::windows_tear_off` is on. Not in
+    /// Firestorm. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
     /// follow (`show_outside`): a height the user sets at a held width. A
     /// window drawn over an overlay of the viewer's (`order`) is a window
@@ -1182,7 +1225,9 @@ impl<'a> Floater<'a> {
         let window_id = egui::Id::unique(self.id);
         super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
-        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role);
+        // (stepped aside for this frame, unless minimised: `hide_this_frame`)
+        let stepped_aside = hidden_this_frame(ctx, window_id) && !(!self.headless && floater_minimized(ctx, self.id));
+        let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role) || stepped_aside;
         // A window outside the viewer's stays up while the interface is
         // hidden (mouselook, immersive mode, "Hide the interface"): it
         // covers nothing of the world. It is still counted with the hidden
@@ -1236,9 +1281,10 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
             });
-            if self.cascade.is_some() {
-                // it opens again as the first of its group
-                cascade::forget(ctx, egui::Id::unique(self.id));
+            if let Some(group) = self.cascade {
+                // it opens again as the first of its group, at its default
+                // place and size, not the rect its group remembers
+                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
             }
         }
         // persisted with the UI layout (ui_layout.ron)
@@ -1335,7 +1381,10 @@ impl<'a> Floater<'a> {
         let mut drag_outside = None;
         let mut reset_one = false;
         let mut out = None;
-        let tearoff_origin = if self.goes_outside() && !self.headless {
+        // a drag past the edge tears off only when the user asked for it
+        // (Preferences): otherwise the window slides off the screen, as a
+        // Firestorm floater does
+        let tearoff_origin = if self.goes_outside() && !self.headless && super::layout::window_tear_off(ctx) {
             Self::title_drag_origin(ctx, window_id)
         } else {
             None
@@ -1368,6 +1417,7 @@ impl<'a> Floater<'a> {
                     egui::Rect::from_min_size(self.default_pos, expanded),
                     work,
                     self.min_size,
+                    reset,
                 )
             })
             .filter(|_| return_pos.is_none());
@@ -1427,6 +1477,17 @@ impl<'a> Floater<'a> {
                 .default_width(self.default_size.x)
                 .min_width(self.default_size.x)
                 .min_height(EGUI_WINDOW_HEIGHT.min(work.height()));
+            // A fixed window opened anew (its cascade `Opening`) or reset is
+            // laid out from its own width again. egui's Resize keeps the width
+            // the window last had and only ever grows it, so a preview drawn
+            // wide once (#6179, before the fix above) opened as wide forever,
+            // across restarts and resets. Held on those frames (the cascade's
+            // first two of a new window, the reset's one), the width is
+            // stored back at the default, and the content grows it again
+            // from there as for a new window.
+            if reset || opening.is_some() {
+                w = w.max_width(self.default_size.x);
+            }
         }
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then
@@ -1439,9 +1500,19 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening.as_ref().and_then(|o| o.size).filter(|_| !self.auto_height) {
+        } else if let Some(size) = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable)
+        {
             // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size
+            // (`cascade::Group::keeps_step`) stops at its least size. A
+            // fixed window takes only the position of its group's saved
+            // rect, never its size: LLFloater::applyRectControl reshapes
+            // from the saved rect only `if (mResizable)`
+            // (indra/llui/llfloater.cpp). Else one wide animation preview
+            // (a long name) made every later one as wide, across restarts
+            // too (#6179).
             w = w.fixed_size(size.max(self.min_size));
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
@@ -1504,7 +1575,15 @@ impl<'a> Floater<'a> {
         w = if resized.is_some() || reset_size.is_some() {
             w.constrain(false)
         } else {
-            w.constrain_to(slot.limits.unwrap_or_else(|| super::layout::reach(room, size, edges)))
+            // over the islands at the bottom from where it stood last frame
+            // (`layout::reach_over_islands`)
+            let at = egui::AreaState::load(ctx, window_id).map(|s| s.left_top_pos());
+            w.constrain_to(slot.limits.unwrap_or_else(|| match at {
+                Some(at) => {
+                    super::layout::reach_over_islands(room, egui::Rect::from_min_size(at, size), edges, &super::layout::islands(ctx))
+                }
+                None => super::layout::reach(room, size, edges),
+            }))
         };
         let placed_pos = ctx
             .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
@@ -1535,6 +1614,14 @@ impl<'a> Floater<'a> {
         let mut glass_slot = None;
         let response = w.show(ctx, |outer| {
             glass_slot = Some((outer.painter().clone(), outer.painter().add(egui::Shape::Noop)));
+            if self.backdrop {
+                // the window's rect of the last frame: the body paints over
+                // all of it, title bar included
+                let layer = outer.layer_id();
+                let slot = outer.painter().add(egui::Shape::Noop);
+                let rect = outer.ctx().memory(|m| m.area_rect(layer.id));
+                outer.ctx().data_mut(|d| d.insert_temp(backdrop_key(layer), (slot, rect)));
+            }
             let held = held.then(|| outer.available_rect_before_wrap());
             let mut held_ui = held.map(|rect| {
                 let mut child = outer.new_child(egui::UiBuilder::new().max_rect(rect).layout(*outer.layout()));
@@ -1616,11 +1703,12 @@ impl<'a> Floater<'a> {
                             (false, false) => aurora_i18n::tr!("common-collapse"),
                         };
                         // collapse and expand each with its own choice
-                        if shows(if minimized {
+                        let minimize_shown = shows(if minimized {
                             title_buttons::EXPAND
                         } else {
                             title_buttons::COLLAPSE
-                        }) {
+                        });
+                        if minimize_shown {
                             let response = title_button(ui, p, icon).on_hover_text(tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -1629,15 +1717,33 @@ impl<'a> Floater<'a> {
                                 toggle_min = true;
                             }
                         }
-                        if goes_outside
-                            && shows(title_buttons::OUTSIDE)
-                            && title_button(ui, p, OUTSIDE_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-outside"))
-                                .clicked()
-                        {
-                            go_outside = true;
+                        // The minimized bar leaves help and reset out, so
+                        // the name keeps room (#4756): LLFloater::
+                        // updateTitleButtons (indra/llui/llfloater.cpp)
+                        // hides help on a minimized floater. A compact
+                        // view is no bar and keeps them.
+                        let bar = minimized && !compact;
+                        // Sending the window outside the viewer is rare and
+                        // opens the bar at its full size, so the bar does not
+                        // show the button (a compact view goes outside as it
+                        // is and keeps it), and a gap keeps it out of the way
+                        // of a quick click on minimize.
+                        if goes_outside && !bar && shows(title_buttons::OUTSIDE) {
+                            if minimize_shown {
+                                ui.add_space(OUTSIDE_GAP);
+                            }
+                            let response = title_button(ui, p, OUTSIDE_ICON).on_hover_text(aurora_i18n::tr!("common-window-outside"));
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_outside", self.id)), response.rect));
+                            if response.clicked() {
+                                go_outside = true;
+                            }
                         }
-                        for (icon, tip, clicked) in &mut self.actions {
+                        let size_actions = &self.size_actions;
+                        for (_, (icon, tip, clicked)) in
+                            (self.actions.iter_mut().enumerate()).filter(|(i, _)| !(bar && size_actions.contains(i)))
+                        {
                             let response = title_button(ui, p, icon).on_hover_text(*tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -1646,12 +1752,6 @@ impl<'a> Floater<'a> {
                                 **clicked = true;
                             }
                         }
-                        // The minimized bar leaves help and reset out, so
-                        // the name keeps room (#4756): LLFloater::
-                        // updateTitleButtons (indra/llui/llfloater.cpp)
-                        // hides help on a minimized floater. A compact
-                        // view is no bar and keeps them.
-                        let bar = minimized && !compact;
                         if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
                             let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
                             #[cfg(test)]
@@ -1871,14 +1971,13 @@ impl<'a> Floater<'a> {
         if let Some(response) = response {
             window_click_tolerance(&response.response);
             let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            let can_tear_off = tearoff_origin.is_some() && slot.limits.is_none();
+            // a drag that keeps the window inside keeps the cursor inside too
+            if !can_tear_off && ctx.dragged_id() == Some(window_id.with("move")) {
+                super::layout::window_dragged(ctx);
+            }
             // A snapped group moves inside the viewer as a block.
-            if Self::dragged_outside_viewport(
-                tearoff_origin.is_some() && slot.limits.is_none(),
-                ctx.dragged_id(),
-                window_id,
-                pointer,
-                viewport,
-            ) {
+            if Self::dragged_outside_viewport(can_tear_off, ctx.dragged_id(), window_id, pointer, viewport) {
                 drag_outside = pointer.zip(tearoff_origin);
             }
             if content_sized {
@@ -2718,6 +2817,9 @@ fn header_rows<'a>(
 /// The title bar's button that sends a window outside the viewer's, and
 /// the one that brings it back.
 const OUTSIDE_ICON: &str = "app-window-filled";
+/// Extra space between minimize and the button that sends a window outside
+/// the viewer, on top of the buttons' own spacing.
+pub(crate) const OUTSIDE_GAP: f32 = 14.0;
 const INSIDE_ICON: &str = "picture-in-picture-filled";
 /// The size a window had outside the viewer's, kept with the layout.
 pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
@@ -2902,6 +3004,30 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
             d.remove::<HiddenWindows>(hidden_windows_id());
         }
     });
+}
+
+/// Where `hide_this_frame` keeps the frame the window `id` was last asked
+/// off screen for: one number per window, nothing allocated per frame.
+fn stepped_aside_id(id: egui::Id) -> egui::Id {
+    id.with("aurora_stepped_aside_frame")
+}
+
+/// Keep the window `id` off screen this frame only, still open, with its
+/// place, size and contents: the build windows while a world tool holds the
+/// mouse (`build/ui/held.rs`, LLViewerWindow::updateLayout's
+/// `gFloaterTools->setVisible(false)`). Called before the window is drawn.
+/// A minimised window stays on its bar, and one outside the viewer's stays
+/// up, as with a hidden interface.
+pub fn hide_this_frame(ctx: &egui::Context, id: &str) {
+    // (stored as frame + 1, so that the default 0 is never a frame)
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<u64>(stepped_aside_id(egui::Id::unique(id))) = frame);
+}
+
+/// The window `id` was asked off screen this frame (`hide_this_frame`).
+fn hidden_this_frame(ctx: &egui::Context, id: egui::Id) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
+    ctx.data(|d| d.get_temp::<u64>(stepped_aside_id(id))) == Some(frame)
 }
 
 /// The window `id` (`open` or not, with its `role`) is kept hidden this frame.
@@ -3517,6 +3643,21 @@ fn headless_close(
 /// Layout › Window title bars): an icon, a name and the standard buttons
 /// shown, in the bar's order, drawn as the windows draw them, for show
 /// only.
+fn backdrop_key(layer: egui::LayerId) -> egui::Id {
+    egui::Id::unique("floater-backdrop").with(layer)
+}
+
+/// The slot of a window opened with `Floater::backdrop` and the window's
+/// rect, for its body: what is set there (`Painter::set`) lies over the
+/// window's glass and under its title bar. None the first frame, before the
+/// window has a rect.
+pub fn floater_backdrop(ui: &egui::Ui) -> Option<(egui::layers::ShapeIdx, egui::Rect)> {
+    let (slot, rect) = ui
+        .ctx()
+        .data(|d| d.get_temp::<(egui::layers::ShapeIdx, Option<egui::Rect>)>(backdrop_key(ui.layer_id())))?;
+    Some((slot, rect?))
+}
+
 pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_buttons::TitleButtons) {
     ui.horizontal(|ui| {
         ui.set_min_height(TITLE_ROW_MIN);
@@ -3542,6 +3683,10 @@ pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_b
             };
             if choices.shown_all(key) {
                 title_button(ui, p, known.icon).on_hover_text((known.label)());
+                // the gap the bar keeps between outside and minimize
+                if key == title_buttons::OUTSIDE && choices.shown_all(title_buttons::COLLAPSE) {
+                    ui.add_space(OUTSIDE_GAP);
+                }
             }
         }
         title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
@@ -4343,6 +4488,11 @@ pub fn sort_by_name_toggle(ui: &mut egui::Ui, p: &Palette, by_name: &mut bool, t
     clicked
 }
 
+/// `icon_button` with a side of its own, in logical points.
+pub fn icon_button_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, side: f32) -> bool {
+    sized_icon_button(ui, p, icon, tip, enabled, false, side)
+}
+
 /// Flat icon toggle with a larger glyph and hit target, in logical points.
 pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, on: bool, side: f32) -> bool {
     sized_icon_button(ui, p, icon, tip, true, on, side)
@@ -4925,18 +5075,52 @@ fn action_button_inner(
     resp
 }
 
+/// The measures of `action_menu_button`: its icon, the gap before its label,
+/// its chevron, its two side paddings and the size of its text.
+const MENU_BUTTON_ICON: f32 = 15.0;
+const MENU_BUTTON_GAP: f32 = 7.0;
+const MENU_BUTTON_CHEVRON: f32 = 13.0;
+const MENU_BUTTON_PAD: f32 = 22.0;
+const MENU_BUTTON_FONT: f32 = 12.5;
+
+/// What the icon of `action_menu_button` takes before its label: the icon
+/// alone when there is none.
+fn menu_button_lead(label: &str) -> f32 {
+    if label.is_empty() {
+        MENU_BUTTON_ICON
+    } else {
+        MENU_BUTTON_ICON + MENU_BUTTON_GAP
+    }
+}
+
+/// The icon, the label (`text` wide) and the chevron of `action_menu_button`.
+fn menu_button_content(label: &str, text: f32) -> f32 {
+    menu_button_lead(label) + text + 5.0 + MENU_BUTTON_CHEVRON
+}
+
+/// The width `action_menu_button` takes with `label`: a line that holds
+/// the button and something else knows whether both fit before it lays
+/// them out.
+pub fn action_menu_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), egui::FontId::proportional(MENU_BUTTON_FONT), Color32::PLACEHOLDER)
+        .size()
+        .x;
+    menu_button_content(label, text) + MENU_BUTTON_PAD
+}
+
 /// `action_button` that opens a menu: the chevron after its label says so,
 /// and the face stays lit while the menu is `open`. Its height is `height`,
 /// its width fits the content.
 pub fn action_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, open: bool, height: f32) -> egui::Response {
-    const ICON: f32 = 15.0;
-    const GAP: f32 = 7.0;
-    const CHEVRON: f32 = 13.0;
-    let font = egui::FontId::proportional(12.5);
+    const ICON: f32 = MENU_BUTTON_ICON;
+    const CHEVRON: f32 = MENU_BUTTON_CHEVRON;
+    let font = egui::FontId::proportional(MENU_BUTTON_FONT);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.ink);
-    let lead = if label.is_empty() { ICON } else { ICON + GAP };
-    let content = lead + galley.size().x + 5.0 + CHEVRON;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(content + 22.0, height), Sense::click());
+    let lead = menu_button_lead(label);
+    let content = menu_button_content(label, galley.size().x);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(content + MENU_BUTTON_PAD, height), Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     let fill = if open {
         p.violet.gamma_multiply(0.28)
@@ -5012,6 +5196,16 @@ pub fn action_button_fit(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
         (false, false) => 22.0,
     };
     lead + text + 24.0
+}
+
+/// The message of a dialog, which selects and copies (#5416) where the
+/// theme keeps labels unselectable (`theme.rs`). Only the message: a
+/// selectable label takes the clicks and drags of a row drawn under it, so
+/// the names and values of a dialog's lists stay as they are. A deliberate
+/// difference: Firestorm's alerts (LLToastAlertPanel) do not select their
+/// text, only its notification panels do.
+pub fn dialog_text(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).selectable(true))
 }
 
 /// The buttons that end a dialog, against the right edge in the order
@@ -5121,10 +5315,13 @@ pub fn maturity_style(p: &Palette, maturity: &str) -> Option<(&'static str, Colo
     // theme-guard: content — the white and the red of the official maturity badges
     const WHITE: Color32 = Color32::WHITE;
     const ADULT: Color32 = Color32::from_rgb(0xD9, 0x2D, 0x2D);
+    // General's violet and Moderate's navy are the skin's (`Palette::marks`):
+    // the interface accent and background leave them, so that a red accent
+    // no longer draws General in Adult's red (#6124)
     match maturity {
         "" => None,
-        value if value == aurora_i18n::text("common-general") => Some(("G", p.violet, WHITE)),
-        value if value == aurora_i18n::text("common-moderate") => Some(("M", WHITE, p.navy)),
+        value if value == aurora_i18n::text("common-general") => Some(("G", p.marks.violet, WHITE)),
+        value if value == aurora_i18n::text("common-moderate") => Some(("M", WHITE, p.marks.navy)),
         value if value == aurora_i18n::text("common-adult") => Some(("A", ADULT, WHITE)),
         _ => None,
     }
@@ -5440,7 +5637,7 @@ pub fn rail_row(
     on: bool,
     depth: usize,
 ) -> egui::Response {
-    rail_tree_row(ui, ui.next_auto_id(), p, icon, tint, label, count, on, depth, None).0
+    rail_tree_row(ui, ui.next_auto_id(), p, icon, tint, label, count, on, depth, RailCaret::None).0
 }
 
 /// Width the disclosure caret of `rail_tree_row` adds before the icon.
@@ -5448,11 +5645,42 @@ const RAIL_CARET_ROOM: f32 = 18.0;
 /// Size of that caret, the one of the Inventory sidebar.
 const RAIL_CARET: f32 = 13.0;
 
-/// `rail_row` for a folder of a tree (the Places rail): when `open` is
-/// `Some`, the folder has sub-folders and a `disclosure_caret` comes before
-/// its icon, as in the Inventory sidebar. The caret is its own click target,
-/// returned beside the row: a click on it folds or unfolds, a click on the
-/// rest of the row chooses the folder.
+/// The disclosure place of a [`rail_tree_row`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RailCaret {
+    /// A row of a flat rail: no caret and no room for one.
+    None,
+    /// A folder of a tree without sub-folders: no caret, but its room, so
+    /// that its icon lines up with its siblings' (issue #4769).
+    /// LLFolderViewItem::getLabelXPos (indra/llui/llfolderviewitem.cpp)
+    /// likewise keeps the arrow's width before every row of a tree.
+    Leaf,
+    /// A folder with sub-folders: its caret, open or closed.
+    Branch { open: bool },
+}
+
+impl RailCaret {
+    /// The room before the icon.
+    fn room(self) -> f32 {
+        if self == Self::None { 0.0 } else { RAIL_CARET_ROOM }
+    }
+}
+
+/// Where a rail row's caret and its icon start. Even the deepest branch
+/// keeps its caret, icon and some of its name inside the rail, clear of the
+/// count (up to 40 points wide + margin).
+fn rail_indent(left: f32, width: f32, depth: usize, caret: RailCaret, count: bool) -> (f32, f32) {
+    let count_room = if count { 50.0 } else { 0.0 };
+    let max_indent = (width - 10.0 - caret.room() - 25.0 - 32.0 - count_room).max(0.0);
+    let x = left + 10.0 + (depth as f32 * 14.0).min(max_indent);
+    (x, x + caret.room())
+}
+
+/// `rail_row` for a folder of a tree (the Places rail): a `Branch` has
+/// sub-folders and a `disclosure_caret` comes before its icon, as in the
+/// Inventory sidebar; a `Leaf` keeps that room empty. The caret is its own
+/// click target, returned beside the row: a click on it folds or unfolds, a
+/// click on the rest of the row chooses the folder.
 #[allow(clippy::too_many_arguments)]
 pub fn rail_tree_row(
     ui: &mut egui::Ui,
@@ -5464,7 +5692,7 @@ pub fn rail_tree_row(
     count: Option<usize>,
     on: bool,
     depth: usize,
-    open: Option<bool>,
+    caret_kind: RailCaret,
 ) -> (egui::Response, Option<egui::Response>) {
     let size = Vec2::new(ui.available_width(), 28.0);
     let (_, bounds) = ui.allocate_space(size);
@@ -5472,13 +5700,12 @@ pub fn rail_tree_row(
     resp.set_intrinsic_size(size);
     let rect = ui.layout().align_size_within_rect(size, bounds);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label));
-    // Even the deepest branch keeps its caret, icon and some of its name
-    // inside the rail, clear of the count (up to 40 points wide + margin).
-    let count_room = if count.is_some() { 50.0 } else { 0.0 };
-    let caret_room = if open.is_some() { RAIL_CARET_ROOM } else { 0.0 };
-    let max_indent = (rect.width() - 10.0 - caret_room - 25.0 - 32.0 - count_room).max(0.0);
-    let x = rect.left() + 10.0 + (depth as f32 * 14.0).min(max_indent);
+    let (x, icon_x) = rail_indent(rect.left(), rect.width(), depth, caret_kind, count.is_some());
     let caret_center = egui::pos2(x + 8.0, rect.center().y);
+    let open = match caret_kind {
+        RailCaret::Branch { open } => Some(open),
+        RailCaret::None | RailCaret::Leaf => None,
+    };
     // Registered after the row, so it is the one a click on the caret reaches.
     let caret = open.map(|open| {
         let caret = ui.interact(
@@ -5502,20 +5729,17 @@ pub fn rail_tree_row(
     } else if resp.hovered() || resp.has_focus() || caret.as_ref().is_some_and(|c| c.hovered()) {
         ui.painter().rect_filled(rect, radius, p.raised);
     }
-    let x = match (open, &caret) {
-        (Some(open), Some(c)) => {
-            let color = if c.hovered() || c.has_focus() {
-                p.ink
-            } else if on {
-                p.violet_pale
-            } else {
-                p.muted_dim
-            };
-            paint_glyph(ui.painter(), disclosure_caret(open), caret_center, RAIL_CARET, color);
-            x + RAIL_CARET_ROOM
-        }
-        _ => x,
-    };
+    if let (Some(open), Some(c)) = (open, &caret) {
+        let color = if c.hovered() || c.has_focus() {
+            p.ink
+        } else if on {
+            p.violet_pale
+        } else {
+            p.muted_dim
+        };
+        paint_glyph(ui.painter(), disclosure_caret(open), caret_center, RAIL_CARET, color);
+    }
+    let x = icon_x;
     if let Some(t) = super::icons::global(icon) {
         ui.painter().image(
             t.id(),

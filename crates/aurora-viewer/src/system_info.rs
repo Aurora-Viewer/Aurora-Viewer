@@ -3,6 +3,9 @@
 //   newview/llfloaterabout.cpp, newview/llfloaterabout.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -50,8 +53,8 @@ impl Machine {
                 System::long_os_version().unwrap_or_else(|| std::env::consts::OS.into()),
                 std::env::consts::ARCH
             ),
-            cpu: system.cpus().first().map_or("unknown", |c| c.brand().trim()).to_owned(),
-            threads: system.cpus().len(),
+            cpu: brand(&system).unwrap_or("unknown").to_owned(),
+            threads: threads(&system),
             memory_mb: system.total_memory() / MIB,
             viewer_mb,
         }
@@ -68,6 +71,67 @@ impl Machine {
 }
 
 const MIB: u64 = 1024 * 1024;
+
+/// The CPU's brand as the system names it, if it does.
+fn brand(system: &sysinfo::System) -> Option<&str> {
+    system.cpus().first().map(|c| c.brand().trim()).filter(|b| !b.is_empty())
+}
+
+/// The logical processors of the whole PC. On Windows sysinfo counts only
+/// the current processor group (GetSystemInfo's dwNumberOfProcessors, 64 at
+/// most), and a PC with more threads has several groups:
+/// GetActiveProcessorCount counts them all.
+fn threads(system: &sysinfo::System) -> usize {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{ALL_PROCESSOR_GROUPS, GetActiveProcessorCount};
+        // SAFETY: a group number by value, no pointer, no state changed.
+        let all = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        if all > 0 {
+            return all as usize;
+        }
+    }
+    system.cpus().len()
+}
+
+/// The machine as a crash report names it, read once at the start, as
+/// Firestorm's crash reports carry it (LLAppViewer::writeSystemInfo's
+/// CPUInfo/CPUString and RAMInfo/Physical, indra/newview/llappviewer.cpp,
+/// originally LGPL 2.1): a crash in the first seconds, before the first
+/// note of memory, still says how much the PC has.
+pub struct AtStart {
+    /// `cpu_text`, empty when the system names no processor.
+    pub cpu: String,
+    /// The PC's physical memory, 0 when the system does not tell.
+    pub ram_mb: u64,
+}
+
+/// Read `AtStart`: the list of processors without their usage or frequency
+/// (on Windows the usage counters are the slow part of sysinfo), and the RAM
+/// total.
+pub fn at_start() -> AtStart {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+    let system = System::new_with_specifics(
+        RefreshKind::nothing()
+            .with_cpu(CpuRefreshKind::nothing())
+            .with_memory(MemoryRefreshKind::nothing().with_ram()),
+    );
+    AtStart {
+        cpu: cpu_text(brand(&system), threads(&system)),
+        ram_mb: system.total_memory() / MIB,
+    }
+}
+
+/// "Intel(R) Core(TM) i9-14900KF (32 threads)"; empty when the system
+/// names no processor.
+fn cpu_text(brand: Option<&str>, threads: usize) -> String {
+    match (brand, threads) {
+        (Some(brand), 0) => brand.to_owned(),
+        (Some(brand), threads) => format!("{brand} ({threads} threads)"),
+        (None, 0) => String::new(),
+        (None, threads) => format!("unknown ({threads} threads)"),
+    }
+}
 
 /// The system as the login names it (`aurora_net::login::Platform`): the
 /// Windows build, the macOS product version or the Linux kernel release.
@@ -136,6 +200,17 @@ mod tests {
         assert_eq!(m.memory_text(), "32768 MB (viewer: 1204 MB)");
         m.viewer_mb = None;
         assert_eq!(m.memory_text(), "32768 MB");
+    }
+
+    #[test]
+    fn the_cpu_text_names_the_brand_and_its_threads() {
+        assert_eq!(
+            cpu_text(Some("AMD Ryzen 9 7950X3D 16-Core Processor"), 32),
+            "AMD Ryzen 9 7950X3D 16-Core Processor (32 threads)"
+        );
+        assert_eq!(cpu_text(Some("Apple M3 Pro"), 0), "Apple M3 Pro");
+        assert_eq!(cpu_text(None, 8), "unknown (8 threads)");
+        assert_eq!(cpu_text(None, 0), "");
     }
 
     #[test]

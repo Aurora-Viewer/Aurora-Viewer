@@ -513,8 +513,11 @@ impl OmnifilterUi {
 
                 ui.label(aurora_i18n::tr!("omnifilter-content"));
                 ui.vertical(|ui| {
-                    ui.add(egui::TextEdit::multiline(&mut rule.content).desired_width(width).desired_rows(3))
-                        .on_hover_text(aurora_i18n::tr!("omnifilter-content-tip"));
+                    crate::ui::widgets::text_edit(
+                        ui,
+                        egui::TextEdit::multiline(&mut rule.content).desired_width(width).desired_rows(3),
+                    )
+                    .on_hover_text(aurora_i18n::tr!("omnifilter-content-tip"));
                     ui.horizontal(|ui| {
                         match_row(
                             ui,
@@ -588,7 +591,8 @@ impl OmnifilterUi {
                     .on_hover_text(aurora_i18n::tr!("omnifilter-button-reply-tip"));
                 ui.end_row();
                 ui.label(aurora_i18n::tr!("omnifilter-textbox-reply"));
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut rule.textbox_reply)
                         .desired_width(width)
                         .desired_rows(2),

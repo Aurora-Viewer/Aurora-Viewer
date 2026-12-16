@@ -263,8 +263,8 @@ pub struct Settings {
     pub base_name: String,
     pub guide: Guide,
     /// The shutter sound and the snapshot animation, for everyone around;
-    /// off: "Quiet snapshots" (PlayModeUISndSnapshot on). The photo window,
-    /// Preferences › Privacy and › Sound, and Advanced › Quiet snapshots
+    /// off: "Quiet photos" (PlayModeUISndSnapshot on). The photo window,
+    /// Preferences › Privacy and › Sound, and Advanced › Quiet photos
     /// all switch it.
     pub sound: bool,
     /// Size of a photo for the inventory (LastSnapshotToInventoryResolution).

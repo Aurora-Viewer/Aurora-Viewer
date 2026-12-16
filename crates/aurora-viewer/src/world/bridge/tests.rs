@@ -211,7 +211,7 @@ fn failed_http_command_preserves_its_reason_and_recovers_without_detaching_or_di
     sim.ready();
     sim.bridge.commands.clear();
     sim.bridge.motion = Motion::motor(1, 2.0, 1.7);
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     let (request, _, _) = sim.bridge.pending.expect("motor command");
     let reason = aurora_i18n::tr!("bridge-request-timeout").to_owned();
     sim.event(NetEvent::BridgeReply {
@@ -703,7 +703,7 @@ fn a_repeated_startup_hello_does_not_erase_the_lock_or_an_in_flight_command() {
     sim.ready();
     let (hello, _) = sim.bridge.accepted.clone().expect("accepted hello");
     let sequence = sim.bridge.sequence;
-    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default()));
+    let pending = (Uuid::new_v4(), sequence, (true, false, Motion::default()));
     sim.bridge.pending = Some(pending);
     sim.event(NetEvent::Chat(hello));
     sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
@@ -719,7 +719,7 @@ fn failed_read_queries_rediscover_quietly_without_resetting_physics_or_pending_m
     sim.now += DISCOVERY_INTERVAL;
     sim.bridge.commands.clear();
     let sequence = sim.bridge.sequence;
-    let pending = (Uuid::new_v4(), sequence, (true, true, Motion::default()));
+    let pending = (Uuid::new_v4(), sequence, (true, false, Motion::default()));
     sim.bridge.pending = Some(pending);
     let sent = sim.bridge.sent;
     let motion = sim.bridge.motion;
@@ -1084,7 +1084,10 @@ fn legacy_hard_lock_settings_are_ignored_and_can_never_disable_movement_relockin
     assert!(!sim.bridge.locked());
     sim.demo.state(&mut sim.bridge, false, false, &sim.prefs);
     assert!(sim.bridge.locked());
-    assert!(sim.bridge.sent.expect("acknowledged mode").1);
+    assert!(
+        sim.bridge.sent.expect("acknowledged mode").0,
+        "the legacy setting never disables the selection"
+    );
     assert!(!serde_json::to_string(&sim.prefs).expect("preferences").contains("relock_movement"));
 }
 
@@ -1566,7 +1569,7 @@ fn repairing_an_uncertain_mutation_refetches_before_reusing_the_existing_attachm
 fn late_acknowledgements_cannot_restore_a_previous_connection_or_requested_mode() {
     let mut sim = Simulator::new();
     sim.ready();
-    sim.bridge.pending = Some((Uuid::from_u128(1), 7, (false, true, Motion::default())));
+    sim.bridge.pending = Some((Uuid::from_u128(1), 7, (false, false, Motion::default())));
     sim.event(NetEvent::BridgeReply {
         request: Uuid::from_u128(2),
         result: Ok(Ack {
@@ -1623,7 +1626,7 @@ fn selection_stays_enabled_during_motion_drift_background_requests_and_network_e
     for (moving, seated) in [(false, false), (true, false), (false, true)] {
         sim.demo.state(&mut sim.bridge, moving, seated, &sim.prefs);
         sim.bridge.ack.locked = false; // A push or small drift is a physical detail.
-        sim.bridge.pending = Some((Uuid::new_v4(), sim.bridge.sequence, (true, true, Motion::default())));
+        sim.bridge.pending = Some((Uuid::new_v4(), sim.bridge.sequence, (true, seated, Motion::default())));
         assert_eq!(sim.prefs.state(), aurora_i18n::tr!("movelock-on"));
         assert!(
             sim.bridge.progress().is_none(),
@@ -1656,6 +1659,39 @@ fn idle_movelock_needs_no_keepalive_but_explicit_disable_is_sent_immediately() {
             .commands
             .iter()
             .any(|cmd| matches!(cmd, NetCommand::Bridge { command, .. } if !command.enabled))
+    );
+}
+
+#[test]
+fn a_sit_or_stand_resends_the_lock_command_without_a_keepalive() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    sim.bridge.commands.clear();
+    let sequence = sim.bridge.sequence;
+    sim.now += Duration::from_secs(3600);
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert!(sim.bridge.commands.is_empty(), "a held lock needs no keepalive");
+    assert_eq!(sim.bridge.sequence, sequence);
+
+    // The script keeps no timer now, so the viewer's command is what tells it
+    // that the avatar sat down or stood up.
+    sim.world.agent.seated = true;
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.sequence, sequence + 1);
+    assert_eq!(
+        sim.bridge.pending.map(|(_, _, mode)| mode.1),
+        Some(true),
+        "the sent state carries the sit"
+    );
+
+    sim.bridge.commands.clear();
+    sim.world.agent.seated = false;
+    sim.bridge.update(&mut sim.world, &sim.prefs, true, sim.now);
+    assert_eq!(sim.bridge.sequence, sequence + 2);
+    assert_eq!(
+        sim.bridge.pending.map(|(_, _, mode)| mode.1),
+        Some(false),
+        "the sent state carries the stand"
     );
 }
 
@@ -1700,7 +1736,7 @@ fn first_dive_edge_is_forwarded_while_its_http_command_is_pending() {
     sim.step();
     // The edge may arrive while a periodic surface refresh is awaiting HTTP.
     sim.now += Duration::from_millis(500);
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     let old_request = sim.bridge.pending.unwrap().0;
     sim.bridge.motion = Motion::motor(7, 5.0, 1.7);
     sim.bridge.motion.parameters[2] = -1.95;
@@ -1710,7 +1746,7 @@ fn first_dive_edge_is_forwarded_while_its_http_command_is_pending() {
         crate::movement::controls(flags, crate::movement::State::Submerged, sim.bridge.captures_motion(sim.now)),
         aurora_net::control::UP_NEG
     );
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     assert!(sim.bridge.pending.is_some());
     assert_ne!(sim.bridge.pending.unwrap().0, old_request);
     assert!(sim.bridge.captures_motion(sim.now));
@@ -1726,7 +1762,7 @@ fn a_delayed_motor_acknowledgement_cannot_extend_the_script_capture_watchdog() {
     let mut sim = Simulator::new();
     sim.ready();
     sim.bridge.motion = Motion::motor(3, 2.0, 1.7);
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     let (request, sequence, _) = sim.bridge.pending.expect("motion request");
     sim.now += Duration::from_secs(2);
     sim.event(NetEvent::BridgeReply {
@@ -1761,11 +1797,11 @@ fn water_walk_jump_and_landing_supersede_pending_support_without_waiting_for_an_
     let mut sim = Simulator::new();
     sim.ready();
     sim.bridge.motion = Motion::motor(13, 3.2, 1.7);
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     let mut previous = sim.bridge.pending.expect("support in flight");
     for (ms, motion) in [(10, Motion::water_walk_jump(3.2, 1.7)), (20, Motion::motor(13, 3.2, 1.7))] {
         sim.bridge.motion = motion;
-        sim.bridge.send_mode(&sim.prefs, sim.now + Duration::from_millis(ms));
+        sim.bridge.send_mode(&sim.prefs, false, sim.now + Duration::from_millis(ms));
         let next = sim.bridge.pending.expect("superseding action");
         assert_ne!(previous.0, next.0);
         assert!(next.1 > previous.1);
@@ -1779,13 +1815,13 @@ fn motion_release_supersedes_a_delayed_request_without_waiting_for_its_ack() {
     let mut sim = Simulator::new();
     sim.ready();
     sim.prefs.enabled = false;
-    sim.bridge.sent = Some((false, true, Motion::motor(3, 2.0, 1.7)));
+    sim.bridge.sent = Some((false, false, Motion::motor(3, 2.0, 1.7)));
     sim.bridge.last_send = Some(sim.now);
     let old = Uuid::new_v4();
     let old_sequence = sim.bridge.sequence;
     sim.bridge.pending = Some((old, sim.bridge.sequence, sim.bridge.sent.expect("mode")));
     sim.bridge.motion = Motion::default();
-    sim.bridge.send_mode(&sim.prefs, sim.now + Duration::from_millis(10));
+    sim.bridge.send_mode(&sim.prefs, false, sim.now + Duration::from_millis(10));
     let command = sim.bridge.commands.last().expect("immediate release");
     let NetCommand::Bridge { request, command } = command else {
         panic!("bridge command")
@@ -1800,10 +1836,10 @@ fn cancelling_an_unconfirmed_motor_sends_release_even_if_the_last_ack_was_idle()
     let mut sim = Simulator::new();
     sim.ready();
     sim.bridge.motion = Motion::motor(3, 5.0, 1.7);
-    sim.bridge.send_mode(&sim.prefs, sim.now);
+    sim.bridge.send_mode(&sim.prefs, false, sim.now);
     let old = sim.bridge.pending.unwrap();
     sim.bridge.motion = Motion::default();
-    sim.bridge.send_mode(&sim.prefs, sim.now + Duration::from_millis(10));
+    sim.bridge.send_mode(&sim.prefs, false, sim.now + Duration::from_millis(10));
     let (request, sequence, mode) = sim.bridge.pending.unwrap();
     assert_ne!(request, old.0);
     assert!(sequence > old.1);
@@ -2075,7 +2111,7 @@ fn a_dead_url_waits_for_the_new_hello_without_an_error_or_a_reinstall() {
     let mut sim = Simulator::new();
     sim.ready();
     let request = Uuid::new_v4();
-    sim.bridge.pending = Some((request, sim.bridge.sequence, (true, true, Motion::default())));
+    sim.bridge.pending = Some((request, sim.bridge.sequence, (true, false, Motion::default())));
     sim.event(NetEvent::BridgeReply {
         request,
         result: Err(aurora_i18n::tr!("bridge-request-gone").into()),
@@ -2370,7 +2406,7 @@ fn longest_motor_refresh_gap(fps: f32, rtt: Duration) -> Duration {
             });
         }
         let before = sim.bridge.sequence;
-        sim.bridge.send_mode(&sim.prefs, at);
+        sim.bridge.send_mode(&sim.prefs, false, at);
         if sim.bridge.sequence != before {
             sends.push(at);
         }

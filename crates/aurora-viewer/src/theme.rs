@@ -120,6 +120,8 @@ pub struct Palette {
     /// The Legacy Viewer keeps red, green and blue whatever the skin
     /// (LLManipTranslate::renderArrow, indra/newview/llmaniptranslate.cpp).
     pub axis_z: Color32,
+    /// The skin's accent and navy where they carry a meaning (`Marks`).
+    pub marks: Marks,
     /// Text and icons on a face filled with the accent (primary button,
     /// selected tool, checked box): `ink` belongs to the panels, and a skin
     /// may give them a dark one.
@@ -130,6 +132,21 @@ pub struct Palette {
     /// dividers then get a light border (`muted_dim`), which the usual look
     /// leaves out.
     pub high_contrast: bool,
+}
+
+/// The skin's violets and navy where they carry a meaning: a region's
+/// rating, a legend, a beacon, a role. The interface accent and background
+/// of the preferences (`crate::interface_colors`) leave them as the skin
+/// writes them, so that they never take the colour of another meaning (a
+/// red accent made the General badge Adult's red, #6124); the colour-blind
+/// and high-contrast palettes still apply to them, as to `axis_z`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Marks {
+    pub violet: Color32,
+    pub violet_light: Color32,
+    pub violet_pale: Color32,
+    pub indigo_light: Color32,
+    pub navy: Color32,
 }
 
 impl Palette {
@@ -204,6 +221,13 @@ impl Theme {
             danger_dim: hex(&self.danger_dim),
             indigo_light: hex(&self.indigo_light),
             axis_z: hex(&self.indigo_light),
+            marks: Marks {
+                violet: hex(&self.violet),
+                violet_light: hex(&self.violet_light),
+                violet_pale: hex(&self.violet_pale),
+                indigo_light: hex(&self.indigo_light),
+                navy: hex(&self.navy),
+            },
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,

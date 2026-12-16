@@ -117,6 +117,22 @@ impl<B: Clone, T: Clone, E> Journal<B, T, E> {
         });
     }
 
+    /// One write, gathering the values directly into the journal.
+    pub(crate) fn write_buffer_values<P: bytemuck::Pod>(&mut self, buffer: &B, offset: u64, values: impl ExactSizeIterator<Item = P>) {
+        let start = self.data.len();
+        self.data.reserve(values.len() * std::mem::size_of::<P>());
+        for v in values {
+            self.data.extend_from_slice(bytemuck::bytes_of(&v));
+        }
+        if self.data.len() != start {
+            self.ops.push(Op::Buffer {
+                buffer: buffer.clone(),
+                offset,
+                data: start..self.data.len(),
+            });
+        }
+    }
+
     /// As `Queue::write_texture` for RGBA8 rows of `dst.width` pixels;
     /// `data` must hold the whole rectangle (longer data is cut).
     pub fn write_texture(&mut self, texture: &T, dst: TexelDst, data: &[u8]) {
@@ -319,6 +335,28 @@ mod tests {
             width: 1,
             height: 2,
         }
+    }
+
+    #[test]
+    fn gathered_values_form_one_ordered_write() {
+        let mut j: Journal<u32, u32, &'static str> = Journal::default();
+        let data = [[-0.0, 1.0], [f32::from_bits(0x7fc08001), -2.0]];
+        j.write_buffer(&7, 0, &[3; 4]);
+        j.write_buffer_values(&5, 4, std::iter::empty::<f32>());
+        j.write_buffer_values(&6, 16, data.into_iter());
+        j.submit(vec!["copy"]);
+        j.write_buffer(&8, 8, &[9; 4]);
+        let mut r = Recorder::default();
+        j.replay(&mut r);
+        assert_eq!(
+            r.0,
+            vec![
+                Call::Buffer(7, 0, vec![3; 4]),
+                Call::Buffer(6, 16, bytemuck::cast_slice(&data).to_vec()),
+                Call::Submit(vec!["copy"]),
+                Call::Buffer(8, 8, vec![9; 4]),
+            ]
+        );
     }
 
     #[test]

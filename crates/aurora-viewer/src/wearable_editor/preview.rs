@@ -428,7 +428,7 @@ impl Preview {
             if upload.generation != generation {
                 continue;
             }
-            if !upload.texture.staged.data.ready() {
+            if !upload.texture.texels.ready() {
                 waiting.push(upload);
                 continue;
             }
@@ -436,7 +436,7 @@ impl Preview {
                 self.error = true;
                 continue;
             };
-            if renderer.replace_texture_staged(slot, &upload.texture.staged) {
+            if upload.texture.texels.upload(renderer, slot) {
                 scene
                     .textures
                     .register_local_image(upload.id, slot, upload.texture.alpha, upload.texture.has_alpha);
@@ -553,7 +553,7 @@ fn prepare(
                 hint,
                 texture: crate::imports::local::Texture {
                     id,
-                    staged,
+                    texels: crate::imports::local::Texels::Staged(staged),
                     alpha,
                     has_alpha: true,
                 },

@@ -51,6 +51,7 @@ mod perf_tests;
 pub(crate) mod portrait;
 mod selection;
 mod showcase;
+mod stamp;
 pub(crate) mod wearable_favorites;
 pub use clipboard::{PasteTo, Request as ClipboardRequest};
 
@@ -70,7 +71,7 @@ pub struct AppearanceUi {
     pictures_read: Option<Uuid>,
     /// The pictures found inside the outfits that have no thumbnail
     /// (`outfit_picture`), and the inventory generation they were found at.
-    fallback_pictures: (u64, HashMap<Uuid, Uuid>),
+    fallback_pictures: (u64, HashMap<Uuid, (Option<u64>, Uuid)>),
     pub(crate) json: json::State,
     pub tab: usize,
     pub fill_previews: bool,
@@ -151,12 +152,15 @@ pub struct AppearanceUi {
     /// The heights of the rows last drawn, for those left out.
     rows: RowHeights,
     selection_info: Option<SelectionInfo>,
+    /// When the outfits and the Current Outfit changed, for the caches
+    /// above (`stamp.rs`).
+    stamps: stamp::Stamps,
     /// The Favorite Wearables window, which shares the rows and their menu.
     pub(crate) wearable_favorites: wearable_favorites::State,
 }
 
 struct SelectionInfo {
-    generation: u64,
+    stamp: u64,
     ids: Vec<Uuid>,
     items: usize,
     ready: bool,
@@ -195,21 +199,18 @@ impl RowHeights {
 }
 
 /// The folders `prepare` keeps loaded, and per folder the link targets it
-/// found missing with the folder's version and item count at the time.
+/// found missing, with when the folder last changed (`Stamps::folder`).
 struct Prepared {
-    generation: u64,
+    stamp: (u64, u64),
     filtering_contents: bool,
-    /// The inventory's item count: when items go away, an original once
-    /// there may be missing in a folder that did not change.
-    items: usize,
     folders: Vec<Uuid>,
-    missing: HashMap<Uuid, ((i32, usize), Vec<Uuid>)>,
+    missing: HashMap<Uuid, ((Option<u64>, Option<u64>), Vec<Uuid>)>,
 }
 
 /// The groups and outfits of My Outfits that match the filter, in display
 /// order, without what closed groups hide.
 struct Shown {
-    generation: u64,
+    stamp: u64,
     search: String,
     sort: crate::world::outfit_folders::Sort,
     closed: u64,
@@ -421,8 +422,10 @@ impl AppearanceUi {
     }
 
     fn selection_info(&mut self, inv: &crate::world::inventory::Inventory, ids: Vec<Uuid>) -> (usize, bool) {
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         if let Some(info) = &self.selection_info
-            && info.generation == inv.generation
+            && info.stamp == stamp
             && info.ids == ids
         {
             return (info.items, info.ready);
@@ -447,7 +450,7 @@ impl AppearanceUi {
         let count = items.len();
         ready &= !skipped || count > 0;
         self.selection_info = Some(SelectionInfo {
-            generation: inv.generation,
+            stamp,
             ids,
             items: count,
             ready,
@@ -510,7 +513,9 @@ impl AppearanceUi {
     ) -> Vec<aurora_net::NetCommand> {
         let filtering_contents = self.tab < 2 && !self.search.trim().is_empty();
         let scope_changed = self.prepared.as_ref().is_none_or(|p| p.filtering_contents != filtering_contents);
-        let changed = scope_changed || self.prepared.as_ref().is_none_or(|p| p.generation != inv.generation);
+        self.stamps.update(inv);
+        let stamp = self.stamps.all();
+        let changed = scope_changed || self.prepared.as_ref().is_none_or(|p| p.stamp != stamp);
         if changed {
             let folders = model::prepare_folders(inv);
             let mut nested = HashSet::new();
@@ -537,25 +542,21 @@ impl AppearanceUi {
                     }
                 }
             }
-            let mut known = self
-                .prepared
-                .take()
-                .filter(|p| inv.items.len() >= p.items)
-                .map(|p| p.missing)
-                .unwrap_or_default();
+            // a folder whose links and their originals did not change keeps
+            // its targets: wearing one item no longer walks every outfit
+            let mut known = self.prepared.take().map(|p| p.missing).unwrap_or_default();
             let mut missing = HashMap::with_capacity(folders.len() + nested.len());
             for id in folders.iter().chain(&nested) {
-                let key = inv.folders.get(id).map_or((0, 0), |f| (f.info.version, f.items.len()));
+                let key = self.stamps.folder(*id);
                 let targets = match known.remove(id) {
-                    Some((was, targets)) if was == key => targets,
+                    Some((was, targets)) if was == key && key != (None, None) => targets,
                     _ => model::missing_targets(inv, *id).collect(),
                 };
                 missing.insert(*id, (key, targets));
             }
             self.prepared = Some(Prepared {
-                generation: inv.generation,
+                stamp,
                 filtering_contents,
-                items: inv.items.len(),
                 folders,
                 missing,
             });
@@ -601,8 +602,10 @@ impl AppearanceUi {
         // the gallery shows a group's section before its subgroups'
         let order = if self.tab == 0 { Order::Gallery } else { Order::List };
         let showcase = self.showcase && self.tab == 0;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
         let fresh = self.shown.as_ref().is_some_and(|shown| {
-            shown.generation == inv.generation
+            shown.stamp == stamp
                 && shown.search == self.search
                 && shown.sort == self.sort
                 && shown.closed == self.closed_version
@@ -626,7 +629,7 @@ impl AppearanceUi {
             let outfits: Vec<_> = entries.iter().filter(|e| !e.group).map(|e| e.id).collect();
             self.outfit_selection.retain(&outfits);
             self.shown = Some(Shown {
-                generation: inv.generation,
+                stamp,
                 search: self.search.clone(),
                 sort: self.sort,
                 closed: self.closed_version,
@@ -707,12 +710,24 @@ impl AppearanceUi {
         if !folder.info.thumbnail.is_nil() {
             return folder.info.thumbnail;
         }
-        let (generation, found) = &mut self.fallback_pictures;
-        if *generation != inv.generation {
-            *generation = inv.generation;
+        self.stamps.update(inv);
+        let stamp = self.stamps.outfits();
+        let (seen, found) = &mut self.fallback_pictures;
+        if *seen != stamp {
+            *seen = stamp;
             found.clear();
         }
-        *found.entry(outfit).or_insert_with(|| model::outfit_image(inv, outfit))
+        // an outfit outside My Outfits is not followed by the stamps: it is
+        // walked again at every change of the inventory
+        let key = (self.stamps.folder(outfit) == (None, None)).then_some(inv.generation);
+        match found.get(&outfit) {
+            Some((was, picture)) if *was == key => *picture,
+            _ => {
+                let picture = model::outfit_image(inv, outfit);
+                found.insert(outfit, (key, picture));
+                picture
+            }
+        }
     }
 
     pub fn refresh(&mut self, inv: &mut crate::world::inventory::Inventory) {
@@ -4570,6 +4585,30 @@ mod tests {
         inv.expire_given_up(std::time::Instant::now() + crate::world::inventory::ITEM_GIVE_UP);
         assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
         assert!(inv.take_item_retry(&unrelated));
+    }
+
+    /// A read that fails again changes no folder and no record: the open
+    /// view still takes the retry each failure leaves, up to the last try.
+    #[test]
+    fn an_open_view_asks_again_after_each_failed_read() {
+        let mut world = wardrobe(0);
+        let agent = world.agent_id;
+        let inv = &mut world.inventory;
+        let target = Uuid::from_u128(723);
+        assert!(inv.items.remove(&target).is_some());
+        let mut st = AppearanceUi::default();
+        assert!(fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
+        for attempt in 1..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[target]);
+            assert!(
+                fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target),
+                "asked again after failure {attempt}"
+            );
+        }
+        // the last try failed: unreadable until the next round
+        inv.items_failed(&[target]);
+        assert!(inv.read_exhausted(&target));
+        assert!(!fetched(&st.prepare(inv, agent, &HashSet::new())).contains(&target));
     }
 
     #[test]

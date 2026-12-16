@@ -13,6 +13,9 @@ publish.workspace = true
 # `examples/j2k_compare.rs`): every decode is compared with OpenJPEG's.
 openjpeg-sys = "1.0.12"
 rayon = "1.12.0"
+# The trial of pnj2k (`examples/pnj2k_compare.rs`, TASKS.md): the codec of
+# the Alchemy viewer, measured against OpenJPEG and this decoder.
+pnj2k = "0.3.0"
 
 [lints]
 workspace = true

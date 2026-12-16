@@ -107,7 +107,7 @@ impl Slot {
             Slot::PhysicsDetail => 0.0..=1.0,
             Slot::Lod => 0.5..=4.0,
             Slot::Avatars => 1.0..=100.0,
-            Slot::Bandwidth => 50.0..=f64::from(aurora_net::throttle::DEFAULT_KBPS),
+            Slot::Bandwidth => 50.0..=f64::from(aurora_net::throttle::MAX_SETTING_KBPS),
         }
     }
 

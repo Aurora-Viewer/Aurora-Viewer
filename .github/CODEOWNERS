@@ -17,6 +17,8 @@
 /AGENTS.md                      @Aurora-Viewer/founders
 /CLAUDE.md                      @Aurora-Viewer/founders
 /.claude/                       @Aurora-Viewer/founders
+# What the review bot may do (approve, commit, talk to outsiders) and its rules
+/.coderabbit.yaml               @Aurora-Viewer/founders
 
 # Scripts the humans and the agents run, and the tools menu
 /scripts/                       @Aurora-Viewer/founders

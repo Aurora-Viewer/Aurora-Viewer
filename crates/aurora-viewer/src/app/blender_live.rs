@@ -32,29 +32,13 @@ impl App {
 
     pub(super) fn show_blender_live(&mut self, ctx: &egui::Context, palette: &Palette) {
         self.blender_live.edit_linked = self.settings.build.edit_linked;
-        self.blender_live.attach_choices = self
-            .world
-            .avatar_lib
-            .attach_points
-            .iter()
-            .map(|(&id, point)| {
-                let name = self
-                    .world
-                    .avatar_lib
-                    .attach_names
-                    .get(&id)
-                    .map(String::as_str)
-                    .unwrap_or(aurora_i18n::tr!("common-attachment"));
-                (id, point.hud, crate::ui::appearance::items::point_name(name).to_owned())
-            })
-            .collect();
-        self.blender_live.attach_choices.sort_by(|a, b| a.2.cmp(&b.2));
-        self.blender_live.shape.blocked = crate::blender_live::shape::editable(&self.world)
-            .and_then(|_| self.blender_live.shape_connection())
-            .err();
-        self.blender_live.shape.apply_blocked = crate::blender_live::shape::editable(&self.world)
-            .and_then(|_| self.blender_live.shape_apply_connection())
-            .err();
+        // what only its window and its Undo over the world show: not made
+        // again every frame while neither is up (0.05 ms a frame on the
+        // grid: the attachment points named, translated and sorted, the
+        // worn shape looked up twice)
+        if self.blender_live.open || self.blender_live.undo.is_some() {
+            self.blender_live_choices();
+        }
         let can_upload = !self.imports.busy()
             && self.imports.pending_files.is_none()
             && self.imports.entries.len() < 512
@@ -94,6 +78,34 @@ impl App {
                 self.blender_live.request_import(id);
             }
         }
+    }
+
+    /// The attachment points the window offers, by name, and whether the
+    /// worn shape can be sent and applied.
+    fn blender_live_choices(&mut self) {
+        self.blender_live.attach_choices = self
+            .world
+            .avatar_lib
+            .attach_points
+            .iter()
+            .map(|(&id, point)| {
+                let name = self
+                    .world
+                    .avatar_lib
+                    .attach_names
+                    .get(&id)
+                    .map(String::as_str)
+                    .unwrap_or(aurora_i18n::tr!("common-attachment"));
+                (id, point.hud, crate::ui::appearance::items::point_name(name).to_owned())
+            })
+            .collect();
+        self.blender_live.attach_choices.sort_by(|a, b| a.2.cmp(&b.2));
+        self.blender_live.shape.blocked = crate::blender_live::shape::editable(&self.world)
+            .and_then(|_| self.blender_live.shape_connection())
+            .err();
+        self.blender_live.shape.apply_blocked = crate::blender_live::shape::editable(&self.world)
+            .and_then(|_| self.blender_live.shape_apply_connection())
+            .err();
     }
 
     pub(super) fn clear_blender_preview(&mut self) {

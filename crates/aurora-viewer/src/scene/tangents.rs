@@ -1,6 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llmath/llvolume.cpp
+//   [Second Life viewer] newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
+//     newview/app_settings/shaders/class1/avatar/objectSkinV.glsl,
+//     newview/app_settings/shaders/class1/deferred/materialV.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llmath/llvolume.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -10,7 +15,7 @@
 // See NOTICE.md.
 
 //! Per-vertex tangents of the normal maps, packed into each vertex
-//! (aurora_render::pack_tangent), as the Legacy Viewer builds them when a
+//! (aurora_render::pack_tangent), as Firestorm builds them when a
 //! face is loaded:
 //! - prims and sculpts: LLVolumeFace::createTangents
 //!   (LLCalculateTangentArray, indra/llmath/llvolume.cpp, originally LGPL
@@ -133,17 +138,34 @@ impl bevy_mikktspace::Geometry for Mikk<'_> {
     }
 }
 
-/// MikkTSpace tangents of a mesh face, one per corner (`indices` order),
-/// brought back to its normalized frame as LLVolumeFace::cacheOptimize
-/// does (times the scale, normalized). `None` when the face has no normals
-/// or no texture coordinates, or an index out of range.
+/// MikkTSpace output in the upload proportions, one tangent per corner.
+pub struct MeshTangents {
+    raw: Vec<Tangent>,
+    scale: Vec3,
+}
+
+impl MeshTangents {
+    fn transformed(&self, (t, hand): Tangent, bind: Option<glam::Mat4>) -> Tangent {
+        // LLVolumeFace::cacheOptimize returns to the normalized mesh frame.
+        let mut t = (Vec3::from_array(t) * self.scale).normalize_or(Vec3::X);
+        if let Some(m) = bind {
+            // The Second Life viewer builds skin matrices in avatarSkinV.glsl
+            // and objectSkinV.glsl. materialV.glsl transforms mesh tangents
+            // as directions. Keep both normalizations.
+            t = m.transform_vector3(t).normalize_or(Vec3::X);
+        }
+        (t.to_array(), hand)
+    }
+}
+
+/// None when the face has no normals or no texture coordinates, or an index out of range.
 pub fn mesh_corner_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
     indices: &[u16],
     scale: Vec3,
-) -> Option<Vec<Tangent>> {
+) -> Option<MeshTangents> {
     let count = positions.len();
     if normals.len() != count || uvs.len() != count || indices.iter().any(|&i| i as usize >= count) {
         return None;
@@ -164,12 +186,7 @@ pub fn mesh_corner_tangents(
         log::debug!("mesh tangents: {e}");
         return None;
     }
-    Some(
-        mikk.corners
-            .into_iter()
-            .map(|(t, hand)| ((Vec3::from_array(t) * scale).normalize_or(Vec3::X).to_array(), hand))
-            .collect(),
-    )
+    Some(MeshTangents { raw: mikk.corners, scale })
 }
 
 /// A face with one tangent per corner: its vertices split where corners of
@@ -183,45 +200,49 @@ pub struct Welded {
 /// Splits `vertices` where the corners sharing one carry different
 /// tangents (a mirrored UV island), as MikkTSpace's per-corner output is
 /// welded again in cacheOptimize. `None` past the 16-bit index limit.
-pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &[Tangent]) -> Option<Welded> {
+pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &MeshTangents, bind: Option<glam::Mat4>) -> Option<Welded> {
     let mut out = Welded {
         vertices: Vec::with_capacity(vertices.len()),
         indices: Vec::with_capacity(indices.len()),
         sources: Vec::with_capacity(vertices.len()),
     };
-    // the first copy of each vertex with the tangent it was made for (the
-    // corners of one smoothing group carry the very same one), the other
-    // copies by packed tangent
-    let mut first: Vec<Option<(Tangent, i8, u16)>> = vec![None; vertices.len()];
+    // Keep the first raw tangent per vertex. Corners in one smoothing
+    // group repeat it exactly. Other groups still weld by packed tangent.
+    let mut first: Vec<Option<([u32; 4], i8, u16)>> = vec![None; vertices.len()];
     let mut others = HashMap::<(u16, i8), u16>::new();
-    for (&src, &corner) in indices.iter().zip(corners) {
+    for (&src, &corner) in indices.iter().zip(&corners.raw) {
         let base = vertices.get(src as usize)?;
         let slot = first[src as usize];
-        let index = match slot {
-            Some((t, _, index)) if t == corner => index,
-            _ => {
-                let code = pack_tangent(base.normal, corner.0, corner.1);
-                match slot {
-                    Some((_, c, index)) if c == code => index,
-                    _ => match others.get(&(src, code)) {
-                        Some(&index) => index,
-                        None => {
-                            let index = u16::try_from(out.vertices.len()).ok()?;
-                            let mut v = *base;
-                            v.normal[3] = code;
-                            out.vertices.push(v);
-                            out.sources.push(src);
-                            if slot.is_none() {
-                                first[src as usize] = Some((corner, code, index));
-                            } else {
-                                others.insert((src, code), index);
-                            }
-                            index
-                        }
-                    },
-                }
+        let ([x, y, z], hand) = corner;
+        let key = [x, y, z, hand].map(f32::to_bits);
+        if let Some((previous, _, index)) = slot
+            && previous == key
+        {
+            out.indices.push(index);
+            continue;
+        }
+        let (t, hand) = corners.transformed(corner, bind);
+        let code = pack_tangent(base.normal, t, hand);
+        if let Some((_, first_code, index)) = slot {
+            if code == first_code {
+                out.indices.push(index);
+                continue;
             }
-        };
+            if let Some(&index) = others.get(&(src, code)) {
+                out.indices.push(index);
+                continue;
+            }
+        }
+        let index = u16::try_from(out.vertices.len()).ok()?;
+        let mut v = *base;
+        v.normal[3] = code;
+        out.vertices.push(v);
+        out.sources.push(src);
+        if slot.is_none() {
+            first[src as usize] = Some((key, code, index));
+        } else {
+            others.insert((src, code), index);
+        }
         out.indices.push(index);
     }
     Some(out)
@@ -308,7 +329,7 @@ mod tests {
         let (p, n, uv, idx) = quad();
         let corners = mesh_corner_tangents(&p, &n, &uv, &idx, Vec3::ONE).expect("tangents");
         let base = vertices(&p, &n, &uv);
-        let welded = weld(&base, &idx, &corners).expect("welded");
+        let welded = weld(&base, &idx, &corners, None).expect("welded");
         assert_eq!(welded.vertices.len(), 4, "no split on one island");
         for v in &welded.vertices {
             let (t, hand) = unpack_tangent(v.normal).expect("a tangent");
@@ -330,7 +351,7 @@ mod tests {
         let idx = vec![0, 1, 2, 0, 2, 3, 1, 4, 5, 1, 5, 2];
         let corners = mesh_corner_tangents(&p, &n, &uv, &idx, Vec3::ONE).expect("tangents");
         let base = vertices(&p, &n, &uv);
-        let welded = weld(&base, &idx, &corners).expect("welded");
+        let welded = weld(&base, &idx, &corners, None).expect("welded");
         assert_eq!(welded.vertices.len(), 8, "the shared edge splits");
         let hands: Vec<f32> = welded
             .indices
@@ -354,12 +375,54 @@ mod tests {
         let unit = mesh_corner_tangents(&p, &n, &uv, &idx, Vec3::ONE).expect("tangents");
         let wide = mesh_corner_tangents(&p, &n, &uv, &idx, Vec3::new(4.0, 1.0, 1.0)).expect("tangents");
         // s = x, t = x + y: dP/ds (t held) = (1, -1)
-        let t = Vec3::from_array(unit[0].0);
+        let t = Vec3::from_array(unit.transformed(unit.raw[0], None).0);
         assert!(t.dot(Vec3::new(1.0, -1.0, 0.0).normalize()) > 0.999, "{t}");
         // in the upload proportions X = 4x: dP/ds = (4, -1), brought back
         // to the normalized frame times the scale: (16, -1)
-        let t = Vec3::from_array(wide[0].0);
+        let t = Vec3::from_array(wide.transformed(wide.raw[0], None).0);
         assert!(t.dot(Vec3::new(16.0, -1.0, 0.0).normalize()) > 0.999, "{t}");
+    }
+
+    #[test]
+    fn welding_matches_eager_scale_and_bind_at_seams() {
+        let v = Vertex::new([0.0; 3], [0.0, 0.0, 1.0], [0.0; 2]);
+        let raw = vec![
+            ([0.0, 1.0, -0.0], 1.0),
+            ([-0.0, 1.0, 0.0], 1.0),
+            ([0.0, 1.0, -0.0], -1.0),
+            ([1.0, -0.0, 0.0], 1.0),
+            ([1.0, 0.0, 0.0], 1.0),
+            ([f32::NAN, 1.0, 0.0], 1.0),
+            ([f32::INFINITY; 3], 1.0),
+            ([0.0; 3], 1.0),
+            ([0.0, 1.0, -0.0], -1.0),
+            ([0.3, 0.7, 0.0], 1.0),
+            ([0.6, 1.4, 0.0], 1.0),
+            ([0.0, 1.0, -0.0], 1.0),
+        ];
+        let scale = Vec3::new(4.0, 0.5, 1.0);
+        let corners = MeshTangents { raw, scale };
+        let bind = glam::Mat4::from_rotation_z(0.7) * glam::Mat4::from_scale(Vec3::new(-1.0, 2.0, 1.0));
+        for matrix in [None, Some(bind), Some(glam::Mat4::ZERO)] {
+            let mut codes = Vec::new();
+            let mut indices = Vec::new();
+            for &(t, handedness) in &corners.raw {
+                let mut t = (Vec3::from_array(t) * scale).normalize_or(Vec3::X);
+                if let Some(m) = matrix {
+                    t = m.transform_vector3(t).normalize_or(Vec3::X);
+                }
+                let code = pack_tangent(v.normal, t.to_array(), handedness);
+                let idx = codes.iter().position(|&c| c == code).unwrap_or_else(|| {
+                    codes.push(code);
+                    codes.len() - 1
+                });
+                indices.push(idx as u16);
+            }
+            let welded = weld(&[v], &[0; 12], &corners, matrix).expect("one source");
+            assert_eq!(welded.indices, indices);
+            assert_eq!(welded.sources, vec![0; codes.len()]);
+            assert_eq!(welded.vertices.iter().map(|v| v.normal[3]).collect::<Vec<_>>(), codes);
+        }
     }
 
     #[test]
@@ -373,13 +436,34 @@ mod tests {
         let corners: Vec<Tangent> = (0..n)
             .map(|k| ([(k as f32).cos(), (k as f32).sin(), 0.0], if k % 2 == 0 { 1.0 } else { -1.0 }))
             .collect();
-        let welded = weld(&base, &indices, &corners).expect("at most 254 codes per vertex");
+        let welded = weld(
+            &base,
+            &indices,
+            &MeshTangents {
+                raw: corners,
+                scale: Vec3::ONE,
+            },
+            None,
+        )
+        .expect("at most 254 codes per vertex");
         assert!(welded.vertices.len() <= 254);
         let many: Vec<Vertex> = vec![Vertex::new([0.0; 3], [0.0, 0.0, 1.0], [0.0; 2]); 65_536];
         let indices: Vec<u16> = (0..65_536u32).flat_map(|i| [i as u16, i as u16]).collect();
         let corners: Vec<Tangent> = (0..indices.len())
             .map(|k| ([1.0, 0.0, 0.0], if k % 2 == 0 { 1.0 } else { -1.0 }))
             .collect();
-        assert!(weld(&many, &indices, &corners).is_none(), "131072 vertices do not fit");
+        assert!(
+            weld(
+                &many,
+                &indices,
+                &MeshTangents {
+                    raw: corners,
+                    scale: Vec3::ONE
+                },
+                None
+            )
+            .is_none(),
+            "131072 vertices do not fit"
+        );
     }
 }

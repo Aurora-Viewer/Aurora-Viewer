@@ -55,10 +55,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         s.desc.sync(&parcel.desc);
         let mut out = ui
             .add_enabled_ui(can_identity, |ui| {
-                egui::TextEdit::multiline(&mut s.desc.text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .show(ui)
+                crate::ui::widgets::text_edit_output(
+                    ui,
+                    egui::TextEdit::multiline(&mut s.desc.text)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                )
             })
             .inner;
         // spell checked, as floater_about_land.xml

@@ -77,8 +77,10 @@ impl Imports {
             .chain(self.windows.iter().filter(|window| window.open).filter_map(|window| window.active))
     }
 
+    /// Shown in an import window, or in the quick import's image preview:
+    /// its preview is made.
     pub fn entry_visible(&self, id: Uuid) -> bool {
-        self.active_ids().any(|active| active == id)
+        self.active_ids().any(|active| active == id) || self.quick_preview().is_some_and(|(_, shown)| shown == id)
     }
 
     pub(super) fn reconcile_window(&mut self, choice: Choice) {

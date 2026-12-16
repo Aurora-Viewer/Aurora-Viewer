@@ -723,7 +723,7 @@ pub fn library_prompts(ctx: &egui::Context, p: &Palette, library: &mut LibraryUi
             ui.set_width(380.0);
             ui.label(RichText::new(title).size(17.0).color(p.ink));
             ui.add_space(8.0);
-            ui.label(text);
+            crate::ui::widgets::dialog_text(ui, text);
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if widgets::action_button(
@@ -766,7 +766,7 @@ pub fn library_prompts(ctx: &egui::Context, p: &Palette, library: &mut LibraryUi
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(aurora_i18n::tr!("director-ffmpeg-pack-confirm-text", size = megabytes(size)));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("director-ffmpeg-pack-confirm-text", size = megabytes(size)));
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 if widgets::action_button(

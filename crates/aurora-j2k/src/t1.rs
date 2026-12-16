@@ -29,7 +29,9 @@
 //!
 //! The code-block's bytes are always copied into the decoder's padded
 //! buffer first, so the MQ decoder's 0xFFFF sentinel is never written into
-//! the caller's bytes.
+//! the caller's bytes. A segment length past those gathered bytes is
+//! refused: the sentinel is written at that length, and the MQ decoder
+//! reads there.
 //!
 //! No `unsafe`: the coefficient and flag buffers have 4096 entries, a power
 //! of two, and every index into them is masked, which costs an AND where the
@@ -701,13 +703,28 @@ impl T1 {
         // the same), then room for the sentinel, cleared.
         self.cblkdata.clear();
         for c in b.chunks {
-            let Some(bytes) = tile_data.get(c.pos as usize..c.pos as usize + c.len as usize) else {
+            let start = c.pos as usize;
+            let Some(end) = start.checked_add(c.len as usize) else {
+                return false;
+            };
+            let Some(bytes) = tile_data.get(start..end) else {
                 return false;
             };
             self.cblkdata.extend_from_slice(bytes);
         }
-        let seg_bytes: usize = b.segs.iter().map(|s| s.len as usize).sum();
-        let room = self.cblkdata.len().max(seg_bytes) + EXTRA;
+        // The sentinel needs two bytes after the gathered data and no more.
+        // A segment length past those bytes is damaged: the marker is
+        // written at `index + len` (`opj_mqc_init_dec_common`) and the MQ
+        // and raw decoders then read `buf[bp]` and `buf[bp + 1]`. Growing
+        // the buffer to the claimed length would decode bytes that were
+        // never gathered, and a length that does not fit the addition
+        // walks off the end. The coefficient and flag buffers are masked;
+        // this crate has no `unsafe` index. The block is refused instead
+        // (#4803, #5019, #5148).
+        let gathered = self.cblkdata.len();
+        let Some(room) = gathered.checked_add(EXTRA) else {
+            return false;
+        };
         self.cblkdata.resize(room, 0);
 
         let vsc = b.cblksty & CBLK_VSC != 0;
@@ -716,7 +733,13 @@ impl T1 {
         for seg in b.segs {
             // BYPASS mode
             let raw = bpno_plus_one <= b.numbps as i32 - 4 && passtype < 2 && b.cblksty & CBLK_LAZY != 0;
-            let end = index + seg.len as usize;
+            let Some(end) = index.checked_add(seg.len as usize) else {
+                return false;
+            };
+            // `end` and `end + 1` are the sentinel. `room` is `gathered + 2`.
+            if end > gathered {
+                return false;
+            }
             // opj_mqc_init_dec_common: an artificial 0xFF 0xFF marker at the
             // end of the segment, so that the byte reads stop on it; the
             // bytes it covers (the next segment's first) are put back after
@@ -921,5 +944,72 @@ mod tests {
         t1.work.data[..4].copy_from_slice(&[40, -40, 3, i32::MIN]);
         t1.unshift_roi(3);
         assert_eq!(t1.data(), &[5, -5, 3, i32::MIN]);
+    }
+
+    /// Issues #4803, #5019 and #5148. A segment length past the bytes the
+    /// chunks gathered must not write the 0xFFFF sentinel, or let the MQ
+    /// decoder read, outside the code-block buffer. A 64 x 64 block is the
+    /// `refpass_64` path from #5148.
+    #[test]
+    fn issue_4803_segment_length_overruns_gathered_bytes() {
+        fn block<'a>(chunks: &'a [Chunk], segs: &'a [Segment]) -> T1Block<'a> {
+            T1Block {
+                w: 64,
+                h: 64,
+                numbps: 4,
+                orient: 0,
+                roishift: 0,
+                cblksty: 0,
+                chunks,
+                segs,
+            }
+        }
+
+        let tile = [0x2a_u8, 0x11, 0x00, 0x7f];
+        let chunks = [Chunk { pos: 0, len: 4 }];
+        let mut t1 = T1::default();
+
+        let fit = [Segment {
+            len: 4,
+            real_num_passes: 3,
+            ..Segment::default()
+        }];
+        assert!(t1.decode_cblk(&block(&chunks, &fit), &tile));
+
+        // Shorter than the gathered bytes: the sentinel sits inside the
+        // buffer and the passes still run.
+        let short = [Segment {
+            len: 2,
+            real_num_passes: 2,
+            ..Segment::default()
+        }];
+        assert!(t1.decode_cblk(&block(&chunks, &short), &tile));
+
+        let over = [Segment {
+            len: 64,
+            real_num_passes: 5,
+            ..Segment::default()
+        }];
+        assert!(
+            !t1.decode_cblk(&block(&chunks, &over), &tile),
+            "a segment longer than the gathered bytes must be refused"
+        );
+
+        let split = [
+            Segment {
+                len: 3,
+                real_num_passes: 1,
+                ..Segment::default()
+            },
+            Segment {
+                len: 8,
+                real_num_passes: 3,
+                ..Segment::default()
+            },
+        ];
+        assert!(
+            !t1.decode_cblk(&block(&chunks, &split), &tile),
+            "a later segment past the gathered bytes must be refused"
+        );
     }
 }

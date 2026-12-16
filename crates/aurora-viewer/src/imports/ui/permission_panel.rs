@@ -16,6 +16,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {
         aurora_i18n::tr!("import-quick-free-full-size"),
     )
     .on_hover_text(aurora_i18n::tr!("import-quick-free-full-size-help"));
+    checkbox(ui, p, &mut prefs.quick_preview, aurora_i18n::tr!("import-quick-preview"))
+        .on_hover_text(aurora_i18n::tr!("import-quick-preview-help"));
 }
 
 pub(crate) fn defaults(ui: &mut egui::Ui, p: &Palette, prefs: &mut Preferences) {

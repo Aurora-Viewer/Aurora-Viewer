@@ -1,14 +1,14 @@
 //! CPU time of the calling thread (AURORA_PROFILE): with the clock, it tells
 //! a step that worked from one that waited — for a lock, or for a core
 //! behind another thread. Counted in the processor's cycles on Windows and
-//! in nanoseconds on Linux ([`cycles_per_ms`] converts either); elsewhere
-//! the counts are 0 and nothing is reported.
+//! in nanoseconds on Linux and macOS ([`cycles_per_ms`] converts either);
+//! elsewhere the counts are 0 and nothing is reported.
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// Cycles the calling thread has run so far: nanoseconds on Linux, 0 where
-/// unknown.
+/// Cycles the calling thread has run so far: nanoseconds on Linux and
+/// macOS, 0 where unknown.
 pub fn cycles() -> u64 {
     #[cfg(windows)]
     {
@@ -21,7 +21,7 @@ pub fn cycles() -> u64 {
         }
         cycles
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         // SAFETY: the call writes one timespec; the clock of the calling
@@ -31,16 +31,16 @@ pub fn cycles() -> u64 {
         }
         (t.tv_sec as u64).wrapping_mul(1_000_000_000).wrapping_add(t.tv_nsec as u64)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     0
 }
 
 /// Cycles of a millisecond on the processor (0 where unknown), measured
 /// once: the fastest of a few short busy loops, so that one cut short by
-/// another thread does not lower the rate. On Linux the counts are
-/// nanoseconds: exactly a million.
+/// another thread does not lower the rate. On Linux and macOS the counts
+/// are nanoseconds: exactly a million.
 pub fn cycles_per_ms() -> f64 {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         return 1_000_000.0;
     }
     static RATE: OnceLock<f64> = OnceLock::new();

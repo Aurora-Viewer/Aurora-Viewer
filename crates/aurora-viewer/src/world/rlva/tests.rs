@@ -3315,6 +3315,7 @@ fn rlva_delete_take_return_and_duplicate_follow_the_delete_or_return_rule() {
     world.god_level = 1;
     assert!(!tool.contents_editable(&world, seat) && tool.contents_editable(&world, other));
     assert!(tool.contents_items_editable(&world, seat) && tool.contents_modifiable(&world, seat));
+    assert!(!tool.contents_removable(&world, seat) && tool.contents_removable(&world, other));
     world.god_level = 0;
     let update = |world: &World, item_id: Uuid| {
         let key = world.objects.get(seat).unwrap().key;
@@ -4128,11 +4129,12 @@ fn locked_attachment_prevents_script_rename() {
 
     // Object permissions must not obscure the RLVa restriction.
     world.god_level = 1;
-    assert!(tool.contents_items_editable(&world, worn));
+    assert!(tool.contents_items_editable(&world, worn) && tool.contents_removable(&world, worn));
 
     command(&mut world.rlva, A, "@remattach:chest=n");
     assert!(world.rlva_locked_attachment(worn));
     assert!(!tool.contents_items_editable(&world, worn));
+    assert!(!tool.contents_removable(&world, worn));
 
     tool.rename_item(&world, worn, item_id, "Blocked");
 

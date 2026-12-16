@@ -230,6 +230,8 @@ try {
     Assert-Triage ($sameSig.Id -eq $lostSig.Id) 'Another version, driver, card of the family or stack must stay in the group.'
     $fault = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 12, 0.008 s before, not finished, frame 11 finished 0.009 s before, a fault in the work of that frame (not a hang) |')
     Assert-Triage ((Get-ReportSignature $fault @()).Frames[2] -eq 'fault') 'A fault is told from a hang.'
+    $stall = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more) |')
+    Assert-Triage ((Get-ReportSignature $stall @()).Frames[2] -eq 'hang') 'A GPU that finished nothing is a hang, however fresh the last submission.'
     $start = Read-CrashReport (New-Report 'GPU device lost' @() '| GPU work at the loss | nothing submitted yet (lost while starting) |')
     $startKind = Read-CrashReport (New-Report 'GPU device lost at startup' @())
     Assert-Triage ((Get-ReportSignature $start @()).Id -eq (Get-ReportSignature $startKind @()).Id) 'A loss before the first submission is a loss at startup.'
@@ -278,6 +280,24 @@ try {
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
+    $oomKill = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |')
+    Assert-Triage ((Get-ReportSignature $oomKill @()).Frames[2] -eq 'out-of-memory kill') "An out-of-memory kill keys: $(@((Get-ReportSignature $oomKill @()).Frames) -join '|')"
+    # Linux, where the kernel's line is read: a control group's limit keys the same.
+    $cgroupKill = Read-CrashReport ((New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |') -replace 'Windows 11 Pro \(26200, x86_64\)', 'Linux (Arch Linux) (7.3.8, x86_64)')
+    $cgroupFrames = @((Get-ReportSignature $cgroupKill @()).Frames)
+    Assert-Triage ($cgroupFrames[2] -eq 'out-of-memory kill' -and $cgroupFrames[-1] -eq 'Linux') "A control group's limit on Linux keys: $($cgroupFrames -join '|')"
+    # A window that froze while the system thrashed, then the kill: grouped
+    # with the kills, not by the stack it waited in.
+    $killedFrozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedFrozenSig = Get-ReportSignature $killedFrozen (Get-SymbolizedFrames $killedFrozen $symFile)
+    Assert-Triage ((@($killedFrozenSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A frozen window the killer ended keys: $(@($killedFrozenSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $killedFrozen $killedFrozenSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, out-of-memory kill, window not answering (Windows)') 'A frozen window the killer ended has the kills'' title.'
+    $killedStalled = Read-CrashReport (New-Report 'GPU not responding' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedStalledSig = Get-ReportSignature $killedStalled (Get-SymbolizedFrames $killedStalled $symFile)
+    Assert-Triage ((@($killedStalledSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A GPU stall the killer ended keys: $(@($killedStalledSig.Frames) -join '|')"
+    # A freeze the killer did not end keeps its stack.
+    $frozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') '| Window | not answering for about 30 s at the end |')
+    Assert-Triage (-not (Get-ReportSignature $frozen (Get-SymbolizedFrames $frozen $symFile)).Grouped) 'A freeze without a kill is signed by its stack.'
     # A window that answered again just before the end stays with the
     # windows that answered: the same exit code keeps one group.
     $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")

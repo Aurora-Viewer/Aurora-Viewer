@@ -3,6 +3,24 @@ use crate::world::hover_height::Posture;
 
 impl App {
     pub(super) fn update_hover_height(&mut self) {
+        if self.demo
+            && let Ok(mode) = std::env::var("AURORA_DEMO_GROUND_SIT")
+        {
+            if self.frame_count == 600 {
+                // Left to Preferences afterwards, to compare both ways.
+                self.settings.ground_avatar_feet = true;
+                self.settings.ground_sit_height = crate::demo::ground_sit::correction(&mode);
+                self.panels.chat = false;
+                self.panels.people = false;
+                self.panels.perf = false;
+            }
+            if self.frame_count == 700 {
+                // A side view of the settled sit, after the sit's own camera.
+                self.camera
+                    .demo_orbit(std::f32::consts::FRAC_PI_2, 0.3, Some(3.5), &self.settings.camera);
+            }
+            crate::demo::ground_sit::tick(&mut self.world, &mut self.scene, self.frame_count, &mode);
+        }
         if self.demo {
             if let Ok(mode) = std::env::var("AURORA_DEMO_GROUNDING") {
                 crate::demo::grounding::tick(&mut self.world, &mut self.scene, self.frame_count, &mode);
@@ -222,6 +240,13 @@ impl App {
         self.world
             .hover_height
             .set_posture(Posture::of(agent.ground_sit, agent.seated, crouching));
+        // Automatic ground hover: a completed ground-sit solve joins the
+        // on-ground height that is sent, so every viewer sees the sit on
+        // the ground; the next solve then measures from there.
+        if let Some((solve, change)) = self.scene.own_ground_sit_solution(&self.world) {
+            let limit = crate::settings::ground_sit_limit(self.settings.ground_sit_max_height);
+            self.world.hover_height.apply_ground_solve(solve, change, limit);
+        }
         let region = self.world.hover_height_target();
         if let Some(command) = self.world.hover_height.next_update(region) {
             self.send(command);

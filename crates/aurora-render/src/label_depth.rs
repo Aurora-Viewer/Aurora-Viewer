@@ -25,6 +25,16 @@
 //! (shaders/labels.wgsl), each fragment compared with the scene's depth at
 //! its pixel. Nothing is read back and nothing is copied: the labels the
 //! scene hides entirely cost their vertices, as before.
+//!
+//! Under temporal anti-aliasing (TAA, FSR, DLSS, MetalFX) the scene's depth
+//! is jittered: each frame samples another place in each pixel. A wall,
+//! with one edge, barely notices; foliage, where most pixels hold the edge
+//! of a leaf, hid and showed a plate behind it from one frame to the next.
+//! Firestorm, which does not jitter (FXAA, SMAA), keeps such a plate still.
+//! So in a jittered frame the part of each pixel a label shows is kept for
+//! the next ([`History`]) and accumulated as the scene's colour is
+//! (`steady` in shaders/labels.wgsl). Without jitter the test is the
+//! frame's own, as before.
 
 use crate::gpu_alloc::{Backoff, grow_upload_buffer};
 use crate::pipeline_cache::CachedPipelines;
@@ -112,6 +122,7 @@ fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
         pixels_per_point: 1.5,
         size: [900, 900],
         jitter: Vec2::ZERO,
+        steady: None,
     };
     let a = Vec3::new(-1.0, 0.0, -2.0);
     let b = Vec3::new(1.0, 0.0, -10.0);
@@ -137,6 +148,7 @@ fn move_guide_depth_stays_accurate_across_the_camera_plane_in_both_directions() 
         pixels_per_point: 1.5,
         size: [900, 900],
         jitter: Vec2::ZERO,
+        steady: None,
     };
     let pivot = Vec3::new(1.0, 0.0, -5.0);
     let a = pivot + Vec3::Z * 256.0;
@@ -174,7 +186,51 @@ struct Locals {
     screen_px: [f32; 2],
     jitter: [f32; 2],
     dithering: u32,
-    _pad: u32,
+    /// 1 when the history holds the last frame's parts.
+    history: u32,
+    /// [`Steady::reproj`].
+    reproj: [[f32; 4]; 4],
+}
+
+/// What a jittered frame needs to steady the labels over the frames.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Steady {
+    /// This frame's clip space, without the jitter, to the last frame's
+    /// (`camera_reproj` of the renderer).
+    pub reproj: Mat4,
+    /// The renderer's frame number: one more at each frame.
+    pub frame: u64,
+    /// The last frame showed another view (a teleport, a camera cut, the
+    /// temporal history dropped): its parts are not read.
+    pub reset: bool,
+}
+
+/// The part of each pixel the labels showed over the last frames: two
+/// targets of the surface's size, one read while the other is written.
+struct History {
+    size: [u32; 2],
+    views: [wgpu::TextureView; 2],
+    /// `reads[i]` reads `views[i]`.
+    reads: [wgpu::BindGroup; 2],
+    /// The one this frame writes; the other holds the last frame's.
+    write: usize,
+    /// The frame that wrote the other one.
+    written: Option<u64>,
+}
+
+const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// The history takes a label's part over what is there by the fragment's
+/// alpha (`history_out` in labels.wgsl): 1 for a label the scene can hide,
+/// which replaces it; 0 for one that stands nowhere (the highlighted text,
+/// drawn over the plates), which leaves the plate's part under it as it was.
+/// The target has no alpha of its own: the alpha factor is not used.
+const HISTORY_BLEND: wgpu::BlendState = wgpu::BlendState::ALPHA_BLENDING;
+
+/// Whether the history the frame `frame` reads holds the frame just before
+/// it: written by the last frame, and no cut since.
+fn history_holds_last_frame(written: Option<u64>, frame: u64, reset: bool) -> bool {
+    !reset && written.is_some_and(|w| w.wrapping_add(1) == frame)
 }
 
 /// One mesh of the labels: its clip in pixels, texture and indices.
@@ -196,6 +252,8 @@ pub(crate) struct LabelView {
     pub size: [u32; 2],
     /// From a pixel of the surface to where the scene's depth has it.
     pub jitter: Vec2,
+    /// Some while the scene's depth is jittered.
+    pub steady: Option<Steady>,
 }
 
 /// `clip` in whole pixels of a surface of `size`, as egui-wgpu's
@@ -276,7 +334,18 @@ fn collect(
 
 pub(crate) struct LabelDepth {
     pipeline: wgpu::RenderPipeline,
+    /// The pipeline of a jittered frame (`fs_steady_*`), which also writes
+    /// the part shown into the history.
+    steady_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    history_layout: wgpu::BindGroupLayout,
+    /// Made while the scene's depth is jittered, let go once it is not.
+    history: Option<History>,
+    /// A history the card refused is tried again later; meanwhile the
+    /// labels take the frame's own test.
+    history_backoff: Backoff,
+    /// The frame number this frame steadies with its history.
+    steady_frame: Option<u64>,
     locals: wgpu::Buffer,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -292,6 +361,9 @@ pub(crate) struct LabelDepth {
     /// False with AURORA_LABEL_OCCLUSION=0: egui-wgpu draws the labels over
     /// the scene, as before.
     enabled: bool,
+    /// False with AURORA_LABEL_STEADY=0: each frame's own test under
+    /// temporal anti-aliasing too, as before (to compare).
+    steady_enabled: bool,
 }
 
 /// Without this module, egui-wgpu draws the labels itself: the marks of
@@ -383,59 +455,101 @@ impl LabelDepth {
                 },
             ],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("labels"),
-            bind_group_layouts: &[Some(&layout), Some(&texture_layout)],
-            immediate_size: 0,
+        // the last frame's parts, read by the steady entry points only
+        let history_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("labels history"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
         });
-        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-            label: Some("labels"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32],
-                })],
-                compilation_options: Default::default(),
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(if format.is_srgb() {
-                    "fs_main_linear_framebuffer"
-                } else {
-                    "fs_main_gamma_framebuffer"
-                }),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    // egui's: premultiplied alpha
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
+        // egui's: premultiplied alpha
+        let surface = wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             }),
-            multiview_mask: None,
-            cache: None,
-        });
+            write_mask: wgpu::ColorWrites::ALL,
+        };
+        let make = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>], entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: groups,
+                immediate_size: 0,
+            });
+            device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32],
+                    })],
+                    compilation_options: Default::default(),
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let framebuffer = if format.is_srgb() {
+            "linear_framebuffer"
+        } else {
+            "gamma_framebuffer"
+        };
+        let pipeline = make(
+            "labels",
+            &[Some(&layout), Some(&texture_layout)],
+            &format!("fs_main_{framebuffer}"),
+            &[Some(surface.clone())],
+        );
+        let steady_pipeline = make(
+            "labels steady",
+            &[Some(&layout), Some(&texture_layout), Some(&history_layout)],
+            &format!("fs_steady_{framebuffer}"),
+            &[
+                Some(surface),
+                Some(wgpu::ColorTargetState {
+                    format: HISTORY_FORMAT,
+                    blend: Some(HISTORY_BLEND),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
+        );
         LabelDepth {
             pipeline,
+            steady_pipeline,
             layout,
+            history_layout,
+            history: None,
+            history_backoff: Backoff::default(),
+            steady_frame: None,
             locals: buffer(
                 device,
                 "labels locals",
@@ -451,6 +565,7 @@ impl LabelDepth {
             draws: Vec::new(),
             bind_group: None,
             enabled: !std::env::var("AURORA_LABEL_OCCLUSION").is_ok_and(|v| v.trim() == "0"),
+            steady_enabled: !std::env::var("AURORA_LABEL_STEADY").is_ok_and(|v| v.trim() == "0"),
         }
     }
 
@@ -475,6 +590,12 @@ impl LabelDepth {
         self.vertices.clear();
         self.indices.clear();
         self.draws.clear();
+        self.steady_frame = None;
+        let steady = view.steady.filter(|_| self.steady_enabled);
+        if steady.is_none() {
+            // no jitter (none, FXAA, SMAA, MSAA): the frame's own test
+            self.history = None;
+        }
         collect(primitives, view, &mut self.vertices, &mut self.indices, &mut self.draws);
         if self.draws.is_empty() {
             return;
@@ -501,6 +622,16 @@ impl LabelDepth {
         }
         queue.write_buffer(&self.vertex_buffer, 0, vertices);
         queue.write_buffer(&self.index_buffer, 0, indices);
+        let mut history = false;
+        let mut reproj = Mat4::IDENTITY;
+        if let Some(steady) = steady
+            && self.make_history(device, view.size)
+            && let Some(made) = &self.history
+        {
+            history = history_holds_last_frame(made.written, steady.frame, steady.reset);
+            reproj = steady.reproj;
+            self.steady_frame = Some(steady.frame);
+        }
         let [w, h] = view.size.map(|side| side.max(1) as f32);
         let locals = Locals {
             screen_size: [w / view.pixels_per_point, h / view.pixels_per_point],
@@ -508,7 +639,8 @@ impl LabelDepth {
             jitter: view.jitter.to_array(),
             // as `egui_wgpu::RendererOptions::default`
             dithering: 1,
-            _pad: 0,
+            history: u32::from(history),
+            reproj: reproj.to_cols_array_2d(),
         };
         queue.write_buffer(&self.locals, 0, bytemuck::bytes_of(&locals));
         if !self.bind_group.as_ref().is_some_and(|(of, _)| of == depth) {
@@ -530,17 +662,113 @@ impl LabelDepth {
         }
     }
 
+    /// The history at the surface's `size`, made if needed: false while the
+    /// card refuses it (the frame takes its own test).
+    fn make_history(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
+        if self.history.as_ref().is_some_and(|h| h.size == size) {
+            return true;
+        }
+        self.history = None;
+        let now = std::time::Instant::now();
+        if !self.history_backoff.ready(now) {
+            return false;
+        }
+        let [width, height] = size.map(|side| side.max(1));
+        let desc = wgpu::TextureDescriptor {
+            label: Some("labels history"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HISTORY_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let bytes = u64::from(width) * u64::from(height);
+        let make = || crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false).map(|(_, view)| view);
+        let views = match (make(), make()) {
+            (Ok(a), Ok(b)) => [a, b],
+            (Err(e), _) | (_, Err(e)) => {
+                log::warn!("labels history ({width} x {height}): refused by the card, the labels take each frame's test for now: {e}");
+                self.history_backoff.failed_try(now);
+                return false;
+            }
+        };
+        self.history_backoff.succeeded();
+        let reads = views.each_ref().map(|view| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("labels history"),
+                layout: &self.history_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }],
+            })
+        });
+        self.history = Some(History {
+            size,
+            views,
+            reads,
+            write: 0,
+            written: None,
+        });
+        true
+    }
+
     /// Whether the frame prepared has labels to draw.
     pub fn any(&self) -> bool {
         !self.draws.is_empty()
     }
 
-    /// Draw the labels prepared, in order, with the textures of `egui`.
-    pub fn render(&self, pass: &mut wgpu::RenderPass<'_>, egui: &egui_wgpu::Renderer) {
+    /// Draw the labels prepared over `surface`, in order, with the textures
+    /// of `egui`; in a jittered frame, keep the part each pixel showed for
+    /// the next.
+    pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, surface: &wgpu::TextureView, egui: &egui_wgpu::Renderer) {
         let Some((_, bind_group)) = self.bind_group.as_ref().filter(|_| self.any()) else {
             return;
         };
-        pass.set_pipeline(&self.pipeline);
+        let steady = self.steady_frame.and(self.history.as_ref());
+        let mut attachments = vec![Some(wgpu::RenderPassColorAttachment {
+            view: surface,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })];
+        if let Some(history) = steady {
+            attachments.push(Some(wgpu::RenderPassColorAttachment {
+                view: &history.views[history.write],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    // (0: no label drawn there)
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            }));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("world labels"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        match steady {
+            Some(history) => {
+                pass.set_pipeline(&self.steady_pipeline);
+                // (the other one: the last frame's)
+                pass.set_bind_group(2, &history.reads[1 - history.write], &[]);
+            }
+            None => pass.set_pipeline(&self.pipeline),
+        }
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -558,6 +786,13 @@ impl LabelDepth {
                 pass.set_bind_group(1, &texture.bind_group, &[]);
             }
             pass.draw_indexed(draw.indices.clone(), draw.base_vertex, 0..1);
+        }
+        drop(pass);
+        if let Some(frame) = self.steady_frame
+            && let Some(history) = &mut self.history
+        {
+            history.written = Some(frame);
+            history.write = 1 - history.write;
         }
     }
 }
@@ -603,6 +838,7 @@ mod tests {
             pixels_per_point: 1.0,
             size: [8, 8],
             jitter: Vec2::ZERO,
+            steady: None,
         };
         let mesh = |vertices| {
             vec![ClippedPrimitive {
@@ -669,6 +905,7 @@ mod tests {
             pixels_per_point: 1.0,
             size: [800, 600],
             jitter: Vec2::ZERO,
+            steady: None,
         }
     }
 
@@ -747,6 +984,73 @@ mod tests {
         if let Err(e) = v.validate(&module) {
             panic!("{}", e.emit_to_string(src));
         }
+    }
+
+    /// The uniform as the shader reads it: a field moved on one side only
+    /// would hand the steady test another matrix.
+    #[test]
+    fn the_locals_are_laid_out_as_the_shader_reads_them() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let (members, span) = module
+            .types
+            .iter()
+            .find_map(|(_, t)| match &t.inner {
+                naga::TypeInner::Struct { members, span } if t.name.as_deref() == Some("Locals") => Some((members.clone(), *span)),
+                _ => None,
+            })
+            .expect("the shader's Locals");
+        assert_eq!(span as usize, std::mem::size_of::<Locals>());
+        let offset = |name: &str| members.iter().find(|m| m.name.as_deref() == Some(name)).map(|m| m.offset as usize);
+        assert_eq!(offset("jitter"), Some(std::mem::offset_of!(Locals, jitter)));
+        assert_eq!(offset("dithering"), Some(std::mem::offset_of!(Locals, dithering)));
+        assert_eq!(offset("history"), Some(std::mem::offset_of!(Locals, history)));
+        assert_eq!(offset("reproj"), Some(std::mem::offset_of!(Locals, reproj)));
+    }
+
+    /// The history target blends with the source's alpha: the steady entry
+    /// points must give one (a pipeline whose blend reads an alpha the
+    /// shader does not write is refused at its creation, on the GPU only).
+    #[test]
+    fn the_history_output_carries_the_alpha_its_blend_reads() {
+        assert_eq!(HISTORY_BLEND.color.src_factor, wgpu::BlendFactor::SrcAlpha);
+        assert_eq!(HISTORY_BLEND.color.dst_factor, wgpu::BlendFactor::OneMinusSrcAlpha);
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let steady: Vec<_> = module.entry_points.iter().filter(|e| e.name.starts_with("fs_steady_")).collect();
+        assert_eq!(steady.len(), 2, "one per kind of framebuffer");
+        for entry in steady {
+            let result = entry.function.result.as_ref().expect("a steady entry point's output");
+            let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+                panic!("{}: the colour and the history", entry.name);
+            };
+            let history = members
+                .iter()
+                .find(|m| matches!(m.binding, Some(naga::Binding::Location { location: 1, .. })))
+                .expect("the history at location 1");
+            assert!(
+                matches!(
+                    module.types[history.ty].inner,
+                    naga::TypeInner::Vector {
+                        size: naga::VectorSize::Quad,
+                        ..
+                    }
+                ),
+                "{}: the history output has an alpha",
+                entry.name
+            );
+        }
+    }
+
+    /// A frame reads the history only when the frame just before wrote it,
+    /// with the same view: a frame without labels between, a new history,
+    /// a teleport or a camera cut start from the frame's own test.
+    #[test]
+    fn the_history_is_read_only_right_after_the_frame_that_wrote_it() {
+        assert!(history_holds_last_frame(Some(41), 42, false));
+        assert!(!history_holds_last_frame(Some(41), 42, true), "a cut");
+        assert!(!history_holds_last_frame(Some(40), 42, false), "a frame without labels");
+        assert!(!history_holds_last_frame(None, 42, false), "nothing written yet");
+        assert!(!history_holds_last_frame(Some(42), 42, false), "the frame's own");
+        assert!(history_holds_last_frame(Some(u64::MAX), 0, false), "the count wraps");
     }
 
     #[test]

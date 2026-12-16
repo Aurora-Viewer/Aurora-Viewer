@@ -726,7 +726,10 @@ impl State {
             let pending = self.busy();
             let modal = widgets::Modal::new(egui::Id::unique("toolbar_notecard_result")).show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    self.message.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into()),
+                );
                 if pending {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
@@ -846,7 +849,7 @@ mod tests {
         command
     }
 
-    /// One frame of the editor's notecard buttons and of its "Saved interfaces" list.
+    /// One frame of the editor's notecard buttons and of its "Interface layouts" list.
     fn list_frame(ctx: &egui::Context, state: &mut State, locked: bool, active: Option<&Source>, events: Vec<egui::Event>) {
         let p = crate::theme::Theme::default().palette();
         ctx.run_ui(

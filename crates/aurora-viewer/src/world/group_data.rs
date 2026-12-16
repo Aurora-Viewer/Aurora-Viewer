@@ -454,7 +454,12 @@ impl GroupMgr {
             return;
         }
         if let Some(bans) = self.groups.get_mut(&group).and_then(|g| g.bans.as_mut()) {
-            bans.extend(members.iter().map(|m| (*m, 0.0)));
+            // once per resident, as ban_residents and note_ban keep it
+            for m in &members {
+                if !bans.iter().any(|(b, _)| b == m) {
+                    bans.push((*m, 0.0));
+                }
+            }
         }
         self.out.push(NetCommand::GroupBans {
             group,
@@ -1341,6 +1346,18 @@ mod tests {
         ) && cmds
             .iter()
             .any(|c| matches!(c, NetCommand::EjectGroupMembers { members, .. } if members == &[who]))
+    }
+
+    #[test]
+    fn a_resident_banned_again_is_listed_once() {
+        let (me, bob, cat) = (Uuid::from_u128(1), Uuid::from_u128(10), Uuid::from_u128(11));
+        let mut mgr = GroupMgr::default();
+        mgr.groups.entry(G).or_default().bans = Some(vec![(bob, 1_790_000_000.0)]);
+        mgr.ban(G, vec![bob, cat], me);
+        assert_eq!(
+            mgr.get(&G).and_then(|g| g.bans.clone()),
+            Some(vec![(bob, 1_790_000_000.0), (cat, 0.0)])
+        );
     }
 
     #[test]

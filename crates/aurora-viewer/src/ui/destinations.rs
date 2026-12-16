@@ -243,9 +243,9 @@ impl DestinationsUi {
         // the mockup's panes reach the window's edges
         floater.flush_body = true;
         floater = if wide {
-            floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), &mut reduce)
+            floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), &mut reduce)
         } else {
-            floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), &mut widen)
+            floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), &mut widen)
         };
         let mut action = None;
         floater.show(ctx, p, open, |ui| {

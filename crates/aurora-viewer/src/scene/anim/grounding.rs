@@ -13,7 +13,7 @@ use crate::ao::State;
 use glam::Vec4;
 
 const MARGIN: f32 = 0.001;
-const TRANSITION_SECONDS: f32 = 0.5;
+pub(super) const TRANSITION_SECONDS: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Surface {
@@ -65,11 +65,11 @@ pub(super) struct Placed {
     pub pelvis: Vec3,
 }
 
-fn orientation(matrix: Mat4) -> Quat {
+pub(super) fn orientation(matrix: Mat4) -> Quat {
     matrix.to_scale_rotation_translation().1.normalize()
 }
 
-fn footprint(ankle: Vec3, rotation: Quat, sole: [Vec3; 4]) -> [Vec3; 4] {
+pub(super) fn footprint(ankle: Vec3, rotation: Quat, sole: [Vec3; 4]) -> [Vec3; 4] {
     sole.map(|p| ankle + rotation * p)
 }
 
@@ -171,21 +171,31 @@ fn footing(
 }
 
 #[derive(Clone, Copy)]
-struct Leg {
-    joints: [usize; 3],
-    sole: [Vec3; 4],
+pub(super) struct Leg {
+    pub(super) joints: [usize; 3],
+    pub(super) sole: [Vec3; 4],
     ankle_height: f32,
 }
 
-struct Setup {
+struct LegMatrices {
+    joints: [Mat4; 3],
+    parent: Option<Mat4>,
+}
+
+pub(super) struct Setup {
     base: SkeletonBase,
-    floor: f32,
+    pub(super) floor: f32,
     reference: Option<f32>,
-    legs: [Leg; 2],
+    pub(super) legs: [Leg; 2],
+    order: Vec<usize>,
 }
 
 impl Setup {
-    fn new(rig: &Rig, base: &SkeletonBase, reference: Option<f32>) -> Option<Self> {
+    pub(super) fn matches(&self, base: &SkeletonBase, reference: Option<f32>) -> bool {
+        self.base == *base && self.reference == reference
+    }
+
+    pub(super) fn new(rig: &Rig, base: &SkeletonBase, reference: Option<f32>) -> Option<Self> {
         let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
         let floor = reference.unwrap_or(rest[*rig.names.get("mFootLeft")?].w_axis.z);
         let mut legs = Vec::with_capacity(2);
@@ -215,11 +225,40 @@ impl Setup {
                 ankle_height: rest[ankle].w_axis.z - floor,
             });
         }
+        // Walk from both ankles toward the roots, retaining shared
+        // ancestors only once. Hip parents need not be the pelvis.
+        let mut needed = vec![false; rig.len()];
+        for leg in &legs {
+            needed[leg.joints[2]] = true;
+        }
+        let mut order = Vec::new();
+        for &j in rig.order.iter().rev() {
+            if needed[j] {
+                order.push(j);
+                if let Some(parent) = rig.parent[j] {
+                    needed[parent] = true;
+                }
+            }
+        }
+        order.reverse();
         Some(Self {
             base: base.clone(),
             floor,
             reference,
             legs: [legs[0], legs[1]],
+            order,
+        })
+    }
+
+    /// Only the source and transition seed are read through this path.
+    /// The final pose still evaluates every joint, including attachments.
+    fn leg_matrices(&self, rig: &Rig, rotations: &[Quat], pelvis: Vec3, positions: &[Vec3], scale: &[Vec3]) -> [LegMatrices; 2] {
+        rig.with_world_joints(&self.order, rotations, pelvis, positions, scale, |joints| {
+            let matrix = |j: usize| rig.world_matrix(j, joints[j], scale);
+            self.legs.map(|leg| LegMatrices {
+                joints: leg.joints.map(matrix),
+                parent: rig.parent[leg.joints[0]].map(matrix),
+            })
         })
     }
 }
@@ -266,14 +305,14 @@ impl Foot {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Height {
-    value: f32,
-    velocity: f32,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Height {
+    pub(super) value: f32,
+    pub(super) velocity: f32,
 }
 
 impl Height {
-    fn follow(&mut self, goal: f32, dt: f32) {
+    pub(super) fn follow(&mut self, goal: f32, dt: f32) {
         // About 98% settled by the requested transition duration, without
         // overshoot and with the same response at every display rate.
         let frequency = 6.0 / TRANSITION_SECONDS;
@@ -284,7 +323,7 @@ impl Height {
         self.velocity = (self.velocity - frequency * c * dt) * decay;
     }
 
-    fn constrain(&mut self, lower: f32, upper: f32) {
+    pub(super) fn constrain(&mut self, lower: f32, upper: f32) {
         if lower <= upper {
             let bounded = self.value.clamp(lower, upper);
             if bounded != self.value {
@@ -309,7 +348,7 @@ fn precise_arc(from: Vec3, to: Vec3) -> Quat {
 
 /// Knee local Y defines flexion, including a straight source leg. Inferring
 /// a pole from nearly collinear positions amplifies the rest leg's taper.
-fn hinge(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3, side: Vec3) -> Option<(Quat, Quat)> {
+pub(super) fn hinge(hip: Vec3, knee: Vec3, ankle: Vec3, target: Vec3, side: Vec3) -> Option<(Quat, Quat)> {
     let upper = knee - hip;
     let lower = ankle - knee;
     let (a, b) = (upper.length(), lower.length());
@@ -472,11 +511,7 @@ impl Placement {
         let teleported = self
             .previous_frame
             .is_some_and(|old| old.to_world.w_axis.distance_squared(frame.to_world.w_axis) > 4.0);
-        let reset = self
-            .setup
-            .as_ref()
-            .is_none_or(|setup| setup.base != *base || setup.reference != reference)
-            || (teleported && self.release.is_none());
+        let reset = self.setup.as_ref().is_none_or(|setup| !setup.matches(base, reference)) || (teleported && self.release.is_none());
         // Capture the visible correction before rebuilding a changed sole or
         // shape reference. Calibration must not discard an in-progress fade.
         let seed = self
@@ -545,11 +580,12 @@ impl Placement {
             dt > 1e-5 && (frame.to_world.w_axis - previous.to_world.w_axis).truncate().truncate().length() > 0.1 * dt
         });
         let setup = self.setup.as_ref()?;
-        let source = rig.world_with(pose.rotations, pose.pelvis, pose.positions, &base.scale);
+        let source = setup.leg_matrices(rig, pose.rotations, pose.pelvis, pose.positions, &base.scale);
         // Contact thresholds are submillimetre. Measure before adding the
         // large render-space translation, avoiding loss of source clearance.
-        let clearances = setup.legs.map(|leg| {
-            let matrix = source[leg.joints[2]];
+        let clearances: [f32; 2] = std::array::from_fn(|side| {
+            let leg = setup.legs[side];
+            let matrix = source[side].joints[2];
             footprint(matrix.w_axis.truncate(), orientation(matrix), leg.sole)
                 .map(|point| {
                     frame
@@ -584,7 +620,10 @@ impl Placement {
         self.sink = sink;
         let clearances = clearances.map(|clearance| clearance + sink);
         let lifted = Mat4::from_translation(Vec3::Z * sink) * frame.to_world;
-        let source: Vec<Mat4> = source.into_iter().map(|matrix| lifted * matrix).collect();
+        let source = source.map(|leg| LegMatrices {
+            joints: leg.joints.map(|m| lifted * m),
+            parent: leg.parent.map(|m| lifted * m),
+        });
         let reference_floor = frame.to_world.transform_point3(Vec3::Z * setup.floor + pose.reference_offset).z;
         let inverse_frame = frame.to_world.inverse();
         let query = |point: Vec3| {
@@ -596,18 +635,18 @@ impl Placement {
                 .filter(|hit| hit.normal.z > 0.2 && hit.position.distance(point) <= crate::settings::MAX_GROUND_FEET_HEIGHT + MARGIN * 2.0)
         };
         if let Some(seed) = seed {
-            let visible = rig.world_with(&seed.rotations, pose.pelvis + seed.pelvis, pose.positions, &base.scale);
+            let visible = setup.leg_matrices(rig, &seed.rotations, pose.pelvis + seed.pelvis, pose.positions, &base.scale);
             let mut rotations = [Quat::IDENTITY; 2];
             let mut penetration = [0.0; 2];
             self.feet = Default::default();
             for (side, leg) in setup.legs.iter().enumerate() {
-                let ankle = leg.joints[2];
-                let visible = frame.to_world * visible[ankle];
+                let ankle = source[side].joints[2];
+                let visible = frame.to_world * visible[side].joints[2];
                 self.feet[side].elevation = Some(Height {
-                    value: reference_floor + visible.w_axis.z - source[ankle].w_axis.z,
+                    value: reference_floor + visible.w_axis.z - ankle.w_axis.z,
                     velocity: 0.0,
                 });
-                rotations[side] = orientation(visible) * orientation(source[ankle]).inverse();
+                rotations[side] = orientation(visible) * orientation(ankle).inverse();
                 self.feet[side].normal = rotations[side] * Vec3::Z;
                 let corners = footprint(visible.w_axis.truncate(), orientation(visible), leg.sole);
                 let current = self.feet[side].elevation.map(|height| height.value);
@@ -637,8 +676,8 @@ impl Placement {
         let mut supported = [false; 2];
         let mut goal = None::<f32>;
         for (side, leg) in setup.legs.iter().enumerate() {
-            let ankle = source[leg.joints[2]].w_axis.truncate();
-            let authored = orientation(source[leg.joints[2]]);
+            let ankle = source[side].joints[2].w_axis.truncate();
+            let authored = orientation(source[side].joints[2]);
             targets[side] = ankle;
             rotations[side] = authored;
             if !pose.allowed[side] {
@@ -778,11 +817,11 @@ impl Placement {
         }
         let mut lower = reference_floor - max_height;
         let mut upper = reference_floor + max_height;
-        for (side, leg) in setup.legs.iter().enumerate() {
+        for (side, leg) in source.iter().enumerate() {
             if !self.feet[side].contact {
                 continue;
             }
-            let [hip, knee, ankle] = leg.joints.map(|j| source[j].w_axis.truncate());
+            let [hip, knee, ankle] = leg.joints.map(|m| m.w_axis.truncate());
             let reach = hip.distance(knee) + knee.distance(ankle) - 0.0001;
             let delta = hip - targets[side];
             let vertical = (reach * reach - delta.truncate().length_squared()).max(0.0).sqrt();
@@ -827,25 +866,26 @@ impl Placement {
             if !supported[side] && self.feet[side].departure.is_none() {
                 targets[side] += offset;
             }
-            let p = |joint: usize| source[joint].w_axis.truncate() + offset;
-            if p(ankle).distance_squared(targets[side]) < 1e-9 && orientation(source[ankle]).abs_diff_eq(rotations[side], 1e-5) {
+            let [hip_matrix, knee_matrix, ankle_matrix] = source[side].joints;
+            let [hip_pos, knee_pos, ankle_pos] = source[side].joints.map(|m| m.w_axis.truncate() + offset);
+            if ankle_pos.distance_squared(targets[side]) < 1e-9 && orientation(ankle_matrix).abs_diff_eq(rotations[side], 1e-5) {
                 continue;
             }
-            let Some((a, b)) = hinge(p(hip), p(knee), p(ankle), targets[side], orientation(source[knee]) * Vec3::Y) else {
+            let Some((a, b)) = hinge(hip_pos, knee_pos, ankle_pos, targets[side], orientation(knee_matrix) * Vec3::Y) else {
                 continue;
             };
             if log::log_enabled!(target: "aurora_viewer::foot_placement", log::Level::Trace) {
                 // Solved knee angle (180 = straight) and the target's distance
                 // as a share of the leg's length: a stretched leg magnifies
                 // millimetres of target motion into degrees of knee motion.
-                let upper = a * (p(knee) - p(hip));
-                let lower = b * a * (p(ankle) - p(knee));
+                let upper = a * (knee_pos - hip_pos);
+                let lower = b * a * (ankle_pos - knee_pos);
                 knees[side] = (-upper).angle_between(lower).to_degrees();
-                stretch[side] = p(hip).distance(targets[side]) / (upper.length() + lower.length());
+                stretch[side] = hip_pos.distance(targets[side]) / (upper.length() + lower.length());
             }
-            let hip_rotation = a * orientation(source[hip]);
-            let knee_rotation = b * a * orientation(source[knee]);
-            let parent = rig.parent[hip].map_or(orientation(frame.to_world), |j| orientation(source[j]));
+            let hip_rotation = a * orientation(hip_matrix);
+            let knee_rotation = b * a * orientation(knee_matrix);
+            let parent = source[side].parent.map_or(orientation(frame.to_world), orientation);
             result.rotations[hip] = (parent.inverse() * hip_rotation).normalize();
             result.rotations[knee] = (hip_rotation.inverse() * knee_rotation).normalize();
             result.rotations[ankle] = (knee_rotation.inverse() * rotations[side]).normalize();
@@ -866,6 +906,43 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grounding_leg_matrices_match_the_full_palette_with_different_hip_parents() {
+        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let mut rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
+        let left = rig.names["mHipLeft"];
+        let right = rig.names["mHipRight"];
+        let torso = rig.names["mTorso"];
+        let head = rig.names["mHead"];
+        for parents in [[rig.parent[left], rig.parent[right]], [Some(head), Some(torso)], [None, Some(head)]] {
+            [rig.parent[left], rig.parent[right]] = parents;
+            (rig.order, rig.world_order) = traversal_orders(&rig.parent);
+            let mut base = SkeletonBase {
+                local_pos: rig.local_pos.clone(),
+                scale: rig.scale.clone(),
+            };
+            base.scale[torso] = Vec3::new(1.03, 0.9, 1.07);
+            base.scale[left] = Vec3::new(-1.02, 0.93, 1.05);
+            let setup = Setup::new(&rig, &base, None).expect("humanoid");
+            assert!(setup.order.len() < rig.len());
+            let mut positions = base.local_pos.clone();
+            positions[head] += Vec3::new(0.1, -0.07, 0.25);
+            positions[right].z -= 0.03;
+            for frame in 0..16 {
+                let t = frame as f32 * 0.17;
+                let rotations: Vec<_> = (0..rig.len()).map(|i| Quat::from_rotation_y((i as f32 + t).sin() * 0.3)).collect();
+                let pelvis = Vec3::new(-0.02, 0.15, 0.07) * t;
+                let expected = rig.world_with(&rotations, pelvis, &positions, &base.scale);
+                let actual = setup.leg_matrices(&rig, &rotations, pelvis, &positions, &base.scale);
+                let bits = |m: Mat4| m.to_cols_array().map(f32::to_bits);
+                for (leg, matrices) in setup.legs.iter().zip(actual) {
+                    assert_eq!(matrices.joints.map(bits), leg.joints.map(|j| bits(expected[j])));
+                    assert_eq!(matrices.parent.map(bits), rig.parent[leg.joints[0]].map(|j| bits(expected[j])));
+                }
+            }
+        }
+    }
 
     struct Fixture {
         rig: Arc<Rig>,

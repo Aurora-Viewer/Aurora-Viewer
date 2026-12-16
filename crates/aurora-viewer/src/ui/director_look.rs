@@ -137,7 +137,8 @@ pub fn titles_section(ui: &mut egui::Ui, p: &Palette, finish: &mut Finish, durat
 
 /// One title's fields: its text, when, where, size, color and fade.
 fn title_editor(ui: &mut egui::Ui, p: &Palette, title: &mut Title, duration: f32) {
-    ui.add(
+    crate::ui::widgets::text_edit(
+        ui,
         egui::TextEdit::multiline(&mut title.text)
             .desired_rows(2)
             .desired_width(f32::INFINITY)

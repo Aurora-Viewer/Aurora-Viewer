@@ -193,6 +193,7 @@ impl Asset {
             max_height: maximum,
             lossless_small: self.lossless,
             strip_alpha: self.strip_alpha,
+            ..Default::default()
         };
         let prefs = Preferences {
             local_assume_meters: self.meters,
@@ -305,6 +306,7 @@ impl Asset {
                 max_height: self.size[1],
                 lossless_small: self.lossless,
                 strip_alpha: self.strip_alpha,
+                ..Default::default()
             },
         );
         self.metadata(&mut entry);

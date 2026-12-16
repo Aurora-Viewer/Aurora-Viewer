@@ -668,12 +668,14 @@ fn compose(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actio
                     .char_limit(63)
                     .desired_width(f32::INFINITY)
             });
-            let mut message = egui::TextEdit::multiline(&mut draft.message)
-                .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
-                .char_limit(511)
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .show(ui);
+            let mut message = crate::ui::widgets::text_edit_output(
+                ui,
+                egui::TextEdit::multiline(&mut draft.message)
+                    .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
+                    .char_limit(511)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
             // spell checked, as panel_group_notices.xml
             crate::ui::spelling::field(ui, p, &mut message, &mut draft.message, false);
             // the attachment: dropped from the inventory
@@ -963,12 +965,15 @@ mod attachment_drag_tests {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let landmark = Uuid::from_u128(0x2556);
         let link = Uuid::from_u128(0x2557);
+        world.agent_id = Uuid::from_u128(0x2555);
+        world.inventory.owner = world.agent_id;
         world.inventory.add_items(vec![
             InvItem {
                 id: landmark,
                 name: "Landmark attachment".into(),
                 asset_type: 3,
                 inv_type: 3,
+                owner: world.agent_id,
                 owner_mask: COPY | if transfer { TRANSFER } else { 0 },
                 ..Default::default()
             },
@@ -978,6 +983,7 @@ mod attachment_drag_tests {
                 asset_id: landmark,
                 asset_type: 24,
                 inv_type: 3,
+                owner: world.agent_id,
                 ..Default::default()
             },
         ]);

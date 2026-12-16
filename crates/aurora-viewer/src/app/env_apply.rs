@@ -347,11 +347,32 @@ impl App {
         false
     }
 
+    /// The selected parcel is in another region than the agent's (left by
+    /// a crossing): the request goes to the agent's region with only the
+    /// parcel's local id, so it would change the parcel of that id there.
+    /// Refused with the reason.
+    fn parcel_elsewhere(&mut self, title: &str) -> bool {
+        let elsewhere = self
+            .world
+            .land
+            .sel
+            .as_ref()
+            .is_some_and(|sel| sel.parcel.is_some() && self.world.main_region != Some(sel.handle));
+        if elsewhere {
+            log::warn!("environment: the selected parcel is in another region, not applying");
+            self.env_alert(title, aurora_i18n::tr!("ui-land-env-other-region"));
+        }
+        elsewhere
+    }
+
     /// Where "Apply To Parcel / Region" goes; WLParcelApplyFail when no
     /// parcel can be identified.
     fn apply_target(&mut self, region: bool, title: &str) -> Option<Target> {
         if region {
             return Some(Target::Region);
+        }
+        if self.parcel_elsewhere(title) {
+            return None;
         }
         match self.agent_or_selected_parcel() {
             Some(p) if p.local_id != aurora_net::land::REGION_PARCEL_ID => Some(Target::Parcel(p.local_id)),
@@ -500,6 +521,16 @@ impl App {
     pub(super) fn day_editor_commit(&mut self) {
         let Some(doc) = self.day_editor.doc.clone() else { return };
         let (context, timing) = (self.day_editor.context, self.day_editor.timing);
+        // refused before the editor closes, so the edit is not lost; the
+        // parcel's region was kept with the editor (About Land may be closed)
+        if self.day_editor.parcel_elsewhere(self.world.main_region) {
+            log::warn!("environment: the edited day's parcel is in another region, not applying");
+            self.env_alert(
+                aurora_i18n::tr!("ui-day-editor-title"),
+                aurora_i18n::tr!("ui-land-env-other-region"),
+            );
+            return;
+        }
         let day = doc.to_llsd();
         let changed = self.day_editor.committed.as_ref() != Some(&day);
         self.day_editor.close();
@@ -577,6 +608,10 @@ impl App {
         let extended = self.extended_environment();
         self.day_editor.open = true;
         self.day_editor.context = context;
+        self.day_editor.parcel_region = match context {
+            DayContext::Parcel(_) => self.world.land.sel.as_ref().map(|sel| sel.handle),
+            _ => None,
+        };
         self.day_editor.timing = timing;
         self.day_editor.extended = extended;
         // onOpen: the sky tracks named by their altitude for a parcel or a region
@@ -790,15 +825,17 @@ impl App {
             ("custom", 900) if scenario == "custom-follow" => {
                 log::info!("demo environment: another day applied to the parcel");
                 let asset = crate::demo::env::library_day_asset();
-                self.world.land.environment(|local_id| LandCommand::EnvironmentApply {
-                    local_id,
-                    track: None,
-                    asset,
-                    name: "Dynamic Day".into(),
-                    flags: 0,
-                    day_length: -1,
-                    day_offset: -1,
-                });
+                self.world
+                    .land
+                    .environment(self.world.main_region, |local_id| LandCommand::EnvironmentApply {
+                        local_id,
+                        track: None,
+                        asset,
+                        name: "Dynamic Day".into(),
+                        flags: 0,
+                        day_length: -1,
+                        day_offset: -1,
+                    });
             }
             _ => {}
         }

@@ -1363,7 +1363,11 @@ pub(super) fn execute(
         Command::Delete(ids, purge) => {
             if purge {
                 // Permanent delete always asks (PurgeSelectedItems has no ignore).
-                st.dialog = Some(EditDialog::Delete(ids, true));
+                st.dialog = Some(EditDialog::Delete {
+                    ids,
+                    purge: true,
+                    from_places: false,
+                });
             } else {
                 super::delete::confirm_or_run(inv, st, prefs, facts, actions, ids);
             }
@@ -1428,7 +1432,7 @@ pub(super) fn execute(
             st.find_links(id);
         }
         Command::Replace(id) => st.begin_replace_links(id),
-        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected, &facts.worn)),
+        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected)),
         Command::Ungroup(id) => st.dialog = Some(EditDialog::Ungroup(id)),
         Command::Favorite(ids, favorite) => submit(if ids.len() == 1 {
             rules::toggle_favorite(inv, ids[0])
@@ -1468,7 +1472,8 @@ mod tests {
     fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
         let mut inv = inventory();
         let facts = facts();
-        crate::world::inventory::demo::seed_received(&mut inv, facts.agent);
+        let agent = inv.owner;
+        crate::world::inventory::demo::seed_received(&mut inv, agent);
         let item = Uuid::from_u128(8_300_002);
         let st = InventoryUi::default();
         let prefs = InventoryPreferences::default();

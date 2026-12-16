@@ -53,7 +53,18 @@ impl State {
                 }
                 self.baseline = Some(id);
             }
-            Err(error) => self.errors.push(error),
+            Err(error) => {
+                // #4993: LLScriptEdCore::mAssociatedExperience starts null and
+                // a failed fetchAssociatedExperience leaves it so: Save never
+                // waits on the association, the script saves with no
+                // experience. The warning and Retry stay shown below.
+                log::warn!("script experience association unavailable: {error}");
+                if self.selected.is_none() {
+                    self.selected = Some(Uuid::nil());
+                    self.baseline = Some(Uuid::nil());
+                }
+                self.errors.push(error);
+            }
         }
         match result.available {
             Ok(choices) => self.choices = choices,
@@ -122,6 +133,29 @@ mod tests {
         assert_eq!(state.selected, Some(Uuid::nil()));
         assert_eq!(state.baseline, Some(Uuid::from_u128(2)));
         assert!(state.dirty());
+    }
+
+    #[test]
+    fn a_failed_association_read_defaults_to_none_like_firestorm_and_a_retry_still_applies() {
+        let failed = || ScriptExperiences {
+            associated: Err("metadata failed".into()),
+            available: Err("list unavailable".into()),
+        };
+        let mut state = State::default();
+        let request = state.begin().expect("request");
+        state.loaded(request, failed());
+        assert_eq!(state.selected, Some(Uuid::nil()), "saves with no experience");
+        assert!(!state.dirty(), "nothing to save until the script changes");
+        let retry = state.begin().expect("retry");
+        state.loaded(retry, reply(Uuid::from_u128(7)));
+        assert_eq!(state.selected, Some(Uuid::from_u128(7)));
+        assert!(!state.dirty());
+        // a choice made before the failure is kept
+        let mut chosen = State::default();
+        let request = chosen.begin().expect("request");
+        chosen.selected = Some(Uuid::from_u128(8));
+        chosen.loaded(request, failed());
+        assert_eq!(chosen.selected, Some(Uuid::from_u128(8)));
     }
 
     #[test]

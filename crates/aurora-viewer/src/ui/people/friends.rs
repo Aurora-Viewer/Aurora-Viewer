@@ -25,7 +25,9 @@
 //! the two we receive. Ctrl / Shift choose several for the menu of several;
 //! a long press opens the sheet. Search, pictures and rights stay available;
 //! Legacy column options apply only to the contact table. The sort is in
-//! pills (FriendsSortOrder), and a contact set can filter the list.
+//! pills (FriendsSortOrder), and a contact set can filter the list. In
+//! Conversations › Contacts the list's head is one line (`pane_header`),
+//! the sort in a single pill and its menu.
 
 use super::rows::{self, RICH_GAP, RICH_H};
 use super::{Ctx, PeopleUi, SORT_NAME, SORT_STATUS, SORT_USERNAME};
@@ -222,9 +224,16 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
         ui.set_max_width(ui.max_rect().width() - 10.0);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    toolbar(ui, c, st);
-    ui.add_space(4.0);
-    pills(ui, c, st);
+    // the search field's id, kept here: the head of Conversations › Contacts
+    // lays the field out in one row or in another with the list's width
+    let search = ui.make_persistent_id("people-friends-search");
+    if c.embedded_contacts {
+        pane_header(ui, c, st, search);
+    } else {
+        toolbar(ui, c, st, search);
+        ui.add_space(4.0);
+        pills(ui, c, st);
+    }
     ui.add_space(7.0);
     let filter = st.filter.trim().to_lowercase();
     if st.friend_set.as_deref().is_some_and(|s| !c.world.contact_sets.is_valid(s)) {
@@ -298,49 +307,115 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
         });
 }
 
-/// Search and "Add" (the friendship offer to a resident chosen in the picker),
-/// and in Conversations › Contacts the button that expands the sheet at the
-/// end while the sheet is collapsed or has no room (its head has the one
-/// that collapses it, `sheet::toggle_ui`).
-fn toolbar(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
-    let line = Vec2::new(ui.available_width(), rows::TOOLBAR_H);
+/// The head of the list in Conversations › Contacts, on one line when the
+/// list is wide enough: the Friends and Groups pills, the search, the sort
+/// in its menu, "Add" (its icon alone when its name does not fit) and the
+/// sheet's button. A narrower list breaks it in two: the pills with the sort
+/// and the sheet's button at their end, then the search and "Add". One too
+/// narrow for the sort beside the pills keeps the line of the sort and of
+/// the contact sets under the search, as People has it. Otherwise the
+/// contact sets are in the sort's menu, and the pill names the one that
+/// filters the list. The sheet's button always ends the first line, on the
+/// spot of the one in the sheet's head (`sheet::toggle_ui`). An Aurora
+/// layout, which leaves the height to the rows (the human's request of
+/// 2026-12-10): Firestorm's Contacts (FSFloaterContacts) has its tabs over
+/// the list and its buttons beside it.
+fn pane_header(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, search: egui::Id) {
+    let width = ui.available_width();
     let toggle = c.embedded_contacts && !c.contact_sheet_on_click;
     let toggle_w = if toggle { rows::TOOLBAR_H + 6.0 } else { 0.0 };
+    let sets = sets_by_size(c);
+    let pills_w = super::pane_pills_width(ui, c.world, false);
+    let sort_w = widgets::filter_pill_width(ui, "chevron-down", &sort_label(c.friends.sort, &sets, st.friend_set.as_deref()));
+    // what the single line holds beside "Add": the pills, the least search
+    // field, the sort and the sheet's button, with their gaps
+    let fixed = pills_w + 6.0 + super::PANE_SEARCH_MIN + 6.0 + sort_w + 6.0 + toggle_w;
+    let add_label = [aurora_i18n::tr!("common-add"), ""]
+        .into_iter()
+        .find(|label| fixed + widgets::action_button_fit(ui, "user-plus", label) <= width);
+    let sort_in_head = add_label.is_some() || pills_w + 6.0 + sort_w + toggle_w <= width;
+    let line = Vec2::new(width, rows::TOOLBAR_H);
+    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        super::pane_pills(ui, c.p, c.world, st);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let slot = sheet_toggle_slot(ui, toggle);
+            if let Some(add_label) = add_label {
+                add_button(ui, c, add_label);
+            }
+            if sort_in_head {
+                sort_menu(ui, c, &sets, &mut st.friend_set);
+            }
+            if add_label.is_some() {
+                search_box(ui, c, &mut st.filter, search);
+            }
+            if let Some(slot) = slot {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| sheet_toggle(ui, c, false));
+            }
+        });
+    });
+    if add_label.is_none() {
+        ui.add_space(super::PANE_PILLS_BELOW);
+        toolbar(ui, c, st, search);
+    }
+    if !sort_in_head {
+        ui.add_space(4.0);
+        pills(ui, c, st);
+    }
+}
+
+/// The search and "Add" on a line of their own, "Add" as its icon alone in
+/// a narrow list.
+fn toolbar(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, search: egui::Id) {
+    let line = Vec2::new(ui.available_width(), rows::TOOLBAR_H);
     let add_label = aurora_i18n::tr!("common-add");
-    let add_label = if line.x - toggle_w < widgets::action_button_fit(ui, "user-plus", add_label) + 6.0 + 100.0 {
+    let add_label = if line.x < widgets::action_button_fit(ui, "user-plus", add_label) + 6.0 + 100.0 {
         ""
     } else {
         add_label
     };
     ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        // the toggle's place is kept first and the button drawn last, so that
-        // its coming and going does not shift the automatic ids of the search
-        // field (which would drop its focus when the pane is resized)
-        let slot = toggle.then(|| {
-            let right = ui.max_rect().right();
-            let top = ui.max_rect().center().y - rows::TOOLBAR_H / 2.0;
-            ui.add_space(toggle_w);
-            Rect::from_min_size(Pos2::new(right - rows::TOOLBAR_H, top), Vec2::splat(rows::TOOLBAR_H))
-        });
-        let add = widgets::action_button(
-            ui,
-            c.p,
-            "user-plus",
-            add_label,
-            widgets::ActionKind::Flat,
-            Vec2::new(0.0, rows::TOOLBAR_H),
-        )
-        .on_hover_text(aurora_i18n::tr!("people-friends-add"));
-        if add.clicked() {
-            c.contacts.pick_new_friend();
-        }
-        let w = ui.available_width();
-        widgets::clearable_search_box(ui, c.p, &mut st.filter, aurora_i18n::tr!("people-friends-filter"), w);
-        if let Some(slot) = slot {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| sheet_toggle(ui, c, false));
-        }
+        add_button(ui, c, add_label);
+        search_box(ui, c, &mut st.filter, search);
     });
+}
+
+/// "Add": the friendship offer to a resident chosen in the picker.
+fn add_button(ui: &mut egui::Ui, c: &mut Ctx, label: &str) {
+    let add = widgets::action_button(
+        ui,
+        c.p,
+        "user-plus",
+        label,
+        widgets::ActionKind::Flat,
+        Vec2::new(0.0, rows::TOOLBAR_H),
+    )
+    .on_hover_text(aurora_i18n::tr!("people-friends-add"));
+    if add.clicked() {
+        c.contacts.pick_new_friend();
+    }
+}
+
+/// The search in what is left of a row, under the id `list` keeps for it.
+fn search_box(ui: &mut egui::Ui, c: &Ctx, filter: &mut String, id: egui::Id) {
+    let w = ui.available_width();
+    widgets::clearable_search_box_with_id(ui, c.p, filter, aurora_i18n::tr!("people-friends-filter"), w, id);
+}
+
+/// The place of the sheet's button of Conversations › Contacts at the end of
+/// a row laid out from the right (none unless `shown`), kept before the
+/// row's other controls. The button itself (`sheet_toggle`) is drawn in it
+/// after them, so that its coming and going does not shift their automatic
+/// ids: the sort's menu would close under the pointer.
+pub(super) fn sheet_toggle_slot(ui: &mut egui::Ui, shown: bool) -> Option<Rect> {
+    shown.then(|| {
+        let right = ui.max_rect().right();
+        let top = ui.max_rect().center().y - rows::TOOLBAR_H / 2.0;
+        ui.add_space(rows::TOOLBAR_H + 6.0);
+        Rect::from_min_size(Pos2::new(right - rows::TOOLBAR_H, top), Vec2::splat(rows::TOOLBAR_H))
+    })
 }
 
 /// The button that collapses and expands the sheet of Conversations ›
@@ -381,11 +456,69 @@ pub(super) fn sheet_toggle(ui: &mut egui::Ui, c: &mut Ctx, groups: bool) {
     }
 }
 
-/// "Sort" and its three pills, then "Set" and the contact sets that fit
-/// (the others in "+2"): a lit set shows its members only.
-fn pills(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
+/// The friends' sorts and the catalogue keys of their names.
+const SORTS: [(u8, &str); 3] = [
+    (SORT_STATUS, "people-sort-online-first"),
+    (SORT_NAME, "common-name"),
+    (SORT_USERNAME, "common-username"),
+];
+
+/// The name of the sort in use.
+fn sort_name(sort: u8) -> &'static str {
+    let key = SORTS.iter().find(|(s, _)| *s == sort).unwrap_or(&SORTS[0]).1;
+    aurora_i18n::text(key)
+}
+
+/// The longest name of a contact set the sort's pill shows whole: a longer
+/// one is cut there (the menu has it in full), so that choosing a set does
+/// not push the head of the list onto another line.
+const SET_NAME_MAX: usize = 16;
+
+/// What the sort's pill says: the sort in use, then the contact set that
+/// filters the list where the pill's menu is the place to choose it (`sets`
+/// not empty).
+fn sort_label(sort: u8, sets: &[String], chosen: Option<&str>) -> String {
+    let Some(set) = chosen.filter(|_| !sets.is_empty()) else {
+        return sort_name(sort).to_owned();
+    };
+    if set.chars().count() <= SET_NAME_MAX {
+        return format!("{} · {set}", sort_name(sort));
+    }
+    let cut: String = set.chars().take(SET_NAME_MAX - 1).collect();
+    format!("{} · {}…", sort_name(sort), cut.trim_end())
+}
+
+/// The sort in use in one pill, which opens the menu of the three. With
+/// `sets` (the head of Conversations › Contacts, which has no line for the
+/// contact sets) the menu lists them too: clicking one chooses it as the
+/// list's filter (again: none), and the pill names it after the sort.
+fn sort_menu(ui: &mut egui::Ui, c: &mut Ctx, sets: &[String], chosen: &mut Option<String>) {
     let p = c.p;
-    // the sets with the most friends first: the ones this list filters best
+    let label = sort_label(c.friends.sort, sets, chosen.as_deref());
+    let pill = widgets::filter_pill(ui, p, "chevron-down", &label, true);
+    menu::dropdown(&pill, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        for (sort, key) in SORTS {
+            if menu::check(ui, p, sort_icon(sort), aurora_i18n::text(key), c.friends.sort == sort, true) {
+                c.friends.sort = sort;
+            }
+        }
+        if sets.is_empty() {
+            return;
+        }
+        menu::separator(ui, p);
+        menu::section(ui, p, aurora_i18n::tr!("people-tab-sets"));
+        for set in sets {
+            let on = chosen.as_deref() == Some(set.as_str());
+            if menu::check(ui, p, "users-group", set, on, true) {
+                *chosen = (!on).then(|| set.clone());
+            }
+        }
+    });
+}
+
+/// The contact sets, those with the most friends first: the ones the list
+/// filters best.
+fn sets_by_size(c: &Ctx) -> Vec<String> {
     let mut sets = c.world.contact_sets.set_names();
     let friends_in = |s: &String| {
         c.world
@@ -394,36 +527,42 @@ fn pills(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
             .map_or(0, |set| set.friends.iter().filter(|id| c.world.social.is_friend(id)).count())
     };
     sets.sort_by_key(|s| std::cmp::Reverse(friends_in(s)));
+    sets
+}
+
+/// "Set" and the contact sets on a line of their own.
+fn sets_line(ui: &mut egui::Ui, c: &Ctx, sets: &[String], chosen: &mut Option<String>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        label(ui, c.p, aurora_i18n::tr!("people-set"));
+        set_pills(ui, c, sets, chosen);
+    });
+}
+
+/// "Sort" and its three pills (one pill and its menu where they do not
+/// fit), then "Set" and the contact sets that fit (the others in "+2"): a
+/// lit set shows its members only.
+fn pills(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
+    let p = c.p;
+    let sets = sets_by_size(c);
     let sets_below = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             label(ui, p, aurora_i18n::tr!("people-sort"));
-            let sorts = [
-                (SORT_STATUS, "people-sort-online-first"),
-                (SORT_NAME, "common-name"),
-                (SORT_USERNAME, "common-username"),
-            ];
-            let width: f32 = sorts
+            let width: f32 = SORTS
                 .iter()
                 .map(|(_, key)| widgets::filter_pill_width(ui, "", aurora_i18n::text(key)))
                 .sum::<f32>()
                 + 10.0;
             if width <= ui.available_width() {
-                for (sort, key) in sorts {
+                for (sort, key) in SORTS {
                     if widgets::filter_pill(ui, p, "", aurora_i18n::text(key), c.friends.sort == sort).clicked() {
                         c.friends.sort = sort;
                     }
                 }
             } else {
-                let key = sorts.iter().find(|(sort, _)| *sort == c.friends.sort).unwrap_or(&sorts[0]).1;
-                let sort = widgets::filter_pill(ui, p, "chevron-down", aurora_i18n::text(key), true);
-                menu::dropdown(&sort, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                    for (sort, key) in sorts {
-                        if menu::check(ui, p, sort_icon(sort), aurora_i18n::text(key), c.friends.sort == sort, true) {
-                            c.friends.sort = sort;
-                        }
-                    }
-                });
+                // the contact sets have their pills on this line
+                sort_menu(ui, c, &[], &mut None);
             }
             if sets.is_empty() {
                 return false;
@@ -448,11 +587,7 @@ fn pills(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi) {
         })
         .inner;
     if sets_below {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            label(ui, p, aurora_i18n::tr!("people-set"));
-            set_pills(ui, c, &sets, &mut st.friend_set);
-        });
+        sets_line(ui, c, &sets, &mut st.friend_set);
     }
 }
 
@@ -1041,9 +1176,9 @@ mod tests {
 
     /// Conversations › Contacts: the button in the sheet's head collapses
     /// the sheet, so the list takes the whole pane, and the one that takes its
-    /// place at the end of the toolbar expands it again on the friend held;
-    /// the setting keeps the choice. In a pane too narrow for both it does
-    /// nothing.
+    /// place at the end of the list's first line expands it again on the
+    /// friend held; the setting keeps the choice. In a pane too narrow for
+    /// both it does nothing.
     #[test]
     fn the_toolbar_button_collapses_and_expands_the_contact_sheet() {
         let theme = crate::theme::Theme::default();
@@ -1097,7 +1232,8 @@ mod tests {
                 .viewport(|v| v.this_pass.widgets.get_layer(layer.expect("drawn")).cloned().collect());
             rects
         };
-        // the toolbar's line, under the Friends | Groups pills
+        // the button at the end of the pane's first line: the sheet's head
+        // has it, or the list's own line with the Friends | Groups pills
         let toggle_of = |rects: &[egui::WidgetRect]| {
             rects
                 .iter()
@@ -1159,10 +1295,11 @@ mod tests {
         assert!(settings.sheet_collapsed);
         let mut rows_at: Vec<Rect> = rects
             .iter()
-            .filter(|w| w.rect.width() > 300.0 && w.rect.top() > toolbar + rows::TOOLBAR_H)
+            .filter(|w| w.rect.height() == RICH_H && w.rect.width() > 300.0 && w.rect.top() > toolbar + rows::TOOLBAR_H)
             .map(|w| w.rect)
             .collect();
         rows_at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        rows_at.dedup_by(|a, b| a.top() == b.top());
         let second = rows_at.get(1).copied().expect("the second friend's row");
         for _ in 0..2 {
             rects = frame(640.0, vec![egui::Event::PointerMoved(second.center())], &mut settings, &mut st);
@@ -1184,8 +1321,13 @@ mod tests {
         assert_eq!(st.sheet, Some(Uuid::from_u128(0xF101)), "on the friend asked for");
 
         // the search field keeps its focus when the pane narrows past the
-        // sheet and the expand button appears in the toolbar beside it
-        let search = Pos2::new(100.0, toolbar + rows::TOOLBAR_H / 2.0);
+        // sheet and the head of the list is laid out again around the expand
+        // button. Beside the sheet the list is too narrow for a single line:
+        // the search is on the second one, under the pills
+        let search = Pos2::new(
+            100.0,
+            toolbar + rows::TOOLBAR_H + super::super::PANE_PILLS_BELOW + rows::TOOLBAR_H / 2.0,
+        );
         for events in click(search) {
             frame(640.0, events, &mut settings, &mut st);
         }
@@ -1269,7 +1411,7 @@ mod tests {
                 .viewport(|v| v.this_pass.widgets.get_layer(layer.expect("drawn")).cloned().collect());
             rects
         };
-        // the toolbar's line, under the Friends | Groups pills
+        // the button at the end of the pane's first line, as on the friends
         let toggle_of = |rects: &[egui::WidgetRect]| {
             rects
                 .iter()
@@ -1307,7 +1449,7 @@ mod tests {
         assert_eq!(
             toggle_of(&rects),
             Some(button),
-            "the expand button ends the toolbar, in the same place"
+            "the expand button ends the list's line, in the same place"
         );
         for events in click(button.center()) {
             frame(events, &mut settings, &mut st);
@@ -1350,6 +1492,237 @@ mod tests {
             st.sheet_group && st.sheet.is_some_and(|id| ids.contains(&id)),
             "on the group asked for"
         );
+    }
+
+    /// Where the test panes of Conversations › Contacts stand.
+    const PANE: Pos2 = Pos2::new(20.0, 20.0);
+
+    /// Three friends online, the second one in the contact set "Family", and
+    /// two groups.
+    fn pane_world() -> crate::world::World {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for index in 0..3 {
+            let id = Uuid::from_u128(0xF200 + index);
+            world.social.friends.push(Friend {
+                id,
+                online: true,
+                rights_given: 3,
+                rights_has: 7,
+            });
+            world.social.names.insert(id, format!("Friend {index}"));
+        }
+        world.contact_sets.add_set("Family");
+        world.contact_sets.add_to_set(&[Uuid::from_u128(0xF201)], "Family", |_| true);
+        for (index, name) in ["Builders Guild", "Night Owls"].into_iter().enumerate() {
+            world.groups.groups.push(aurora_net::GroupMembership {
+                id: Uuid::from_u128(0x6100 + index as u128),
+                name: name.to_owned(),
+                insignia: Uuid::nil(),
+                powers: 0,
+                accept_notices: true,
+                list_in_profile: true,
+                contribution: 0,
+            });
+        }
+        world
+    }
+
+    /// One frame of Conversations › Contacts in a pane `width` wide at
+    /// `PANE`, after `events`: the texts painted and the widgets of the
+    /// pane's layer.
+    fn pane_frame(
+        frames: &mut crate::ui::widgets::elide_tests::Frames,
+        world: &crate::world::World,
+        width: f32,
+        events: Vec<egui::Event>,
+        settings: &mut super::super::FriendsSettings,
+        st: &mut PeopleUi,
+    ) -> (Vec<crate::ui::widgets::elide_tests::Text>, Vec<egui::WidgetRect>) {
+        let p = crate::theme::Theme::default().palette();
+        let radar = crate::world::radar::Radar::default();
+        let mut radar_settings = super::super::RadarSettings::default();
+        let (voice, pics) = (HashMap::new(), HashMap::new());
+        let data = super::super::RadarData {
+            radar: &radar,
+            settings: &mut radar_settings,
+            voice: &voice,
+            draw_distance: 64.0,
+            second_life: true,
+            now: 0.0,
+            pics: &pics,
+        };
+        let mut contacts = crate::ui::contacts::ContactsUi::default();
+        let bounds = Rect::from_min_size(PANE, Vec2::new(width, 500.0));
+        let mut layer = None;
+        let texts = frames.run(events, |ui| {
+            let mut child = super::super::nearby::list_ui(ui, bounds, "contacts-head-test", true);
+            layer = Some(child.layer_id());
+            let pane = super::super::FriendsPane {
+                st: &mut *st,
+                data: &data,
+                settings: &mut *settings,
+                images: &pics,
+            };
+            super::super::friends_pane(&mut child, &p, world, pane, &mut contacts);
+        });
+        let rects = frames
+            .ctx
+            .viewport(|v| v.this_pass.widgets.get_layer(layer.expect("drawn")).cloned().collect());
+        (texts, rects)
+    }
+
+    /// A press then a release of the main button at `at`, one frame each.
+    fn pane_click(at: Pos2) -> [Vec<egui::Event>; 2] {
+        [true, false].map(|pressed| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        })
+    }
+
+    /// The sheet's button on the first line of a test pane: the square at
+    /// the line's end.
+    fn pane_toggle(rects: &[egui::WidgetRect]) -> Option<Rect> {
+        rects
+            .iter()
+            .filter(|w| w.rect.size() == Vec2::splat(rows::TOOLBAR_H) && w.rect.top() < PANE.y + rows::TOOLBAR_H / 2.0)
+            .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
+            .map(|w| w.rect)
+    }
+
+    /// The top of the first row of a test pane's list.
+    fn first_row_top(rects: &[egui::WidgetRect]) -> f32 {
+        rects
+            .iter()
+            .filter(|w| w.rect.height() == RICH_H && w.rect.width() > 300.0)
+            .map(|w| w.rect.top())
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether the text painted for `source` stands on the first line of a
+    /// test pane, or lower.
+    fn on_first_line(texts: &[crate::ui::widgets::elide_tests::Text], source: &str) -> bool {
+        let y = crate::ui::widgets::elide_tests::painted(texts, source).rect.center().y;
+        assert!(y > PANE.y, "{source:?} is in the pane");
+        y < PANE.y + rows::TOOLBAR_H
+    }
+
+    /// Conversations › Contacts, the friends: a list wide enough has its
+    /// whole head on one line (the pills, the search, the sort, the sheet's
+    /// button), a narrower one keeps the pills, the sort and the button on
+    /// the first and has the search on a second. The contact sets take no
+    /// line: the sort's menu lists them, and the one clicked filters the
+    /// list and is named in the pill.
+    #[test]
+    fn the_contacts_head_is_one_line_with_the_contact_sets_in_the_sort_menu() {
+        use crate::ui::widgets::elide_tests::painted;
+        let theme = crate::theme::Theme::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let world = pane_world();
+        // collapsed, the sheet leaves the whole pane to the list
+        let mut settings = super::super::FriendsSettings {
+            sheet_collapsed: true,
+            ..Default::default()
+        };
+        let mut st = PeopleUi::default();
+        let friends = aurora_i18n::tr!("common-friends");
+        let hint = aurora_i18n::tr!("people-friends-filter");
+        let sort = aurora_i18n::tr!("people-sort-online-first");
+
+        let (mut texts, mut rects) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            (texts, rects) = pane_frame(&mut frames, &world, 800.0, Vec::new(), &mut settings, &mut st);
+        }
+        for source in [friends, hint, sort] {
+            assert!(on_first_line(&texts, source), "a wide list has {source:?} on its single line");
+        }
+        let toggle = pane_toggle(&rects).expect("the sheet's button is on the line");
+        assert!(toggle.left() > painted(&texts, sort).rect.right(), "and ends it");
+        let first_row = first_row_top(&rects);
+        assert!(first_row.is_finite(), "the friends' rows are drawn");
+        assert!(texts.iter().any(|t| t.source == "Friend 0"), "every friend is listed");
+        assert!(texts.iter().all(|t| t.source != "Family"), "no pill for the contact set");
+
+        // the sort's menu lists the contact set; clicking it filters the list
+        for events in pane_click(painted(&texts, sort).rect.center()) {
+            pane_frame(&mut frames, &world, 800.0, events, &mut settings, &mut st);
+        }
+        for _ in 0..2 {
+            (texts, _) = pane_frame(&mut frames, &world, 800.0, Vec::new(), &mut settings, &mut st);
+        }
+        for events in pane_click(painted(&texts, "Family").rect.center()) {
+            pane_frame(&mut frames, &world, 800.0, events, &mut settings, &mut st);
+        }
+        for _ in 0..3 {
+            (texts, rects) = pane_frame(&mut frames, &world, 800.0, Vec::new(), &mut settings, &mut st);
+        }
+        assert_eq!(st.friend_set.as_deref(), Some("Family"), "the set clicked filters the list");
+        let named = format!("{sort} · Family");
+        assert!(on_first_line(&texts, &named), "the pill names the set, on the same line");
+        assert!(on_first_line(&texts, hint), "the search stays on it");
+        assert!(pane_toggle(&rects).is_some(), "the sheet's button too");
+        assert_eq!(first_row_top(&rects), first_row, "choosing a set moves no row");
+        assert!(texts.iter().any(|t| t.source == "Friend 1"), "the set's friend is listed");
+        assert!(texts.iter().all(|t| t.source != "Friend 0"), "the others are filtered out");
+        st.friend_set = None;
+
+        // a narrow list: the search goes to a second line
+        for _ in 0..3 {
+            (texts, rects) = pane_frame(&mut frames, &world, 380.0, Vec::new(), &mut settings, &mut st);
+        }
+        for source in [friends, sort] {
+            assert!(on_first_line(&texts, source), "a narrow list keeps {source:?} on its first line");
+        }
+        assert!(!on_first_line(&texts, hint), "and has the search under it");
+        let toggle = pane_toggle(&rects).expect("the sheet's button stays on the first line");
+        assert!(toggle.left() > painted(&texts, sort).rect.right(), "at its end");
+        assert!(texts.iter().all(|t| t.source != "Family"), "still no line for the contact sets");
+        assert_eq!(
+            first_row_top(&rects),
+            first_row + rows::TOOLBAR_H + super::super::PANE_PILLS_BELOW,
+            "the narrow head is one line taller than the wide one, the search's: nothing else stands over the rows"
+        );
+    }
+
+    /// Conversations › Contacts, the groups: the same single line (the
+    /// pills, the search, the sheet's button) in a wide list, the search on
+    /// a second line in a narrow one.
+    #[test]
+    fn the_groups_head_of_contacts_is_one_line() {
+        use crate::ui::widgets::elide_tests::painted;
+        let theme = crate::theme::Theme::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let world = pane_world();
+        let mut settings = super::super::FriendsSettings {
+            sheet_collapsed: true,
+            ..Default::default()
+        };
+        let mut st = PeopleUi {
+            pane_groups: true,
+            ..PeopleUi::default()
+        };
+        let groups = aurora_i18n::tr!("common-groups");
+        let hint = aurora_i18n::tr!("people-groups-filter");
+        for (width, one_line) in [(800.0, true), (380.0, false)] {
+            let (mut texts, mut rects) = (Vec::new(), Vec::new());
+            for _ in 0..3 {
+                (texts, rects) = pane_frame(&mut frames, &world, width, Vec::new(), &mut settings, &mut st);
+            }
+            assert!(st.pane_groups, "the Groups pill stays open");
+            assert!(on_first_line(&texts, groups), "{width}: the pills open the list");
+            assert_eq!(on_first_line(&texts, hint), one_line, "{width}: the search's line");
+            let toggle = pane_toggle(&rects).expect("the sheet's button is on the first line");
+            assert!(toggle.left() > painted(&texts, groups).rect.right(), "{width}: at its end");
+            assert!(texts.iter().any(|t| t.source == "Builders Guild"), "{width}: the groups' rows");
+        }
     }
 
     /// The right end of a friend's row, at every width, with or without the

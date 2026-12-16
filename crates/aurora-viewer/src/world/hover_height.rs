@@ -4,6 +4,9 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llvoavatarself.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -17,7 +20,9 @@
 //! crouching can each have their own height. The simulator keeps a single
 //! hover value (AgentPreferences `hover_height`), so the one of the current
 //! posture is sent again whenever the avatar sits down, stands up, crouches
-//! or stops crouching.
+//! or stops crouching. On the ground it can be automatic: the ground-sit
+//! solver's change joins the height sent (`apply_ground_solve`), so every
+//! viewer sees the sit on the ground.
 use aurora_net::{NetCommand, RegionHandle};
 use crossbeam_channel::{self as mpsc, Receiver, Sender};
 use serde::{Deserialize, Serialize};
@@ -40,6 +45,9 @@ pub const MAX_CROUCH_GLIDE: f32 = 1.0;
 /// nothing, and a crouch costs at most one write each way (other viewers
 /// write the hover only on a slider release). Drawing does not wait.
 pub const CROUCH_SETTLE: Duration = Duration::from_millis(250);
+/// An automatic ground-sit change glides this long on our own screen (the
+/// region gets the new height at once).
+const AUTO_GLIDE: Duration = Duration::from_millis(500);
 
 /// A saved glide time, in seconds: 0 (a jump) to 1.
 pub fn glide_seconds(value: f32) -> f32 {
@@ -134,6 +142,11 @@ impl Posture {
 pub struct SeatedHeight {
     pub separate: bool,
     pub height: Option<f32>,
+    /// Aurora only, sitting on the ground: the ground-sit solver
+    /// (`scene/anim/ground_sit.rs`) adds what puts the posed body on the
+    /// ground to this posture's height, and that is what is sent, so every
+    /// viewer sees the avatar sit on the ground.
+    pub automatic: bool,
 }
 
 /// The per-account file. Older files hold the standing height alone.
@@ -156,8 +169,8 @@ impl Saved {
             },
         };
         let seat = |s: SeatedHeight| SeatedHeight {
-            separate: s.separate,
             height: s.height.and_then(bounded),
+            ..s
         };
         Some(Saved {
             standing: bounded(saved.standing).unwrap_or(0.0),
@@ -220,6 +233,14 @@ pub struct HoverHeight {
     region: Option<RegionHandle>,
     sent: Option<f32>,
     pending: Option<(u64, RegionHandle, f32)>,
+    /// The automatic ground-sit offset of the current ground sit (m), on
+    /// top of the on-ground height; not saved, back to 0 on standing up.
+    ground_auto: f32,
+    /// The last ground-sit solve taken into `ground_auto`.
+    ground_solve: Option<u64>,
+    /// Where the avatar was drawn when `ground_auto` last changed, and when:
+    /// the change glides over `AUTO_GLIDE` instead of popping.
+    auto_glide: Option<(f32, Instant)>,
     pub failed: bool,
     storage: Option<Storage>,
     loading: bool,
@@ -282,7 +303,61 @@ impl HoverHeight {
     /// The height of our avatar's current posture: sent, and drawn once a
     /// crouch glide is over.
     pub fn effective(&self) -> f32 {
-        self.preview.height(self.posture)
+        self.with_auto(self.posture, self.preview.height(self.posture))
+    }
+
+    /// The automatic ground-sit offset applies on top of the on-ground
+    /// height.
+    fn with_auto(&self, posture: Posture, height: f32) -> f32 {
+        if posture == Posture::OnGround && self.committed.on_ground.automatic {
+            bounded(height + self.ground_auto).unwrap_or(height)
+        } else {
+            height
+        }
+    }
+
+    /// Automatic height when sitting on the ground (`SeatedHeight::automatic`).
+    pub fn ground_automatic(&self) -> bool {
+        self.committed.on_ground.automatic
+    }
+
+    /// Saved at once; turning it off drops the current automatic offset.
+    pub fn set_ground_automatic(&mut self, on: bool) {
+        for saved in [&mut self.preview, &mut self.committed] {
+            saved.on_ground.automatic = on;
+        }
+        if !on {
+            self.ground_auto = 0.0;
+            self.ground_solve = None;
+        }
+        self.save();
+    }
+
+    /// The automatic offset of the current ground sit (m).
+    pub fn ground_auto(&self) -> f32 {
+        self.ground_auto
+    }
+
+    /// A completed ground-sit solve (`solve` counts them): the body is
+    /// `delta` metres from its ground once the current offset applies, so
+    /// it joins the offset, within `limit`. Each solve is taken once;
+    /// a change under 5 mm is not worth a new send.
+    pub fn apply_ground_solve(&mut self, solve: u64, delta: f32, limit: f32) {
+        if !self.committed.on_ground.automatic || self.posture != Posture::OnGround || self.ground_solve == Some(solve) {
+            return;
+        }
+        self.ground_solve = Some(solve);
+        let limit = limit.max(0.0);
+        let next = (self.ground_auto + delta).clamp(-limit, limit);
+        if delta.is_finite() && (next - self.ground_auto).abs() >= 0.005 {
+            log::info!(
+                "automatic ground hover: solve {solve} asks {delta:+.3} m, offset {:+.3} → {next:+.3} m (limit {limit:.2})",
+                self.ground_auto
+            );
+            let now = Instant::now();
+            self.auto_glide = Some((self.drawn_at(now), now));
+            self.ground_auto = next;
+        }
     }
 
     /// The height our avatar is drawn with now.
@@ -295,8 +370,14 @@ impl HoverHeight {
     /// follows the pointer.
     pub fn drawn_at(&self, now: Instant) -> f32 {
         let target = self.effective();
-        let Some((from, since)) = self.glide else { return target };
-        let time = self.glide_time().as_secs_f32();
+        // a crouch glide first; otherwise an automatic ground-sit change
+        let (glide, time) = match (self.glide, self.auto_glide) {
+            (Some(glide), _) => (glide, self.glide_time()),
+            (None, Some(glide)) => (glide, AUTO_GLIDE),
+            (None, None) => return target,
+        };
+        let (from, since) = glide;
+        let time = time.as_secs_f32();
         if time <= 0.0 {
             return target;
         }
@@ -331,6 +412,18 @@ impl HoverHeight {
             && now.saturating_duration_since(since) >= self.glide_time()
         {
             self.glide = None;
+        }
+        if posture != Posture::OnGround {
+            // a new ground sit solves its own offset again
+            self.ground_auto = 0.0;
+            self.ground_solve = None;
+            self.auto_glide = None;
+        }
+        if self
+            .auto_glide
+            .is_some_and(|(_, since)| now.saturating_duration_since(since) >= AUTO_GLIDE)
+        {
+            self.auto_glide = None;
         }
         if posture != self.posture {
             let crouch = crouch_change(self.posture, posture);
@@ -418,8 +511,16 @@ impl HoverHeight {
         self.failed = false;
     }
 
-    /// One HTTP write at a time, coalescing rapid commits. A teleport must
-    /// send the saved value again, even when it equals the previous region's.
+    /// One HTTP write at a time, coalescing rapid commits. A height goes out
+    /// only when it differs from the last one a region accepted, as
+    /// LLVOAvatarSelf::setHoverOffset compares with mLastHoverOffsetSent
+    /// (Second Life viewer, indra/newview/llvoavatarself.cpp): a region
+    /// change (LLVOAvatarSelf::updateRegion, setHoverIfRegionEnabled) sends
+    /// nothing when the height is unchanged, the simulator hands it to the
+    /// next region. One difference on purpose: mLastHoverOffsetSent is set
+    /// when the post leaves, `sent` when the region accepted it, so a write a
+    /// region refused goes out again in the next one. `region` is None until
+    /// the region has confirmed the arrival (`World::hover_height_target`).
     pub fn next_update(&mut self, region: Option<RegionHandle>) -> Option<NetCommand> {
         if self.loading
             && let Some(storage) = &self.storage
@@ -438,12 +539,11 @@ impl HoverHeight {
         }
         if self.region != region {
             self.region = region;
-            self.sent = None;
             self.failed = false;
             self.preview = self.committed;
         }
         let region = region?;
-        let target = self.committed.height(self.sent_posture);
+        let target = self.with_auto(self.sent_posture, self.committed.height(self.sent_posture));
         // A failed write blocks only its own value: a new posture or edit goes out.
         if self.failed && self.failed_value != Some(target) {
             self.failed = false;
@@ -452,6 +552,7 @@ impl HoverHeight {
             return None;
         }
         let request = REQUEST.fetch_add(1, Ordering::Relaxed);
+        log::info!("hover height: sending {target:+.3} m ({:?})", self.posture);
         self.pending = Some((request, region, target));
         Some(NetCommand::SetHoverHeight {
             region,
@@ -471,7 +572,7 @@ impl HoverHeight {
                 self.sent = Some(value);
             }
             // A failed older value must not block a newer user edit or posture.
-            self.failed = !success && self.committed.height(self.sent_posture) == value;
+            self.failed = !success && self.with_auto(self.sent_posture, self.committed.height(self.sent_posture)) == value;
             self.failed_value = self.failed.then_some(value);
         }
     }
@@ -486,6 +587,50 @@ mod tests {
             panic!("queued height")
         };
         (request, value)
+    }
+
+    #[test]
+    fn ground_automatic_offset_is_sent_for_ground_sits_once_per_solve_within_its_limit() {
+        let region = 1;
+        let mut height = HoverHeight::default();
+        height.set_separate(Posture::OnGround, true);
+        height.preview_seated(Posture::OnGround, 0.1);
+        height.commit_seated(Posture::OnGround);
+        height.set_posture(Posture::OnGround);
+        // off: a solve changes nothing
+        height.apply_ground_solve(1, -0.08, 0.25);
+        assert_eq!(height.effective(), 0.1);
+        height.set_ground_automatic(true);
+        let at = Instant::now();
+        height.apply_ground_solve(2, -0.08, 0.25);
+        assert!((height.effective() - 0.02).abs() < 1e-6);
+        // our avatar glides to it rather than popping
+        assert!(height.drawn_at(at) > 0.09, "{}", height.drawn_at(at));
+        assert!((height.drawn_at(at + AUTO_GLIDE) - 0.02).abs() < 1e-6);
+        // the same solve is taken once; a later one adds to the offset
+        height.apply_ground_solve(2, -0.08, 0.25);
+        assert!((height.ground_auto() + 0.08).abs() < 1e-6);
+        height.apply_ground_solve(3, -0.3, 0.25);
+        assert!((height.ground_auto() + 0.25).abs() < 1e-6, "within the limit");
+        // a few millimetres are not worth a send
+        height.apply_ground_solve(4, 0.003, 0.25);
+        assert!((height.ground_auto() + 0.25).abs() < 1e-6);
+        // what is sent is the height with the offset
+        let Some(NetCommand::SetHoverHeight { value, request, .. }) = height.next_update(Some(region)) else {
+            panic!("a send");
+        };
+        assert!((value + 0.15).abs() < 1e-6, "{value}");
+        height.reply(request, region, true);
+        assert!(height.next_update(Some(region)).is_none(), "nothing more to send");
+        // standing up goes back to the standing height and drops the offset
+        height.set_posture(Posture::Standing);
+        assert_eq!(height.ground_auto(), 0.0);
+        height.set_posture(Posture::OnGround);
+        assert_eq!(height.effective(), 0.1);
+        // a solve while not sitting on the ground is ignored
+        height.set_posture(Posture::OnObject);
+        height.apply_ground_solve(5, -0.1, 0.25);
+        assert_eq!(height.ground_auto(), 0.0);
     }
 
     #[test]
@@ -527,7 +672,46 @@ mod tests {
         let (third, _) = request(&mut height, 2);
         height.reply(third, 2, true);
         assert!(height.next_update(Some(2)).is_none());
-        assert_eq!(request(&mut height, 1).1, 0.2);
+        assert_eq!(height.value(), 0.2);
+    }
+
+    #[test]
+    fn a_region_change_sends_only_a_height_no_region_has_accepted() {
+        let mut height = HoverHeight::default();
+        height.preview(0.2);
+        height.commit();
+        let (first, _) = request(&mut height, 1);
+        height.reply(first, 1, true);
+        // a crossing, a teleport and back: the simulator hands the height on
+        for region in [None, Some(2), None, Some(3), Some(1)] {
+            assert!(height.next_update(region).is_none(), "nothing sent again in {region:?}");
+        }
+        // a new height goes out where the avatar is
+        height.preview(-0.1);
+        height.commit();
+        let (second, value) = request(&mut height, 1);
+        assert_eq!(value, -0.1);
+        // refused there: the next region gets it, once it has confirmed the arrival
+        height.reply(second, 1, false);
+        assert!(height.failed);
+        assert!(height.next_update(None).is_none());
+        assert!(!height.failed, "the failure was the region's");
+        let (third, value) = request(&mut height, 2);
+        assert_eq!(value, -0.1);
+        height.reply(third, 2, true);
+        assert!(height.next_update(Some(3)).is_none());
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_the_region_was_left_counts_for_nothing() {
+        let mut height = HoverHeight::default();
+        height.preview(0.2);
+        height.commit();
+        let (first, _) = request(&mut height, 1);
+        assert!(height.next_update(None).is_none());
+        // whether the region left handed the new height on is not known
+        height.reply(first, 1, true);
+        assert_eq!(request(&mut height, 2).1, 0.2);
     }
 
     #[test]
@@ -845,14 +1029,16 @@ mod tests {
                 height.seated(Posture::OnObject),
                 SeatedHeight {
                     separate: true,
-                    height: Some(object)
+                    height: Some(object),
+                    automatic: false,
                 }
             );
             assert_eq!(
                 height.seated(Posture::OnGround),
                 SeatedHeight {
                     separate: ground_separate,
-                    height: Some(ground)
+                    height: Some(ground),
+                    automatic: false,
                 }
             );
             height.set_posture(Posture::OnObject);

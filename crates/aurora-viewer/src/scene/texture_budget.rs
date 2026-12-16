@@ -259,6 +259,35 @@ pub struct Reading {
 pub const BACKGROUNDED_AFTER: Duration = Duration::from_secs(60);
 pub const MINIMIZED_AFTER: Duration = Duration::from_secs(1);
 
+/// Why the highest step is held on purpose: the window stepped back and
+/// gives its textures' video memory back, the memory is not short (the
+/// resource monitor says so rather than warn, `ui/monitor/overview.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteppedBack {
+    /// Gaming mode (`Textures::set_stepped_back`).
+    GamingMode,
+    Minimized,
+    /// Not in front for a minute (`BACKGROUNDED_AFTER`).
+    Behind,
+}
+
+/// The step held for a window in the background ([`Pressure::held`]),
+/// and why; None when nothing holds it, or when the viewer is past the
+/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// is short then, as the monitor's warning says.
+pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
+    if !held || crowded {
+        return None;
+    }
+    Some(if gaming_mode {
+        SteppedBack::GamingMode
+    } else if minimized {
+        SteppedBack::Minimized
+    } else {
+        SteppedBack::Behind
+    })
+}
+
 /// Whether the window has been in the background long enough to give its
 /// textures back, see the module.
 #[derive(Debug, Default)]
@@ -697,6 +726,19 @@ mod tests {
         assert_eq!(p.update(t0 + s(70), reading(800, true, below_estimate(850, 800, 800))), 0);
         // the free room of the pages counts as it is now
         assert_eq!(below_estimate(850, 1000, 800), 1062);
+    }
+
+    #[test]
+    fn the_step_held_for_a_window_stepped_back_says_why_unless_the_memory_is_short() {
+        assert_eq!(stepped_back(false, false, true, false), None, "nothing held");
+        assert_eq!(stepped_back(true, false, true, true), Some(SteppedBack::GamingMode));
+        assert_eq!(stepped_back(true, false, false, true), Some(SteppedBack::Minimized));
+        assert_eq!(stepped_back(true, false, false, false), Some(SteppedBack::Behind));
+        assert_eq!(
+            stepped_back(true, true, true, false),
+            None,
+            "past the driver's budget: a real shortage"
+        );
     }
 
     #[test]

@@ -353,12 +353,28 @@ pub fn filter_pill_width(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
 
 /// The search field of a list: a magnifier then the text, on the field's face.
 pub fn search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::Search)
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::Search, None)
 }
 
 /// `search_box` with an in-field clear button while filled.
 pub fn clearable_search_box(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch)
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, None)
+}
+
+/// `clearable_search_box` with an id of its own, where the row around the
+/// field is laid out another way from one frame to the next (the head of
+/// Conversations › Contacts, on one line or two with the pane's width): its
+/// automatic id would change with the row, and the field would drop the
+/// keyboard and its cursor.
+pub fn clearable_search_box_with_id(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    id: egui::Id,
+) -> egui::Response {
+    icon_field_inner(ui, p, "search-filled", text, hint, width, Field::ClearableSearch, Some(id))
 }
 
 /// A plain filter input with the same clear button as `clearable_search_box`.
@@ -570,7 +586,7 @@ pub fn field_frame(ui: &egui::Ui, p: &Palette) -> egui::Frame {
 /// destination, as the Legacy Viewer's location_input.xml sets
 /// `select_on_focus="false"`).
 pub fn icon_field(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    icon_field_inner(ui, p, icon, text, hint, width, Field::Plain)
+    icon_field_inner(ui, p, icon, text, hint, width, Field::Plain, None)
 }
 
 /// What an `icon_field_inner` is.
@@ -583,7 +599,19 @@ enum Field {
     ClearableSearch,
 }
 
-fn icon_field_inner(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut String, hint: &str, width: f32, kind: Field) -> egui::Response {
+/// `id`: the text field's id when the caller keeps one for it, else egui's
+/// automatic one.
+#[allow(clippy::too_many_arguments)]
+fn icon_field_inner(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: &str,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    kind: Field,
+    id: Option<egui::Id>,
+) -> egui::Response {
     let clear = kind == Field::ClearableSearch;
     let was_filled = !text.is_empty();
     let response = field_frame(ui, p)
@@ -597,12 +625,14 @@ fn icon_field_inner(ui: &mut egui::Ui, p: &Palette, icon: &str, text: &mut Strin
                 if clear && !text.is_empty() {
                     centre.right += CLEAR_WIDTH;
                 }
-                let mut response = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .frame(egui::Frame::NONE.inner_margin(centre))
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY),
-                );
+                let mut edit = egui::TextEdit::singleline(text)
+                    .frame(egui::Frame::NONE.inner_margin(centre))
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY);
+                if let Some(id) = id {
+                    edit = edit.id(id);
+                }
+                let mut response = ui.add(edit);
                 if kind != Field::Plain {
                     select_on_focus(ui, &response, text);
                 }

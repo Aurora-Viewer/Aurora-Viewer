@@ -512,6 +512,48 @@ struct Stats {
     sleep_ms: f32,
 }
 
+impl Stats {
+    /// A frame presented at `now`, drawn or generated. Nothing is kept of
+    /// it unless the statistics are `logged`: only `log` empties the
+    /// samples, and without it they grew for as long as frame generation
+    /// stayed on.
+    fn presented(&mut self, now: Instant, generated: bool, logged: bool) {
+        if !logged {
+            return;
+        }
+        if let Some((at, was_generated)) = self.last {
+            let gap = (now - at).as_secs_f32() * 1000.0;
+            match (was_generated, generated) {
+                (true, false) => self.gen_to_real.push(gap),
+                (false, true) => self.real_to_gen.push(gap),
+                _ => {}
+            }
+        }
+        self.last = Some((now, generated));
+        if generated {
+            self.generated += 1;
+        } else {
+            self.real += 1;
+        }
+    }
+
+    /// A real frame's copy finished `ms` after its aim.
+    fn late(&mut self, ms: f32, logged: bool) {
+        if logged {
+            self.late.push(ms);
+        }
+    }
+}
+
+/// Whether the pacing's statistics are written to the log: in frame
+/// generation's test modes and under `AURORA_PROFILE` only (the setting
+/// does not fill the log).
+fn stats_logged() -> bool {
+    static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let profile = *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"));
+    crate::frame_gen::mode().is_some() || profile
+}
+
 /// How long the pacing thread waits for a swapchain image. With vsync the
 /// wait is how presents are paced, up to a refresh or two; without it an
 /// image is free at once, and a longer wait (the compositor holding them
@@ -702,21 +744,10 @@ impl Pacer {
 
     fn note(&mut self, generated: bool) {
         let now = Instant::now();
-        let s = &mut self.stats;
-        if let Some((at, was_generated)) = s.last {
-            let gap = (now - at).as_secs_f32() * 1000.0;
-            match (was_generated, generated) {
-                (true, false) => s.gen_to_real.push(gap),
-                (false, true) => s.real_to_gen.push(gap),
-                _ => {}
-            }
-        }
-        s.last = Some((now, generated));
+        self.stats.presented(now, generated, stats_logged());
         if generated {
-            s.generated += 1;
             self.rate_counts.1 += 1;
         } else {
-            s.real += 1;
             self.rate_counts.0 += 1;
         }
         let el = now.saturating_duration_since(self.rate_since).as_secs_f32();
@@ -824,7 +855,7 @@ impl Pacer {
                     let delay = started.elapsed().as_secs_f32() * 1000.0;
                     self.late_ms = self.late_ms * 0.8 + delay * 0.2;
                     if stats {
-                        self.stats.late.push(delay - self.late_ms.min(delay));
+                        self.stats.late(delay - self.late_ms.min(delay), stats_logged());
                     }
                 }
             }
@@ -834,6 +865,13 @@ impl Pacer {
             self.in_flight.push_back((job.frame, copy.or(generated_copy)));
             self.release();
             self.log();
+        }
+        // ended: the second queue's objects go once it is idle, waited for
+        // on a thread of its own where a copy is still queued
+        // (`RawPresent::retire`), not here: the render thread joins this one
+        #[cfg(not(target_os = "macos"))]
+        if let Some(raw) = self.raw.take() {
+            raw.retire(self.in_flight.iter().rev().find_map(|&(_, copy)| copy));
         }
     }
 
@@ -885,7 +923,7 @@ impl Pacer {
                     // it (the test modes' statistics; one queue keeps the
                     // copies in order without a wait)
                     if let Some(shown) = self.wait(&index) {
-                        self.stats.late.push((shown - aim).as_secs_f32() * 1000.0);
+                        self.stats.late((shown - aim).as_secs_f32() * 1000.0, stats_logged());
                     }
                 }
             } else {
@@ -904,11 +942,7 @@ impl Pacer {
     }
 
     fn log(&mut self) {
-        // (the test modes and AURORA_PROFILE only: the setting does not
-        // fill the log)
-        static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let profile = *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"));
-        if crate::frame_gen::mode().is_none() && !profile {
+        if !stats_logged() {
             return;
         }
         let s = &mut self.stats;
@@ -1004,12 +1038,27 @@ mod raw {
         pub(super) acquire_ms: f32,
         /// Time spent waiting for the copies (ms).
         pub(super) copy_wait_ms: f32,
+        /// (the device alive as long as its handles are used: an end waited
+        /// for apart can outlast the renderer, `retire`)
+        _device: wgpu::Device,
     }
 
-    // SAFETY: the Vulkan handles are used by the pacing thread alone, the
-    // queue included (wgpu has the first one); the device's functions are
+    // SAFETY: the Vulkan handles are used by one thread at a time, the
+    // queue included (wgpu has the first one): the pacing thread, then the
+    // one that waits for its end (`retire`); the device's functions are
     // free-threaded.
     unsafe impl Send for RawPresent {}
+
+    /// Ends waited for apart (`RawPresent::retire`): the second queue is
+    /// theirs until it is idle, and a presenter made meanwhile goes
+    /// without it (wgpu's queue).
+    static ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// `AURORA_FG_END_APART=1`: every end is waited for apart (testing).
+    fn end_apart() -> bool {
+        static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *APART.get_or_init(|| std::env::var("AURORA_FG_END_APART").is_ok_and(|v| v == "1"))
+    }
 
     fn raw_image(texture: &wgpu::Texture) -> Option<vk::Image> {
         // SAFETY: the texture is kept alive by `_textures`.
@@ -1025,8 +1074,12 @@ mod raw {
             reals: [wgpu::Texture; super::SLOTS],
             composed: [wgpu::Texture; super::SLOTS],
         ) -> Option<RawPresent> {
-            // SAFETY: the device outlives the presenter (the renderer drops
-            // it first); the second queue was asked at its creation.
+            if ENDING.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                log::info!("frame gen: the second queue is not through its last presents yet, not used");
+                return None;
+            }
+            // SAFETY: the device outlives the presenter (kept by
+            // `_device`); the second queue was asked at its creation.
             let (raw_device, instance, family) = unsafe {
                 let d = device.as_hal::<hal::api::Vulkan>()?;
                 (
@@ -1078,6 +1131,7 @@ mod raw {
                 generation: 0,
                 acquire_ms: 0.0,
                 copy_wait_ms: 0.0,
+                _device: device.clone(),
             };
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
             this.fetch_swapchain().then_some(this)
@@ -1188,13 +1242,16 @@ mod raw {
                 let free = d.wait_for_fences(&[self.acquired], true, 1_000_000_000);
                 let generation = self.generation;
                 let p = self.images.get_mut(index as usize)?;
-                p.uses += 1;
                 let free = free.and_then(|()| d.wait_for_fences(&[p.fence], true, 1_000_000_000));
                 if let Err(e) = free {
                     // (a lost device: nothing more is presented anyway)
                     log::warn!("frame gen: swapchain image {index} not free ({e:?})");
                     return None;
                 }
+                // (counted once the last copy into it is through: counted
+                // before, a copy still queued read as through, `finished`,
+                // and its frame's images went back to the render thread)
+                p.uses += 1;
                 self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
                 d.reset_fences(&[p.fence]).ok()?;
                 d.reset_command_buffer(p.command, vk::CommandBufferResetFlags::empty()).ok()?;
@@ -1324,6 +1381,55 @@ mod raw {
             }
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
         }
+
+        /// The presenter ended: its objects go once the second queue is
+        /// idle (`drop`), at once as a rule. Where the last copy is still
+        /// queued after a second (`wait`: the GPU hung short of a loss), a
+        /// thread of its own waits for the queue, with what the queued
+        /// copies use, which `self` keeps: the frames' textures, the
+        /// surface and the device. The pacing thread ends meanwhile, and
+        /// the render thread, which joins it (`Presenter::drop`), is not
+        /// held until the GPU answers: frame generation goes off with the
+        /// setting, a minimised window or video memory refused, and the
+        /// window is then to show the frames as they are drawn. Where no
+        /// thread can be made for it, the objects are kept for good
+        /// rather than waited for here, and the second queue stays theirs
+        /// (`ENDING`).
+        pub(super) fn retire(mut self, last: Option<Copy>) {
+            use std::sync::atomic::Ordering;
+            let through = last.is_none_or(|copy| {
+                self.wait(&copy);
+                self.finished(&copy)
+            });
+            if through && !end_apart() {
+                return;
+            }
+            if !through {
+                log::warn!("frame gen: a copy is still queued on the second queue, its end is waited for apart");
+            }
+            ENDING.fetch_add(1, Ordering::AcqRel);
+            // handed over once the thread runs: moved into its closure, a
+            // thread that cannot be made would drop it here, and wait for
+            // the queue on this thread after all
+            let (hand, taken) = std::sync::mpsc::sync_channel::<RawPresent>(1);
+            let ended = std::thread::Builder::new().name("frame gen end".into()).spawn(move || {
+                if let Ok(raw) = taken.recv() {
+                    drop(raw);
+                }
+                ENDING.fetch_sub(1, Ordering::AcqRel);
+            });
+            match ended {
+                Ok(_) => {
+                    let _ = hand.send(self);
+                }
+                // (kept even with the last copy through: its fence says
+                // nothing of the present queued after it)
+                Err(e) => {
+                    log::warn!("frame gen: no thread to wait for the second queue ({e}), its objects are kept");
+                    std::mem::forget(self);
+                }
+            }
+        }
     }
 
     impl Drop for RawPresent {
@@ -1363,6 +1469,36 @@ mod raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_statistics_keep_no_sample_the_log_will_not_take() {
+        let start = Instant::now();
+        let frames = |logged: bool| {
+            let mut stats = Stats::default();
+            for i in 0..1000u32 {
+                stats.presented(start + Duration::from_millis(u64::from(i) * 8), i % 2 == 1, logged);
+                stats.late(0.5, logged);
+            }
+            stats
+        };
+        // (nothing empties them then: `log` writes nothing)
+        let unlogged = frames(false);
+        assert!(unlogged.real_to_gen.is_empty() && unlogged.gen_to_real.is_empty() && unlogged.late.is_empty());
+        assert_eq!((unlogged.real, unlogged.generated), (0, 0));
+        let logged = frames(true);
+        assert_eq!(
+            (logged.real_to_gen.len(), logged.gen_to_real.len(), logged.late.len()),
+            (500, 499, 1000)
+        );
+        assert_eq!((logged.real, logged.generated), (500, 500));
+        assert!(
+            logged
+                .real_to_gen
+                .iter()
+                .chain(&logged.gen_to_real)
+                .all(|gap| (gap - 8.0).abs() < 0.01)
+        );
+    }
 
     #[test]
     fn only_vsync_waits_long_for_an_image() {

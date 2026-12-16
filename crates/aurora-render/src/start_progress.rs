@@ -7,6 +7,7 @@
 //! start on this GPU, kept in the pipeline cache file (`pipeline_cache.rs`),
 //! or [`DEFAULT_PIPELINES`] the first time.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 /// Pipelines a start makes when no earlier start said (141 measured in the
@@ -129,6 +130,50 @@ pub(crate) fn expect(pipelines: u32) {
 /// (`None` before): what the next start expects.
 pub(crate) fn made_at_ready() -> Option<u32> {
     COUNTERS.made_at_ready()
+}
+
+/// Told `true` when a renderer starts opening the graphics card through
+/// the VR runtime, `false` when that is over, opened or not: the viewer
+/// marks the step for the next start (#6217: a runtime that crashes there
+/// crashes every start set up for VR). Set once, by the viewer.
+static VR_STEP: OnceLock<fn(bool)> = OnceLock::new();
+
+/// The viewer's watch on the VR step ([`VR_STEP`]).
+pub fn on_vr_step(watch: fn(bool)) {
+    let _ = VR_STEP.set(watch);
+}
+
+/// The VR step of `Renderer::new` while it lives: from OpenXR's start to
+/// the graphics card opened through it and the runtime's eye size read;
+/// over when dropped, on every path but a panic, which ends the start there
+/// as a crash would.
+pub(crate) struct VrStep(());
+
+impl VrStep {
+    pub(crate) fn begin() -> VrStep {
+        if let Some(watch) = VR_STEP.get() {
+            watch(true);
+        }
+        VrStep(())
+    }
+}
+
+impl Drop for VrStep {
+    fn drop(&mut self) {
+        // unwinding from a panic in the step: the mark stays, or the next
+        // start would try the runtime again and panic the same way
+        if !std::thread::panicking() {
+            vr_step_over();
+        }
+    }
+}
+
+/// The VR step is over: also said by a renderer start whose panic was
+/// caught and the run goes on (`device_lost::start_guarded`).
+pub(crate) fn vr_step_over() {
+    if let Some(watch) = VR_STEP.get() {
+        watch(false);
+    }
 }
 
 #[cfg(test)]

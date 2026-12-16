@@ -49,7 +49,11 @@ fn confirm(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut
         ui.set_width(460.0);
         ui.label(RichText::new(tr!("uninstall-title")).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(tr!("uninstall-text")).size(12.5).color(p.muted)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(tr!("uninstall-text")).size(12.5).color(p.muted))
+                .wrap()
+                .selectable(true),
+        );
         ui.add_space(8.0);
         egui::ScrollArea::vertical()
             .max_height(280.0)

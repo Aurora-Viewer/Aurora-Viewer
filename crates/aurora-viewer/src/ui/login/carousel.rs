@@ -12,7 +12,7 @@
 
 //! Account cards and separate Add button: user-selected Aurora design.
 //! Account selection follows LLPanelLogin::onUserListCommit (Firestorm).
-use super::{LoginAction, LoginForm, derez, img};
+use super::{LoginAction, LoginForm, cover, derez, img};
 use crate::login_accounts::Account;
 use crate::settings::{GridChoice, Settings};
 use crate::theme::Palette;
@@ -21,7 +21,8 @@ use crate::ui::{
     news::LoginInfo,
     widgets::{self, ActionKind},
 };
-use egui::{Context, Id, LayerId, Rect, RichText, Sense, Vec2};
+use egui::epaint::RectShape;
+use egui::{Context, Id, LayerId, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 
 pub(super) fn select(settings: &mut Settings, form: &mut LoginForm, index: usize) {
     let Some(account) = form.accounts.get(index) else {
@@ -60,24 +61,67 @@ fn snapshot(ctx: &Context, layer: LayerId, rect: Rect, action: Rect) -> derez::S
     derez::Snapshot { rect, action, shapes }
 }
 
+/// The line under the account's name: a pin and the region of the last
+/// visit, whose picture is the card's cover; before a first visit, the
+/// "last visited place" caption, which says what will show there. A place
+/// saved without its region's name (it was not known yet at the capture)
+/// shows the caption too, rather than a pin alone.
+fn place_line(ui: &mut egui::Ui, p: &Palette, icons: &Icons, account: &Account, width: f32, text_scale: f32) -> egui::Response {
+    let (text, hint) = match &account.last_place {
+        Some(place) if !place.region.trim().is_empty() => (place.region.as_str(), aurora_i18n::tr!("login-accounts-last-place")),
+        Some(_) => (
+            aurora_i18n::tr!("login-accounts-last-place"),
+            aurora_i18n::tr!("login-accounts-last-place"),
+        ),
+        None => (
+            aurora_i18n::tr!("login-accounts-last-place"),
+            aurora_i18n::tr!("login-accounts-place-after-visit"),
+        ),
+    };
+    let icon = 13.0 * text_scale;
+    let gap = 4.0;
+    let galley = widgets::elided_galley(
+        ui,
+        RichText::new(text).size(11.5 * text_scale).color(p.muted),
+        (width - icon - gap).max(0.0),
+    );
+    let (row, response) = ui.allocate_exact_size(Vec2::new(width, galley.size().y.max(icon)), Sense::click());
+    let left = row.center().x - (icon + gap + galley.size().x) / 2.0;
+    img(
+        ui,
+        icons,
+        "map-pin-filled",
+        Rect::from_min_size(egui::pos2(left, row.center().y - icon / 2.0), Vec2::splat(icon)),
+        p.muted,
+    );
+    ui.painter().galley(
+        egui::pos2(left + icon + gap, row.center().y - galley.size().y / 2.0),
+        galley,
+        p.muted,
+    );
+    response.on_hover_text(hint)
+}
+
 /// The card's grid and start menus; `slurl` is the login screen's start
 /// SLURL, shown by every card's start menu, `favorites` the account's own
-/// favourite landmarks and the one chosen.
+/// favourite landmarks and the one chosen. Each menu shows its icon instead
+/// of a label beside it (the human's choice, 2026-12-06): the grid manager's
+/// globe, and the teleport mark for where the login takes you.
 pub(super) fn controls(
     ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
     account: &mut Account,
     slurl: &mut Option<crate::slurl::Location>,
     favorites: &mut super::StartFavorites,
     grids: &[crate::grids::Grid],
 ) -> bool {
     let previous = (account.uri.clone(), account.start_location.clone(), account.start_region.clone());
-    let label_size = Vec2::new(
-        (ui.text_style_height(&egui::TextStyle::Body) * 3.2).max(44.0),
-        ui.spacing().interact_size.y.max(24.0),
-    );
+    let grid_lead = super::MenuLead::new(ui, p, icons, "world-filled", aurora_i18n::tr!("ui-login-grid"));
+    // each menu in a row of its own, as when a label stood beside it: the
+    // menus keep their ids
     ui.horizontal(|ui| {
-        ui.add_sized(label_size, egui::Label::new(aurora_i18n::tr!("ui-login-grid")));
-        crate::ui::grids::selector(ui, grids, &mut account.uri);
+        crate::ui::grids::selector(ui, grids, &mut account.uri, Some(&grid_lead));
     });
     match crate::login_accounts::grid(&account.uri) {
         GridChoice::SecondLife => account.uri = aurora_net::login::SL_MAIN_GRID.into(),
@@ -93,13 +137,13 @@ pub(super) fn controls(
             );
         }
     }
+    let start_lead = super::MenuLead::new(ui, p, icons, "location-filled", aurora_i18n::tr!("ui-login-start"));
     ui.horizontal(|ui| {
-        ui.add_sized(label_size, egui::Label::new(aurora_i18n::tr!("ui-login-start")));
         super::demo_open_start_menu(ui, "accounts_start", favorites);
         let combo = egui::ComboBox::from_id_salt("accounts_start")
             .width(ui.available_width())
             .truncate();
-        super::start_menu(ui, combo, &mut account.start_location, slurl, favorites);
+        super::start_menu(ui, combo, &mut account.start_location, slurl, favorites, Some(&start_lead));
     });
     if account.start_location == "region" && slurl.is_none() && favorites.chosen().is_none() {
         ui.add(
@@ -196,10 +240,17 @@ pub fn show(
     let available_height = (screen.height() - if first_account { 84.0 } else { 148.0 }).max(100.0);
     let content_height = if form.content_height > 0.0 { form.content_height } else { 650.0 };
     let top = ((screen.height() - 112.0 - content_height.min(available_height)) / 2.0).max(12.0);
-    let portrait_height =
+    // The profile picture, the name and the place stand on the last place's
+    // picture (the card's cover), with as much room above them, from the
+    // card's top edge, as below them, before the menus (the human's choice,
+    // 2026-12-05). The picture is half the height a 16:9 cover of the card
+    // would have, smaller on a short window.
+    let picture_room =
         ((screen.height() - 560.0) * 0.15 + 88.0).clamp(88.0, if screen.height() < 800.0 { 100.0 } else { 160.0 }) * layout.scale;
-    let place_height = (if screen.height() < 800.0 { 84.0 } else { 112.0 }) * layout.scale;
-    let arrow_top = (portrait_height + place_height + 190.0 * layout.text_scale) / 2.0 - 19.0;
+    let avatar_side = ((layout.card_width * 9.0 / 16.0).min(picture_room + 24.0 * layout.scale) * 0.5).round();
+    let air = (avatar_side * 0.45).round();
+    let arrow_top = (2.0 * air + avatar_side + 170.0 * layout.text_scale) / 2.0 - 19.0;
+    let border = widgets::overlay_frame(&ctx, p).stroke.width;
     wheel(&ctx, settings, form, &layout);
     current_key = (settings.login_uri(), settings.username.trim().to_lowercase());
     egui::Area::new(Id::unique("accounts_content"))
@@ -268,7 +319,7 @@ pub fn show(
                         let height = if form.motion.height > 0.0 {
                             form.motion.height
                         } else {
-                            portrait_height + place_height + 220.0 * layout.text_scale
+                            2.0 * air + avatar_side + 190.0 * layout.text_scale
                         };
                         let viewport = Rect::from_min_size(
                             egui::pos2(screen.center().x - width / 2.0, ui.next_widget_position().y),
@@ -426,105 +477,81 @@ pub fn show(
                                                         }
                                                     }
                                                     ui.spacing_mut().interact_size.y *= layout.text_scale;
-                                                    let (portrait_rect, portrait_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, portrait_height), Sense::click());
-                                                    let accent = if index.is_multiple_of(2) { p.violet } else { p.teal };
-                                                    let mut mesh = egui::Mesh::default();
-                                                    for (at, color) in [
-                                                        (portrait_rect.left_top(), accent.gamma_multiply(0.40 + hover * 0.14)),
-                                                        (portrait_rect.right_top(), p.indigo.gamma_multiply(0.50)),
-                                                        (portrait_rect.right_bottom(), p.panel),
-                                                        (portrait_rect.left_bottom(), p.panel),
-                                                    ] {
-                                                        mesh.colored_vertex(at, color);
-                                                    }
-                                                    mesh.add_triangle(0, 1, 2);
-                                                    mesh.add_triangle(0, 2, 3);
-                                                    ui.painter().add(egui::Shape::mesh(mesh));
+                                                    // The cover goes under everything the card draws, and runs
+                                                    // to the card's edges: its shape is set once the frame is
+                                                    // known, below.
+                                                    let painter = ui.painter().clone();
+                                                    let cover_slot = painter.add(egui::Shape::Noop);
+                                                    // `air` from the card's top edge to the picture: the
+                                                    // margin, the border and the spacing after this row are
+                                                    // part of it
+                                                    let spacing = ui.spacing().item_spacing.y;
+                                                    let (_, top_response) = ui.allocate_exact_size(
+                                                        Vec2::new(
+                                                            inner_width,
+                                                            (air - f32::from(layout.margin) - border - spacing).max(0.0),
+                                                        ),
+                                                        Sense::click(),
+                                                    );
+                                                    let (avatar_row, avatar_response) =
+                                                        ui.allocate_exact_size(Vec2::new(inner_width, avatar_side), Sense::click());
+                                                    let avatar = Rect::from_center_size(avatar_row.center(), Vec2::splat(avatar_side));
+                                                    let radius = ui.visuals().window_corner_radius;
+                                                    ui.painter().rect_filled(avatar, radius, p.field);
                                                     if let Some(texture) = account.agent.and_then(|agent| form.portraits.get(&agent)) {
-                                                        let size = texture.size_vec2();
-                                                        let fitted =
-                                                            size * (portrait_rect.width() / size.x).min(portrait_rect.height() / size.y);
-                                                        ui.painter().image(
-                                                            texture.id(),
-                                                            Rect::from_center_size(portrait_rect.center(), fitted),
-                                                            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                                            widgets::PICTURE_TINT,
+                                                        ui.painter().add(
+                                                            RectShape::filled(avatar, radius, widgets::PICTURE_TINT)
+                                                                .with_texture(texture.id(), cover::crop(texture.size_vec2(), 1.0, 0.25)),
                                                         );
                                                     } else {
                                                         img(
                                                             ui,
                                                             icons,
                                                             "user-filled",
-                                                            Rect::from_center_size(
-                                                                portrait_rect.center(),
-                                                                Vec2::splat(portrait_height * 0.8),
-                                                            ),
+                                                            Rect::from_center_size(avatar.center(), Vec2::splat(avatar_side * 0.72)),
                                                             p.violet_pale.gamma_multiply(0.75),
                                                         );
                                                     }
-                                                    ui.add_space(8.0);
-                                                    ui.add(widgets::elided_label(
-                                                        ui,
-                                                        RichText::new(&account.username)
-                                                            .size(16.0 * layout.text_scale)
-                                                            .strong()
-                                                            .color(p.ink),
-                                                        inner_width,
-                                                    ));
-                                                    ui.add_space(6.0);
+                                                    // the selected card's brand colour, else a ring of the
+                                                    // card's own colour that parts the picture from the cover
+                                                    let ring = if selected {
+                                                        p.violet
+                                                    } else {
+                                                        p.panel.lerp_to_gamma(p.violet_pale, hover * 0.7)
+                                                    };
+                                                    ui.painter()
+                                                        .rect_stroke(avatar, radius, Stroke::new(2.0, ring), StrokeKind::Outside);
+                                                    ui.add_space(4.0);
+                                                    ui.vertical_centered(|ui| {
+                                                        ui.add(widgets::elided_label(
+                                                            ui,
+                                                            RichText::new(&account.username)
+                                                                .size(16.0 * layout.text_scale)
+                                                                .strong()
+                                                                .color(p.ink),
+                                                            inner_width,
+                                                        ));
+                                                    });
+                                                    let place_response = place_line(ui, p, icons, &account, inner_width, layout.text_scale);
+                                                    // the picture fades out over most of the room below
+                                                    // the place, so the menus stand on the plain card
+                                                    let cover_bottom = place_response.rect.bottom() + air * 0.6;
+                                                    ui.add_space((air - spacing).max(0.0));
                                                     let mut favorites =
                                                         super::StartFavorites::of(&form.favorites, &form.start_favorite, &previous);
-                                                    if controls(ui, &mut account, &mut form.start_slurl, &mut favorites, &settings.grids) {
+                                                    if controls(
+                                                        ui,
+                                                        p,
+                                                        icons,
+                                                        &mut account,
+                                                        &mut form.start_slurl,
+                                                        &mut favorites,
+                                                        &settings.grids,
+                                                    ) {
                                                         edited = Some((index, previous.clone(), account.clone()));
                                                     }
                                                     favorites.keep(&mut form.start_favorite, previous.clone());
-                                                    ui.add_space(8.0);
-                                                    ui.label(
-                                                        RichText::new(aurora_i18n::tr!("login-accounts-last-place"))
-                                                            .size(11.5 * layout.text_scale)
-                                                            .color(p.muted),
-                                                    );
-                                                    let (place_rect, place_response) =
-                                                        ui.allocate_exact_size(Vec2::new(inner_width, place_height), Sense::click());
-                                                    if let Some(texture) =
-                                                        account.last_place.as_ref().and_then(|place| form.places.get(place))
-                                                    {
-                                                        let size = texture.size_vec2();
-                                                        let ratio = place_rect.width() / place_rect.height();
-                                                        let source = size.x / size.y;
-                                                        let uv_size = if source > ratio {
-                                                            Vec2::new(ratio / source, 1.0)
-                                                        } else {
-                                                            Vec2::new(1.0, source / ratio)
-                                                        };
-                                                        ui.painter().image(
-                                                            texture.id(),
-                                                            place_rect,
-                                                            Rect::from_center_size(egui::pos2(0.5, 0.5), uv_size),
-                                                            widgets::PICTURE_TINT,
-                                                        );
-                                                    } else {
-                                                        ui.painter().rect_filled(place_rect, ui.visuals().window_corner_radius, p.field);
-                                                        img(
-                                                            ui,
-                                                            icons,
-                                                            "map-pin-filled",
-                                                            Rect::from_center_size(place_rect.center(), Vec2::splat(24.0)),
-                                                            p.muted,
-                                                        );
-                                                    }
-                                                    ui.add(widgets::elided_label(
-                                                        ui,
-                                                        RichText::new(account.last_place.as_ref().map_or_else(
-                                                            || aurora_i18n::tr!("login-accounts-place-after-visit"),
-                                                            |place| place.region.as_str(),
-                                                        ))
-                                                        .size(11.0 * layout.text_scale)
-                                                        .color(p.muted),
-                                                        inner_width,
-                                                    ));
-                                                    ui.add_space(14.0);
+                                                    ui.add_space(12.0);
                                                     let response = widgets::action_button_if(
                                                         ui,
                                                         p,
@@ -535,15 +562,45 @@ pub fn show(
                                                         form.block_reason.is_none(),
                                                     );
                                                     action_rect = response.rect;
-                                                    if (portrait_response.clicked() || place_response.clicked() || response.clicked())
+                                                    if (top_response.clicked()
+                                                        || avatar_response.clicked()
+                                                        || place_response.clicked()
+                                                        || response.clicked())
                                                         && form.block_reason.is_none()
                                                         && !form.busy
                                                         && !form.motion.suppress_click
                                                     {
                                                         clicked = Some(index);
                                                     }
+                                                    (painter, cover_slot, cover_bottom)
                                                 });
                                                 let rect = shown_card.response.rect;
+                                                let (painter, cover_slot, cover_bottom) = shown_card.inner;
+                                                // inside the border, under the glass card's top line
+                                                // (the brand line of the selected card) when it has one
+                                                let line = match (p.panel_alpha < 255, selected) {
+                                                    (false, _) => 0.0,
+                                                    (true, true) => 2.0,
+                                                    (true, false) => 1.0,
+                                                };
+                                                let area = Rect::from_min_max(
+                                                    egui::pos2(rect.left() + border, rect.top() + border + line),
+                                                    egui::pos2(rect.right() - border, cover_bottom),
+                                                );
+                                                let corner = (f32::from(ui.visuals().window_corner_radius.nw) - border - line).max(0.0);
+                                                let shape = match account.last_place.as_ref().and_then(|place| form.places.get(place)) {
+                                                    Some(texture) => cover::picture(area, corner, texture),
+                                                    None => {
+                                                        let accent = if index.is_multiple_of(2) { p.violet } else { p.teal };
+                                                        cover::gradient(
+                                                            area,
+                                                            corner,
+                                                            accent.gamma_multiply(0.40 + hover * 0.14),
+                                                            p.indigo.gamma_multiply(0.50),
+                                                        )
+                                                    }
+                                                };
+                                                painter.set(cover_slot, shape);
                                                 if ui.response().clicked()
                                                     && !egui::Popup::is_any_open(ui.ctx())
                                                     && !ui.ctx().egui_wants_keyboard_input()
@@ -694,7 +751,8 @@ pub fn show(
         && card_rect.is_positive()
         && super::chrome::sidebar(&ctx, p, icons, info, card_rect, width, screen.bottom() - 92.0)
     {
-        action = LoginAction::CheckUpdates;
+        // "All news": the whole list, in the news dialog
+        form.show_info = true;
     }
     let chrome_action = super::chrome::footer(&ctx, p, icons, info, layout.sidebar.is_some(), form);
     if !matches!(chrome_action, LoginAction::None) {
@@ -984,6 +1042,8 @@ mod tests {
         let ctx = Context::default();
         let theme = crate::theme::Theme::default();
         theme.apply(&ctx, 1.0);
+        // the real icons: each menu's icon takes room from its text too
+        let icons = Icons::load(&ctx, None);
         let mut account = Account::from_settings(&Settings::default(), false, None);
         for frame in 0..4 {
             let mut width = 0.0;
@@ -998,12 +1058,80 @@ mod tests {
                         // Larger text exercises the same overflow as a longer
                         // translation, without changing the process-wide locale.
                         ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button).unwrap().size = 24.0;
-                        controls(ui, &mut account, &mut None, &mut super::super::StartFavorites::none(), &[]);
+                        controls(
+                            ui,
+                            &theme.palette(),
+                            &icons,
+                            &mut account,
+                            &mut None,
+                            &mut super::super::StartFavorites::none(),
+                            &[],
+                        );
                         width = ui.min_rect().width();
                     });
                 },
             ));
             assert!(width <= 185.1, "selector widened the card to {width}");
+        }
+    }
+
+    /// The card's menus show the grid's globe and the start's teleport mark
+    /// before their entries, and no label beside them.
+    #[test]
+    fn the_card_menus_show_their_icons_instead_of_labels() {
+        let ctx = Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let icons = Icons::load(&ctx, None);
+        let mut account = Account::from_settings(&Settings::default(), false, None);
+        let mut output = None;
+        for frame in 0..3 {
+            output = Some(super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64 / 30.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(260.0);
+                    controls(
+                        ui,
+                        &theme.palette(),
+                        &icons,
+                        &mut account,
+                        &mut None,
+                        &mut super::super::StartFavorites::none(),
+                        &[],
+                    );
+                },
+            )));
+        }
+        let output = output.expect("three frames");
+        let text = |wanted: &str| {
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == wanted => Some(Rect::from_min_size(text.pos, text.galley.size())),
+                _ => None,
+            })
+        };
+        let icon = |name: &str| {
+            let id = icons.get(name).expect("a built-in icon").id();
+            // an image is painted as a rectangle filled with its texture
+            output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill_texture_id() == id => Some(rect.rect),
+                egui::Shape::Mesh(mesh) if mesh.texture_id == id => Some(mesh.calc_bounds()),
+                _ => None,
+            })
+        };
+        for label in [aurora_i18n::tr!("ui-login-grid"), aurora_i18n::tr!("ui-login-start")] {
+            assert!(text(label).is_none(), "the label {label} is gone");
+        }
+        for (name, entry) in [
+            ("world-filled", "Second Life"),
+            ("location-filled", aurora_i18n::tr!("ui-login-last-location")),
+        ] {
+            let icon = icon(name).unwrap_or_else(|| panic!("the {name} icon"));
+            let entry = text(entry).unwrap_or_else(|| panic!("the entry {entry}"));
+            assert!(icon.right() <= entry.left(), "{name} before its entry");
+            assert!((icon.center().y - entry.center().y).abs() < 2.0, "{name} on the entry's line");
         }
     }
 
@@ -1034,7 +1162,15 @@ mod tests {
                 |ui| {
                     ui.scope(|ui| {
                         ui.set_width(185.0);
-                        controls(ui, &mut account, &mut None, &mut favorites, &[]);
+                        controls(
+                            ui,
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &mut account,
+                            &mut None,
+                            &mut favorites,
+                            &[],
+                        );
                         width = ui.min_rect().width();
                     });
                 },
@@ -1069,11 +1205,14 @@ mod tests {
     }
 
     fn assert_centred(output: &egui::FullOutput, form: &LoginForm, index: usize) {
+        // the name is centred under the profile picture, in the card's middle
         let name = text_rect(output, &format!("synthetic-{index}")).expect("central account name");
-        let layout =
-            super::super::layout::Layout::new(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 720.0)), form.accounts.len());
-        let centre = name.left() - f32::from(layout.margin) - 1.0 + layout.card_width / 2.0;
-        assert!((centre - 640.0).abs() < 1.0, "selected card must be centred: {centre}");
+        let centre = name.center().x;
+        assert!(
+            (centre - 640.0).abs() < 1.0,
+            "selected card of {} must be centred: {centre}",
+            form.accounts.len()
+        );
     }
 
     #[test]
@@ -1338,7 +1477,8 @@ mod tests {
         fn surface_border(shape: &egui::Shape, at: egui::Pos2) -> Option<egui::Color32> {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| surface_border(shape, at)),
-                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.rect.height() > 300.0 && rect.stroke.width == 1.0 => {
+                // the card's own frame: the only rect that tall, and with that border
+                egui::Shape::Rect(rect) if rect.rect.contains(at) && rect.rect.height() > 200.0 && rect.stroke.width == 1.0 => {
                     Some(rect.stroke.color)
                 }
                 _ => None,
@@ -1465,10 +1605,9 @@ mod tests {
                 let start = match area {
                     "portrait" => form.motion.viewport.left_top() + Vec2::new(120.0, 45.0),
                     "name" => name.center(),
-                    "place" => {
-                        let label = text_rect(&output, aurora_i18n::tr!("login-accounts-last-place")).expect("place caption");
-                        egui::pos2(name.left() + 100.0, label.bottom() + 25.0)
-                    }
+                    "place" => text_rect(&output, aurora_i18n::tr!("login-accounts-last-place"))
+                        .expect("place line")
+                        .center(),
                     "button" => text_rect(&output, aurora_i18n::tr!("ui-login-log-in"))
                         .expect("connect button")
                         .center(),
@@ -1636,8 +1775,9 @@ mod tests {
             strips(&source.shape, &mut accent);
         }
         assert_eq!(accent.len(), 1, "one selected-card accent");
+        // the name is centred in the card, the accent runs across its top
         assert!(
-            (accent[0].left() - (alpha.left() - 12.0)).abs() < 1.0,
+            (accent[0].center().x - alpha.center().x).abs() < 1.0,
             "accent must follow the selected card: {accent:?}, {alpha:?}"
         );
         assert!(
@@ -1881,18 +2021,27 @@ mod tests {
                 "GitHub",
                 aurora_i18n::tr!("ui-login-website"),
                 aurora_i18n::tr!("ui-login-join-the-community"),
-                aurora_i18n::tr!("ui-login-version"),
                 aurora_i18n::tr!("ui-login-news"),
+                aurora_i18n::tr!("login-news-all"),
+                aurora_i18n::tr!("update-check"),
                 crate::ui::login::client_tagline(),
             ] {
                 assert!(text_rect(&output, label).is_some(), "missing {label}");
             }
             let area = |id| ctx.memory(|m| m.area_rect(egui::Id::unique(id))).expect("login area");
-            let version = area("login_version");
+            let news = area("login_news");
             for id in ["login_settings", "login_accessibility"] {
-                assert!(area(id).bottom() < version.top(), "{size:?}: {id} overlaps version");
+                assert!(area(id).bottom() < news.top(), "{size:?}: {id} overlaps the news");
             }
-            assert!(version.bottom() < area("login_news").top());
+            // the version and its update state sit in the footer, beside or
+            // just above Check for updates and Quit, under the news
+            let (buttons, version) = (area("login_quit"), area("login_footer_version"));
+            assert!(
+                news.bottom() < version.top().min(buttons.top()),
+                "{size:?}: the news reach the footer"
+            );
+            assert!(!version.intersects(buttons), "{size:?}: the version covers the buttons");
+            assert!(version.bottom() <= buttons.bottom() + 0.5);
             let alpha = text_rect(&output, "synthetic-alpha").expect("first card");
             let beta = text_rect(&output, "synthetic-beta").expect("second card");
             spacing.push(beta.left() - alpha.left());
@@ -1947,8 +2096,8 @@ mod tests {
         }
         let output = last.expect("synthetic frame");
         for label in [
-            aurora_i18n::tr!("ui-login-grid"),
-            aurora_i18n::tr!("ui-login-start"),
+            "Second Life",
+            aurora_i18n::tr!("ui-login-last-location"),
             aurora_i18n::tr!("ui-login-log-in"),
             aurora_i18n::tr!("login-accounts-add"),
         ] {

@@ -46,10 +46,14 @@ try {
     $text = $text.TrimEnd() + "`n"
 
     # cargo-about splits a licence file into the licences it recognises and
-    # drops the rest. These crates' files carry more (the notices of the
-    # projects they come from), so they are added whole.
+    # drops the rest, and it reads no NOTICE file. These crates' files carry
+    # more (the notices of the projects they come from), so they are added
+    # whole. rusty-opus keeps the notices of Opus and opus-rs, with the Opus
+    # patent licences, in its NOTICE since 1.2: its LICENSE names only its
+    # own contributors.
     $whole = @(
-        @{ Crate = 'aws-lc-sys'; File = 'LICENSE' }
+        @{ Crate = 'aws-lc-sys'; File = 'LICENSE' },
+        @{ Crate = 'rusty-opus'; File = 'NOTICE' }
     )
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
     $registry = Join-Path $cargoHome 'registry\src'

@@ -986,6 +986,7 @@ fn entry(
         egui::Sense::click()
     };
     let resp = ui.interact(place, id, sense);
+    crate::ui::sound_cues::click_sound(&resp, Some(crate::ui_sound::UiSound::ClickRelease));
     crate::ui::widgets::reveal_search_selection(ui, &resp, e.current);
     let over = resp.hovered() || (e.close.is_some() && ui.rect_contains_pointer(place));
     // drawn where its slide puts it; its place keeps the pointer

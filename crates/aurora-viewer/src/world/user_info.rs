@@ -15,7 +15,7 @@
 //! onBtnOK, processProperties / saveAvatarProperties,
 //! indra/newview/llfloaterpreference.cpp, originally LGPL 2.1):
 //!
-//! - "Only friends and groups know I'm online" and "Email me IMs when I'm
+//! - "Only friends and groups know I am online" and "Email me IMs when I am
 //!   offline" (the UserInfo capability, `aurora_net::user_info`), asked each
 //!   time the window opens; the second only off Second Life, which keeps it
 //!   on its account web page;

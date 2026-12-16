@@ -872,6 +872,9 @@ fn held_place(last: &mut Option<(DVec3, DVec3)>, placed: bool, avatar: DVec3, ca
 }
 
 /// LLVoiceWebRTC spatial ears: avatar head offset and a 50 m camera tether.
+/// The 1 m head offset is added here and only here: `VoiceSession::set_position`
+/// takes the head as it is, as LLWebRTCVoiceClient::updatePosition sends the
+/// avatar 1 m up and hears the "avatar" ear from that same raised point.
 fn listening_positions(mut avatar: (DVec3, Quat), camera: (DVec3, Quat), ear: crate::settings::VoiceEar) -> ((DVec3, Quat), (DVec3, Quat)) {
     avatar.0.z += 1.0;
     let listener = match ear {

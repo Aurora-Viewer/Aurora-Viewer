@@ -69,12 +69,10 @@ impl Scene {
             };
             // the rigged meshes drawn now, with their geometry
             let rigged = skeleton.members.iter().filter_map(|&i| match self.gpu.get(i)?.geom? {
-                key @ GeomKey::Mesh { id, .. } if self.meshes.meta(&id).is_some_and(|m| m.skin.is_some()) => {
-                    match &self.geoms.get(&key)?.state {
-                        GeomState::Ready(geom) => Some((i, key, id, geom, self.skin_binds.base_of(&id)?)),
-                        _ => None,
-                    }
-                }
+                key @ GeomKey::Mesh { id, .. } if self.meshes.skin(&id).is_some() => match &self.geoms.get(&key)?.state {
+                    GeomState::Ready(geom) => Some((i, key, id, geom, self.skin_binds.base_of(&id)?)),
+                    _ => None,
+                },
                 _ => None,
             });
             let mut signature = std::collections::hash_map::DefaultHasher::new();
@@ -152,12 +150,13 @@ impl RigExtents {
     pub fn add(&mut self, bounds: &[JointBounds], bind: impl Fn(u8) -> Option<(u32, Mat4)>) {
         for b in bounds {
             let Some((joint, inverse_bind)) = bind(b.joint) else { continue };
-            let Some((min, max)) = box_corners(b.min, b.max)
-                .map(|p| inverse_bind.transform_point3(p))
-                .try_fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(min, max), p| {
-                    p.is_finite().then(|| (min.min(p), max.max(p)))
-                })
-            else {
+            let Some((min, max)) = super::animesh::transformed_box(inverse_bind, b.min, b.max).or_else(|| {
+                box_corners(b.min, b.max)
+                    .map(|p| inverse_bind.transform_point3(p))
+                    .try_fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(min, max), p| {
+                        p.is_finite().then(|| (min.min(p), max.max(p)))
+                    })
+            }) else {
                 continue;
             };
             match self.joints.iter_mut().find(|j| j.0 == joint) {
@@ -182,6 +181,11 @@ impl RigExtents {
         let mut max = pelvis + Vec3::splat(PELVIS_PADDING);
         for &(joint, lo, hi) in &self.joints {
             let Some(m) = matrix(joint) else { continue };
+            if let Some((a, b)) = super::animesh::transformed_box(m, lo, hi) {
+                min = min.min(a);
+                max = max.max(b);
+                continue;
+            }
             for p in box_corners(lo, hi).map(|p| m.transform_point3(p)) {
                 if p.is_finite() {
                     min = min.min(p);

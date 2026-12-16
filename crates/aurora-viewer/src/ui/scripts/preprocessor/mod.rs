@@ -107,8 +107,19 @@ pub(super) struct Request {
     pub name: String,
     pub reply: mpsc::Sender<Result<Include, String>>,
 }
+/// Where a line of the uploaded text came from: `file` is None for the
+/// script itself, else the include's name; `line` counts from 1.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Origin {
+    pub file: Option<String>,
+    pub line: usize,
+}
+
 pub(super) struct Output {
     pub uploaded: String,
+    /// The origin of each line of `uploaded`, None for the unprocessed copy
+    /// at its top and for lines the passes made up.
+    pub origins: Vec<Option<Origin>>,
     #[cfg(test)]
     pub generated: String,
     pub mono: Option<bool>,
@@ -196,6 +207,8 @@ struct Processor<'a, F> {
     loader: &'a mut F,
     warnings: Vec<String>,
     operations: usize,
+    /// The files read, by the index their line markers carry.
+    files: Vec<String>,
 }
 
 pub(super) fn process<F>(
@@ -243,6 +256,7 @@ where
         loader,
         warnings: Vec::new(),
         operations: 0,
+        files: Vec::new(),
     };
     let mut generated = processor.file(source, name, Uuid::nil(), 0)?;
     if settings.lazy_lists || processor.definitions.contains_key("USE_LAZY_LISTS") {
@@ -254,7 +268,13 @@ where
     if settings.optimize {
         generated = lsl::optimize(&generated);
     }
-    let uploaded = format!("{}\n{generated}", encode(source));
+    let (generated, generated_origins) = strip_markers(&generated, &processor.files);
+    // FSLSLPreprocessor puts the unprocessed copy first, so the compiler's
+    // lines count it too: its lines have no origin
+    let head = format!("{}\n", encode(source));
+    let mut origins = vec![None; head.matches('\n').count()];
+    origins.extend(generated_origins);
+    let uploaded = format!("{head}{generated}");
     if uploaded.len() > MAX_SOURCE {
         return Err(aurora_i18n::tr!("script-source-too-large").into());
     }
@@ -267,6 +287,7 @@ where
     };
     Ok(Output {
         uploaded,
+        origins,
         #[cfg(test)]
         generated,
         mono,
@@ -308,6 +329,8 @@ where
             .insert("__ASSETID__".into(), macros::object(&lex::quoted(&asset.to_string())));
         self.definitions
             .insert("__ASSETIDRAW__".into(), macros::object(&asset.to_string().replace('-', "_")));
+        let index = self.files.len();
+        self.files.push(name.to_owned());
         let tokens = lex::lex(&decode(source));
         for token in &tokens {
             let incomplete = match token.kind {
@@ -358,7 +381,7 @@ where
             let active = stack.last().is_none_or(|s| s.active);
             let result = (|| -> Result<(), String> {
                 if let Some(directive) = text.trim_start().strip_prefix('#') {
-                    self.flush(&mut pending, &mut output)?;
+                    self.flush(&mut pending, &mut output, index)?;
                     let directive = directive.trim_start();
                     let end = directive.find(char::is_whitespace).unwrap_or(directive.len());
                     let command = &directive[..end];
@@ -488,7 +511,7 @@ where
             })();
             result.map_err(|e| diagnostic(name, line, &e))?;
         }
-        self.flush(&mut pending, &mut output)
+        self.flush(&mut pending, &mut output, index)
             .map_err(|e| diagnostic(name, clean.lines().count(), &e))?;
         if !stack.is_empty() {
             return Err(diagnostic(
@@ -507,15 +530,97 @@ where
         Ok(output)
     }
 
-    fn flush(&self, pending: &mut Vec<lex::Token>, output: &mut String) -> Result<(), String> {
+    /// The pending lines, expanded, each line ended by a marker of where it
+    /// came from (`strip_markers`).
+    fn flush(&self, pending: &mut Vec<lex::Token>, output: &mut String, file: usize) -> Result<(), String> {
         if !pending.is_empty() {
-            output.push_str(&lex::join(&macros::expand(pending, &self.definitions)?));
+            let mut tokens = macros::expand(pending, &self.definitions)?;
+            for token in &mut tokens {
+                if token.kind == lex::Kind::Space && token.text.contains('\n') {
+                    let mut line = token.line;
+                    let mut text = String::with_capacity(token.text.len() + 16);
+                    for c in token.text.chars() {
+                        if c == '\n' {
+                            text.push_str(&format!("{MARK}{file}:{line}*/"));
+                            line += 1;
+                        }
+                        text.push(c);
+                    }
+                    token.text = text;
+                }
+            }
+            output.push_str(&lex::join(&tokens));
             pending.clear();
             if output.len() > MAX_SOURCE {
                 return Err(aurora_i18n::tr!("script-preproc-expansion-limit").into());
             }
         }
         Ok(())
+    }
+}
+
+/// Opens a line marker: a comment the later passes keep or drop like any
+/// other, which no script writes (a control character). The space keeps a
+/// line ending in `/` from reading `//`; it goes with the marker.
+const MARK: &str = " /*\u{1}";
+
+/// The text without its line markers, and each line's origin: its first
+/// marker's, else the line after the previous origin's (the passes may drop
+/// a marker with the text around it, as the optimizer does after a `}`).
+fn strip_markers(text: &str, files: &[String]) -> (String, Vec<Option<Origin>>) {
+    let mut output = String::with_capacity(text.len());
+    let mut origins = Vec::new();
+    let mut previous: Option<Origin> = None;
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        let mut found = None;
+        while let Some(at) = rest.find(MARK) {
+            output.push_str(&rest[..at]);
+            let marker = &rest[at + MARK.len()..];
+            let Some(end) = marker.find("*/") else {
+                rest = &rest[at..];
+                break;
+            };
+            if found.is_none()
+                && let Some((file, number)) = marker[..end].split_once(':')
+                && let (Ok(file), Ok(number)) = (file.parse::<usize>(), number.parse::<usize>())
+            {
+                found = Some(Origin {
+                    file: if file == 0 { None } else { files.get(file).cloned() },
+                    line: number,
+                });
+            }
+            rest = &marker[end + 2..];
+        }
+        output.push_str(rest);
+        let origin = found.or_else(|| previous.clone().map(|o| Origin { line: o.line + 1, ..o }));
+        origins.push(origin.clone());
+        previous = origin;
+    }
+    (output, origins)
+}
+
+/// A compile error of the uploaded text told where it is in the script: an
+/// error of the script itself moves to its own line (true: the click opens
+/// the source), one of an include names the file and its line. The server
+/// counts LSL lines from 0. Without an origin the error stays as it came.
+pub(super) fn map_error(error: &str, origins: &[Option<Origin>]) -> (String, bool) {
+    let Some((line, column)) = super::editing::error_location(error) else {
+        return (error.into(), false);
+    };
+    match origins.get(line).cloned().flatten() {
+        Some(Origin { file: None, line }) => {
+            let rest = error.split_once(')').map_or("", |(_, rest)| rest);
+            (format!("({}, {column}){rest}", line.saturating_sub(1)), true)
+        }
+        Some(Origin { file: Some(file), line }) => (
+            format!(
+                "{error} {}",
+                aurora_i18n::tr!("script-error-in-include", file = file.as_str(), line = line.to_string())
+            ),
+            false,
+        ),
+        None => (error.into(), false),
     }
 }
 
@@ -635,5 +740,70 @@ mod tests {
         for source in ["/* missing end", "\"missing end", "\"escaped end\\\""] {
             assert!(process(source, "main", &settings, &Environment::default(), &mut |_, _| unreachable!()).is_err());
         }
+    }
+
+    #[test]
+    fn compile_error_lines_map_back_to_the_script_and_its_includes() {
+        // #5064: the server counts the unprocessed copy at the top and the
+        // generated lines, the editor shows the script's own lines
+        let settings = ScriptSettings {
+            optimize: false,
+            lazy_lists: false,
+            switches: false,
+            ..Default::default()
+        };
+        let source = "#include \"lib.lsl\"\n// ends in a slash /\ndefault {\n    state_entry() { bad; }\n}";
+        let output = process(source, "main", &settings, &Environment::default(), &mut |_, _| {
+            Ok(Include {
+                source: "helper() {\n    oops;\n}".into(),
+                asset: Uuid::nil(),
+            })
+        })
+        .unwrap();
+        assert!(!output.uploaded.contains('\u{1}'), "no marker is uploaded");
+        assert_eq!(output.origins.len(), output.uploaded.lines().count());
+        let lines: Vec<&str> = output.uploaded.split('\n').collect();
+        let at = |text: &str| lines.iter().rposition(|l| l.contains(text)).expect(text);
+        // main script: the error goes to its line in the editor (0-based)
+        let (error, in_source) = map_error(
+            &format!("({}, 20) : ERROR : Name not defined within scope", at("bad;")),
+            &output.origins,
+        );
+        assert!(in_source);
+        assert_eq!(error, "(3, 20) : ERROR : Name not defined within scope");
+        // include: the error names the file and its own line (1-based)
+        let (error, in_source) = map_error(&format!("({}, 4) : ERROR : Syntax error", at("oops;")), &output.origins);
+        assert!(!in_source);
+        assert!(error.starts_with(&format!("({}, 4) : ERROR : Syntax error ", at("oops;"))));
+        assert!(error.contains("lib.lsl") && error.contains('2'), "{error}");
+        // the unprocessed copy and unknown lines stay as they came
+        assert_eq!(
+            map_error("(0, 0) : ERROR : x", &output.origins),
+            ("(0, 0) : ERROR : x".into(), false)
+        );
+        assert_eq!(map_error("no location", &output.origins), ("no location".into(), false));
+    }
+
+    #[test]
+    fn a_line_whose_marker_was_dropped_follows_the_previous_one() {
+        let files = vec!["main".to_owned(), "lib.lsl".to_owned()];
+        let text = format!("a{MARK}0:4*/\nb\nc{MARK}1:9*/{MARK}0:1*/\nd");
+        let (stripped, origins) = strip_markers(&text, &files);
+        assert_eq!(stripped, "a\nb\nc\nd");
+        let origin = |file: Option<&str>, line| {
+            Some(Origin {
+                file: file.map(str::to_owned),
+                line,
+            })
+        };
+        assert_eq!(
+            origins,
+            vec![
+                origin(None, 4),
+                origin(None, 5),
+                origin(Some("lib.lsl"), 9),
+                origin(Some("lib.lsl"), 10)
+            ]
+        );
     }
 }

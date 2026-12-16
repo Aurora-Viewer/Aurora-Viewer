@@ -1,7 +1,8 @@
 <!-- Keep these headings. The PR description check asks for the issue line
      and for text of your own under What it is for, Legacy Viewer origin,
-     What changes and Tests ("No" or "Not applicable" is enough where it
-     fits); a pull request is reviewed once they are there.
+     What changes and Tests, and How to test when the PR closes or refers
+     to an issue ("No" or "Not applicable" is enough where it fits); a pull
+     request is reviewed once they are there.
      One line per issue: "Closes #<n>" if this PR resolves it, "Refs #<n>"
      if a part or a validation stays pending; "No issue" if there is none. -->
 Closes #
@@ -12,8 +13,11 @@ Closes #
 
 ## Legacy Viewer origin
 
-<!-- Yes / no. If yes: files and functions followed
-     (e.g. indra/llcharacter/llmotioncontroller.cpp, updateMotionsByType). -->
+<!-- Yes / no. If yes: the viewer and the files and functions followed
+     (AGENTS.md section 2: the Second Life viewer's Default release for the
+     protocol and the rendering; the better of Firestorm and Alchemy for
+     features, and why that one), e.g. Second Life viewer,
+     indra/llcharacter/llmotioncontroller.cpp, updateMotionsByType. -->
 
 ## What changes
 
@@ -21,6 +25,15 @@ Closes #
 
 - **Interface:**
 - **Rendering:**
+
+## How to test
+
+<!-- For the testers, who test it in a build: numbered steps in the viewer,
+     each followed by what they should see, for example
+     1. Open the world map.
+        Expect: the region shows within a second.
+     Required when this PR closes or refers to an issue; "Not applicable."
+     for a change a tester can't see (docs, CI, scripts, a refactor). -->
 
 ## Screenshots
 

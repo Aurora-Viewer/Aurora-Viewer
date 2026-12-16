@@ -61,6 +61,12 @@ impl PushLayer {
         self.day.is_some() || self.sky.is_some() || self.water.is_some() || !self.sky_keys.is_empty() || !self.water_keys.is_empty()
     }
 
+    /// Its sky replaces the shared one's whole (a pushed day or sky): a
+    /// change of the environment beneath leaves the sky shown as it is.
+    pub fn hides_sky(&self) -> bool {
+        self.day.is_some() || self.sky.is_some()
+    }
+
     /// Changes with every push or clear: a new source for the crossfade.
     pub fn generation(&self) -> u64 {
         self.generation

@@ -161,9 +161,29 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: Firestorm's colors of the mini-map (objects, avatars, tracking) and its marks over the map",
     ),
     (
+        "ui/minimap/prims.rs",
+        COLOR,
+        "content: the prims of the mini-map, in the colours of their owner and kind, and their shadow",
+    ),
+    (
         "ui/worldmap/mod.rs",
         COLOR,
         "content: the ocean, the marks and the legend of the world map, drawn over its tiles",
+    ),
+    (
+        "ui/worldmap/globe.rs",
+        COLOR,
+        "content: the globe of the world map (space, the rim's haze, its shading) and its demo tiles",
+    ),
+    (
+        "ui/worldmap/projection.rs",
+        COLOR,
+        "content: the map's tiles, drawn as they are (untinted), as in ui/worldmap/mod.rs",
+    ),
+    (
+        "ui/worldmap/sky.rs",
+        COLOR,
+        "content: the night sky behind the world map's globe, the stars' and the Milky Way's own colours",
     ),
     (
         "ui/debug_overlay.rs",
@@ -195,6 +215,7 @@ const ROOTS: &[&str] = &[
     "ui",
     "build/ui",
     "crash/window.rs",
+    "splash/card.rs",
     "splash/window.rs",
     "imports/ui",
     "imports/ui.rs",

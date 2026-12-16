@@ -1007,7 +1007,11 @@ fn ask(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, world: &mut
             });
         });
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(&text).size(12.5).color(p.ink))
+                .wrap()
+                .selectable(true),
+        );
         if let PeopleAsk::Scope { all, .. } = &mut ask {
             ui.add_space(10.0);
             ui.label(semibold(ui, aurora_i18n::tr!("region-people-applies-to"), 11.5, p.muted));

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llmessage/llmessagetemplateparser.cpp,
+//   llmessage/message.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Generates typed message structs and codecs from `message_template.msg`.
 
 use std::fmt::Write as _;
@@ -38,6 +49,8 @@ struct Message {
     trusted: bool,
     zerocoded: bool,
     deprecated: bool,
+    /// UDPBlackListed: the message is accepted only through the event queue
+    udp_blacklisted: bool,
     blocks: Vec<Block>,
 }
 
@@ -80,9 +93,13 @@ fn parse(src: &str) -> Vec<Message> {
         let zerocoded = toks[i + 4] == "Zerocoded";
         i += 5;
         let mut deprecated = false;
+        let mut udp_blacklisted = false;
         while toks[i] != "{" && toks[i] != "}" {
             if toks[i] == "Deprecated" {
                 deprecated = true;
+            }
+            if toks[i] == "UDPBlackListed" {
+                udp_blacklisted = true;
             }
             i += 1;
         }
@@ -151,6 +168,7 @@ fn parse(src: &str) -> Vec<Message> {
             trusted,
             zerocoded,
             deprecated,
+            udp_blacklisted,
             blocks,
         });
     }
@@ -345,9 +363,22 @@ fn generate(msgs: &[Message]) -> String {
         };
         let _ = writeln!(
             s,
-            "        {id} => Some(MsgInfo {{ name: \"{}\", zerocoded: {}, trusted: {}, deprecated: {} }}),",
-            m.name, m.zerocoded, m.trusted, m.deprecated
+            "        {id} => Some(MsgInfo {{ name: \"{}\", zerocoded: {}, trusted: {}, deprecated: {}, udp_blacklisted: {} }}),",
+            m.name, m.zerocoded, m.trusted, m.deprecated, m.udp_blacklisted
         );
+    }
+    s.push_str("        _ => None,\n    }\n}\n");
+
+    // name -> id (LLMessageSystem's template map, as banUdpMessage reads it)
+    s.push_str("/// The id of the message with this template name.\n");
+    s.push_str("pub fn message_id(name: &str) -> Option<MsgId> {\n    match name {\n");
+    for m in msgs {
+        let id = match m.freq.as_str() {
+            "High" => format!("MsgId::High({})", m.number),
+            "Medium" => format!("MsgId::Medium({})", m.number),
+            _ => format!("MsgId::Low({})", m.number & 0xFFFF),
+        };
+        let _ = writeln!(s, "        \"{}\" => Some({id}),", m.name);
     }
     s.push_str("        _ => None,\n    }\n}\n");
     s

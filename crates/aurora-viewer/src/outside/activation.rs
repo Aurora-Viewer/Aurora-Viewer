@@ -110,15 +110,14 @@ mod imp {
     use std::ffi::c_void;
     use std::ptr::NonNull;
 
-    use wayland_client::backend::{Backend, ObjectId};
     use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat, wl_surface};
-    use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
+    use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
     use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
     use winit::event_loop::ActiveEventLoop;
-    use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
     use winit::window::Window;
 
     use super::Focus;
+    use crate::wayland_queue::{Queue, surface};
 
     /// What the compositor told our objects.
     #[derive(Default)]
@@ -132,17 +131,8 @@ mod imp {
     }
 
     pub(super) struct Wayland {
-        connection: Connection,
-        queue: EventQueue<Seen>,
+        queue: Queue<Seen>,
         seen: Seen,
-    }
-
-    /// The `wl_surface` of a window of winit's, on a Wayland session.
-    fn surface(window: &Window) -> Option<NonNull<c_void>> {
-        match window.window_handle().ok()?.as_raw() {
-            RawWindowHandle::Wayland(handle) => Some(handle.surface),
-            _ => None,
-        }
     }
 
     fn address(surface: &wl_surface::WlSurface) -> usize {
@@ -150,42 +140,22 @@ mod imp {
     }
 
     impl Wayland {
+        /// (dropped with the windows outside, `Outside::exit`)
         pub(super) fn new(event_loop: &ActiveEventLoop) -> Option<Self> {
-            let RawDisplayHandle::Wayland(handle) = event_loop.display_handle().ok()?.as_raw() else {
-                return None;
-            };
-            // SAFETY: the `wl_display` of winit's event loop, which lives
-            // until that loop ends; this is dropped before, with the
-            // windows outside (`Outside::exit`, from `App::exiting`).
-            let backend = unsafe { Backend::from_foreign_display(handle.display.as_ptr().cast()) };
-            let connection = Connection::from_backend(backend);
-            let queue = connection.new_event_queue();
-            connection.display().get_registry(&queue.handle(), ());
-            let _ = connection.flush();
+            let queue = Queue::new(event_loop)?;
+            queue.connection().display().get_registry(&queue.handle(), ());
+            queue.flush();
             Some(Self {
-                connection,
                 queue,
                 seen: Seen::default(),
             })
         }
 
-        /// winit reads the connection; this only hands our objects what
-        /// was read for them.
         pub(super) fn pump(&mut self) -> Vec<(u64, String)> {
-            if let Err(e) = self.queue.dispatch_pending(&mut self.seen) {
+            if let Err(e) = self.queue.pump(&mut self.seen) {
                 log::debug!("window outside: an event of the compositor was not read: {e}");
             }
-            let _ = self.connection.flush();
             std::mem::take(&mut self.seen.done)
-        }
-
-        /// `surface` as an object of this connection.
-        fn object(&self, surface: NonNull<c_void>) -> Option<wl_surface::WlSurface> {
-            // SAFETY: the surface of a window of winit's that is open (the
-            // callers take it from the window): a live `wl_surface` of the
-            // display this connection is on, used before they return.
-            let id = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), surface.as_ptr().cast()) }.ok()?;
-            wl_surface::WlSurface::from_id(&self.connection, id).ok()
         }
 
         pub(super) fn ask(&mut self, key: u64, open: &[&Window]) -> bool {
@@ -199,7 +169,7 @@ mod imp {
             let Some(from) = surfaces
                 .iter()
                 .find(|s| s.as_ptr() as usize == focused)
-                .and_then(|s| self.object(*s))
+                .and_then(|s| self.queue.object(*s))
             else {
                 return false;
             };
@@ -207,16 +177,16 @@ mod imp {
             token.set_serial(serial, seat);
             token.set_surface(&from);
             token.commit();
-            let _ = self.connection.flush();
+            self.queue.flush();
             true
         }
 
         pub(super) fn activate(&mut self, token: &str, window: &Window) {
-            let (Some(activation), Some(target)) = (&self.seen.activation, surface(window).and_then(|s| self.object(s))) else {
+            let (Some(activation), Some(target)) = (&self.seen.activation, surface(window).and_then(|s| self.queue.object(s))) else {
                 return;
             };
             activation.activate(token.to_owned(), &target);
-            let _ = self.connection.flush();
+            self.queue.flush();
         }
     }
 
@@ -235,7 +205,7 @@ mod imp {
             if let Some(activation) = self.seen.activation.take() {
                 activation.destroy();
             }
-            let _ = self.connection.flush();
+            self.queue.flush();
         }
     }
 

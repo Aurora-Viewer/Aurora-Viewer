@@ -76,7 +76,7 @@ impl CallInviteUi {
                     .color(p.ink),
             );
             ui.add_space(6.0);
-            ui.label(aurora_i18n::tr!("ui-call-invite-confirm-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-call-invite-confirm-text"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let size = egui::Vec2::new(0.0, 26.0);

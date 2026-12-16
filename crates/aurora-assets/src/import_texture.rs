@@ -1,9 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/), and from the Alchemy
+// viewer's (https://github.com/AlchemyViewer/Alchemy, indra/):
 //   newview/llfloaterimagepreview.cpp, newview/llfloaterimagepreview.h,
 //   llimage/llimage.cpp, llimage/llimage.h, llimagej2coj/llimagej2coj.cpp,
-//   llimage/llpngwrapper.cpp, llimage/llpngwrapper.h
+//   llimage/llpngwrapper.cpp, llimage/llpngwrapper.h; and the Alchemy
+//   viewer's llimage/llimagej2c.h, newview/llviewertexturelist.cpp,
+//   newview/llmaterialeditor.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llimagej2crs/alimagej2crs.cpp (Alchemy viewer)
+//     Copyright (C) 2026, Rye
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -15,7 +21,17 @@
 //! LLImageRaw::biasedDimToPowerOfTwo (Legacy Viewer, originally LGPL 2.1).
 //! This module runs on background workers; it keeps source pixels so changes
 //! of maximum size or alpha policy never compound a previous resampling.
+//!
+//! An upload is resized and encoded by what it holds
+//! ([`TextureContent`]), as the Alchemy viewer's
+//! `LLViewerTextureList::convertToUploadFile` has it: `scaleForEncode`
+//! resizes by pnj2k (colour averaged in linear light, a normal map's vectors
+//! renormalised, data averaged as it is), and the encoder codes it by the
+//! same content. Firestorm scales in sRGB (`LLImageRaw::scale`); averaging
+//! colour in linear light keeps a resized texture's brightness, and a
+//! normal map's vectors unit length.
 
+use crate::j2k::TextureContent;
 use crate::{AssetError, DecodedImage};
 use image::{ImageReader, imageops::FilterType};
 use std::io::Cursor;
@@ -26,6 +42,9 @@ pub struct Options {
     pub max_height: u32,
     pub lossless_small: bool,
     pub strip_alpha: bool,
+    /// What the texture holds: a material's normal or metallic-roughness
+    /// map, or colour (everything else).
+    pub content: TextureContent,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -34,6 +53,7 @@ impl Default for Options {
             max_height: 1024,
             lossless_small: true,
             strip_alpha: true,
+            content: TextureContent::Colour,
         }
     }
 }
@@ -219,27 +239,15 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
     // Borrow the original RGB/RGBA storage: a 16K source must not be cloned
     // or expanded to a second full-size RGBA image just to resize its upload.
     let strip = source.components == 3 || (options.strip_alpha && empty_alpha(source));
-    let data = if source.components == 3 {
-        let pixels = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        if (width, height) == (source.width, source.height) {
-            source.data.clone()
-        } else {
-            image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw()
-        }
+    let data = if (width, height) == (source.width, source.height) {
+        source.data.clone()
     } else {
-        let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
-            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
-        let data = if (width, height) == (source.width, source.height) {
-            source.data.clone()
-        } else {
-            image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw()
-        };
-        if strip {
-            data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
-        } else {
-            data
-        }
+        resize(source, width, height, options.content)?
+    };
+    let data = if source.components == 4 && strip {
+        data.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+    } else {
+        data
     };
     Ok(DecodedImage {
         width,
@@ -250,18 +258,49 @@ pub fn prepare(source: &DecodedImage, options: Options) -> Result<DecodedImage, 
     })
 }
 
+/// RGB or RGBA pixels resized by what they hold, as the Alchemy viewer's
+/// `ALImageJ2CRS::resizeImpl` resizes an upload (`pnj2k_resize`,
+/// alimagej2crs.cpp). A size pnj2k does not take (it resizes to 2048 by
+/// 2048 at most) is resized as before, by a triangle filter in sRGB.
+fn resize(source: &DecodedImage, width: u32, height: u32, content: TextureContent) -> Result<Vec<u8>, AssetError> {
+    let k = source.components;
+    let image = pnj2k::ImageRef::new(&source.data, source.width, source.height, source.width as usize * usize::from(k), k);
+    match pnj2k::encode::resize(&image, width, height, content.pnj2k()) {
+        Ok(data) => return Ok(data),
+        Err(e) => log::debug!(target: "aurora_assets::import_texture", "pnj2k resize to {width}x{height}: {e}; resizing in sRGB"),
+    }
+    if k == 3 {
+        let pixels = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
+            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
+        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
+    } else {
+        let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(source.width, source.height, source.data.as_slice())
+            .ok_or_else(|| AssetError::invalid("texture pixels"))?;
+        Ok(image::imageops::resize(&pixels, width, height, FilterType::Triangle).into_raw())
+    }
+}
+
 pub fn encode(pixels: &DecodedImage, options: Options) -> Result<Vec<u8>, AssetError> {
     validate(pixels)?;
     // JPEG2KEncode::setImage (indra/llimagej2coj/llimagej2coj.cpp) converts
     // bottom-up LLImageRaw rows to top-down codestream rows. DecodedImage
-    // already uses that order, so pass its pixels directly to OpenJPEG.
-    crate::j2k::encode_texture_j2k(
+    // already uses that order, so pass its pixels directly to the encoder.
+    // A normal map is lossless, as LLMaterialEditor uploads it
+    // (`convertToUploadFile(normal_img, 2048, false, true)`).
+    crate::j2k::encode_texture_j2k_as(
         pixels.width,
         pixels.height,
         pixels.components,
         &pixels.data,
-        options.lossless_small && u64::from(pixels.width) * u64::from(pixels.height) <= 128 * 128,
+        lossless(pixels.width, pixels.height, options),
+        options.content,
     )
+}
+
+/// Whether an upload is coded reversibly: a small one where the options say
+/// so (LLFloaterImagePreview's lossless small images), and a normal map.
+pub fn lossless(width: u32, height: u32, options: Options) -> bool {
+    options.content == TextureContent::Normal || (options.lossless_small && u64::from(width) * u64::from(height) <= 128 * 128)
 }
 
 #[cfg(test)]

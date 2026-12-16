@@ -33,6 +33,7 @@
 //! `gen_<n>.ppm` in `mid`, `live_<n>.ppm` between frames n - 1 and n), and
 //! `frames.csv` gives each frame's animation time.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
@@ -634,11 +635,11 @@ impl FrameGen {
 
     /// The test modes of `AURORA_FG_PROTO` (`present`: shown too).
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, mode: Mode, present: bool) -> FrameGen {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("frame gen"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/frame_gen.wgsl").into()),
         });
-        let flow = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let flow = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("frame gen flow"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/frame_gen_flow.wgsl").into()),
         });

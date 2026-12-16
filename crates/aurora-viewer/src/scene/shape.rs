@@ -40,6 +40,7 @@ use aurora_assets::Skeleton;
 use aurora_llsd::xml;
 use glam::Vec3;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 const SEX_FEMALE: u8 = 1;
 const SEX_MALE: u8 = 2;
@@ -67,7 +68,7 @@ struct BoneDelta {
 
 #[derive(Debug, Clone)]
 enum Kind {
-    Skeleton(Vec<BoneDelta>),
+    Skeleton(Arc<[BoneDelta]>),
     Driver(Vec<Driven>),
     Other,
 }
@@ -94,12 +95,41 @@ struct Param {
     kind: Kind,
 }
 
+#[derive(Debug)]
+struct SkeletonParam {
+    id: i32,
+    sex: u8,
+    default: f32,
+    deltas: Arc<[BoneDelta]>,
+}
+
+/// Each output of a complete appearance depends on a single input byte.
+/// A later parameter writing to the same target replaces the earlier value.
+#[derive(Debug)]
+struct ByteWeights {
+    min_len: usize,
+    by_id: Vec<u16>,
+    outputs: Vec<(usize, [f32; 256])>,
+}
+
+impl ByteWeights {
+    fn lookup(&self, slot: u16, values: &[u8]) -> Option<f32> {
+        let (source, curve) = self.outputs.get(usize::from(slot))?;
+        Some(curve[usize::from(*values.get(*source)?)])
+    }
+}
+
 /// The parameter definitions of `avatar_lad.xml`.
 #[derive(Debug, Default)]
 pub struct ShapeParams {
     params: BTreeMap<i32, Param>,
     /// Ids of the parameters sent in AvatarAppearance, in message order.
     transmitted: Vec<i32>,
+    /// Defaults after every driver has applied its default, in parameter order.
+    defaults: HashMap<i32, f32>,
+    bytes: Option<ByteWeights>,
+    skeleton: Vec<SkeletonParam>,
+    sex_defaults: [Vec<(i32, f32)>; 2],
 }
 
 /// One parameter of a wearable type, as [`ShapeParams::wearable_params`]
@@ -182,6 +212,24 @@ impl ShapeParams {
             .filter(|(_, p)| p.group == 0 || p.group == 3)
             .map(|(id, _)| *id)
             .collect();
+        out.defaults = out.default_weights();
+        out.bytes = out.byte_weights();
+        for (&id, p) in &out.params {
+            if let Kind::Skeleton(deltas) = &p.kind {
+                out.skeleton.push(SkeletonParam {
+                    id,
+                    sex: p.sex,
+                    default: p.default,
+                    deltas: deltas.clone(),
+                });
+            }
+            if p.sex & SEX_FEMALE == 0 {
+                out.sex_defaults[0].push((id, p.default));
+            }
+            if p.sex & SEX_MALE == 0 {
+                out.sex_defaults[1].push((id, p.default));
+            }
+        }
         log::info!(
             "avatar shape: {} visual parameters, {} transmitted",
             out.params.len(),
@@ -230,7 +278,7 @@ impl ShapeParams {
                     }
                 }
             }
-            Kind::Skeleton(deltas)
+            Kind::Skeleton(deltas.into())
         } else if let Some(m) = e.child("param_morph").filter(|m| m.elements().any(|v| v.name == "volume_morph")) {
             // body morphs also scale / move collision volumes: what fitted
             // meshes follow (LLPolyMorphTarget volume morphs)
@@ -366,10 +414,15 @@ impl ShapeParams {
     }
 
     /// LLVisualParam::setWeight (clamped) and LLDriverParam::setWeight.
-    fn set_weight(&self, weights: &mut HashMap<i32, f32>, id: i32, w: f32, depth: u32) {
+    fn set_weight(&self, weights: &mut HashMap<i32, f32>, id: i32, w: f32) {
         let Some(p) = self.params.get(&id) else {
             return;
         };
+        self.apply_weight(weights, id, p, w, 0);
+    }
+
+    // The transmitted parameter and each driven parameter are already resolved.
+    fn apply_weight(&self, weights: &mut HashMap<i32, f32>, id: i32, p: &Param, w: f32, depth: u32) {
         let w = if w.is_finite() { w.clamp(p.min, p.max) } else { p.default };
         weights.insert(id, w);
         if depth > 4 {
@@ -379,7 +432,7 @@ impl ShapeParams {
             for d in list {
                 if let Some(dp) = self.params.get(&d.id) {
                     let dw = Self::driven_weight(p, d, dp, w);
-                    self.set_weight(weights, d.id, dw, depth + 1);
+                    self.apply_weight(weights, d.id, dp, dw, depth + 1);
                 }
             }
         }
@@ -397,19 +450,79 @@ impl ShapeParams {
         weight > 0.5
     }
 
-    /// Weights of every parameter from the AvatarAppearance values (empty:
-    /// defaults).
-    pub fn weights(&self, values: &[u8]) -> HashMap<i32, f32> {
+    fn default_weights(&self) -> HashMap<i32, f32> {
         let mut weights: HashMap<i32, f32> = self.params.iter().map(|(id, p)| (*id, p.default)).collect();
         // drivers push their default weight to what they drive
         for (id, p) in &self.params {
             if matches!(p.kind, Kind::Driver(_)) {
-                self.set_weight(&mut weights, *id, p.default, 0);
+                self.apply_weight(&mut weights, *id, p, p.default, 0);
             }
         }
+        weights
+    }
+
+    /// Evaluate each byte with the usual driver traversal, including its
+    /// depth limit and clamps. The targets of a driver do not depend on the
+    /// input value. Keep the last writer in transmission order for each id.
+    fn byte_weights(&self) -> Option<ByteWeights> {
+        // Bound both the sparse index and the table for unusual XML files.
+        if self.params.len() > 1024 || self.params.keys().any(|&id| u16::try_from(id).is_err()) {
+            return None;
+        }
+        let (&last, _) = self.params.last_key_value()?;
+        let mut min_len = 0;
+        let mut by_id = vec![u16::MAX; last as usize + 1];
+        let mut outputs = Vec::with_capacity(self.params.len());
+        let mut driven = HashMap::new();
+        for (index, &id) in self.transmitted.iter().enumerate() {
+            let p = &self.params[&id];
+            driven.clear();
+            for byte in 0..=u8::MAX {
+                self.apply_weight(&mut driven, id, p, u8_to_f32(byte, p.min, p.max), 0);
+                for (&target, &weight) in &driven {
+                    let slot = &mut by_id[target as usize];
+                    if *slot == u16::MAX {
+                        *slot = outputs.len() as u16;
+                        outputs.push((index, [0.0; 256]));
+                    }
+                    let (source, values) = &mut outputs[usize::from(*slot)];
+                    if *source != index {
+                        // A short block missing this byte can still use the
+                        // earlier driver. Keep the ordinary traversal for it.
+                        min_len = min_len.max(index + 1);
+                        *source = index;
+                    }
+                    values[usize::from(byte)] = weight;
+                }
+            }
+        }
+        outputs.shrink_to_fit();
+        Some(ByteWeights { min_len, by_id, outputs })
+    }
+
+    /// Weights of every parameter from the AvatarAppearance values (empty:
+    /// defaults).
+    pub fn weights(&self, values: &[u8]) -> HashMap<i32, f32> {
+        // Applying a few bytes directly costs less than visiting every key.
+        if let Some(bytes) = &self.bytes
+            && values.len() >= bytes.min_len.max(self.transmitted.len().min(24))
+        {
+            let mut weights = self.defaults.clone();
+            for (&id, weight) in &mut weights {
+                if let Some(value) = bytes.lookup(bytes.by_id[id as usize], values) {
+                    *weight = value;
+                }
+            }
+            return weights;
+        }
+        self.prefix_weights(values)
+    }
+
+    fn prefix_weights(&self, values: &[u8]) -> HashMap<i32, f32> {
+        let mut weights = self.defaults.clone();
         for (id, v) in self.transmitted.iter().zip(values) {
             if let Some(p) = self.params.get(id) {
-                self.set_weight(&mut weights, *id, u8_to_f32(*v, p.min, p.max), 0);
+                self.apply_weight(&mut weights, *id, p, u8_to_f32(*v, p.min, p.max), 0);
             }
         }
         weights
@@ -427,7 +540,7 @@ impl ShapeParams {
     pub fn edited_weights(&self, base: &[u8], changed: &BTreeMap<i32, f32>) -> HashMap<i32, f32> {
         let mut weights = self.weights(base);
         for (&id, &weight) in changed {
-            self.set_weight(&mut weights, id, weight, 0);
+            self.set_weight(&mut weights, id, weight);
         }
         self.effective(weights)
     }
@@ -504,58 +617,83 @@ impl ShapeParams {
     #[cfg(test)]
     pub fn effective_weights_for_sex(&self, male: bool) -> HashMap<i32, f32> {
         let mut weights = self.weights(&[]);
-        self.set_weight(&mut weights, PARAM_MALE, f32::from(male), 0);
+        self.set_weight(&mut weights, PARAM_MALE, f32::from(male));
         self.effective(weights)
     }
 
-    fn effective(&self, mut weights: HashMap<i32, f32>) -> HashMap<i32, f32> {
+    pub(super) fn effective(&self, mut weights: HashMap<i32, f32>) -> HashMap<i32, f32> {
         let male = weights.get(&PARAM_MALE).copied().unwrap_or(0.0) > 0.5;
-        let sex = if male { SEX_MALE } else { SEX_FEMALE };
-        for (id, p) in &self.params {
-            if p.sex & sex == 0 {
-                weights.insert(*id, p.default);
-            }
+        for &(id, default) in &self.sex_defaults[usize::from(male)] {
+            weights.insert(id, default);
         }
         weights
     }
 
     /// The avatar's skeleton for these AvatarAppearance values.
     pub fn shape(&self, values: &[u8], rig: &Rig) -> Shape {
-        let weights = self.weights(values);
-        self.shape_weights(weights, rig)
+        self.shape_and_weights(values, rig).0
     }
+
+    /// Build the rest shape and read the effective weights needed by body
+    /// physics without materialising every unrelated morph and layer.
+    pub(super) fn shape_and_weights(&self, values: &[u8], rig: &Rig) -> (Shape, impl Fn(i32) -> Option<f32>) {
+        let bytes = self.bytes.as_ref().filter(|b| !values.is_empty() && values.len() >= b.min_len);
+        let prefix = (bytes.is_none() && !values.is_empty()).then(|| self.prefix_weights(values));
+        let raw = move |id: i32| {
+            if let Some(b) = bytes
+                && let Some(&slot) = b.by_id.get(id as usize)
+                && let Some(value) = b.lookup(slot, values)
+            {
+                return Some(value);
+            }
+            prefix.as_ref().unwrap_or(&self.defaults).get(&id).copied()
+        };
+        let shape = self.shape_from(&raw, rig);
+        // As in effective(), apply sex-specific defaults after shaping.
+        // The lists come from params in ascending id order.
+        let defaults = &self.sex_defaults[usize::from(shape.male)];
+        let effective = move |id| match defaults.binary_search_by_key(&id, |(key, _)| *key) {
+            Ok(i) => Some(defaults[i].1),
+            Err(_) => raw(id),
+        };
+        (shape, effective)
+    }
+
     pub fn preview_shape(&self, male: bool, rig: &Rig) -> Shape {
         let mut weights = self.weights(&[]);
-        self.set_weight(&mut weights, PARAM_MALE, f32::from(male), 0);
-        self.shape_weights(weights, rig)
+        self.set_weight(&mut weights, PARAM_MALE, f32::from(male));
+        self.shape_weights(&weights, rig)
     }
     pub fn weights_with(&self, values: &[u8], changed: &BTreeMap<i32, f32>) -> HashMap<i32, f32> {
         let mut weights = self.weights(values);
         for (id, weight) in changed {
             if weight.is_finite() {
-                self.set_weight(&mut weights, *id, *weight, 0);
+                self.set_weight(&mut weights, *id, *weight);
             }
         }
         self.effective(weights)
     }
-    pub fn shape_weights(&self, weights: HashMap<i32, f32>, rig: &Rig) -> Shape {
-        let male = weights.get(&PARAM_MALE).copied().unwrap_or(0.0) > 0.5;
+
+    /// The skeleton uses the raw weights before filtering them for body physics.
+    pub fn shape_weights(&self, weights: &HashMap<i32, f32>, rig: &Rig) -> Shape {
+        self.shape_from(|id| weights.get(&id).copied(), rig)
+    }
+
+    fn shape_from(&self, weight: impl Fn(i32) -> Option<f32>, rig: &Rig) -> Shape {
+        let male = weight(PARAM_MALE).unwrap_or(0.0) > 0.5;
         let sex = if male { SEX_MALE } else { SEX_FEMALE };
         let mut local_pos = rig.local_pos.clone();
         let mut scale = rig.scale.clone();
-        for (id, p) in &self.params {
-            let Kind::Skeleton(deltas) = &p.kind else {
-                continue;
-            };
+        for p in &self.skeleton {
             let w = if p.sex & sex != 0 {
-                weights.get(id).copied().unwrap_or(p.default)
+                weight(p.id).unwrap_or(p.default)
             } else {
                 p.default
             };
             if w == 0.0 {
                 continue;
             }
-            for d in deltas {
+            for d in p.deltas.iter() {
                 if let Some(s) = scale.get_mut(d.joint) {
                     *s += d.scale * w;
                 }
@@ -568,26 +706,23 @@ impl ShapeParams {
             local_pos,
             scale,
             male,
-            hover: weights.get(&PARAM_HOVER).copied().unwrap_or(0.0),
+            hover: weight(PARAM_HOVER).unwrap_or(0.0),
         }
     }
 }
 
 /// LLAvatarAppearance::computeBodySize: (pelvis to foot, body height).
 pub fn body_size(rig: &Rig, local_pos: &[Vec3], scale: &[Vec3]) -> (f32, f32) {
-    let j = |n: &str| rig.names.get(n).copied();
-    let pos = |n: &str| j(n).and_then(|i| local_pos.get(i)).copied().unwrap_or(Vec3::ZERO);
-    let sc = |n: &str| j(n).and_then(|i| scale.get(i)).copied().unwrap_or(Vec3::ONE);
-    let pelvis_to_foot = pos("mHipLeft").z * sc("mPelvis").z
-        - pos("mKneeLeft").z * sc("mHipLeft").z
-        - pos("mAnkleLeft").z * sc("mKneeLeft").z
-        - pos("mFootLeft").z * sc("mAnkleLeft").z;
+    let [hip, knee, ankle, foot, skull, head, neck, chest, torso, pelvis] = rig.pose_joints.body;
+    let pos = |j: Option<usize>| j.and_then(|i| local_pos.get(i)).copied().unwrap_or(Vec3::ZERO);
+    let sc = |j: Option<usize>| j.and_then(|i| scale.get(i)).copied().unwrap_or(Vec3::ONE);
+    let pelvis_to_foot = pos(hip).z * sc(pelvis).z - pos(knee).z * sc(hip).z - pos(ankle).z * sc(knee).z - pos(foot).z * sc(ankle).z;
     let height = pelvis_to_foot
-        + std::f32::consts::SQRT_2 * (pos("mSkull").z * sc("mHead").z)
-        + pos("mHead").z * sc("mNeck").z
-        + pos("mNeck").z * sc("mChest").z
-        + pos("mChest").z * sc("mTorso").z
-        + pos("mTorso").z * sc("mPelvis").z;
+        + std::f32::consts::SQRT_2 * (pos(skull).z * sc(head).z)
+        + pos(head).z * sc(neck).z
+        + pos(neck).z * sc(chest).z
+        + pos(chest).z * sc(torso).z
+        + pos(torso).z * sc(pelvis).z;
     (pelvis_to_foot, height)
 }
 
@@ -601,6 +736,83 @@ mod tests {
         let rig = Rig::new(&sk);
         let p = ShapeParams::parse(&std::fs::read(format!("{dir}avatar_lad.xml")).unwrap(), &sk, &rig);
         (sk, rig, p)
+    }
+
+    #[test]
+    fn default_drivers_are_applied_in_order_for_each_appearance() {
+        let sk = Skeleton { joints: Vec::new() };
+        let rig = Rig::new(&sk);
+        let params = ShapeParams::parse(
+            br#"<root>
+            <param id="1" value_default="0.8"><param_driver><driven id="2"/></param_driver></param>
+            <param id="2" group="1" value_default="0.25"><param_driver><driven id="3"/></param_driver></param>
+            <param id="3" group="1"/>
+            </root>"#,
+            &sk,
+            &rig,
+        );
+        // The second driver applies its own default after the first one.
+        assert_eq!(params.weights(&[])[&3], 0.25);
+        assert_eq!(params.weights(&[255])[&3], 1.0);
+        assert_eq!(params.weights(&[0])[&3], 0.0);
+        assert_eq!(params.weights(&[])[&3], 0.25);
+    }
+
+    #[test]
+    fn complete_appearances_match_driver_traversal_for_every_byte() {
+        let (_, _, p) = load();
+        assert!(p.bytes.is_some());
+        let values = p.values_with(&[(33, 1.0)]);
+        for len in 0..values.len() {
+            assert_eq!(p.weights(&values[..len]), p.prefix_weights(&values[..len]));
+        }
+        for byte in 0..=u8::MAX {
+            let values: Vec<_> = (0..p.transmitted_count()).map(|i| byte.wrapping_add(i as u8)).collect();
+            let weights = p.weights(&values);
+            let expected = p.prefix_weights(&values);
+            assert_eq!(weights.len(), expected.len());
+            for (id, w) in expected {
+                assert_eq!(weights[&id].to_bits(), w.to_bits(), "id {id} at {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_shape_and_physics_weights_match_the_full_map() {
+        let (_, rig, p) = load();
+        for start in [0u8, 128] {
+            let values: Vec<_> = (0..p.transmitted_count()).map(|i| start.wrapping_add(i as u8)).collect();
+            for len in 0..=values.len() {
+                let values = &values[..len];
+                let expected = p.prefix_weights(values);
+                let (shape, weight) = p.shape_and_weights(values, &rig);
+                assert_eq!(shape, p.shape_weights(&expected, &rig));
+                for (id, w) in p.effective(expected) {
+                    assert_eq!(weight(id).unwrap().to_bits(), w.to_bits(), "id {id} at {len}");
+                }
+                assert_eq!(weight(-1), None);
+                assert_eq!(weight(i32::MAX), None);
+            }
+        }
+    }
+
+    #[test]
+    fn last_available_driver_wins_even_for_a_short_appearance() {
+        let sk = Skeleton { joints: Vec::new() };
+        let rig = Rig::new(&sk);
+        let params = ShapeParams::parse(
+            br#"<root>
+            <param id="1"><param_driver><driven id="2"/></param_driver></param>
+            <param id="2" group="1"><param_driver><driven id="4"/></param_driver></param>
+            <param id="3"><param_driver><driven id="4"/></param_driver></param>
+            <param id="4" group="1"/>
+            </root>"#,
+            &sk,
+            &rig,
+        );
+        assert_eq!(params.weights(&[255])[&4], 1.0);
+        assert_eq!(params.weights(&[255, 0])[&4], 0.0);
+        assert_eq!(params.weights(&[0, 255, 0])[&4], 1.0);
     }
 
     #[test]

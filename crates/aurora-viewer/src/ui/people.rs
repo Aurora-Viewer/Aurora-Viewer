@@ -225,7 +225,14 @@ fn split(ui: &mut egui::Ui, c: &mut Ctx, data: &RadarData, st: &mut PeopleUi, sa
         let beside = sheet_rect.is_some();
         list(&mut nearby::list_ui(ui, rect, salt, beside), c, data, st, beside);
     }
-    if let Some(rect) = sheet_rect {
+    if let Some(mut rect) = sheet_rect {
+        // the pills of Conversations › Contacts open the list's toolbar: a
+        // sheet that takes the whole pane hides the list, so they stay above it
+        if list_rect.is_none() && c.embedded_contacts {
+            let mut head = nearby::list_ui(ui, rect, "people-pane-pills", false);
+            head.horizontal(|ui| pane_pills(ui, c.p, c.world, st));
+            rect.min.y = (head.min_rect().bottom() + PANE_PILLS_BELOW).min(rect.max.y);
+        }
         let mut child = nearby::list_ui(ui, rect, "people-sheet", false);
         if let Some(id) = st.sheet {
             if sheet(&mut child, c, data, st, id) {
@@ -637,9 +644,11 @@ pub struct FriendsPane<'a, 'r> {
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
 }
 
-/// The friends or groups tab drawn in `ui` (Conversations › Contacts),
-/// under their pills. No window widens for a sheet there: it shows beside
-/// the list when the pane has room and the sheet is not collapsed
+/// The friends or groups tab drawn in `ui` (Conversations › Contacts). Their
+/// pills open the list's toolbar (`friends::pane_header`,
+/// `groups::pane_header`), or stay above a sheet that hides the list
+/// (`split`). No window widens for a sheet there: it shows beside the list
+/// when the pane has room and the sheet is not collapsed
 /// (`FriendsSettings::sheet_collapsed`, one choice for both pills), alone
 /// otherwise.
 pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: FriendsPane, contacts: &mut ContactsUi) -> Vec<PeopleAction> {
@@ -649,7 +658,6 @@ pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: Friends
         settings,
         images,
     } = pane;
-    st.pane_groups = pane_tabs(ui, p, world, st.pane_groups);
     let tab = if st.pane_groups { TAB_GROUPS } else { TAB_FRIENDS };
     st.tab_shown(tab);
     st.sheet_grow = false;
@@ -685,26 +693,53 @@ pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: Friends
     actions
 }
 
-/// The Friends and Groups pills over Conversations › Contacts, the open
-/// one's count in the accent as People's tabs show it. Returns whether
-/// Groups is open.
-fn pane_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, groups: bool) -> bool {
-    let mut open = groups;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (is_groups, label, count) in [
-            (false, aurora_i18n::tr!("common-friends"), world.social.friends.len()),
-            (true, aurora_i18n::tr!("common-groups"), world.groups.groups.len()),
-        ] {
-            let selected = is_groups == groups;
-            let count = selected.then(|| aurora_i18n::integer(count as i64));
-            if widgets::pill_tab(ui, p, "", label, count, true, selected, true).clicked() {
-                open = is_groups;
-            }
+/// Gap between the Friends and Groups pills of Conversations › Contacts.
+const PANE_PILLS_GAP: f32 = 2.0;
+/// Gap under those pills when they have a line of their own.
+const PANE_PILLS_BELOW: f32 = 6.0;
+/// The least width the search field keeps on the single line of
+/// Conversations › Contacts: under it the line breaks in two.
+const PANE_SEARCH_MIN: f32 = 140.0;
+
+/// The Friends and Groups pills of Conversations › Contacts and their
+/// counts: (is Groups, label, count).
+fn pane_pill_entries(world: &World) -> [(bool, &'static str, usize); 2] {
+    [
+        (false, aurora_i18n::tr!("common-friends"), world.social.friends.len()),
+        (true, aurora_i18n::tr!("common-groups"), world.groups.groups.len()),
+    ]
+}
+
+/// The Friends and Groups pills of Conversations › Contacts, the open one's
+/// count in the accent as People's tabs show it. `ui` is a row laid out from
+/// the left: they are drawn straight in it, so that the row centers them as
+/// it does its other controls, and the row's own gap follows them. A click
+/// opens the other one from the next frame on.
+fn pane_pills(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi) {
+    let groups = st.pane_groups;
+    let row_gap = ui.spacing().item_spacing.x;
+    let entries = pane_pill_entries(world);
+    let last = entries.len() - 1;
+    for (i, (is_groups, label, count)) in entries.into_iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = if i == last { row_gap } else { PANE_PILLS_GAP };
+        let selected = is_groups == groups;
+        let count = selected.then(|| aurora_i18n::integer(count as i64));
+        if widgets::pill_tab(ui, p, "", label, count, true, selected, true).clicked() {
+            st.pane_groups = is_groups;
         }
-    });
-    ui.add_space(6.0);
-    open
+    }
+}
+
+/// The width `pane_pills` takes.
+fn pane_pills_width(ui: &egui::Ui, world: &World, groups: bool) -> f32 {
+    pane_pill_entries(world)
+        .into_iter()
+        .map(|(is_groups, label, count)| {
+            let count = (is_groups == groups).then(|| aurora_i18n::integer(count as i64));
+            pill_tab_width(ui, label, count.as_deref())
+        })
+        .sum::<f32>()
+        + PANE_PILLS_GAP
 }
 
 /// The six tabs in pills, the open one's count in the accent; a window too
@@ -1200,7 +1235,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                 };
                 // menu_fs_block_list.xml
                 menu::context_menu(&r, p, |ui| {
-                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
                         actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
                     }
                     if m.kind != MuteType::ByName {

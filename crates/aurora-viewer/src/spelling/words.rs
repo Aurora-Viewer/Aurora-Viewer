@@ -64,17 +64,27 @@ pub fn words(text: &str) -> Vec<Word> {
     let mut iter = text.char_indices().peekable();
     // the end (in bytes) of the address being skipped
     let mut skip_until = 0;
+    // The chunk without white space around the current word, for addresses:
+    // where it starts, where it ends and whether it is an address. Found
+    // once a chunk and not once a word: a long text without a space or a
+    // line break (pasted data) has thousands of words in one chunk, and
+    // looking for its ends from each of them froze the viewer (#5907).
+    let mut chunk_start = 0;
+    let mut chunk_end = 0;
+    let mut chunk_is_address = false;
     while let Some((at, c)) = iter.next() {
+        if c.is_whitespace() {
+            chunk_start = at + c.len_utf8();
+        }
         if at < skip_until || !is_part(c) {
             chars += 1;
             continue;
         }
-        // the chunk up to the next white space, for addresses
-        let chunk_start = text[..at]
-            .rfind(char::is_whitespace)
-            .map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
-        let chunk_end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
-        if is_address(&text[chunk_start..chunk_end]) {
+        if at >= chunk_end {
+            chunk_end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
+            chunk_is_address = is_address(&text[chunk_start..chunk_end]);
+        }
+        if chunk_is_address {
             skip_until = chunk_end;
             chars += 1;
             continue;

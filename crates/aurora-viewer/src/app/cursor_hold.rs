@@ -235,6 +235,11 @@ impl AltCursor {
         self.left = pressed;
     }
 
+    /// The left button of the window is held (a real press, not a demo's).
+    pub(super) fn left_down(&self) -> bool {
+        self.left
+    }
+
     /// Once a frame. `mouselook`: in mouselook with the window focused (the
     /// cursor is given back otherwise); `alt`: Alt held.
     pub(super) fn update(&mut self, mouselook: bool, alt: bool) -> Option<AltSwitch> {

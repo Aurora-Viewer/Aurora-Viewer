@@ -10,6 +10,7 @@
 //! handed out starts with its own model, a palette slot given to a new
 //! skeleton with its first pose, and grown buffers keep or restart theirs.
 
+use crate::compute_modules::ComputeModules;
 use crate::packet::SceneGpu;
 use crate::pipeline_cache::CachedPipelines;
 
@@ -35,7 +36,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 
 impl MotionHistory {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("motion history"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/motion_history.wgsl").into()),
         });
@@ -94,10 +95,12 @@ impl MotionHistory {
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
         }
-        // (the previous palettes are smaller only when video memory was
-        // full as they grew)
-        let bytes = scene.palettes.size().min(scene.prev_palettes.size());
-        encoder.copy_buffer_to_buffer(&scene.palettes, 0, &scene.prev_palettes, 0, bytes);
+        // While a history allocation is pending both bindings use the
+        // current pose. A copy to the very same buffer is invalid.
+        if scene.palettes != scene.prev_palettes {
+            let bytes = scene.palettes.size().min(scene.prev_palettes.size());
+            encoder.copy_buffer_to_buffer(&scene.palettes, 0, &scene.prev_palettes, 0, bytes);
+        }
     }
 }
 

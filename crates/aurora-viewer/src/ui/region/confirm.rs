@@ -232,7 +232,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View,
             });
         });
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
+                .wrap()
+                .selectable(true),
+        );
         if let Ask::ObjectBonus { dont_ask: ref mut off } = ask {
             ui.add_space(8.0);
             widgets::checkbox(ui, p, off, aurora_i18n::tr!("region-ask-dont-ask"));

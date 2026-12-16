@@ -173,7 +173,7 @@ pub struct BuyLandUi {
 }
 
 fn wrapped(ui: &mut egui::Ui, text: RichText) {
-    ui.add(egui::Label::new(text).wrap());
+    ui.add(egui::Label::new(text).wrap().selectable(true));
 }
 
 impl BuyLandUi {
@@ -1198,7 +1198,7 @@ impl BuyLandUi {
                 widgets::glyph(ui, "shopping-cart-filled", p.violet_light, 20.0);
                 ui.label(RichText::new(aurora_i18n::tr!("buy-land-title")).size(17.0).strong().color(p.ink));
             });
-            ui.label(RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("currency-confirm-intro")).color(p.ink));
             for line in &lines {
                 wrapped(ui, RichText::new(line).strong().color(p.ink));
             }

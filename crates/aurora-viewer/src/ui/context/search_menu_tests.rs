@@ -72,7 +72,7 @@ fn the_search_menu_has_the_legacy_entries_in_their_order() {
         aurora_i18n::text("common-offer-teleport"),
         aurora_i18n::text("common-request-teleport"),
         aurora_i18n::text("ui-context-invite-to-group"),
-        aurora_i18n::text("common-ignore"),
+        aurora_i18n::text("common-block"),
     ];
     let ys: Vec<f32> = order.iter().map(|l| row(l)).collect();
     assert!(ys.windows(2).all(|pair| pair[0] < pair[1]), "{order:?} at {ys:?}");

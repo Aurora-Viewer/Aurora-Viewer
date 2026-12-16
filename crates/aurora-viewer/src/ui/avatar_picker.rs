@@ -44,7 +44,7 @@ fn open_tab(tab: usize, nearby_allowed: bool) -> usize {
 /// The "Near me" tab's rows: who is around within its range, nearest
 /// first, with the distance. LLFloaterAvatarPicker greys the tab under
 /// @shownames (`open_tab`) and has no @shownearby test: `people::around`.
-fn near_rows(world: &World) -> Vec<(Uuid, String, String)> {
+pub(crate) fn near_rows(world: &World) -> Vec<(Uuid, String, String)> {
     super::people::around(world)
         .into_iter()
         .filter(|n| n.3 <= NEAR_ME_RANGE)

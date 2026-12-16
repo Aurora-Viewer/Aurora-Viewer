@@ -181,13 +181,14 @@ pub(super) fn journal_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: 
         .max_height((height - 32.0).max(60.0))
         .show(ui, |ui| {
             let mut text = draft.inspector.log.as_str();
-            ui.add_sized(
+            let field = ui.add_sized(
                 Vec2::new(ui.available_width(), (height - 48.0).max(80.0)),
                 egui::TextEdit::multiline(&mut text)
                     .font(egui::TextStyle::Body)
                     .desired_width(f32::INFINITY)
                     .desired_rows(8),
             );
+            crate::ui::widgets::text_drag_autoscroll(ui, &field);
         });
 }
 

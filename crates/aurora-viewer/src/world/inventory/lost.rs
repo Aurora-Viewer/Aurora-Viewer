@@ -19,7 +19,10 @@ impl Inventory {
             return;
         }
         self.hierarchy_repaired = true;
-        self.repair_lost_folders();
+        // sorted once, below: the item lists sorted here would be rebuilt
+        // right after, and a stable sort of the rebuilt lists gives the same
+        // order with or without this pass
+        self.rebuild_lost_folders();
         let mut items: Vec<_> = self
             .items
             .values()
@@ -40,8 +43,16 @@ impl Inventory {
     }
 
     pub fn repair_lost_folders(&mut self) {
+        if self.rebuild_lost_folders() {
+            self.sort_all();
+        }
+    }
+
+    /// The work of [`Self::repair_lost_folders`] without its final sort;
+    /// false when there was nothing to rebuild (no owner or root yet).
+    fn rebuild_lost_folders(&mut self) -> bool {
         if self.owner.is_nil() || self.root.is_nil() {
-            return;
+            return false;
         }
         let lost = self
             .folders
@@ -92,10 +103,10 @@ impl Inventory {
                 folder.children.push(id);
             }
         }
-        self.sort_all();
         if changed {
             self.generation += 1;
         }
+        true
     }
 }
 
@@ -183,5 +194,73 @@ mod tests {
         }]);
         assert!(inv.folders[&id(1)].children.contains(&id(2)));
         assert!(inv.folders[&id(1)].children.contains(&id(3)));
+    }
+
+    /// The repair sorts every list once: the result is the one of the two
+    /// sorts it used to do, ties between equal names included (both keep
+    /// the order of the rebuilt lists).
+    #[test]
+    fn repairing_the_hierarchy_sorts_once_with_the_same_order() {
+        let mut inv = Inventory {
+            owner: id(99),
+            root: id(1),
+            ..Default::default()
+        };
+        inv.folders.insert(id(1), folder(1, 0, 8, false));
+        for n in 2..40u128 {
+            let parent = if n % 7 == 0 { 999 } else { 1 + n % 5 };
+            let mut f = folder(n, parent, -1, false);
+            // repeated names, so that ties have to keep their order
+            f.info.name = format!("Folder {}", n % 4);
+            inv.folders.insert(f.info.id, f);
+        }
+        for n in 100..400u128 {
+            let parent = if n % 11 == 0 { 999 } else { 1 + n % 39 };
+            inv.items.insert(
+                id(n),
+                InvItem {
+                    id: id(n),
+                    parent: id(parent),
+                    owner: id(99),
+                    name: format!("Pose {}", n % 13),
+                    ..Default::default()
+                },
+            );
+        }
+        // the same maps, in the same iteration order, repaired the old way:
+        // a sorted pass of the folder repair, then the rebuilt items sorted
+        let mut old = Inventory {
+            owner: id(99),
+            root: id(1),
+            folders: inv.folders.clone(),
+            items: inv.items.clone(),
+            ..Default::default()
+        };
+        inv.repair_lost_hierarchy();
+        old.hierarchy_repaired = true;
+        old.repair_lost_folders();
+        let mut items: Vec<_> = old
+            .items
+            .values()
+            .filter(|it| it.owner == old.owner && (it.parent.is_nil() || !old.folders.contains_key(&it.parent)))
+            .cloned()
+            .collect();
+        old.repair_item_parents(&mut items, ItemSource::Cache);
+        old.add_items_inner(items);
+        for folder in old.folders.values_mut().filter(|f| !f.library) {
+            folder.items.clear();
+        }
+        for item in old.items.values() {
+            if let Some(folder) = old.folders.get_mut(&item.parent).filter(|f| !f.library) {
+                folder.items.push(item.id);
+            }
+        }
+        old.sort_all();
+        assert_eq!(inv.folders.len(), old.folders.len());
+        for (id, folder) in &inv.folders {
+            assert_eq!(folder.children, old.folders[id].children, "children of {id}");
+            assert_eq!(folder.items, old.folders[id].items, "items of {id}");
+        }
+        assert!(inv.folders.values().any(|f| f.items.len() > 3), "some folders hold several items");
     }
 }

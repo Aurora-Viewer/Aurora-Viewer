@@ -378,7 +378,7 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
     if is(&s.bandwidth) {
         return i
             .int()
-            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::DEFAULT_KBPS as i32) as u32));
+            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as i32) as u32));
     }
     if is(&s.ao) {
         return Some(match i.word() {

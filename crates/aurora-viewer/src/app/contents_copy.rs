@@ -233,7 +233,7 @@ impl App {
                 let Some(idx) = self.world.objects.index_of_uuid(&object) else {
                     return;
                 };
-                if !self.build.contents_editable(&self.world, idx) {
+                if !self.build.contents_removable(&self.world, idx) {
                     return;
                 }
                 let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {

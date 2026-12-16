@@ -320,12 +320,14 @@ impl App {
 /// The anti-aliasing a frame is drawn with, for Help › About and the
 /// Dev Toolbox: the setting's, except FSR 3.1's place taken by DLSS, which
 /// the setting cannot tell from the FSR that stands in for a DLSS that
-/// failed or is still being made (`Renderer::dlss_drawing`).
+/// failed or is still being made (`Renderer::dlss_drawing`); Apple MetalFX
+/// on a Mac likewise.
 pub(super) fn aa_name(antialiasing: u8, dlss: Option<aurora_render::DlssDrawing>) -> &'static str {
     match (antialiasing, dlss) {
         (7, Some(aurora_render::DlssDrawing::Dlss)) => "NVIDIA DLSS",
         (7, Some(aurora_render::DlssDrawing::Dlaa)) => "NVIDIA DLAA",
         (7, Some(aurora_render::DlssDrawing::Rr)) => "NVIDIA DLSS Ray Reconstruction",
+        (7, Some(aurora_render::DlssDrawing::MetalFx)) => "Apple MetalFX",
         _ => ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
             .get(antialiasing as usize)
             .copied()

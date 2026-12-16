@@ -148,6 +148,24 @@ pub fn events() -> Vec<NetEvent> {
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 
+/// AURORA_DEMO_HUDS=ignore-menu (and `ignore-menu-build`): the panel under
+/// the demo menu's cursor and its card ignore clicks, as a full-screen
+/// visual effect's HUD does (#6417); the world behind them is the menu's
+/// target while Build is closed, and the panel's own menu while it is open.
+pub fn ignore_menu_events() -> Vec<NetEvent> {
+    let mut events = events();
+    for event in &mut events {
+        if let NetEvent::ObjectUpdates { objects, .. } = event {
+            for object in objects.iter_mut() {
+                if object.local_id == FIRST || object.local_id == CHILD {
+                    object.click_action = crate::interaction::code::IGNORE;
+                }
+            }
+        }
+    }
+    events
+}
+
 /// AURORA_DEMO_HUDS=slide: one report moves and grows the card linked to the
 /// top-left HUD, as a script's llSetLinkPrimitiveParamsFast does; the viewer
 /// eases it there with the Legacy Viewer's 0.06 s damping (#3369). A linkset's

@@ -4,10 +4,11 @@ name: Fuzz
 # the readers of untrusted data: assets and messages any resident or
 # simulator can send (fuzz/, docs/TESTING.md "Fuzzing"). Every night, each
 # target runs for a fixed time from its corpus, kept between runs; an input
-# that panics, hangs, overflows memory or trips AddressSanitizer (OpenJPEG
-# is C) fails the job and is uploaded as an artifact. Never a check of pull
-# requests: those that change fuzz/ only build the targets and read the
-# seeds.
+# that panics, hangs, overflows memory or trips AddressSanitizer fails the
+# job and is uploaded as an artifact. AddressSanitizer and coverage reach the
+# C too (OpenJPEG; its own target, openjpeg, gives it every input). Never a
+# check of pull requests: those that change fuzz/ only build the targets and
+# read the seeds.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -57,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [j2k, mesh, anim, llsd, material, packet, object, prim, volume, sculpt, terrain, sound, misc, editor]
+        target: [j2k, openjpeg, mesh, anim, llsd, material, packet, object, prim, volume, sculpt, terrain, sound, misc, editor]
     env:
       SECONDS_PER_TARGET: ${{ inputs.seconds || '600' }}
     steps:
@@ -65,7 +66,7 @@ jobs:
       - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev
+          sudo apt-get install -y libasound2-dev libudev-dev clang
       # The version of rust-toolchain.toml builds cargo-fuzz and writes the
       # seeds; nightly runs the targets (libFuzzer needs it).
       - name: Rust stable, nightly and cargo-fuzz
@@ -92,8 +93,15 @@ jobs:
       - name: Seeds
         run: cargo run --release --manifest-path fuzz/Cargo.toml --bin fuzz-local -- --write-seeds
       # -O: fuzz/Cargo.toml's release profile, overflow checks in our crates
-      # only (without it cargo-fuzz turns them on in every dependency)
+      # only (without it cargo-fuzz turns them on in every dependency).
+      # cargo fuzz instruments the Rust alone: the C that crates build with
+      # the cc crate (OpenJPEG) takes AddressSanitizer and libFuzzer's
+      # coverage from CC and CFLAGS, with clang (gcc has no fuzzer-no-link).
+      # Not on the Seeds step: fuzz-local has no sanitizer runtime to link.
       - name: Fuzz
+        env:
+          CC: clang
+          CFLAGS: -fsanitize=address,fuzzer-no-link
         run: >-
           cargo +nightly fuzz run -O ${{ matrix.target }} --features libfuzzer --
           -max_total_time=${{ env.SECONDS_PER_TARGET }}

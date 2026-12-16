@@ -17,12 +17,14 @@
 //! near, at once when the view turns or the avatar moves).
 
 use aurora_render::{
-    DrawCmd, IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_TILE, IMPOSTOR_TILES, ImpostorCapture,
+    IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_TILE, IMPOSTOR_TILES, ImpostorCapture,
     ImpostorSprite,
 };
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+
+use super::blend_order::{self, BlendEntry};
 
 /// Half size of the framed square around an avatar (m): body, hair, worn
 /// objects.
@@ -318,18 +320,36 @@ impl Impostors {
     }
 }
 
-/// Draws of a pictured avatar, by pass.
-pub fn add_draw(capture: &mut ImpostorCapture, cmd: DrawCmd, blend: bool) {
-    if blend {
-        capture.blend.push(cmd);
-    } else {
-        capture.opaque.push(cmd);
+/// The direction a picture is taken along, from its view.
+pub fn forward(capture: &ImpostorCapture) -> Vec3 {
+    -capture.view.row(2).truncate()
+}
+
+/// The blended draws of the pictured avatars, each with the place of its
+/// picture in `captures`, given to their pictures in the order the scene
+/// draws them when the avatar is drawn in full (`blend_order::sort`: the
+/// rigged meshes in their attachment order, then the other faces back to
+/// front, by the depths `blend_order::filed_at` gives them along the
+/// picture's own direction). The picture blends the faint texels of these
+/// faces writing no depth, so their order is what mixes the layers of a
+/// hair: the order they are gathered in, the scene's objects', is not the
+/// one the hair is made for.
+pub fn add_blend(captures: &mut [ImpostorCapture], mut entries: Vec<(usize, BlendEntry)>) {
+    entries.sort_by_key(|(slot, _)| *slot);
+    for of_picture in entries.chunk_by(|a, b| a.0 == b.0) {
+        let Some(c) = captures.get_mut(of_picture[0].0) else {
+            continue;
+        };
+        let mut faces: Vec<BlendEntry> = of_picture.iter().map(|(_, e)| *e).collect();
+        blend_order::sort(&mut faces, true);
+        c.blend.extend(faces.iter().map(|e| e.cmd));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_render::DrawCmd;
     use std::time::Duration;
 
     #[test]
@@ -519,5 +539,83 @@ mod tests {
         // the framed square is a tile wide
         assert_eq!(picture_pixels(HALF), IMPOSTOR_TILE as f32);
         assert_eq!(picture_pixels(HALF / 4.0), IMPOSTOR_TILE as f32 / 4.0);
+    }
+
+    fn picture() -> ImpostorCapture {
+        ImpostorCapture {
+            tile: 0,
+            eye: Vec3::ZERO,
+            view: glam::Mat4::IDENTITY,
+            half: HALF,
+            depth: 1.0,
+            opaque: Vec::new(),
+            blend: Vec::new(),
+        }
+    }
+
+    /// A blended face of the object `record`; a rigged mesh with the
+    /// attachment point and the local id of its linkset's root.
+    fn blended(record: u32, distance: f32, worn: Option<(u8, u32)>) -> BlendEntry {
+        BlendEntry {
+            distance,
+            cmd: DrawCmd {
+                index_count: 3,
+                first_index: 0,
+                base_vertex: 0,
+                record,
+                bounds: [0.0; 4],
+            },
+            glow: false,
+            double_sided: false,
+            rigged: worn.is_some(),
+            object: record,
+            face: 0,
+            rig: worn.map(|(point, root)| blend_order::RigOrder {
+                skeleton: 0,
+                point,
+                root,
+                local: root,
+                face_detail: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_picture_looks_along_the_direction_it_was_taken_from() {
+        let (eye, center) = (Vec3::new(3.0, -4.0, 1.5), Vec3::new(1.0, 2.0, 1.0));
+        let dir = (center - eye).normalize();
+        let capture = ImpostorCapture {
+            eye,
+            view: glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z),
+            ..picture()
+        };
+        assert!((forward(&capture) - dir).length() < 1e-5, "{:?} {dir:?}", forward(&capture));
+    }
+
+    #[test]
+    fn a_picture_blends_its_faces_in_the_order_the_scene_draws_them() {
+        let mut captures = vec![picture(), picture()];
+        // gathered in the order of the scene's objects: an unrigged prim
+        // near the eye, one behind it, a hair worn on the skull (point 2)
+        // and a collar worn after it on the chest (point 1), then the other
+        // picture's two prims, the near one first
+        let gathered = vec![
+            (0, blended(1, 3.0, None)),
+            (1, blended(7, 2.0, None)),
+            (0, blended(2, 4.0, None)),
+            (0, blended(3, 3.5, Some((1, 50)))),
+            (0, blended(4, 3.5, Some((2, 40)))),
+            (0, blended(5, 3.5, Some((2, 60)))),
+            (1, blended(8, 6.0, None)),
+        ];
+        add_blend(&mut captures, gathered);
+        let records = |c: &ImpostorCapture| c.blend.iter().map(|d| d.record).collect::<Vec<_>>();
+        // the rigged first: the last attachment point first and, on one
+        // point, the last attached first; then the others back to front
+        assert_eq!(records(&captures[0]), [5, 4, 3, 2, 1]);
+        assert_eq!(records(&captures[1]), [8, 7]);
+        // a place no picture has is left out
+        add_blend(&mut captures, vec![(2, blended(9, 1.0, None))]);
+        assert_eq!(captures.iter().map(|c| c.blend.len()).sum::<usize>(), 7);
     }
 }

@@ -229,6 +229,11 @@ impl App {
 }
 
 impl App {
+    /// The rate the loop was held to last frame (0 for none).
+    pub(super) fn held_to(&self) -> f32 {
+        self.autotune.held_to
+    }
+
     /// What the Performance window shows of Autotune.
     pub(super) fn autotune_view(&self) -> crate::ui::monitor::autotune::View {
         let live = Tuned::read(&self.settings);

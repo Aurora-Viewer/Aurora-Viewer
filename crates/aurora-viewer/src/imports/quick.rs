@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterimagepreview.cpp, newview/llviewermenufile.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The toolbar's quick imports (human request, 2026-11-25): "Import
 //! textures", "Import materials" and "Import sounds" send the files picked
 //! without the import list. A free upload starts at once, a paid one asks
@@ -7,6 +18,14 @@
 //! queue. What cannot go up as it is (an error, a sound to cut, no price)
 //! opens its type's import window instead. The upload itself is the import
 //! window's (`start_confirmed`), in the Legacy Viewer's order and messages.
+//!
+//! With `Preferences::quick_preview` (human request, 2026-12-03; off by
+//! default), "Import textures" opens the images' preview instead
+//! (`Ask::Preview`), free uploads too, as Firestorm's upload_image opens
+//! LLFloaterImagePreview (llviewermenufile.cpp, llfloaterimagepreview.cpp):
+//! the picture, its name and description, its uploaded size, then Upload
+//! (L$N) or Cancel. Free images that could go up at 2048 × 2048 start at 2048
+//! there when `quick_free_full_size` is on.
 
 use super::*;
 
@@ -24,6 +43,8 @@ pub struct Quick {
     pub ask: Option<Ask>,
     /// Sent: followed until it is uploaded, for a failure to show.
     sent: bool,
+    /// The image the preview shows, an index in `ids`.
+    pub shown: usize,
 }
 
 /// The question of a quick import.
@@ -37,6 +58,9 @@ pub enum Ask {
     },
     /// The image size: L$`small` at 1024 × 1024, L$`large` at 2048 × 2048.
     Size { count: usize, small: i32, large: i32 },
+    /// The images' preview, one at a time, with the price of them all
+    /// (LLFloaterImagePreview).
+    Preview { count: usize },
 }
 
 /// An answer to a quick import's question.
@@ -78,13 +102,44 @@ impl Imports {
         if QUICK.contains(&choice)
             && let Some(request) = self.pending_files
         {
-            self.quick = Some(Quick {
-                choice,
-                request,
-                ids: None,
-                ask: None,
-                sent: false,
-            });
+            self.start_quick(choice, request);
+        }
+    }
+
+    /// Follows the file request `request` as a quick import of `choice`.
+    pub(super) fn start_quick(&mut self, choice: Choice, request: Uuid) {
+        self.quick = Some(Quick {
+            choice,
+            request,
+            ids: None,
+            ask: None,
+            sent: false,
+            shown: 0,
+        });
+    }
+
+    /// The picked files the quick import's question is about, and the one
+    /// its preview shows.
+    pub fn quick_preview(&self) -> Option<(Vec<Uuid>, Uuid)> {
+        let quick = self.quick.as_ref().filter(|quick| matches!(quick.ask, Some(Ask::Preview { .. })))?;
+        let ids: Vec<Uuid> = quick
+            .ids
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|id| self.entries.iter().any(|entry| entry.id == *id))
+            .collect();
+        let shown = *ids.get(quick.shown.min(ids.len().checked_sub(1)?))?;
+        Some((ids, shown))
+    }
+
+    /// Shows the previous (`-1`) or next (`1`) image of the preview.
+    pub fn quick_preview_step(&mut self, step: isize) {
+        let count = self.quick_preview().map_or(0, |(ids, _)| ids.len());
+        if let Some(quick) = &mut self.quick
+            && count > 0
+        {
+            quick.shown = quick.shown.min(count - 1).saturating_add_signed(step).min(count - 1);
         }
     }
 
@@ -120,7 +175,7 @@ impl Imports {
 
     /// The quick import's price with its files at `large` (2048 × 2048) or
     /// 1024 × 1024 (`Some(false)`), or as they are.
-    fn quick_estimate(&mut self, ids: &[Uuid], choice: Choice, prices: &Prices, large: Option<bool>) -> Option<Estimate> {
+    pub(super) fn quick_estimate(&mut self, ids: &[Uuid], choice: Choice, prices: &Prices, large: Option<bool>) -> Option<Estimate> {
         if let Some(large) = large {
             self.set_quick_size(ids, large);
         }
@@ -195,6 +250,36 @@ impl Imports {
             return;
         }
         let count = ids.len();
+        // the demo's `quick-texture-preview…` turn it on for one launch, the
+        // shared settings untouched
+        let preview = prefs.quick_preview || self.demo_mode.starts_with("quick-texture-preview");
+        if choice == Choice::Texture && preview {
+            // free at 2048 too: the preview starts there when the settings say so
+            if prefs.quick_free_full_size && entries().any(could_be_large) {
+                let saved: Vec<(Uuid, ImageSizeLimit)> = entries().map(|entry| (entry.id, entry.image_size_limit)).collect();
+                let free = self
+                    .quick_estimate(&ids, choice, prices, Some(true))
+                    .is_some_and(|estimate| estimate.cost == 0);
+                if !free {
+                    // paid at 2048: each image keeps the size it had
+                    let shared = self.load_preferences.limit_texture_size;
+                    for entry in &mut self.entries {
+                        if let Some((_, limit)) = saved.iter().find(|(id, _)| *id == entry.id) {
+                            entry.image_size_limit = *limit;
+                            entry.sync_image_size(shared);
+                        }
+                    }
+                }
+            }
+            if self.quick_estimate(&ids, choice, prices, None).is_none() {
+                // no price: the window says why
+                self.quick_to_window(ctx);
+            } else if let Some(quick) = &mut self.quick {
+                quick.shown = 0;
+                quick.ask = Some(Ask::Preview { count });
+            }
+            return;
+        }
         let ask = if matches!(choice, Choice::Texture | Choice::Material) && entries().any(could_be_large) {
             let small = self.quick_estimate(&ids, choice, prices, Some(false)).map(|estimate| estimate.cost);
             let large = self.quick_estimate(&ids, choice, prices, Some(true)).map(|estimate| estimate.cost);

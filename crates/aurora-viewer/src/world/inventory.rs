@@ -910,7 +910,20 @@ impl Inventory {
     }
 
     /// AIS deletions remove descendants too; retain no stale search results.
+    ///
+    /// Only the folders that held a removed record have their lists
+    /// trimmed: taking entries out of a sorted list leaves it sorted, as
+    /// LLInventoryModel::deleteObject (indra/newview/llinventorymodel.cpp)
+    /// only takes the object out of its parent's list. Sorting every folder
+    /// again here cost one frame of 100 to 170 ms per wear or detach with
+    /// 17,000 folders, and every AIS reply runs this, with nothing to
+    /// remove when it only created links: the inventory is then only marked
+    /// changed, as before (callers that edited records count on it).
     pub fn remove(&mut self, ids: &[Uuid]) {
+        if ids.is_empty() {
+            self.generation += 1;
+            return;
+        }
         let mut removed: HashSet<_> = ids.iter().copied().collect();
         loop {
             let old = removed.len();
@@ -923,7 +936,31 @@ impl Inventory {
                 break;
             }
         }
-        self.items.retain(|id, it| !removed.contains(id) && !removed.contains(&it.parent));
+        // the folders whose lists named a removed record
+        let mut touched: HashSet<Uuid> = removed
+            .iter()
+            .filter_map(|id| self.folders.get(id).map(|f| f.info.parent))
+            .collect();
+        let folders_removed = removed.iter().any(|id| self.folders.contains_key(id));
+        if !folders_removed {
+            // no folder (unlinking from the outfit, a delete, a reply about
+            // links already taken out here): records sit only in folders,
+            // and every folder of the account is known from the login's
+            // skeleton on, so they go one by one, without reading every record
+            for id in &removed {
+                if let Some(it) = self.items.remove(id) {
+                    touched.insert(it.parent);
+                }
+            }
+        } else {
+            self.items.retain(|id, it| {
+                let keep = !removed.contains(id) && !removed.contains(&it.parent);
+                if !keep {
+                    touched.insert(it.parent);
+                }
+                keep
+            });
+        }
         self.repaired_parents
             .retain(|id, parent| self.items.contains_key(id) && !removed.contains(parent));
         self.pending_parent_repairs.retain(|id| self.repaired_parents.contains_key(id));
@@ -932,8 +969,15 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
-        self.folders.retain(|id, _| !removed.contains(id));
-        self.sort_all();
+        if folders_removed {
+            self.folders.retain(|id, _| !removed.contains(id));
+        }
+        for id in &touched {
+            if let Some(folder) = self.folders.get_mut(id) {
+                folder.children.retain(|child| !removed.contains(child));
+                folder.items.retain(|item| !removed.contains(item));
+            }
+        }
         self.generation += 1;
     }
 
@@ -1394,6 +1438,65 @@ mod tests {
         );
         super::super::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
         inv
+    }
+
+    /// Every folder's lists of subfolders and items, in their order.
+    fn lists(inv: &Inventory) -> HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> {
+        inv.folders
+            .iter()
+            .map(|(id, f)| (*id, (f.children.clone(), f.items.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn removing_nothing_leaves_every_list_as_it_was() {
+        let mut inv = fixture();
+        let before = lists(&inv);
+        let generation = inv.generation;
+        // what the reply of a new outfit link asks
+        inv.remove(&[]);
+        assert_eq!(inv.generation, generation + 1, "still marked changed");
+        assert_eq!(lists(&inv), before);
+    }
+
+    #[test]
+    fn removing_a_link_takes_it_out_of_its_folder_only() {
+        let mut inv = fixture();
+        let cof = super::super::appearance::cof(&inv).expect("COF");
+        assert!(inv.folders[&cof].items.len() >= 3, "the demo outfit links several items");
+        let link = inv.folders[&cof].items[1];
+        let mut expected = lists(&inv);
+        expected.get_mut(&cof).expect("COF").1.retain(|id| *id != link);
+        let generation = inv.generation;
+        inv.remove(&[link]);
+        assert!(!inv.items.contains_key(&link));
+        assert_eq!(lists(&inv), expected, "the other entries keep their order");
+        assert_eq!(inv.generation, generation + 1);
+    }
+
+    #[test]
+    fn removing_a_folder_takes_its_tree_and_keeps_its_parents_order() {
+        let mut inv = fixture();
+        // a folder with items, among several subfolders of its parent
+        let (folder, parent) = inv
+            .folders
+            .values()
+            .filter(|f| !f.items.is_empty() && f.children.is_empty())
+            .filter_map(|f| {
+                let parent = inv.folders.get(&f.info.parent)?;
+                (parent.children.len() >= 2).then_some((f.info.id, parent.info.id))
+            })
+            .min()
+            .expect("a folder with items and siblings");
+        let inside = inv.folders[&folder].items.clone();
+        let mut expected = lists(&inv);
+        expected.remove(&folder);
+        expected.get_mut(&parent).expect("parent").0.retain(|id| *id != folder);
+        // (with an id the inventory does not know, already taken out here)
+        inv.remove(&[folder, Uuid::from_u128(0xdead)]);
+        assert!(!inv.folders.contains_key(&folder));
+        assert!(inside.iter().all(|id| !inv.items.contains_key(id)), "its items went with it");
+        assert_eq!(lists(&inv), expected);
     }
 
     #[test]

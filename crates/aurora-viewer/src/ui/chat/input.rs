@@ -162,10 +162,14 @@ pub(super) fn show_with(
                     // fields too), for a field given no font of its own
                     let font = egui::FontSelection::default().resolve(ui.style());
                     ui.style_mut().override_font_id = Some(egui::FontId::new(chat_size(ui.ctx(), font.size), font.family));
-                    match emoji {
+                    let output = match emoji {
                         Some(emoji) => emoji.text_field(ui, text, |edit| editor(build(edit), field, width, minimum)),
                         None => editor(build(TextEdit::multiline(text)), field, width, minimum).show(ui),
-                    }
+                    };
+                    // a long draft scrolls under a held selection, as
+                    // Firestorm's chat editors (LLTextEditor)
+                    crate::ui::widgets::text_drag_autoscroll(ui, &output.response);
+                    output
                 })
         })
         .inner;

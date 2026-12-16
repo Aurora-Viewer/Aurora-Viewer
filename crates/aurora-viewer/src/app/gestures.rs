@@ -14,6 +14,9 @@
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/llvoavatar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -46,6 +49,8 @@ pub(super) struct State {
     demo_played: bool,
     missing_items: BTreeSet<Uuid>,
     known_items: BTreeSet<Uuid>,
+    /// Our voice's gesticulation step (#3476).
+    voice: crate::gestures::voice_level::VoiceGesticulation,
 }
 
 #[derive(Default)]
@@ -290,6 +295,24 @@ impl App {
             self.gesture_preview(id, definition, key);
         } else {
             self.gesture_request(id, false, true, None, false);
+        }
+    }
+
+    /// Our voice level plays the `/voicelevel1..3` gestures when its step
+    /// changes (#3476), as LLVOAvatar::idleUpdateVoiceVisualizer calls
+    /// LLGestureMgr::triggerAndReviseString (indra/newview/llvoavatar.cpp,
+    /// `crate::gestures::voice_level`). `own` is our participant's level and
+    /// speaking state, `None` while our voice does not count (no nearby
+    /// voice, or a call without ShowVoiceVisualizersInCalls): the step is
+    /// then kept as it is, as the Second Life viewer skips the whole update.
+    pub(super) fn voice_gesticulate(&mut self, own: Option<(f32, bool)>) {
+        let Some((level, speaking)) = own else {
+            return;
+        };
+        if let Some(trigger) = self.gesture_state.voice.update(Instant::now(), speaking, level)
+            && let (_, Some(id)) = self.gesture_state.manager.revise(trigger)
+        {
+            self.gesture_play(id, None);
         }
     }
 
@@ -1134,6 +1157,22 @@ impl App {
                     ..Default::default()
                 };
                 self.seed_demo_gesture(&template, 951007, aurora_i18n::tr!("gesture-demo-hug-name"), hug, true);
+            }
+            // `AURORA_DEMO_GESTURES=voicelevel` (with `AURORA_DEMO_VOICE=speaking`):
+            // a head's three voice gestures, each saying its step (#3476)
+            if std::env::var("AURORA_DEMO_GESTURES").is_ok_and(|v| v == "voicelevel") {
+                for (n, trigger) in (1_i64..).zip(crate::gestures::voice_level::TRIGGERS) {
+                    let name = aurora_i18n::tr!("gesture-demo-voice-level", level = n);
+                    let definition = Gesture {
+                        trigger: trigger.into(),
+                        steps: vec![Step::Chat {
+                            text: name.clone(),
+                            flags: 0,
+                        }],
+                        ..Default::default()
+                    };
+                    self.seed_demo_gesture(&template, 951300 + n as u128, &name, definition, true);
+                }
             }
         }
         // the list of the chat bar is shown alone

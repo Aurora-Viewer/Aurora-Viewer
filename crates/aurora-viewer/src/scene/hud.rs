@@ -146,6 +146,7 @@ impl Scene {
                     &mut self.lists.hud_select_outline_child
                 };
                 g.collect_outline(
+                    self.anchors.of(idx),
                     root,
                     self.selection_occlusion,
                     solid,
@@ -246,10 +247,20 @@ impl Scene {
             .map(|(idx, point, _)| (idx, point))
     }
 
-    /// Editing and right-click selection also reach CLICK_ACTION_IGNORE
-    /// prims, as LLViewerWindow::cursorIntersect does in build mode.
+    /// Editing reaches CLICK_ACTION_IGNORE prims, as
+    /// LLViewerWindow::cursorIntersect does in build mode.
     pub fn hud_edit_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
         self.hud_pick_impl(world, cursor, true, true, picking::FacePick::Surface)
+    }
+
+    /// The right-click menu's HUD pick: an IGNORE prim counts only while
+    /// the Build tools are open, as LLVOVolume::lineSegmentIntersect
+    /// refuses it while the Build floater is hidden, HUDs included
+    /// (Firestorm, indra/newview/llvovolume.cpp; #6417). With them closed
+    /// the menu falls through to the next HUD prim, then to the world
+    /// behind, as the world pick does.
+    pub fn hud_menu_pick(&self, world: &World, cursor: (f32, f32), build_open: bool) -> Option<(usize, Vec3, (Vec3, Vec3))> {
+        self.hud_pick_impl(world, cursor, true, build_open, picking::FacePick::Surface)
     }
 
     fn hud_pick_impl(

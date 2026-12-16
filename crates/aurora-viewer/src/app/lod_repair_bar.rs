@@ -1,0 +1,707 @@
+//! Preferences › Graphics, "Mesh optimization": "Show the optimizations
+//! test bar" (`lod_test_bar`, off by default), or AURORA_LOD_REPAIR_BAR=1
+//! for a launch. A bar at the bottom of the screen to judge the generated
+//! levels of detail of meshes (the settings of that section,
+//! scene/meshes.rs) where it matters, on the grid:
+//! - a switch for each of the two settings, the repair of poor levels and
+//!   the lighter version of dense high levels, which what is drawn follows
+//!   at once (`Scene::set_lod_options`): the versions of a level are
+//!   compared with one click;
+//! - next to each, a button that makes the objects drawn that way flash,
+//!   with the overlay of a selected face;
+//! - a switch for the close-up of avatars (what they wear as uploaded up
+//!   close, or from its lighter version at any distance) and the distance
+//!   of that close-up in a field (`Scene::worn_near`);
+//! - the frame rate, the time of the graphics card and the triangles drawn,
+//!   measured for each combination of the two switches while it is the one
+//!   shown;
+//! - the processor time of the mesh jobs (repaired levels and lighter
+//!   versions) over the last seconds, and the frames that took long then:
+//!   what the jobs cost while a region arrives or a switch builds the other
+//!   versions. The same is written to the log every `RECENT`.
+//!
+//! The controls are the bottom of the bar and the measures stand over
+//! them: a line that comes in grows the bar upwards, and its left edge is
+//! fixed, so that a control stays under the pointer.
+
+use super::App;
+use crate::theme::Palette;
+use crate::ui::widgets::{self, ActionKind};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How long the objects flash after a button.
+const REVEAL: Duration = Duration::from_millis(2400);
+/// Frames left out of a mode's means after a switch: the geometries change.
+const SETTLE: u32 = 45;
+/// Frames a mean looks back on.
+const WINDOW: f32 = 240.0;
+/// From the middle of the screen to the left edge of the bar.
+const HALF_WIDTH: f32 = 300.0;
+/// How far back the line of the mesh jobs looks, and how often it is
+/// written to the log.
+const RECENT: Duration = Duration::from_secs(10);
+/// A frame longer than this is a hitch the eye sees (under 20 frames a
+/// second).
+const SLOW_MS: f32 = 50.0;
+
+/// What one mode cost while it was shown: running means, at one level of
+/// detail factor.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Cost {
+    frames: u32,
+    pub factor: f32,
+    pub ms: f32,
+    pub triangles: f32,
+    /// The time of the graphics card, over the frames it was given for
+    /// (none without timestamps).
+    gpu_frames: u32,
+    pub gpu_ms: f32,
+}
+
+impl Cost {
+    fn add(&mut self, factor: f32, ms: f32, triangles: u64, gpu_ms: Option<f32>) {
+        if !ms.is_finite() || ms <= 0.0 {
+            return;
+        }
+        // (another factor draws other levels: its own means)
+        if self.frames > 0 && (self.factor - factor).abs() > 1e-3 {
+            *self = Cost::default();
+        }
+        self.factor = factor;
+        self.frames = self.frames.saturating_add(1);
+        let share = 1.0 / (self.frames as f32).min(WINDOW);
+        self.ms += (ms - self.ms) * share;
+        self.triangles += (triangles as f32 - self.triangles) * share;
+        if let Some(gpu) = gpu_ms.filter(|g| g.is_finite() && *g > 0.0) {
+            self.gpu_frames = self.gpu_frames.saturating_add(1);
+            self.gpu_ms += (gpu - self.gpu_ms) * (1.0 / (self.gpu_frames as f32).min(WINDOW));
+        }
+    }
+
+    pub fn measured(&self) -> bool {
+        self.frames > 0
+    }
+
+    pub fn gpu_measured(&self) -> bool {
+        self.gpu_frames > 0
+    }
+}
+
+/// A frame of the last `RECENT`: when it ended, its time, and the time and
+/// the levels of the mesh jobs so far (`MeshStreamer::repairs`).
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    at: Instant,
+    ms: f32,
+    jobs_ms: f64,
+    levels: u64,
+}
+
+/// The mesh jobs and the long frames of the last `RECENT`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Recently {
+    pub seconds: f32,
+    pub jobs_ms: f64,
+    pub levels: u64,
+    /// Frames longer than `SLOW_MS`, and the longest.
+    pub slow: u32,
+    pub worst: f32,
+}
+
+/// A combination of the two settings, as an index of `State::costs`: the
+/// repair is 1, the lighter high levels 2.
+pub fn mode(repair: bool, lighten: bool) -> usize {
+    usize::from(repair) | usize::from(lighten) << 1
+}
+
+pub struct State {
+    /// AURORA_LOD_REPAIR_BAR: shown for this launch, whatever the setting.
+    pub shown: bool,
+    /// AURORA_DEMO_LOD_REPAIR: the repair and the lighter high levels for
+    /// this launch, on at first whatever the saved settings say (they are
+    /// off by default). The scenario and the bar's switches change this
+    /// pair, never the settings, which stay as they were found.
+    pub launch: Option<(bool, bool)>,
+    /// When a button was pressed, and which: the lightened objects (true)
+    /// or the repaired ones.
+    reveal: Option<(Instant, bool)>,
+    /// The mode and the factor of the last frame, and the frames they
+    /// still settle for.
+    last: Option<(usize, f32)>,
+    settle: u32,
+    /// By `mode`.
+    pub costs: [Cost; 4],
+    /// The frames of the last `RECENT`, oldest first.
+    recent: VecDeque<Sample>,
+    /// When the bar last wrote its measures to the log.
+    logged_at: Option<Instant>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            shown: std::env::var("AURORA_LOD_REPAIR_BAR").is_ok_and(|v| !matches!(v.trim(), "" | "0")),
+            launch: crate::demo::lod_repair::forces_settings().then_some((true, true)),
+            reveal: None,
+            last: None,
+            settle: 0,
+            costs: [Cost::default(); 4],
+            recent: VecDeque::new(),
+            logged_at: None,
+        }
+    }
+}
+
+impl State {
+    /// A frame drawn in `mode` at level of detail factor `factor`: its
+    /// time and its triangles.
+    pub fn frame(&mut self, mode: usize, factor: f32, ms: f32, triangles: u64, gpu_ms: Option<f32>) {
+        if self.last.is_none_or(|(m, f)| m != mode || (f - factor).abs() > 1e-3) {
+            self.last = Some((mode, factor));
+            self.settle = SETTLE;
+        }
+        if self.settle > 0 {
+            self.settle -= 1;
+            return;
+        }
+        if let Some(cost) = self.costs.get_mut(mode) {
+            cost.add(factor, ms, triangles, gpu_ms);
+        }
+    }
+
+    /// A frame of `ms` ended `at`, with the mesh jobs at `jobs_ms` and
+    /// `levels` since the start: kept for `RECENT`.
+    fn note(&mut self, at: Instant, ms: f32, jobs_ms: f64, levels: u64) {
+        self.recent.push_back(Sample { at, ms, jobs_ms, levels });
+        while self.recent.front().is_some_and(|s| at.saturating_duration_since(s.at) > RECENT) {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The mesh jobs and the long frames of the last `RECENT`: None before
+    /// two frames.
+    pub fn recently(&self) -> Option<Recently> {
+        let (first, last) = (self.recent.front()?, self.recent.back()?);
+        if self.recent.len() < 2 {
+            return None;
+        }
+        let times = self.recent.iter().map(|s| s.ms).filter(|ms| ms.is_finite());
+        Some(Recently {
+            seconds: last.at.saturating_duration_since(first.at).as_secs_f32(),
+            jobs_ms: (last.jobs_ms - first.jobs_ms).max(0.0),
+            levels: last.levels.saturating_sub(first.levels),
+            slow: times.clone().filter(|&ms| ms > SLOW_MS).count() as u32,
+            worst: times.fold(0.0, f32::max),
+        })
+    }
+
+    /// Whether the measures are due in the log (every `RECENT`).
+    fn log_due(&mut self, now: Instant) -> bool {
+        let due = self.logged_at.is_none_or(|at| now.saturating_duration_since(at) >= RECENT);
+        if due {
+            self.logged_at = Some(now);
+        }
+        due
+    }
+
+    /// What the lighter high levels draw changed (the close-up of avatars):
+    /// the modes with them are measured again.
+    fn remeasure(&mut self) {
+        for lightened in [mode(false, true), mode(true, true)] {
+            self.costs[lightened] = Cost::default();
+        }
+        self.last = None;
+    }
+
+    /// A button: the repaired objects, or the `lightened` ones, flash from
+    /// now.
+    pub fn reveal(&mut self, now: Instant, lightened: bool) {
+        self.reveal = Some((now, lightened));
+    }
+
+    /// The objects that flash now: the lightened ones (true) or the
+    /// repaired ones.
+    pub fn revealing(&self, now: Instant) -> Option<bool> {
+        self.reveal
+            .filter(|(at, _)| now.saturating_duration_since(*at) < REVEAL)
+            .map(|(_, lightened)| lightened)
+    }
+
+    /// Strength of the overlay on the objects while they flash: three
+    /// beats, or a steady one with reduced motion.
+    pub fn pulse(&self, now: Instant, reduce_motion: bool) -> Option<f32> {
+        let (at, _) = self.reveal.filter(|_| self.revealing(now).is_some())?;
+        let elapsed = now.saturating_duration_since(at).as_secs_f32();
+        Some(if reduce_motion {
+            0.3
+        } else {
+            0.1 + 0.35 * (elapsed / REVEAL.as_secs_f32() * 3.0 * std::f32::consts::PI).sin().powi(2)
+        })
+    }
+}
+
+/// Triangles in a short form: "1.84 M", "356 k", "820".
+fn short_count(n: f32) -> String {
+    if n >= 1e6 {
+        format!("{} M", aurora_i18n::number(f64::from(n) / 1e6, 2))
+    } else if n >= 1e4 {
+        format!("{} k", aurora_i18n::integer((n / 1e3).round() as i64))
+    } else {
+        aurora_i18n::integer(n.round() as i64)
+    }
+}
+
+/// A level of detail factor with the decimals it needs, three at most:
+/// "2", "2.5", "1.125".
+fn factor_text(factor: f32) -> String {
+    let whole = |decimals: i32| {
+        let scaled = factor * 10f32.powi(decimals);
+        (scaled - scaled.round()).abs() < 1e-3
+    };
+    let decimals = (0..3).find(|&d| whole(d)).unwrap_or(3);
+    aurora_i18n::number(f64::from(factor), decimals as usize)
+}
+
+fn cost_text(cost: &Cost) -> (String, String) {
+    if !cost.measured() {
+        return ("–".to_owned(), "–".to_owned());
+    }
+    (
+        aurora_i18n::integer((1000.0 / cost.ms.max(0.01)).round() as i64),
+        short_count(cost.triangles),
+    )
+}
+
+enum Action {
+    Repair,
+    Lighten,
+    /// The lightened objects (true) or the repaired ones.
+    Reveal(bool),
+    /// What avatars wear as uploaded up close, or not.
+    WornOriginal,
+    /// The distance of that close-up, and whether the edit is over.
+    WornDistance(f32, bool),
+}
+
+/// What the scene draws now: the two settings, the level of detail
+/// factor, and the objects each setting changes.
+struct Shown {
+    repair: bool,
+    lighten: bool,
+    factor: f32,
+    repaired: usize,
+    lightened: usize,
+    /// `Settings::lod_worn_original` and `lod_worn_distance`.
+    worn_original: bool,
+    worn_distance: f32,
+}
+
+fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<Action> {
+    if widgets::interface_hidden(ctx) {
+        return None;
+    }
+    let mut action = None;
+    let work = crate::ui::layout::work_area(ctx);
+    let left = (work.center().x - HALF_WIDTH).max(work.left() + 8.0);
+    egui::Area::new(egui::Id::unique("lod_repair_bar"))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(left, work.bottom() - 8.0))
+        .order(egui::Order::Middle)
+        .show(ctx, |ui| {
+            widgets::overlay(ui, p, egui::Margin::symmetric(10, 8), |ui| {
+                // the mode shown, then the others once they were measured
+                let current = mode(now.repair, now.lighten);
+                for shown in [3usize, 1, 2, 0] {
+                    let cost = &state.costs[shown];
+                    if shown != current && !cost.measured() {
+                        continue;
+                    }
+                    let (fps, triangles) = cost_text(cost);
+                    let factor = factor_text(if cost.measured() { cost.factor } else { now.factor });
+                    let mut text = match shown {
+                        3 => aurora_i18n::tr!("lod-repair-bar-both", factor = factor, fps = fps, triangles = triangles),
+                        1 => aurora_i18n::tr!("lod-repair-bar-repaired", factor = factor, fps = fps, triangles = triangles),
+                        2 => aurora_i18n::tr!("lod-repair-bar-lightened", factor = factor, fps = fps, triangles = triangles),
+                        _ => aurora_i18n::tr!("lod-repair-bar-uploaded", factor = factor, fps = fps, triangles = triangles),
+                    };
+                    // (with vertical sync the frame rate is held: the
+                    // graphics card's time tells the modes apart)
+                    if cost.gpu_measured() {
+                        let ms = aurora_i18n::number(f64::from(cost.gpu_ms), 2);
+                        text = format!("{text} · {}", aurora_i18n::tr!("lod-repair-bar-gpu", ms = ms));
+                    }
+                    let color = if shown == current { p.ink } else { p.muted };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                }
+                if let Some(r) = state.recently() {
+                    let text = aurora_i18n::tr!(
+                        "lod-repair-bar-jobs",
+                        seconds = r.seconds.round() as i64,
+                        ms = aurora_i18n::integer(r.jobs_ms.round() as i64),
+                        levels = r.levels,
+                        slow = SLOW_MS as i64,
+                        count = r.slow,
+                        worst = aurora_i18n::integer(r.worst.round() as i64)
+                    );
+                    let color = if r.slow > 0 { p.ink } else { p.muted };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                }
+                ui.add_space(4.0);
+                // the controls last: the lines above come and go over them
+                egui::Grid::new("lod_repair_bar_rows")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        let mut on = now.repair;
+                        if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("ui-options-lod-repair")).changed() {
+                            action = Some(Action::Repair);
+                        }
+                        let label = aurora_i18n::tr!("lod-repair-bar-show", count = now.repaired);
+                        let hint = aurora_i18n::tr!("lod-repair-bar-show-hint");
+                        if reveal_button(ui, p, &label, hint, now.repaired > 0) {
+                            action = Some(Action::Reveal(false));
+                        }
+                        ui.end_row();
+                        let mut on = now.lighten;
+                        if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("ui-options-lod-lighten")).changed() {
+                            action = Some(Action::Lighten);
+                        }
+                        let label = aurora_i18n::tr!("lod-repair-bar-show-light", count = now.lightened);
+                        let hint = aurora_i18n::tr!("lod-repair-bar-show-light-hint");
+                        if reveal_button(ui, p, &label, hint, now.lightened > 0) {
+                            action = Some(Action::Reveal(true));
+                        }
+                        ui.end_row();
+                        // (both belong to the lighter high levels)
+                        ui.add_enabled_ui(now.lighten, |ui| {
+                            let mut on = now.worn_original;
+                            let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-worn-original"))
+                                .on_hover_text(aurora_i18n::tr!("lod-repair-bar-worn-original-hint"));
+                            if switch.changed() {
+                                action = Some(Action::WornOriginal);
+                            }
+                        });
+                        ui.add_enabled_ui(now.lighten && now.worn_original, |ui| {
+                            let bounds = crate::scene::WORN_NEAR_BOUNDS;
+                            if let Some((value, done)) = number_field(ui, now.worn_distance, bounds, 0.02, " m") {
+                                action = Some(Action::WornDistance(value, done));
+                            }
+                        });
+                        ui.end_row();
+                    });
+            });
+        });
+    action
+}
+
+/// A field for a distance, within `bounds`:
+/// its new value, and whether the edit is over (the end of a drag is told
+/// even when its last frame moved nothing, for the settings to be saved
+/// once).
+fn number_field(ui: &mut egui::Ui, value: f32, bounds: std::ops::RangeInclusive<f32>, speed: f64, suffix: &str) -> Option<(f32, bool)> {
+    let mut edited = value;
+    let r = ui.add_sized(
+        [if suffix.is_empty() { 52.0 } else { 64.0 }, 24.0],
+        egui::DragValue::new(&mut edited)
+            .update_while_editing(false)
+            .custom_parser(aurora_i18n::parse_number)
+            .custom_formatter(|v, _| factor_text(v as f32))
+            .speed(speed)
+            .max_decimals(3)
+            .suffix(suffix)
+            .range(bounds.clone()),
+    );
+    let edited = if edited.is_finite() {
+        edited.clamp(*bounds.start(), *bounds.end())
+    } else {
+        value
+    };
+    let done = r.drag_stopped() || !r.dragged();
+    ((edited - value).abs() > 1e-4 || r.drag_stopped()).then_some((edited, done))
+}
+
+fn reveal_button(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, enabled: bool) -> bool {
+    widgets::action_button_if(ui, p, "focus-centered", label, ActionKind::Flat, egui::vec2(0.0, 28.0), enabled)
+        .on_hover_text(hint)
+        .clicked()
+}
+
+impl App {
+    /// Whether the bar shows: the setting, or the variable of this launch.
+    fn lod_repair_bar_shown(&self) -> bool {
+        self.settings.lod_test_bar || self.lod_repair_bar.shown
+    }
+
+    /// The repair and the lighter high levels as drawn: the settings, or the
+    /// pair of this launch (`State::launch`).
+    pub(super) fn lod_options(&self) -> (bool, bool) {
+        self.lod_repair_bar
+            .launch
+            .unwrap_or((self.settings.lod_repair, self.settings.lod_lighten))
+    }
+
+    /// Changes the two: the pair of this launch when there is one, the
+    /// settings otherwise. Whether the settings changed, and are to be saved.
+    pub(super) fn choose_lod_options(&mut self, repair: bool, lighten: bool) -> bool {
+        if let Some(launch) = &mut self.lod_repair_bar.launch {
+            *launch = (repair, lighten);
+            return false;
+        }
+        self.settings.lod_repair = repair;
+        self.settings.lod_lighten = lighten;
+        true
+    }
+
+    /// The bar, and what its controls do.
+    pub(super) fn show_lod_repair_bar(&mut self, ctx: &egui::Context, palette: &Palette) {
+        if !self.lod_repair_bar_shown() {
+            return;
+        }
+        let (repair, lighten) = self.lod_options();
+        let now = Shown {
+            repair,
+            lighten,
+            factor: self.settings.lod_factor,
+            repaired: self.scene.lod_repair_objects().len(),
+            lightened: self.scene.lod_lightened_objects().len(),
+            worn_original: self.settings.lod_worn_original,
+            worn_distance: self.settings.lod_worn_distance,
+        };
+        if let Some(&ms) = self.perf.frame_ms.back() {
+            let gpu = self.last_render.gpu_ms;
+            self.lod_repair_bar
+                .frame(mode(now.repair, now.lighten), now.factor, ms, self.last_render.triangles, gpu);
+            let r = crate::scene::meshes::MeshStreamer::repairs();
+            let levels = r.rebuilt + r.reshaped + r.retextured + r.lightened + r.kept + r.high_lightened + r.high_kept;
+            let at = Instant::now();
+            self.lod_repair_bar.note(at, ms, r.ms + r.high_ms, levels);
+            if self.lod_repair_bar.log_due(at) {
+                self.log_lod_repair_bar(&now);
+            }
+        }
+        let mut save = true;
+        match show(ctx, palette, &self.lod_repair_bar, &now) {
+            Some(Action::Repair) => save = self.choose_lod_options(!now.repair, now.lighten),
+            Some(Action::Lighten) => save = self.choose_lod_options(now.repair, !now.lighten),
+            Some(Action::Reveal(lightened)) => {
+                self.lod_repair_bar.reveal(Instant::now(), lightened);
+                save = false;
+            }
+            Some(Action::WornOriginal) => {
+                self.settings.lod_worn_original = !now.worn_original;
+                self.lod_repair_bar.remeasure();
+            }
+            Some(Action::WornDistance(value, done)) => {
+                self.settings.lod_worn_distance = value;
+                self.lod_repair_bar.remeasure();
+                save = done;
+            }
+            None => save = false,
+        }
+        if save {
+            self.settings.save();
+        }
+        if self.lod_repair_bar.revealing(Instant::now()).is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The bar's measures in the log, every `RECENT`: the mode shown, the
+    /// means of each mode measured, and the jobs and long frames of the
+    /// last seconds, to read a test on the grid afterwards.
+    fn log_lod_repair_bar(&self, now: &Shown) {
+        let state = &self.lod_repair_bar;
+        let modes: Vec<String> = [(3usize, "both"), (1, "repaired"), (2, "lightened"), (0, "uploaded")]
+            .into_iter()
+            .filter(|(m, _)| state.costs[*m].measured())
+            .map(|(m, name)| {
+                let c = &state.costs[m];
+                format!(
+                    "{name} (factor {}) {:.1} fps, gpu {}, {:.0} triangles",
+                    c.factor,
+                    1000.0 / c.ms.max(0.01),
+                    if c.gpu_measured() {
+                        format!("{:.2} ms", c.gpu_ms)
+                    } else {
+                        "-".to_owned()
+                    },
+                    c.triangles
+                )
+            })
+            .collect();
+        let r = state.recently().unwrap_or_default();
+        log::info!(
+            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}); \
+             means: {}; last {:.0} s: {:.0} ms of mesh jobs, {} levels, {} frames over {SLOW_MS} ms, longest {:.0} ms",
+            mode(now.repair, now.lighten),
+            now.repair,
+            now.lighten,
+            now.factor,
+            if now.worn_original {
+                format!("{} m", now.worn_distance)
+            } else {
+                "off".to_owned()
+            },
+            if modes.is_empty() {
+                "none yet".to_owned()
+            } else {
+                modes.join("; ")
+            },
+            r.seconds,
+            r.jobs_ms,
+            r.levels,
+            r.slow,
+            r.worst
+        );
+    }
+
+    /// The objects that flash now, for the scene's face selection overlay
+    /// (every face of each): those drawn with a repaired level, or from a
+    /// lighter high level.
+    pub(super) fn lod_repair_revealed(&self) -> Vec<usize> {
+        if !self.lod_repair_bar_shown() {
+            return Vec::new();
+        }
+        match self.lod_repair_bar.revealing(Instant::now()) {
+            Some(false) => self.scene.lod_repair_objects(),
+            Some(true) => self.scene.lod_lightened_objects(),
+            None => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each mode keeps the mean of the frames drawn with it, the first ones
+    /// after a switch left out.
+    #[test]
+    fn each_mode_is_measured_while_it_is_shown() {
+        let mut state = State {
+            shown: true,
+            ..Default::default()
+        };
+        let (both, uploaded) = (mode(true, true), mode(false, false));
+        assert_eq!((both, mode(true, false), mode(false, true), uploaded), (3, 1, 2, 0));
+        for _ in 0..SETTLE {
+            state.frame(both, 2.0, 100.0, 9_000_000, None);
+        }
+        assert!(!state.costs[both].measured());
+        for _ in 0..50 {
+            state.frame(both, 2.0, 10.0, 1_000_000, None);
+        }
+        assert!((state.costs[both].ms - 10.0).abs() < 1e-3 && (state.costs[both].triangles - 1e6).abs() < 1.0);
+        assert!(!state.costs[uploaded].measured());
+        // another mode: its own mean, the switch left out
+        state.frame(uploaded, 4.0, 500.0, 0, None);
+        for _ in 0..SETTLE + 20 {
+            state.frame(uploaded, 4.0, 20.0, 3_000_000, None);
+        }
+        assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3 && (state.costs[uploaded].triangles - 3e6).abs() < 1.0);
+        assert_eq!((state.costs[both].factor, state.costs[uploaded].factor), (2.0, 4.0));
+        assert!((state.costs[both].ms - 10.0).abs() < 1e-3);
+        assert!(!state.costs[1].measured() && !state.costs[2].measured());
+        // the close-up of avatars changes what the lighter levels draw
+        state.remeasure();
+        assert!(!state.costs[both].measured() && state.costs[uploaded].measured());
+        state.frame(uploaded, 4.0, 500.0, 0, None);
+        assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3, "the mode settles again");
+        for _ in 0..SETTLE {
+            state.frame(uploaded, 4.0, 20.0, 3_000_000, None);
+        }
+        // a frame without a time counts for nothing, nor a mode there is not
+        state.frame(uploaded, 4.0, f32::NAN, 5, None);
+        state.frame(uploaded, 4.0, 0.0, 5, None);
+        assert!((state.costs[uploaded].triangles - 3e6).abs() < 1.0);
+        state.frame(9, 4.0, 10.0, 5, None);
+    }
+
+    /// Another level of detail factor draws other levels: the mode settles
+    /// again and its means start over.
+    #[test]
+    fn a_mode_is_measured_again_at_another_factor() {
+        let mut state = State::default();
+        for _ in 0..SETTLE + 10 {
+            state.frame(0, 4.0, 20.0, 3_000_000, None);
+        }
+        assert!(state.costs[0].measured());
+        for _ in 0..SETTLE {
+            state.frame(0, 2.0, 99.0, 9_000_000, None);
+        }
+        assert!((state.costs[0].ms - 20.0).abs() < 1e-3, "the frames after the change are left out");
+        state.frame(0, 2.0, 10.0, 1_000_000, None);
+        assert_eq!(state.costs[0].factor, 2.0);
+        assert!((state.costs[0].ms - 10.0).abs() < 1e-3 && (state.costs[0].triangles - 1e6).abs() < 1.0);
+    }
+
+    /// The graphics card's time is a mean of the frames that have one; a
+    /// time that is not a number counts for nothing.
+    #[test]
+    fn each_mode_keeps_the_time_of_the_graphics_card() {
+        let mut state = State::default();
+        for _ in 0..SETTLE {
+            state.frame(3, 2.0, 16.7, 1_000, Some(9.0));
+        }
+        assert!(!state.costs[3].gpu_measured());
+        state.frame(3, 2.0, 16.7, 1_000, None);
+        assert!(state.costs[3].measured() && !state.costs[3].gpu_measured());
+        for gpu in [Some(4.0), Some(f32::NAN), Some(f32::INFINITY), Some(-1.0), Some(6.0)] {
+            state.frame(3, 2.0, 16.7, 1_000, gpu);
+        }
+        assert!((state.costs[3].gpu_ms - 5.0).abs() < 1e-4, "{}", state.costs[3].gpu_ms);
+    }
+
+    /// The line of the jobs looks back `RECENT`: the processor time and the
+    /// levels in that while, the frames longer than `SLOW_MS` and the
+    /// longest.
+    #[test]
+    fn the_jobs_and_the_long_frames_of_the_last_seconds() {
+        let mut state = State::default();
+        let start = Instant::now();
+        assert!(state.recently().is_none());
+        state.note(start, 16.0, 100.0, 10);
+        assert!(state.recently().is_none());
+        state.note(start + Duration::from_secs(2), 80.0, 400.0, 25);
+        state.note(start + Duration::from_secs(4), f32::NAN, 450.0, 26);
+        state.note(start + Duration::from_secs(6), 60.0, 500.0, 30);
+        let r = state.recently().expect("frames");
+        assert_eq!((r.seconds, r.jobs_ms, r.levels, r.slow, r.worst), (6.0, 400.0, 20, 2, 80.0));
+        // the first frames leave the window
+        state.note(start + Duration::from_secs(13), 16.0, 500.0, 30);
+        let r = state.recently().expect("frames");
+        assert_eq!((r.seconds, r.jobs_ms, r.levels, r.slow, r.worst), (9.0, 50.0, 4, 1, 60.0));
+        // written to the log once in a while
+        assert!(state.log_due(start));
+        assert!(!state.log_due(start + Duration::from_secs(3)));
+        assert!(state.log_due(start + RECENT));
+    }
+
+    #[test]
+    fn the_objects_flash_for_a_moment() {
+        let mut state = State::default();
+        let now = Instant::now();
+        assert!(state.revealing(now).is_none() && state.pulse(now, false).is_none());
+        state.reveal(now, true);
+        assert_eq!(state.revealing(now + REVEAL / 2), Some(true));
+        assert!(state.pulse(now + REVEAL / 6, false).is_some_and(|v| v > 0.4));
+        assert_eq!(state.pulse(now + REVEAL / 2, true), Some(0.3));
+        assert!(state.revealing(now + REVEAL).is_none() && state.pulse(now + REVEAL, false).is_none());
+        // the other button takes over
+        state.reveal(now, false);
+        assert_eq!(state.revealing(now), Some(false));
+    }
+
+    #[test]
+    fn counts_are_short() {
+        assert_eq!(short_count(820.0), aurora_i18n::integer(820));
+        assert!(short_count(356_400.0).ends_with(" k"));
+        assert!(short_count(1_840_000.0).ends_with(" M"));
+        assert_eq!(cost_text(&Cost::default()).0, "–");
+        assert_eq!(factor_text(2.0), "2");
+        assert_eq!(factor_text(2.5), aurora_i18n::number(2.5, 1));
+        assert_eq!(factor_text(2.3), aurora_i18n::number(2.3, 1));
+        assert_eq!(factor_text(1.125), aurora_i18n::number(1.125, 3));
+    }
+}

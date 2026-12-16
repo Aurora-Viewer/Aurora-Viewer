@@ -357,19 +357,8 @@ impl Editor {
                                 .map(|(name, _)| name.clone())
                                 .or_else(|| {
                                     map.map(|id| {
-                                        world
-                                            .inventory
-                                            .items
-                                            .values()
-                                            .find(|it| it.asset_id == id)
-                                            .map(|it| it.name.clone())
-                                            .unwrap_or_else(|| {
-                                                if copy_uuid {
-                                                    id.to_string()
-                                                } else {
-                                                    aurora_i18n::tr!("resource-preview-map-protected").into()
-                                                }
-                                            })
+                                        rules::asset_label(&world.inventory, id, god)
+                                            .unwrap_or_else(|| aurora_i18n::tr!("resource-preview-map-protected").into())
                                     })
                                 })
                                 .unwrap_or_else(|| aurora_i18n::tr!("import-no-map").into()),
@@ -711,6 +700,8 @@ mod tests {
     fn local_material_maps_save_roundtrip_reopen_and_save_as_without_uploading() {
         let mut ui = crate::ui::texture_picker::tests::PickerUi::new();
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(5);
+        world.inventory.owner = world.agent_id;
         let local = Uuid::from_u128(90);
         world.local_assets.insert(local, ("Local map.png".into(), false));
         let item = aurora_net::inventory::InvItem {
@@ -871,31 +862,36 @@ mod tests {
     }
     #[test]
     fn only_fully_permissive_textures_fill_a_map() {
+        let inv = crate::world::inventory::Inventory {
+            owner: Uuid::from_u128(5),
+            ..Default::default()
+        };
         let texture = |asset_type, owner_mask| aurora_net::inventory::InvItem {
             asset_type,
+            owner: inv.owner,
             owner_mask,
             ..Default::default()
         };
         let full = rules::COPY | rules::MODIFY | rules::TRANSFER;
-        assert!(map_source(&Default::default(), &texture(0, full), false));
-        assert!(map_source(&Default::default(), &texture(0, rules::COPY | rules::TRANSFER), false));
-        assert!(!map_source(&Default::default(), &texture(0, rules::COPY | rules::MODIFY), false));
-        assert!(!map_source(
-            &Default::default(),
-            &texture(0, rules::MODIFY | rules::TRANSFER),
-            false
-        ));
-        assert!(!map_source(&Default::default(), &texture(7, full), false));
+        assert!(map_source(&inv, &texture(0, full), false));
+        assert!(map_source(&inv, &texture(0, rules::COPY | rules::TRANSFER), false));
+        assert!(!map_source(&inv, &texture(0, rules::COPY | rules::MODIFY), false));
+        assert!(!map_source(&inv, &texture(0, rules::MODIFY | rules::TRANSFER), false));
+        assert!(!map_source(&inv, &texture(7, full), false));
         // a god's picker takes any texture (LLMaterialEditor::postBuild)
-        assert!(map_source(&Default::default(), &texture(0, rules::MODIFY), true));
+        assert!(map_source(&inv, &texture(0, rules::MODIFY), true));
     }
     #[test]
     fn a_picker_choice_fills_a_map_under_the_same_rule() {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(5);
+        world.inventory.owner = world.agent_id;
+        let agent = world.agent_id;
         let item = |n: u128, owner_mask| aurora_net::inventory::InvItem {
             id: Uuid::from_u128(0xe100 + n),
             asset_id: Uuid::from_u128(0xe200 + n),
             asset_type: 0,
+            owner: agent,
             owner_mask,
             ..Default::default()
         };

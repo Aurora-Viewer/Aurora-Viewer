@@ -270,7 +270,7 @@ pub(super) fn confirmation(ctx: &egui::Context, p: &Palette, world: &World, st: 
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(aurora_i18n::tr!("outfit-json-confirm", name = pending.backup.name.as_str()));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("outfit-json-confirm", name = pending.backup.name.as_str()));
         ui.label(aurora_i18n::tr!("outfit-json-name"));
         let response = ui.add(
             egui::TextEdit::singleline(&mut pending.name)
@@ -314,7 +314,7 @@ pub(super) fn confirmation(ctx: &egui::Context, p: &Palette, world: &World, st: 
             }
         } else if pending.resolved.links.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new(aurora_i18n::tr!("outfit-json-empty")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("outfit-json-empty")).color(p.warn));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {

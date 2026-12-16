@@ -163,11 +163,7 @@ fn vram_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot, out: &mut Vec<Action>
         // the texture budget's steps, lit up to the pressure
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
         let cy = rect.center().y;
-        let label = if t.pressure > 0 {
-            tr!("monitor-reduction", step = i64::from(t.pressure), steps = i64::from(t.max_pressure))
-        } else {
-            tr!("monitor-no-reduction").to_owned()
-        };
+        let label = super::overview::texture_step_label(t);
         let font = egui::FontId::proportional(draw::BODY);
         let g = ui.painter().layout_no_wrap(label, font.clone(), p.ink);
         let gx = rect.right() - g.size().x;
@@ -180,7 +176,13 @@ fn vram_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot, out: &mut Vec<Action>
             ui.painter().rect_filled(
                 r,
                 crate::ui::widgets::inner_radius(ui.visuals()),
-                if on { p.warn } else { p.raised },
+                // (the accent while the window stepped back gives the
+                // memory back on purpose: not a warning)
+                match (on, t.stepped_back.is_some()) {
+                    (true, true) => p.violet,
+                    (true, false) => p.warn,
+                    (false, _) => p.raised,
+                },
             );
         }
         crate::ui::widgets::paint_elided(ui, tr!("ui-perf-texture-budget"), egui::pos2(rect.left(), cy), 120.0, font, p.muted);

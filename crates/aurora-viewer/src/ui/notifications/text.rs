@@ -53,16 +53,49 @@ pub(super) fn person_body(
     links: &[NameLink],
     scope: crate::world::names::NameScope,
 ) -> Option<NameTarget> {
+    emoji_body(ui, p, emoji, text, links, 12.0, p.muted, false, scope)
+}
+
+/// Script messages use the same name targets and activation as plain notices.
+pub(crate) fn show_emoji(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
+    text: &str,
+    links: &[NameLink],
+    size: f32,
+    color: Color32,
+    scope: crate::world::names::NameScope,
+) {
+    if text.chars().any(|c| emoji.has(c)) {
+        emoji_body(ui, p, emoji, text, links, size, color, true, scope);
+    } else {
+        show(ui, p, text, links, size, color, false, true, scope);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emoji_body(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
+    text: &str,
+    links: &[NameLink],
+    size: f32,
+    color: Color32,
+    activate: bool,
+    scope: crate::world::names::NameScope,
+) -> Option<NameTarget> {
     let spans = spans(text, links);
     if spans.is_empty() {
-        emoji.rich_text(ui, text, 12.0, p.muted, false);
+        emoji.rich_text(ui, text, size, color, false);
         return None;
     }
     let mut hovered = None;
-    crate::ui::emoji::text_rows(ui, 12.0, |ui| {
+    crate::ui::emoji::text_rows(ui, size, |ui| {
         let mut at = 0;
         for (range, target) in spans {
-            emoji.inline(ui, &text[at..range.start], 12.0, p.muted, false);
+            emoji.inline(ui, &text[at..range.start], size, color, false);
             let name = &text[range.clone()];
             hovered = hovered.or(show(
                 ui,
@@ -72,15 +105,15 @@ pub(super) fn person_body(
                     name: name.to_owned(),
                     target,
                 }],
-                12.0,
-                p.muted,
+                size,
+                color,
                 false,
-                false,
+                activate,
                 scope,
             ));
             at = range.end;
         }
-        emoji.inline(ui, &text[at..], 12.0, p.muted, false);
+        emoji.inline(ui, &text[at..], size, color, false);
     });
     hovered
 }
@@ -342,6 +375,7 @@ mod tests {
                             images: &HashMap::new(),
                             emoji: &mut emoji,
                             hidden: false,
+                            scripts_in_view: false,
                             message_seconds: 30.0,
                             tip_seconds: 10.0,
                             restart: None,

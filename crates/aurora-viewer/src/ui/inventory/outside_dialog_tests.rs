@@ -147,7 +147,11 @@ impl Viewer {
 }
 
 fn delete() -> EditDialog {
-    EditDialog::Delete(vec![Uuid::from_u128(8100)], false)
+    EditDialog::Delete {
+        ids: vec![Uuid::from_u128(8100)],
+        purge: false,
+        from_places: false,
+    }
 }
 
 fn delete_title() -> String {
@@ -179,7 +183,10 @@ fn a_delete_confirmation_asked_outside_shows_over_that_window() {
     crate::outside::focus_for_test(&viewer.ctx, None);
     viewer.frame(Vec::new());
     assert_eq!(count(&viewer.outside().1, &title), 1);
-    assert!(matches!(viewer.st.dialog, Some(EditDialog::Delete(..))), "it waits for an answer");
+    assert!(
+        matches!(viewer.st.dialog, Some(EditDialog::Delete { .. })),
+        "it waits for an answer"
+    );
     // the keys of the viewer's window do not answer it
     viewer.frame(vec![escape()]);
     assert!(viewer.st.dialog.is_some(), "Escape in the viewer's window leaves it");

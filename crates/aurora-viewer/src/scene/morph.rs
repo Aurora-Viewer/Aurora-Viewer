@@ -37,7 +37,6 @@ use aurora_render::Vertex;
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-
 /// NORMAL_SOFTEN_FACTOR (llpolymorph.cpp): a morph bends the normals less
 /// than it moves the vertices.
 const NORMAL_SOFTEN_FACTOR: f32 = 0.65;
@@ -128,31 +127,33 @@ pub fn part_weights(part: &AvatarPart, weights: &HashMap<i32, f32>) -> Option<(V
 /// The part with each of its morphs applied at its weight (`weights`
 /// parallel to `part.morphs`), and its bounds.
 pub fn morphed(part: &AvatarPart, weights: &[f32]) -> (FaceGeom, Vec3, Vec3) {
-    let mut positions: Vec<Vec3> = part.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
-    // the "scaled normals" of LLPolyMesh: summed without being normalised
-    let mut normals = part.normals.clone();
-    let mut uvs: Vec<[f32; 2]> = part.vertices.iter().map(|v| v.uv).collect();
+    // A delta changes position, unnormalized normal and UV together.
+    // Keep each vertex's running totals adjacent and visit morphs in file order.
+    let mut data: Vec<_> = part
+        .vertices
+        .iter()
+        .zip(&part.normals)
+        .map(|(v, &n)| (Vec3::from_array(v.pos), n, v.uv))
+        .collect();
     for (m, &w) in part.morphs.iter().zip(weights) {
         if w == 0.0 || !w.is_finite() {
             continue;
         }
-        for (i, &v) in m.vertices.iter().enumerate() {
-            let v = v as usize;
-            let (Some(p), Some(n), Some(uv)) = (positions.get_mut(v), normals.get_mut(v), uvs.get_mut(v)) else {
+        let nw = w * NORMAL_SOFTEN_FACTOR;
+        for (((&v, &dp), &dn), &duv) in m.vertices.iter().zip(&m.d_positions).zip(&m.d_normals).zip(&m.d_uvs) {
+            let Some((p, n, uv)) = data.get_mut(v as usize) else {
                 continue;
             };
-            *p += m.d_positions[i] * w;
-            *n += m.d_normals[i] * (w * NORMAL_SOFTEN_FACTOR);
-            uv[0] += m.d_uvs[i][0] * w;
-            uv[1] += m.d_uvs[i][1] * w;
+            *p += dp * w;
+            *n += dn * nw;
+            uv[0] += duv[0] * w;
+            uv[1] += duv[1] * w;
         }
     }
     let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-    let vertices = positions
+    let vertices = data
         .iter()
-        .zip(&normals)
-        .zip(&uvs)
-        .map(|((p, n), uv)| {
+        .map(|(p, n, uv)| {
             min = min.min(*p);
             max = max.max(*p);
             Vertex::new(p.to_array(), n.normalize_or(Vec3::Z).to_array(), *uv)
@@ -258,6 +259,33 @@ mod tests {
             assert!(seen.insert(keys), "each demo avatar has its own shape");
         }
         assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn weighted_corners_follow_the_file_order_exactly() {
+        let lib = AvatarLibrary::load();
+        let head = part(&lib, "head");
+        let weights: Vec<_> = (0..head.morphs.len()).map(|i| (i % 7) as f32 * 0.13 - 0.3).collect();
+        let (geom, ..) = morphed(head, &weights);
+        for v in (0..head.vertices.len()).step_by(97) {
+            let base = head.vertices[v];
+            let (mut p, mut n, mut uv) = (Vec3::from_array(base.pos), head.normals[v], base.uv);
+            for (m, &w) in head.morphs.iter().zip(&weights) {
+                for (i, &id) in m.vertices.iter().enumerate() {
+                    if id as usize == v {
+                        p += m.d_positions[i] * w;
+                        n += m.d_normals[i] * (w * NORMAL_SOFTEN_FACTOR);
+                        uv[0] += m.d_uvs[i][0] * w;
+                        uv[1] += m.d_uvs[i][1] * w;
+                    }
+                }
+            }
+            let expected = Vertex::new(p.to_array(), n.normalize_or(Vec3::Z).to_array(), uv);
+            let got = geom.vertices[v];
+            assert_eq!(got.pos.map(f32::to_bits), expected.pos.map(f32::to_bits));
+            assert_eq!(got.normal, expected.normal);
+            assert_eq!(got.uv.map(f32::to_bits), expected.uv.map(f32::to_bits));
+        }
     }
 
     #[test]

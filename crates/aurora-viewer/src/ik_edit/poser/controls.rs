@@ -4,8 +4,8 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
-//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
-//   newview/fsposeranimator.h
+//   newview/fsjointpose.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -17,6 +17,25 @@
 //! Pose operations and hand presets from app_settings/poses/hand_presets/*.xml.
 use super::*;
 use std::collections::HashMap;
+
+/// A number typed in a Poser field. The field's own parser takes only a dot,
+/// so that "3,85" kept the 3 and lost the rest (#3115): a comma is read as the
+/// decimal separator too, whatever the language, then the language's own
+/// separator and the dot as in the other fields (`aurora_i18n::parse_number`).
+pub(super) fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        // spaces anywhere, as in the default parser
+        .filter(|c| !c.is_whitespace())
+        // the special minus (U+2212) as a hyphen, and a comma as a dot
+        .map(|c| match c {
+            '\u{2212}' => '-',
+            ',' => '.',
+            c => c,
+        })
+        .collect();
+    aurora_i18n::parse_number(&text)
+}
 
 fn reflected(q: Quat) -> Quat {
     Quat::from_xyzw(-q.x, q.y, -q.z, q.w)
@@ -39,6 +58,8 @@ impl Editor {
         // Viewer's loop over FSFloaterPoser::getUiSelectedPoserJoints
         let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
         let reset = self.reset_joints();
+        let release = self.poser.export_on_screen();
+        let mut held: Vec<usize> = Vec::new();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return;
         };
@@ -119,7 +140,29 @@ impl Editor {
                         pose.locks.remove(&b);
                     }
                 }
+                // while the pose shows what an export writes, a lock holds
+                // only a chain that exports in full (`release_changed`):
+                // say why the others did not take, and which joints of
+                // their chains still follow the animation
+                if lock && release {
+                    pose.release_changed(rig);
+                    for &b in chosen.iter().filter(|b| !pose.locks.contains_key(b)) {
+                        for joint in pose.lock_holders(rig, b) {
+                            if !held.contains(&joint) {
+                                held.push(joint);
+                            }
+                        }
+                    }
+                }
             }
+        }
+        // a counterpart that now exports in full no longer holds the pose
+        // the locks of its chain were read on
+        pose.forget_locks_since(rig, &before);
+        if !held.is_empty() {
+            let joints: Vec<String> = held.iter().map(|&b| bones::sided_label(&rig.canonical_names[b])).collect();
+            let joints = joints.join(", ");
+            self.poser.storage.message = Some(aurora_i18n::tr!("poser-lock-needs-export", joints = joints.as_str()).to_string());
         }
         self.refresh = true;
     }
@@ -153,6 +196,7 @@ impl Editor {
         };
         session.checkpoint();
         let pose = Arc::make_mut(&mut session.pose);
+        let mut released = vec![false; rig.len()];
         for (name, xyz) in preset {
             let applies = match left {
                 Some(true) => name.ends_with("Left"),
@@ -165,10 +209,12 @@ impl Editor {
                 // FSPoserAnimator::translateRotationToQuaternion: the curled
                 // presets (Fist, Point) were up to 105° off in Z-Y-X (#3602)
                 pose.rotations[bone] = Quat::from_euler(EulerRot::XYZ, xyz[0], xyz[1], xyz[2]);
+                released[bone] = !pose.exports_in_full(rig, bone);
                 pose.origin[bone] = rig.local_rot[bone];
                 pose.locks.remove(&bone);
             }
         }
+        pose.forget_locks(rig, &released);
         self.refresh = true;
     }
     /// The selected joint: its name and Bento code, its own actions (world
@@ -177,9 +223,8 @@ impl Editor {
     /// The X / Y / Z sliders of the selected joint for the transform
     /// (`joint_value`'s units), as in the full window and the compact
     /// window's joint row; a right click puts an axis back. True when one
-    /// changed: `apply_joint_value` then sets it. `base_point` is the joint's
-    /// starting place, for Position.
-    pub(super) fn axis_sliders(&self, ui: &mut egui::Ui, p: &Palette, value: &mut Vec3, base_point: Option<Vec3>, bone_name: &str) -> bool {
+    /// changed: `apply_joint_value` then sets it.
+    pub(super) fn axis_sliders(&self, ui: &mut egui::Ui, p: &Palette, value: &mut Vec3, bone_name: &str) -> bool {
         let mut edited = false;
         // below the last decimal shown: 0, never -0
         let zero = if self.poser.transform == 0 { 0.005 } else { 0.00005 };
@@ -205,20 +250,16 @@ impl Editor {
                 // frames or add another undo step when a gizmo drag ends.
                 let response = if fine_position {
                     // An absolute track moves the lip as soon as it is pressed.
-                    // A relative field starts at the displayed position (or delta)
-                    // and moves a tenth of a millimetre per logical pixel.
-                    let center = if self.poser.delta {
-                        0.0
-                    } else {
-                        base_point.unwrap_or_default()[axis]
-                    };
+                    // A relative field starts at the displayed change and
+                    // moves a tenth of a millimetre per logical pixel.
                     ui.add(
                         egui::DragValue::new(&mut value[axis])
                             .min_size(egui::vec2(ui.available_width(), ui.spacing().interact_size.y))
                             .speed(0.0001)
-                            .range(center - 5.0..=center + 5.0)
+                            .range(-5.0..=5.0)
                             .clamp_existing_to_range(false)
                             .fixed_decimals(4)
+                            .custom_parser(typed_number)
                             .suffix(unit),
                     )
                     .on_hover_text(aurora_i18n::tr!("poser-face-position-drag"))
@@ -227,6 +268,7 @@ impl Editor {
                         egui::Slider::new(&mut value[axis], range)
                             .clamping(egui::SliderClamping::Edits)
                             .step_by(if self.poser.transform == 0 { 0.01 } else { 0.001 })
+                            .custom_parser(typed_number)
                             .suffix(unit)
                             .max_decimals(if self.poser.transform == 0 { 2 } else { 4 })
                             // a tiny negative reads 0, never -0
@@ -237,11 +279,7 @@ impl Editor {
                 };
                 edited |= response.changed();
                 if response.secondary_clicked() {
-                    value[axis] = match self.poser.transform {
-                        1 if !self.poser.delta => base_point.unwrap_or(Vec3::ZERO)[axis],
-                        2 => 1.0,
-                        _ => 0.0,
-                    };
+                    value[axis] = if self.poser.transform == 2 { 1.0 } else { 0.0 };
                     edited = true;
                 }
             });
@@ -257,16 +295,10 @@ impl Editor {
         };
         let base = session.base.clone();
         let scale_signs = session.pose.scales[bone].signum();
-        let base_point = (self.poser.transform == 1).then(|| base.matrices(rig, frame.model)[bone].w_axis.truncate());
         let mut set_angles = None;
         if self.poser.transform == 1 {
-            self.position = value
-                + if self.poser.delta {
-                    base_point.unwrap_or(Vec3::ZERO)
-                } else {
-                    Vec3::ZERO
-                };
-            self.commit_poser_manipulation(rig, frame, false);
+            // counted on the pose the move starts from
+            self.commit_poser_edit(rig, frame, false, Some(value));
             self.refresh = true;
         } else if self.poser.transform == 2 {
             self.set_pose_scale(
@@ -281,6 +313,7 @@ impl Editor {
         } else {
             // the joints selected with it follow the change (`together`)
             let followers = self.followers();
+            let release = self.poser.export_on_screen();
             let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
                 return;
             };
@@ -289,11 +322,12 @@ impl Editor {
                 self.poser.drag_checkpoint = true;
             }
             let before = session.pose.clone();
-            let pose = Arc::make_mut(&mut session.pose);
+            let mut edited = (*before).clone();
+            let pose = &mut edited;
             let change = match self.poser.transform {
                 0 => {
                     let q = Quat::from_euler(EulerRot::ZYX, value.z.to_radians(), value.y.to_radians(), value.x.to_radians());
-                    pose.rotations[bone] = if self.poser.delta { base.rotations[bone] * q } else { q };
+                    pose.rotations[bone] = (before.origin[bone] * q).normalize();
                     set_angles = Some(q);
                     together::Change::Rotate
                 }
@@ -318,48 +352,52 @@ impl Editor {
                     }
                 }
             }
+            if release {
+                // a value is the joint's own change, which the export
+                // writes on the rest rotation: shown as exported, the joint
+                // keeps the value it was given (FSJointPose::
+                // setPublicRotation zeroes the base and keeps the rotation
+                // set, indra/newview/fsjointpose.cpp, originally LGPL 2.1)
+                edited.release_changed(rig);
+            }
+            data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, None);
             self.refresh = true;
         }
         if let Some(rotation) = set_angles {
             self.poser.angles = Some(Angles {
                 subject: self.poser.subject,
                 bone,
-                delta: self.poser.delta,
                 rotation,
                 degrees: value,
             });
         }
     }
     /// The X / Y / Z the transform shows for `bone`: degrees for Rotation
-    /// (parent frame), metres for Position (avatar frame), times for Scale;
-    /// from the starting pose when `delta`. Shared by the full window's
-    /// fields and the compact window's readout.
+    /// (the joint's own frame), metres for Position (avatar frame), both
+    /// as the change the export writes (`data::reference`); times for
+    /// Scale, from the starting pose when `delta`. Shared by the full
+    /// window's fields and the compact window's readout.
     pub(super) fn joint_value(&self, rig: &Rig, frame: &Frame, bone: usize) -> Option<Vec3> {
         let session = self.poser.sessions.get(&self.poser.subject)?;
-        let (pose, base) = (&session.pose, &session.base);
+        let pose = &session.pose;
+        let base = &session.base;
         Some(match self.poser.transform {
             0 => {
-                let q = if self.poser.delta {
-                    base.rotations[bone].inverse() * pose.rotations[bone]
-                } else {
-                    pose.rotations[bone]
-                };
+                let q = (pose.origin[bone].inverse() * pose.rotations[bone]).normalize();
                 // the angles the sliders set, while the joint keeps them
-                if let Some(a) = self.poser.angles.filter(|a| {
-                    a.subject == self.poser.subject && a.bone == bone && a.delta == self.poser.delta && a.rotation.dot(q).abs() > 1.0 - 1e-6
-                }) {
+                if let Some(a) = self
+                    .poser
+                    .angles
+                    .filter(|a| a.subject == self.poser.subject && a.bone == bone && a.rotation.dot(q).abs() > 1.0 - 1e-6)
+                {
                     return Some(a.degrees);
                 }
                 let (z, y, x) = q.to_euler(EulerRot::ZYX);
                 Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI
             }
             1 => {
-                let point = pose.matrices(rig, frame.model)[bone].w_axis.truncate();
-                if self.poser.delta {
-                    point - base.matrices(rig, frame.model)[bone].w_axis.truncate()
-                } else {
-                    point
-                }
+                pose.matrices(rig, frame.model)[bone].w_axis.truncate()
+                    - data::reference(base, pose).matrices(rig, frame.model)[bone].w_axis.truncate()
             }
             // a mirrored axis (a shape slider's) shows its size, and keeps
             // its sign when edited
@@ -479,8 +517,7 @@ impl Editor {
             return;
         };
         let pose = session.pose.clone();
-        let base = session.base.clone();
-        let base_point = (self.poser.transform == 1).then(|| base.matrices(rig, frame.model)[bone].w_axis.truncate());
+        let release = self.poser.export_on_screen();
         let Some(mut value) = self.joint_value(rig, frame, bone) else {
             return;
         };
@@ -533,12 +570,7 @@ impl Editor {
                     if self.poser.transform == 0 && response.dragged() {
                         let (pointer_delta, fine) = ui.input(|i| (i.pointer.delta(), i.modifiers.shift));
                         let d = trackball::drag_delta(pointer_delta, self.poser.sensitivity, fine);
-                        let local = trackball::rotate(&cam, parent, pose.rotations[bone], d);
-                        let q = if self.poser.delta {
-                            base.rotations[bone].inverse() * local
-                        } else {
-                            local
-                        };
+                        let q = ball_turn(rig, &pose, bone, &cam, parent, d, release);
                         let (z, y, x) = q.to_euler(EulerRot::ZYX);
                         value = Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI;
                         edited = true;
@@ -560,11 +592,15 @@ impl Editor {
             });
             ui.vertical(|ui| {
                 ui.add_space(TRACKBALL / 2.0 - 60.0);
-                edited |= self.axis_sliders(ui, p, &mut value, base_point, name);
-                ui.add_space(4.0);
-                // beside the trackball the column is narrow: the French and a
-                // larger font take two lines
-                widgets::switch_labeled_wrapped(ui, p, &mut self.poser.delta, aurora_i18n::tr!("poser-delta"));
+                edited |= self.axis_sliders(ui, p, &mut value, name);
+                // Rotation and Position always show the change
+                // (`data::reference`); a size holds nothing of the animation
+                if self.poser.transform == 2 {
+                    ui.add_space(4.0);
+                    // beside the trackball the column is narrow: the French and a
+                    // larger font take two lines
+                    widgets::switch_labeled_wrapped(ui, p, &mut self.poser.delta, aurora_i18n::tr!("poser-scale-change"));
+                }
             });
         });
         if edited {
@@ -586,6 +622,27 @@ impl Editor {
             }
         });
     }
+}
+/// The Rotation value (`Editor::joint_value`'s frame) a drag of the ball by
+/// `delta` gives `bone`: the camera's turn on the joint as `pose` shows it.
+/// With Also .bvh on (`release`) the turn is given to the joint as an export
+/// writes it, which `apply_joint_value` then shows: what the animation gave
+/// the joint has no part in the value.
+pub(super) fn ball_turn(
+    rig: &Rig,
+    pose: &SubjectPose,
+    bone: usize,
+    cam: &crate::build::geom::Cam,
+    parent: Quat,
+    delta: egui::Vec2,
+    release: bool,
+) -> Quat {
+    let (turned, origin) = if release {
+        (pose.authored_rotation(rig, bone), rig.local_rot[bone])
+    } else {
+        (pose.rotations[bone], pose.origin[bone])
+    };
+    (origin.inverse() * trackball::rotate(cam, parent, turned, delta)).normalize()
 }
 /// The trackball's side, its caption under it.
 const TRACKBALL: f32 = 200.0;

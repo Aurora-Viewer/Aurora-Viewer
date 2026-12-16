@@ -148,7 +148,7 @@ Sources: `llmaterialeditor.cpp`, `panel_gltf_material.xml`,
 - Four LODs: file, generation, reuse; counters and validation of the
   faces/instances, suffixes and search for the associated files.
   The window shows the preview to the right of the name, description and
-  destination fields; three sections, LOD, Collisions and Upload, sit below.
+  destination fields; three sections, LOD, Physics and Upload, sit below.
   The High LOD is shown by default, without a second level selector.
   Help texts, counters and statistics use the normal text size.
   In Upload, the options of the model and those of the upload take two

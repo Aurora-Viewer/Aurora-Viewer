@@ -143,7 +143,19 @@ fn in_use_path(root: &Path, version: &str) -> PathBuf {
 }
 
 /// The locks this process holds, kept until it exits.
-static HELD: std::sync::Mutex<Vec<(PathBuf, File)>> = std::sync::Mutex::new(Vec::new());
+static HELD: std::sync::Mutex<Vec<(PathBuf, Locked)>> = std::sync::Mutex::new(Vec::new());
+
+/// A file this process has locked, unlocked when dropped. Closing the file
+/// is not enough: the lock belongs to the open file (`flock`), and on Linux a
+/// program another thread is starting holds a copy of it until it runs, so
+/// the lock would stay for that moment and another claim would be refused.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 fn open_in_use(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
@@ -170,23 +182,23 @@ fn hold(root: &Path, version: &str) -> bool {
     if file.try_lock_shared().is_err() {
         return false;
     }
-    held.push((path, file));
+    held.push((path, Locked(file)));
     true
 }
 
 /// The pack of `version` no longer used by any viewer, this one included:
 /// removed or replaced while the returned lock is held.
-fn claim(root: &Path, version: &str) -> Option<File> {
+fn claim(root: &Path, version: &str) -> Option<Locked> {
     // this viewer is installing another build in its place
     release(root, version);
     let file = open_in_use(&in_use_path(root, version)).ok()?;
     file.try_lock().ok()?;
-    Some(file)
+    Some(Locked(file))
 }
 
 /// Two viewers started together download the pack once: the second one is
 /// told `Busy` and finds the folder later.
-fn lock(root: &Path) -> Result<File> {
+fn lock(root: &Path) -> Result<Locked> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -194,7 +206,7 @@ fn lock(root: &Path) -> Result<File> {
         .truncate(false)
         .open(root.join(".lock"))?;
     file.try_lock().context("another viewer is installing the media plugins")?;
-    Ok(file)
+    Ok(Locked(file))
 }
 
 /// Download and extraction happen here; dropped, it leaves nothing behind.
@@ -338,10 +350,10 @@ mod tests {
     }
 
     /// Another viewer: a lock of its own on the file, as another process has.
-    fn other_viewer(root: &Path, version: &str) -> File {
+    fn other_viewer(root: &Path, version: &str) -> Locked {
         let file = open_in_use(&in_use_path(root, version)).expect("lock file");
         file.try_lock_shared().expect("shared lock");
-        file
+        Locked(file)
     }
 
     #[test]
@@ -382,6 +394,38 @@ mod tests {
         drop(other);
         HELD.lock().expect("held").retain(|(p, _)| !p.starts_with(&root));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A program started by another thread holds a copy of this viewer's open
+    /// files until it runs (between fork and exec): a lock given up by
+    /// closing its file stayed until then, and `claim` failed now and then.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_given_up_is_free_while_a_program_starts() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let root = temp_root();
+        let stop = Arc::new(AtomicBool::new(false));
+        let starter = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("true").status();
+                }
+            })
+        };
+        let mut refused = 0;
+        for _ in 0..2000 {
+            refused += usize::from(!hold(&root, "4"));
+            refused += usize::from(claim(&root, "4").is_none());
+        }
+        stop.store(true, Ordering::Relaxed);
+        starter.join().expect("starter");
+        HELD.lock().expect("held").retain(|(p, _)| !p.starts_with(&root));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(refused, 0, "a lock given up must be free at once");
     }
 
     #[test]

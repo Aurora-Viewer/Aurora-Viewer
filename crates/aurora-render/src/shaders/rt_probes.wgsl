@@ -171,10 +171,10 @@ fn ambient_at(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 }
 
 // What a surface of this roughness at `p` mirrors along `r` without a ray:
-// the probes' radiance (`shade_pbr`'s `env`), the sky's hemisphere without
-// probes.
+// the probes' radiance (`shade_pbr`'s `env`), the sky's (rt_light.wgsl
+// `sky_mirrored`) without probes.
 fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
-    let sky = hemisphere(lit, r);
+    let sky = sky_mirrored(lit, r, roughness);
     if (probe_set.enabled == 0u) {
         return sky;
     }

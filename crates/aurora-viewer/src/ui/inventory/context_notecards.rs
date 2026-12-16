@@ -293,7 +293,7 @@ pub(super) fn show(
                 .on_hover_text(aurora_i18n::tr!("common-close"))
                 .clicked();
         });
-        ui.label(aurora_i18n::tr!("inventory-menu-notecard-help"));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("inventory-menu-notecard-help"));
         ui.label(aurora_i18n::tr!("common-name-2"));
         ui.add(
             egui::TextEdit::singleline(&mut state.name)
@@ -301,7 +301,7 @@ pub(super) fn show(
                 .char_limit(63),
         );
         if !state.message.is_empty() {
-            ui.label(&state.message);
+            crate::ui::widgets::dialog_text(ui, &state.message);
         }
         ui.horizontal(|ui| {
             close |= ui.button(aurora_i18n::tr!("common-cancel")).clicked();

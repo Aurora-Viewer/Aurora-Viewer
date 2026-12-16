@@ -156,7 +156,10 @@ pub(super) fn show(
         {
             let title = aurora_i18n::tr!("ao-combine-existing", state = dialog.state.label());
             widgets::collapsing(ui, p, "ao_combine_existing", &title, !dialog.selected.is_empty(), |ui| {
-                ui.label(RichText::new(aurora_i18n::tr!("ao-combine-existing-help")).small().color(p.muted));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    RichText::new(aurora_i18n::tr!("ao-combine-existing-help")).small().color(p.muted),
+                );
                 egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                     for step in c.steps.iter().filter(|s| !s.group && s.members.len() == 1) {
                         let mut checked = dialog.selected.contains(&step.id);

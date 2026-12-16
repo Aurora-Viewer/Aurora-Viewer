@@ -1048,8 +1048,15 @@ fn denoise_final(@builtin(global_invocation_id) id: vec3<u32>) {
 // surface seen at a grazing angle two pixels apart, by a few percent.
 const UPSAMPLE_DEPTH_FALLOFF: f32 = 30.0;
 
+// (Written out, texel by texel: kept in arrays and gone through in loops,
+// the same work took an Apple GPU more than twice as long, as the world's
+// upscale did (rlva_resolution.wgsl). The operations and their order are
+// the loops'.)
 struct UpsampleTaps {
-    p: array<vec2<i32>, 4>,
+    p0: vec2<i32>,
+    p1: vec2<i32>,
+    p2: vec2<i32>,
+    p3: vec2<i32>,
     w: vec4<f32>,
 }
 
@@ -1064,27 +1071,44 @@ fn upsample_taps(px: vec2<i32>) -> UpsampleTaps {
     let f = p - floor(p);
     let full = vec2<i32>(textureDimensions(depth_tex));
     let z = view_depth(textureLoad(depth_tex, min(px, full - vec2<i32>(1)), 0));
-    let offsets = array<vec2<i32>, 4>(vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
-    let bilinear = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    let last = low - vec2<i32>(1);
     var t: UpsampleTaps;
-    var nearest = 0;
-    var nearest_rel = 1e30;
-    for (var i = 0; i < 4; i++) {
-        let q = clamp(base + offsets[i], vec2<i32>(0), low - vec2<i32>(1));
-        let rel = abs(textureLoad(depth_mips, q, 0).x - z) / max(z, 1e-4);
-        t.p[i] = q;
-        t.w[i] = bilinear[i] * exp(-rel * UPSAMPLE_DEPTH_FALLOFF);
-        if (rel < nearest_rel) {
-            nearest_rel = rel;
-            nearest = i;
-        }
-    }
+    t.p0 = clamp(base, vec2<i32>(0), last);
+    t.p1 = clamp(base + vec2<i32>(1, 0), vec2<i32>(0), last);
+    t.p2 = clamp(base + vec2<i32>(0, 1), vec2<i32>(0), last);
+    t.p3 = clamp(base + vec2<i32>(1, 1), vec2<i32>(0), last);
+    let rel0 = abs(textureLoad(depth_mips, t.p0, 0).x - z) / max(z, 1e-4);
+    let rel1 = abs(textureLoad(depth_mips, t.p1, 0).x - z) / max(z, 1e-4);
+    let rel2 = abs(textureLoad(depth_mips, t.p2, 0).x - z) / max(z, 1e-4);
+    let rel3 = abs(textureLoad(depth_mips, t.p3, 0).x - z) / max(z, 1e-4);
+    // (the bilinear weight, then how far the texel's depth is from the pixel's)
+    t.w = vec4<f32>(
+        ((1.0 - f.x) * (1.0 - f.y)) * exp(-rel0 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * (1.0 - f.y)) * exp(-rel1 * UPSAMPLE_DEPTH_FALLOFF),
+        ((1.0 - f.x) * f.y) * exp(-rel2 * UPSAMPLE_DEPTH_FALLOFF),
+        (f.x * f.y) * exp(-rel3 * UPSAMPLE_DEPTH_FALLOFF),
+    );
     let sum = dot(t.w, vec4<f32>(1.0));
     if (sum < 1e-4) {
         // every texel across an edge (a thin object one pixel wide): the
-        // closest in depth alone
-        t.w = vec4<f32>(0.0);
-        t.w[nearest] = 1.0;
+        // closest in depth alone, the first of them when several are
+        var nearest = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        var nearest_rel = 1e30;
+        if (rel0 < nearest_rel) {
+            nearest_rel = rel0;
+        }
+        if (rel1 < nearest_rel) {
+            nearest_rel = rel1;
+            nearest = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+        }
+        if (rel2 < nearest_rel) {
+            nearest_rel = rel2;
+            nearest = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+        }
+        if (rel3 < nearest_rel) {
+            nearest = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        t.w = nearest;
     } else {
         t.w /= sum;
     }
@@ -1099,9 +1123,10 @@ fn upsample(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = vec2<i32>(id.xy);
     let t = upsample_taps(px);
     var v = vec4<f32>(0.0);
-    for (var i = 0; i < 4; i++) {
-        v += textureLoad(ao_in, t.p[i], 0) * t.w[i];
-    }
+    v += textureLoad(ao_in, t.p0, 0) * t.w.x;
+    v += textureLoad(ao_in, t.p1, 0) * t.w.y;
+    v += textureLoad(ao_in, t.p2, 0) * t.w.z;
+    v += textureLoad(ao_in, t.p3, 0) * t.w.w;
     textureStore(up_out, px, v);
 }
 
@@ -1113,8 +1138,9 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
     let px = vec2<i32>(id.xy);
     let t = upsample_taps(px);
     var v = vec4<f32>(0.0);
-    for (var i = 0; i < 4; i++) {
-        v += textureLoad(il_in, t.p[i], 0) * t.w[i];
-    }
+    v += textureLoad(il_in, t.p0, 0) * t.w.x;
+    v += textureLoad(il_in, t.p1, 0) * t.w.y;
+    v += textureLoad(il_in, t.p2, 0) * t.w.z;
+    v += textureLoad(il_in, t.p3, 0) * t.w.w;
     textureStore(up_il_out, px, v);
 }

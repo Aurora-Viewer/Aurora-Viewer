@@ -19,6 +19,11 @@
 //! age (`world::bubble_chat`), then the typing dots. The bubble follows the
 //! name tags' style: a card of the theme in glass under a plate, the
 //! classic tag's flat card with shadowed text under a classic tag.
+//!
+//! The same bubbles above the objects that speak (`object_layout`,
+//! `hud::object_bubbles`; Preferences › Chat, off), an Aurora option: the
+//! reference viewers give a bubble to avatars alone. Their lines take the
+//! Objects colour, as in the chat.
 
 use crate::theme::Palette;
 use crate::world::World;
@@ -126,19 +131,56 @@ pub fn layout(painter: &egui::Painter, p: &Palette, world: &World, frame: &Frame
     if alpha <= 0.0 {
         return None;
     }
-    let own = id == world.agent_id;
     let typing = typing(world, frame, id);
     let lines: Vec<_> = frame.chat.lines(&id, frame.now).collect();
-    if lines.is_empty() && !typing {
-        return None;
-    }
-    // UserChatColor / AgentChatColor, then the contact set's chat colour
-    // (none for a resident whose name RLVa hides)
+    // My messages, or the resident's message colour by relation (Friends,
+    // Linden Lab, Ignored, Others), then the contact set's chat colour (none
+    // for a resident whose name RLVa hides), as Firestorm colours its bubbles
     let new = world
         .rlva_contact_appearance(&id)
         .chat_text
         .map(|c| crate::interface_colors::on_panel(super::colors::set_color(c)))
-        .unwrap_or(if own { p.violet_pale } else { p.ink });
+        .unwrap_or_else(|| {
+            let name = lines.last().map_or("", |(line, _)| line.from.as_str());
+            super::colors::bubble_text_color(world, &id, name)
+        });
+    lines_bubble(painter, p, world, lines, typing, new, alpha)
+}
+
+/// The bubble above the object `id`, `distance` metres from the camera, from
+/// `chat` (`World::object_bubble_chat`): the same lines as a resident's, in
+/// the Objects colour of Appearance › Messages (ObjectChatColor, the colour
+/// of their lines in the chat), and no typing dots.
+pub fn object_layout(
+    painter: &egui::Painter,
+    p: &Palette,
+    world: &World,
+    chat: &BubbleChat,
+    now: Instant,
+    id: Uuid,
+    distance: f32,
+) -> Option<Bubble> {
+    let alpha = distance_alpha(distance);
+    if alpha <= 0.0 {
+        return None;
+    }
+    let new = super::colors::text(super::colors::get().chat_objects);
+    lines_bubble(painter, p, world, chat.lines(&id, now).collect(), false, new, alpha)
+}
+
+/// A bubble of `lines` (oldest first, with their tone), the newest in `new`.
+fn lines_bubble(
+    painter: &egui::Painter,
+    p: &Palette,
+    world: &World,
+    lines: Vec<(&crate::world::bubble_chat::Utterance, f32)>,
+    typing: bool,
+    new: Color32,
+    alpha: f32,
+) -> Option<Bubble> {
+    if lines.is_empty() && !typing {
+        return None;
+    }
     let semibold = super::fonts::semibold(painter.ctx());
     // the newest lines first, while they fit in the rows (the typing dots
     // take one)

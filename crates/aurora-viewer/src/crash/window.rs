@@ -56,7 +56,7 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
             aurora_i18n::tr!("crash-reason-thread")
         } else if dir.join("panic.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-rust")
-        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) {
+        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) && !super::ended_window_refused(dir) {
             aurora_i18n::tr!("crash-reason-oom")
         } else if dir.join("native.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-native")
@@ -349,7 +349,8 @@ impl Recovery {
             let scale = window.scale_factor();
             let height = window
                 .current_monitor()
-                .map(|m| f64::from(m.size().height) / scale - 100.0)
+                .and_then(|m| crate::screen_info::size(&m))
+                .map(|size| f64::from(size.height) / scale - 100.0)
                 .unwrap_or(760.0)
                 .clamp(500.0, 760.0);
             let _ = window.request_inner_size(winit::dpi::LogicalSize::new(840.0, height));

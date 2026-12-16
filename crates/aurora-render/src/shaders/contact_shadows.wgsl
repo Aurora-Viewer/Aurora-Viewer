@@ -40,7 +40,9 @@
 // under them (up to `tuning.w`) rather than a shell (`depth_delta`), more
 // samples in a photo larger than the viewfinder (the four constants below
 // replaced in a pipeline of its own, `shader_source` in contact_shadows.rs:
-// the shadow keeps its length in the image), Bend's defaults otherwise
+// the shadow keeps its length in the image), no shadow on a surface turned
+// from the light (`turned_from_light`) nor from the faces of its own
+// rounding (`on_rounding`), Bend's defaults otherwise
 // (BilinearSamplingOffsetMode and IgnoreEdgePixels off, no precision
 // offset).
 
@@ -48,12 +50,19 @@ struct Params {
     // x, y: the light on screen (pixels, y down), z: its depth, w: 1 when
     // the light is in front of the camera, -1 behind (LightCoordinate)
     light: vec4<f32>,
-    // xy: this dispatch's first wave, relative to the light (WaveOffset)
+    // xy: this dispatch's first wave, relative to the light (WaveOffset);
+    // z: what the diagnosis `AURORA_RT_AB` takes out, 1 for the surfaces
+    // turned from the light shadowed as they were (`turned`), 2 for the
+    // faces of a pixel's own rounding casting on it as they did (`beside`)
     wave_offset: vec4<i32>,
     // x surface thickness, y bilinear threshold, z shadow contrast, w the
     // occluders' depth in units of surface thickness per unit of reversed
     // depth (0: Bend's shell of one unit)
     tuning: vec4<f32>,
+    // The lens: xy what a pixel is of the view's width and height a metre
+    // away (2 over the image's size times the projection's scale), zw the
+    // pixel the camera looks along (`plane_normal`)
+    lens: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -139,6 +148,165 @@ fn depth_delta(w: ShadowWindow, sample_depth: f32, k: i32) -> f32 {
     return max(1.0 - v, v - clamp(receding, 1.0, w.depth));
 }
 
+// `depth_delta` of sample `i` (0 the first), with the fade of the last
+// samples: under 1, the sample shadows the pixel.
+fn faded_delta(w: ShadowWindow, sample_depth: f32, i: i32) -> f32 {
+    let fade = f32(max(i + 1 - (SAMPLE_COUNT - FADE_OUT_SAMPLES), 0)) / f32(FADE_OUT_SAMPLES + 1) * 0.75;
+    return depth_delta(w, sample_depth, i + 1) + fade;
+}
+
+// How far off the pixel's plane a side's two neighbours may lie and still
+// be that plane, as a share of the depth left to the far plane: 0.1 %, 3 mm
+// at 3 m. Across the pixels of one plane the depth is affine and they lie
+// on it to the last bits; a strand or another object beside the pixel is
+// further off than this.
+const OWN_PLANE: f32 = 0.001;
+
+// The slope of the depth at a pixel along one axis, per pixel (x), and
+// whether it is its own surface's (y: 1). `b1` and `b2` are the depths one
+// and two pixels before it, `a1` and `a2` after it: the side whose two
+// neighbours lie on a plane with the pixel carries that plane on to it,
+// 2 x d1 - d2 = depth, where a side across an edge or a crease does not
+// (rt_view.wgsl `normal_at`, the test of atyuwen's "Accurate normal
+// reconstruction from depth buffer", 2021). A neighbour in the sky or off
+// the image follows no surface.
+fn own_slope(depth: f32, b1: f32, b2: f32, a1: f32, a2: f32) -> vec2<f32> {
+    let before = select(abs(2.0 * b1 - b2 - depth), 1e10, b1 == FAR_DEPTH || b2 == FAR_DEPTH);
+    let after = select(abs(2.0 * a1 - a2 - depth), 1e10, a1 == FAR_DEPTH || a2 == FAR_DEPTH);
+    let slope = select(a1 - depth, depth - b1, before < after);
+    let own = min(before, after) <= OWN_PLANE * abs(FAR_DEPTH - depth);
+    return vec2<f32>(slope, select(0.0, 1.0, own));
+}
+
+// Which side of the light the surface under a sample of the march is on:
+// 1 facing it, 2 turned from it, 0 unknown. `depth` is the sample's depth,
+// `d1` and `d2` those of the next two samples towards the light, `to_light`
+// how many samples on the light's point is (negative: behind the march).
+// `turned_from_light` without a read: the march's samples lie on a line to
+// the light's point, and the slope of the depth along that line is all
+// that test takes of a plane. Unknown where the three do not lie on one
+// plane (`OWN_PLANE`): an edge or a crease ahead, where the plane read
+// around the pixel decides (`own_plane`).
+const SIDE_LIT: i32 = 1;
+const SIDE_TURNED: i32 = 2;
+
+fn march_side(depth: f32, d1: f32, d2: f32, to_light: f32) -> i32 {
+    if (abs(2.0 * d1 - d2 - depth) > OWN_PLANE * abs(FAR_DEPTH - depth)) {
+        return 0;
+    }
+    let apart = (params.light.z - depth) + (d1 - depth) * to_light;
+    let z_sign = select(1.0, -1.0, NEAR_DEPTH > FAR_DEPTH);
+    return select(SIDE_LIT, SIDE_TURNED, apart * params.light.w * z_sign > 0.0);
+}
+
+// The plane of the surface under pixel `p`, of depth `depth`: the slopes
+// of its depth per pixel (xy), and whether it has one of its own to follow
+// (z: 1; 0 for a strand, a corner). Eight reads.
+fn own_plane(p: vec2<i32>, depth: f32) -> vec3<f32> {
+    let x = own_slope(
+        depth,
+        load_depth(p - vec2<i32>(1, 0)),
+        load_depth(p - vec2<i32>(2, 0)),
+        load_depth(p + vec2<i32>(1, 0)),
+        load_depth(p + vec2<i32>(2, 0)),
+    );
+    let y = own_slope(
+        depth,
+        load_depth(p - vec2<i32>(0, 1)),
+        load_depth(p - vec2<i32>(0, 2)),
+        load_depth(p + vec2<i32>(0, 1)),
+        load_depth(p + vec2<i32>(0, 2)),
+    );
+    return vec3<f32>(x.x, y.x, x.y * y.y);
+}
+
+// Whether the surface under pixel `p`, of depth `depth` and plane `plane`
+// (`own_plane`, one of its own), is turned from the light: the ray from it
+// to the light goes behind its own plane. Bend's
+// march then finds that surface itself in front of the ray, a few pixels
+// on, and calls it a caster. On a flat-shaded mesh nothing shows, the
+// shading gives such a face no light to lose; on a rounded one the smooth
+// normal still lights the faces just past the edge of shade, and each came
+// out dark as a whole: a stepped edge along the triangles of an avatar's
+// chest, of a dress, of a column (2026-12-07, demo `AURORA_DEMO_SHEER`).
+// The shading's own N.L is what darkens a surface turned from the light,
+// as under the shadow maps, whose biases leave it out, and under the traced
+// sun (rt_common.wgsl `shadows`); what stands between such a pixel and the
+// light casts on it there.
+//
+// In the image, depth included, a ray of light is a straight line to the
+// light's point and a plane is a plane: the ray's depth one step towards
+// that point, less the plane's there, says which side of the plane the ray
+// leaves on. A pixel with no plane of its own keeps its shadow as Bend
+// found it. The plane is read only for a pixel found in shadow: most of
+// the screen has none.
+fn turned_from_light(p: vec2<i32>, depth: f32, plane: vec3<f32>) -> bool {
+    let to_light = params.light.xy - (vec2<f32>(p) + 0.5);
+    let apart = (params.light.z - depth) - dot(plane.xy, to_light);
+    // (towards the light is away from its point when it is behind the
+    // camera; nearer is the greater depth when it is reversed)
+    let z_sign = select(1.0, -1.0, NEAR_DEPTH > FAR_DEPTH);
+    return apart * params.light.w * z_sign > 0.0;
+}
+
+// How far two faces may be turned from each other and still be one rounded
+// surface: 30 degrees, the usual limit under which a mesh's faces are
+// shaded smooth. Its cosine, and its sine: a face the light reaches at less
+// than that is the only one whose neighbours on the rounding can be turned
+// from the light.
+const ROUNDING_COS: f32 = 0.8660254;
+const ROUNDING_SIN: f32 = 0.5;
+
+// The normal of the surface under pixel `p`, of depth `depth` and plane
+// `plane`, in the camera's space mirrored (the same for every pixel and
+// for `light_way`, so their dot products are the true ones), pointing away
+// from the camera, not normalised. A point `z` metres away along the ray of
+// a pixel `u` from the axis is z x (u x lens.xy, 1) and its reversed depth
+// near / z: a plane N.X = near has the depth N.(u x lens.xy, 1), affine in
+// the pixel, so the slopes over the lens are N's first two parts and the
+// plane's depth on the axis its third (an infinite reversed projection:
+// contact_shadows.rs `occluder_units`).
+fn plane_normal(p: vec2<i32>, depth: f32, plane: vec3<f32>) -> vec3<f32> {
+    let from_axis = vec2<f32>(p) + 0.5 - params.lens.zw;
+    return vec3<f32>(plane.xy / params.lens.xy, depth - dot(plane.xy, from_axis));
+}
+
+// The direction of the light's point from the camera, in the space of
+// `plane_normal`: the light's way, or its opposite.
+fn light_way() -> vec3<f32> {
+    return normalize(vec3<f32>((params.light.xy - params.lens.zw) * params.lens.xy, 1.0));
+}
+
+// Whether the sample at `at` (pixels) lies on the rounding of a pixel
+// whose normal is `n` (`plane_normal`, normalised): a face turned from the
+// light, within `ROUNDING_COS` of the pixel's own. A rounded surface seen
+// from its hollow side (a dome from inside, a fold, a dip of the ground)
+// is drawn as flat faces: where the light grazes it, the face next to the
+// pixel's, a few degrees further round, is already turned from the light,
+// and the pixel's ray goes behind it at once. Bend's march called it a
+// caster: a dark line a few pixels wide along each such face, dashes and
+// saw teeth along the edge of shade (2026-12-08, a sculpted dome seen from
+// inside, demo `AURORA_DEMO_DOME`). The surface that is rounded there lets
+// the ray leave it; and a one-sided face casts only from its side turned
+// to the light, as in the shadow maps and under the traced sun
+// (object.wgsl `fs_shadow`, rt_common.wgsl `SHADOW_CULL`), which the face
+// the camera sees, turned from the light, is not. A steeper wall turned
+// from the light, a shoe's side on the ground, stands for the body behind
+// it and keeps its shadow; so does every face the light reaches, however
+// near the pixel's own plane (a book's cover on a table). The most this
+// leaves lit is a pixel the light reaches at less than 30 degrees, at the
+// foot of a ramp of less than that turned from it. Nine reads, for the
+// first sample that shadows such a pixel only.
+fn on_rounding(at: vec2<f32>, n: vec3<f32>) -> bool {
+    let q = vec2<i32>(floor(at));
+    let depth = load_depth(q);
+    let plane = own_plane(q, depth);
+    if (plane.z < 0.5 || !turned_from_light(q, depth, plane)) {
+        return false;
+    }
+    return dot(normalize(plane_normal(q, depth, plane)), n) >= ROUNDING_COS;
+}
+
 fn isign(v: vec2<i32>) -> vec2<i32> {
     return vec2<i32>(select(select(0, -1, v.x < 0), 1, v.x > 0), select(select(0, -1, v.y < 0), 1, v.y > 0));
 }
@@ -172,6 +340,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let xy_delta = start_xy - end_xy;
     let thread_step = f32(tid ^ select(u32(WAVE_SIZE - 1), 0u, reverse_direction));
     var pixel_xy = mix(start_xy, end_xy, thread_step / f32(WAVE_SIZE));
+    let first_xy = pixel_xy;
     let pixel_distance = major_axis_start - thread_step + ma_light_frac;
 
     // ---- the depths along the ray
@@ -261,7 +430,69 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let contrast = params.tuning.z;
     shadow_value = saturate(shadow_value * contrast + (1.0 - contrast));
     hard_shadow = saturate(hard_shadow * contrast + (1.0 - contrast));
-    let result = min(hard_shadow, dot(shadow_value, vec4<f32>(0.25)));
+    var result = min(hard_shadow, dot(shadow_value, vec4<f32>(0.25)));
+    if (result < 1.0 && (params.wave_offset.z & 1) == 0) {
+        let plane = own_plane(write_xy, sampling_depth[0]);
+        if (plane.z > 0.5) {
+            if (turned_from_light(write_xy, sampling_depth[0], plane)) {
+                result = 1.0;
+            } else if ((params.wave_offset.z & 2) == 0) {
+                let n = normalize(plane_normal(write_xy, sampling_depth[0], plane));
+                if (abs(dot(n, light_way())) <= ROUNDING_SIN) {
+                    // the first sample that shadows it, i + 1 pixels on
+                    // towards the light: where its ray first goes behind
+                    // a surface (every thread walks the whole ray: one
+                    // that stopped early would hold up its neighbours)
+                    var first = SAMPLE_COUNT;
+                    for (var i = SAMPLE_COUNT - 1; i >= 0; i--) {
+                        if (faded_delta(window, depth_data[sample_index + i], i) < 1.0) {
+                            first = i;
+                        }
+                    }
+                    // a face the light reaches casts whatever its place
+                    // (`on_rounding`): most do, told without a read
+                    let ahead = window.distance + f32(first + 1) * direction;
+                    let caster = march_side(
+                        depth_data[sample_index + first] * ahead + params.light.z,
+                        depth_data[sample_index + first + 1] * (ahead + direction) + params.light.z,
+                        depth_data[sample_index + first + 2] * (ahead + 2.0 * direction) + params.light.z,
+                        ahead * direction,
+                    );
+                    let step = xy_delta * (direction / f32(WAVE_SIZE));
+                    if (first < SAMPLE_COUNT && caster != SIDE_LIT && on_rounding(first_xy + step * f32(first + 1), n)) {
+                        // the march again, without the faces of the pixel's
+                        // own rounding. Samples that shadow one after the
+                        // other are one face, or faces that follow each
+                        // other round: the first is read for them all
+                        hard_shadow = 1.0;
+                        shadow_value = vec4<f32>(1.0);
+                        var run = false;
+                        var own = false;
+                        for (var i = first; i < SAMPLE_COUNT; i++) {
+                            var delta = faded_delta(window, depth_data[sample_index + i], i);
+                            if (delta < 1.0) {
+                                if (!run) {
+                                    own = i == first || on_rounding(first_xy + step * f32(i + 1), n);
+                                    run = true;
+                                }
+                                delta = select(delta, 1.0, own);
+                            } else {
+                                run = false;
+                            }
+                            if (i < HARD_SHADOW_SAMPLES) {
+                                hard_shadow = min(hard_shadow, delta);
+                            } else {
+                                shadow_value[i & 3] = min(shadow_value[i & 3], delta);
+                            }
+                        }
+                        shadow_value = saturate(shadow_value * contrast + (1.0 - contrast));
+                        hard_shadow = saturate(hard_shadow * contrast + (1.0 - contrast));
+                        result = min(hard_shadow, dot(shadow_value, vec4<f32>(0.25)));
+                    }
+                }
+            }
+        }
+    }
     let size = vec2<i32>(textureDimensions(out_tex));
     if (all(write_xy >= vec2<i32>(0)) && all(write_xy < size)) {
         textureStore(out_tex, write_xy, vec4<f32>(1.0 - result, 0.0, 0.0, 0.0));

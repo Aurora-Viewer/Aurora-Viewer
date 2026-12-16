@@ -190,14 +190,66 @@ space or a symbol such as `'`, `&` or `(`: it then opens the link in
 another viewer. Keep the viewer's folder path plain, or open links through
 your desktop (GNOME, KDE and other GLib desktops read such paths).
 
+## Mute when minimised
+
+The "Mute when minimised" option (Preferences, Sound and voice page) works
+on Wayland too. Firestorm mutes only when its window is minimised, which
+Wayland does not report to a window; the viewer counts its window as not
+shown when the compositor stops drawing it while the viewer does not have
+the focus (neither its main window nor one of its windows outside has it):
+minimised, or on another workspace. Whether a window that
+another one covers entirely counts depends on the compositor: GNOME
+(Mutter) and sway stop drawing it, so it counts; KWin keeps drawing it,
+so the sound stays (seen under another program's maximised window in a
+Plasma 6.8.3 session in a virtual machine with software graphics, and
+with KWin 6.7.5 run nested). The sound stops once no frame of
+the window has been drawn for about a second; where the compositor also
+reports what it does with each picture (presentation feedback), three
+pictures in a row that it discards stop it sooner, within a fraction of a
+second. The sound comes back as soon as the compositor draws the window
+again. While the sound is off this way the microphone is off too.
+
+Screens asleep or switched off keep the sound. Firestorm mutes on a
+minimise only, so what it does then depends on whether the system
+minimises its window. A compositor also stops drawing the windows of a
+screen it turns off, so when the drawing stops, the viewer reads the state
+of the window's screen from the kernel (its connector, under
+`/sys/class/drm`): asleep, off or unplugged, the sound stays; lit, the
+window is hidden and the sound stops while the viewer does not have the
+focus. A screen switched off at its own button keeps the sound either way:
+the compositor goes on drawing on it, or its connector reads disconnected.
+Where the screen's state cannot be read (some graphics drivers, a sandbox
+without `/sys`, a nested or remote session), the sound stops only when the
+viewer lost the focus just before the window stopped being drawn, as a
+minimise or a workspace switch takes it: there a window hidden while
+another program has the focus keeps its sound.
+
+The sound does not stop this way either when the session locks, as
+logind's `LockedHint` or a screen saver on the session bus tells it
+(`org.freedesktop.ScreenSaver`, held by KDE's screen locker and by
+hypridle, as seen with hypridle 0.1.8, or GNOME Shell's): the sound stays
+on behind the lock screen on KDE, on GNOME and on Hyprland with hypridle.
+A viewer already muted on another workspace stays muted through the lock,
+and through the screens going to sleep. A screen saver that quits counts
+as unlocked, and one that comes back is asked again. A screen locker that
+tells neither (hyprlock started without hypridle, swaylock and the like)
+is not seen: there the sound stops within about a second after the screen
+locks, as for any window that is not drawn on a lit screen while the
+viewer does not have the focus (the lock screen takes it).
+
+With vsync on (`AURORA_PRESENT_MODE=fifo`), the mute was checked on
+Hyprland 0.56 with the NVIDIA 610 driver: a hide mutes in 0.68 s, as with
+vsync off. With a Mesa driver on a compositor without the fifo-v1
+protocol (sway, labwc, niri, COSMIC), vsync on is untested: there a
+present may wait for a frame callback that a hidden window never gets.
+
+Under X11 the viewer reads the window manager's hidden state (X11 is not
+tested yet).
+
 ## Not on Linux yet
 
 - The crash window right after a crash: it opens at the next launch
   instead, and a native crash (a signal) leaves no trace in it.
-- Preferences › Sound and voice › "Mute when minimised" on Wayland: the
-  compositor does not tell a window that it is minimised, so the sound
-  keeps playing. Under X11 the viewer reads the window manager's hidden
-  state (X11 is not tested yet).
 
 ## Building from source
 

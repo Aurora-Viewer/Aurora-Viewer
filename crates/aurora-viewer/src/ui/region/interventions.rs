@@ -486,7 +486,8 @@ fn show_dialog(
                     *estate = choice == 1;
                 }
                 ui.add_space(8.0);
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(text)
                         .desired_rows(4)
                         .desired_width(f32::INFINITY)

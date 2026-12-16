@@ -197,7 +197,8 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new(question).size(12.5).color(p.muted));
             ui.add_space(8.0);
-            ui.add(
+            crate::ui::widgets::text_edit(
+                ui,
                 egui::TextEdit::multiline(&mut ask.message)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),

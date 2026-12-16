@@ -246,7 +246,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
     let chosen = targets(st, m, all);
     menu::context_menu(&resp, p, |ui| {
         if several {
-            if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+            if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
                 for target in &chosen {
                     let (tid, tname) = key(target);
                     c.actions.push(PeopleAction::Unblock(tid, tname));
@@ -254,7 +254,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
             }
             return;
         }
-        if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+        if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
             c.actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
         }
         if m.kind != MuteType::ByName {

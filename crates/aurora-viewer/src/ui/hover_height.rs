@@ -335,6 +335,21 @@ fn seated_tab(
         if !separate {
             ui.label(egui::RichText::new(aurora_i18n::tr!("hover-height-follows-standing")).color(p.muted));
         }
+        if posture == Posture::OnGround {
+            // Aurora only: the ground-sit solver adds what puts the body on
+            // the ground to the height sent (`SeatedHeight::automatic`).
+            let mut automatic = height.ground_automatic();
+            if widgets::switch_labeled(ui, p, &mut automatic, aurora_i18n::tr!("hover-height-ground-automatic"))
+                .on_hover_text(aurora_i18n::tr!("hover-height-ground-automatic-tip"))
+                .changed()
+            {
+                height.set_ground_automatic(automatic);
+            }
+            if automatic && height.posture() == Posture::OnGround {
+                let now = aurora_i18n::number(f64::from(height.ground_auto()), 2);
+                ui.label(egui::RichText::new(aurora_i18n::tr!("hover-height-ground-automatic-now", value = now)).color(p.muted));
+            }
+        }
     });
     rects
 }

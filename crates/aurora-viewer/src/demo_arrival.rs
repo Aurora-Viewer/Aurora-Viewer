@@ -1,4 +1,4 @@
-//! AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>]:
+//! AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]:
 //! an arrival in a busy region, to measure what the loading shows first.
 //! With `meshfail`, the server refuses mesh requests (403) for that many
 //! seconds, to see the meshes come back after their downloads failed.
@@ -18,7 +18,10 @@
 //! megabits a second when given (a link held by its throughput): the textures (`.j2c`), meshes
 //! (`.mesh`, static ones) and animations (`.anim`) are the files of
 //! `<folder>`'s `tex`, `mesh` and `anim` subfolders, under ids proper to the
-//! run, so no disk cache holds them. `turn` seconds after the first objects
+//! run, so no disk cache holds them. With `run`, the ids are those of that
+//! number: a later launch given the same one finds in the demo's disk cache
+//! what the earlier one downloaded and made (the generated levels of
+//! detail of the meshes among them), as a place seen again. `turn` seconds after the first objects
 //! (3 by default) the avatar turns round: what was behind is now in front.
 //!
 //! The log tells when half, nine tenths and all of what is in front of the
@@ -74,7 +77,8 @@ const KIND_MATERIAL: u32 = 6;
 /// Distinct PBR materials, cycled.
 const MATERIALS: usize = 300;
 
-/// Part of the ids proper to this run: never in a disk cache.
+/// Part of the ids proper to this run: never in a disk cache, unless the
+/// `run` option names an earlier one.
 static RUN: AtomicU32 = AtomicU32::new(0);
 
 fn id(kind: u32, i: u32) -> Uuid {
@@ -191,7 +195,7 @@ impl ArrivalDemo {
         let folder = PathBuf::from(value.split(',').next()?.trim());
         let n = option::<u32>(&value, "n").unwrap_or(1200).clamp(10, 20_000);
         let nanos = std::time::UNIX_EPOCH.elapsed().map_or(1, |t| t.subsec_nanos());
-        RUN.store(nanos.max(1), Ordering::Relaxed);
+        RUN.store(option::<u32>(&value, "run").unwrap_or(nanos).max(1), Ordering::Relaxed);
         // (the files are looked over off the main thread, during the login fade)
         let files = Arc::new(OnceLock::new());
         let ready = files.clone();

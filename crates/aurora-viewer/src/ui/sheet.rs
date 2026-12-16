@@ -175,9 +175,6 @@ pub fn fact(ui: &mut egui::Ui, p: &Palette, key: &str, value: impl FnOnce(&mut e
     });
 }
 
-/// Width of a header's gauge.
-pub const GAUGE_W: f32 = 220.0;
-
 /// A header's gauge under its fact: the accent, or `tint` (caution, danger,
 /// good health).
 pub fn gauge(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, tint: Option<Color32>) {
@@ -704,22 +701,6 @@ pub fn nav_compact(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, lit:
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
 }
 
-/// "Show" / "Hide" (or `label`) with its chevron: folds a part of a section.
-pub fn fold_link(ui: &mut egui::Ui, p: &Palette, open: &mut bool, label: &str) {
-    let r = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let text = ui.add(egui::Label::new(semibold(ui, label, 12.0, p.violet_light)).sense(Sense::click()));
-            let icon = if *open { "chevron-down" } else { "chevron-right" };
-            widgets::glyph(ui, icon, p.violet_light, 13.0);
-            text
-        })
-        .inner;
-    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        *open = !*open;
-    }
-}
-
 /// A fold link at the left of a row (the "Advanced" of a section).
 pub fn fold_row(ui: &mut egui::Ui, p: &Palette, open: &mut bool, label: &str) {
     ui.add_space(6.0);
@@ -765,22 +746,10 @@ impl<S: Copy> SectionScroll<S> {
 
 /// A column of sections, each on its card, beside a navigation that
 /// scrolls to them and follows the scrolling. `nav` draws a section's
-/// entry (lit or not) and returns its response, `body` a section's card.
-pub fn sections<S: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: &str,
-    list: &[S],
-    state: &mut SectionScroll<S>,
-    nav: impl FnMut(&mut egui::Ui, S, bool) -> egui::Response,
-    body: impl FnMut(&mut egui::Ui, S),
-) {
-    sections_with(ui, p, id, list, state, false, nav, |_| {}, body);
-}
-
-/// `sections` with `tail` drawn after the navigation's entries (entries
-/// that are not sections yet), and in a `compact` window the navigation as
-/// a row above the column (`nav_compact`).
+/// entry (lit or not) and returns its response, `body` a section's card;
+/// `tail` is drawn after the navigation's entries (entries that are not
+/// sections yet), and in a `compact` window the navigation is a row above
+/// the column.
 #[allow(clippy::too_many_arguments)]
 pub fn sections_with<S: Copy + PartialEq>(
     ui: &mut egui::Ui,
@@ -833,7 +802,7 @@ pub fn sections_with<S: Copy + PartialEq>(
     });
 }
 
-/// The scrolling column of `sections`, each section on its card.
+/// The scrolling column of `sections_with`, each section on its card.
 fn section_column<S: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1059,6 +1028,14 @@ pub fn person_row(ui: &mut egui::Ui, p: &Palette, world: &World, row: &Person<'_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_looks_at_both_names() {
+        assert!(matches("", "Nova ♪", None));
+        assert!(matches("nova", "Nova ♪", Some("nova.exemple")));
+        assert!(matches("EXEMPLE", "Nova ♪", Some("nova.exemple")));
+        assert!(!matches("tess", "Nova ♪", Some("nova.exemple")));
+    }
 
     #[test]
     fn a_row_is_as_tall_as_its_text_or_its_controls() {

@@ -121,6 +121,10 @@ pub struct MapTiles {
     composed_tx: crossbeam_channel::Sender<Composed>,
     composed_rx: crossbeam_channel::Receiver<Composed>,
     disk: PathBuf,
+    /// AURORA_DEMO_MAP=…,globe: with no map server, a tile never asked
+    /// stays pending rather than missing, so that the made-up coarse tiles
+    /// keep showing under the finer levels.
+    demo_pending: bool,
 }
 
 impl MapTiles {
@@ -140,7 +144,8 @@ impl MapTiles {
             rx,
             composed_tx,
             composed_rx,
-            disk: crate::settings::cache_dir().join("maptiles"),
+            disk: disk_dir(),
+            demo_pending: false,
         }
     }
 
@@ -166,6 +171,23 @@ impl MapTiles {
 
     pub fn enabled(&self) -> bool {
         !self.base_url.is_empty() && self.rt.is_some()
+    }
+
+    /// AURORA_DEMO_MAP=…,globe: a made-up tile, ready as if downloaded (the
+    /// offline demo has no map server).
+    pub fn insert_ready(&mut self, level: u32, x: u32, y: u32, tex: egui::TextureHandle) {
+        self.demo_pending = true;
+        let now = Instant::now();
+        self.tiles.insert(
+            (level, x, y),
+            Entry {
+                tile: Tile::Ready(tex, None),
+                used: now,
+                keep: false,
+                kept: now,
+                refetch_failed: None,
+            },
+        );
     }
 
     /// Tile texture at a level and tile corner (region units), queued for
@@ -269,7 +291,7 @@ impl MapTiles {
             };
         }
         if !load || !self.enabled() {
-            return Err(!self.enabled());
+            return Err(!self.enabled() && !self.demo_pending);
         }
         self.tiles.insert(
             key,
@@ -381,36 +403,48 @@ impl MapTiles {
             return;
         };
         self.in_flight += 1;
-        let name = format!("map-{}-{}-{}-objects.jpg", key.0, key.1, key.2);
-        let url = format!("{}{}", self.base_url, name);
-        let path = self.disk.join(format!("{:08x}", fxhash(&self.base_url))).join(&name);
+        let (url, disk) = (self.base_url.clone(), self.disk.clone());
         let tx = self.tx.clone();
         rt.spawn(async move {
-            let fresh = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| SystemTime::now().duration_since(t).ok())
-                .is_some_and(|age| age < DISK_MAX_AGE);
-            let mut bytes = if fresh { std::fs::read(&path).ok() } else { None };
-            if bytes.is_none()
-                && let Ok(r) = http.get(&url).timeout(Duration::from_secs(20)).send().await
-                && r.status().is_success()
-                && let Ok(b) = r.bytes().await
-            {
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&path, &b);
-                bytes = Some(b.to_vec());
-            }
-            let img = bytes.and_then(|b| {
-                let img = image::load_from_memory_with_format(&b, image::ImageFormat::Jpeg).ok()?.to_rgba8();
+            let img = fetch(&http, &url, &disk, key).await.map(|img| {
                 let (w, h) = img.dimensions();
-                Some(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw())
             });
             let _ = tx.send((key, img));
         });
     }
+}
+
+/// Where the tiles are kept on the disk.
+pub(crate) fn disk_dir() -> PathBuf {
+    crate::settings::cache_dir().join("maptiles")
+}
+
+/// One tile (level, corner), from the disk while it is fresh, else from the
+/// map server; None when there is none. Shared with the far terrain.
+pub(crate) async fn fetch(http: &reqwest::Client, base_url: &str, disk: &std::path::Path, key: Key) -> Option<image::RgbaImage> {
+    let name = format!("map-{}-{}-{}-objects.jpg", key.0, key.1, key.2);
+    let url = format!("{base_url}{name}");
+    let path = disk.join(format!("{:08x}", fxhash(base_url))).join(&name);
+    let fresh = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_some_and(|age| age < DISK_MAX_AGE);
+    let mut bytes = if fresh { std::fs::read(&path).ok() } else { None };
+    if bytes.is_none()
+        && let Ok(r) = http.get(&url).timeout(Duration::from_secs(20)).send().await
+        && r.status().is_success()
+        && let Ok(b) = r.bytes().await
+    {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&path, &b);
+        bytes = Some(b.to_vec());
+    }
+    let img = image::load_from_memory_with_format(&bytes?, image::ImageFormat::Jpeg).ok()?;
+    Some(img.to_rgba8())
 }
 
 fn fxhash(s: &str) -> u32 {

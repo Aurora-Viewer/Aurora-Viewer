@@ -727,13 +727,51 @@ fn parse_history_count(v: &str) -> Option<usize> {
     None
 }
 
+/// `AURORA_DEMO_PLACES=history:n=2385,unmapped` or `…,unmapped=<regions>`:
+/// the visits of the large history lie in regions the map never gets (as
+/// those of regions that left the grid), and the map knows that many
+/// regions elsewhere, 4,000 unless given. Every row is then a map cell with
+/// no region, the lookup that walked every known region (#5746).
+fn parse_unmapped(v: &str) -> Option<usize> {
+    let (_, how) = v.split_once(':')?;
+    how.split(',').map(str::trim).find_map(|w| match w.strip_prefix("unmapped")? {
+        "" => Some(4_000),
+        count => count.strip_prefix('=')?.parse::<usize>().ok().map(|n| n.min(50_000)),
+    })
+}
+
+/// South-west corner of the square of cells the unmapped visits lie in,
+/// 32 cells a side: past the far terrain's coast, short of `MAPPED`.
+const UNMAPPED: (u16, u16) = (1100, 1100);
+/// South-west corner of the square of regions `mapped_regions` gives.
+const MAPPED: (u16, u16) = (1200, 1200);
+
+/// With `…,unmapped`: the regions the map knows from the start, in a square
+/// away from the demo's own and from the visits.
+pub fn mapped_regions() -> Vec<aurora_net::MapBlock> {
+    let count = std::env::var("AURORA_DEMO_PLACES").ok().and_then(|mode| parse_unmapped(&mode));
+    mapped_blocks(count.unwrap_or(0))
+}
+
+fn mapped_blocks(count: usize) -> Vec<aurora_net::MapBlock> {
+    let side = (count as f64).sqrt().ceil() as usize;
+    (0..count)
+        .map(|i| {
+            let (x, y) = (MAPPED.0 + (i % side) as u16, MAPPED.1 + (i / side) as u16);
+            super::map_block(x, y, &format!("Mapped {x} {y}"), 13)
+        })
+        .collect()
+}
+
 /// The demo's teleport history, oldest first, around now. With
 /// `history-big` / `n=…`, thousands of entries (most older than a month) so
 /// Places › History can stress the list (#2955).
 pub fn history() -> Vec<HistoryItem> {
-    if let Some(n) = std::env::var("AURORA_DEMO_PLACES").ok().and_then(|mode| parse_history_count(&mode)) {
-        log::info!("demo teleport history: {n} entries (FPS stress)");
-        return history_many(n);
+    let mode = std::env::var("AURORA_DEMO_PLACES").unwrap_or_default();
+    if let Some(n) = parse_history_count(&mode) {
+        let unmapped = parse_unmapped(&mode).is_some();
+        log::info!("demo teleport history: {n} entries (FPS stress), unmapped: {unmapped}");
+        return history_many(n, unmapped);
     }
     const DAY: f64 = 86_400.0;
     let now = std::time::SystemTime::now()
@@ -777,7 +815,8 @@ pub fn history() -> Vec<HistoryItem> {
 
 /// Many history rows for FPS checks: mixed ages so every section fills, with
 /// most visits older than a month (the ones that used to tank FPS when open).
-fn history_many(n: usize) -> Vec<HistoryItem> {
+/// `unmapped`: in the cells of `UNMAPPED` instead of the demo's regions.
+fn history_many(n: usize, unmapped: bool) -> Vec<HistoryItem> {
     const DAY: f64 = 86_400.0;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -792,11 +831,16 @@ fn history_many(n: usize) -> Vec<HistoryItem> {
             _ => 40.0 + (i % 500) as f64 * 0.5,
         };
         let s = &sims[i % sims.len()];
+        let cell = if unmapped {
+            (UNMAPPED.0 + (i % 32) as u16, UNMAPPED.1 + (i / 32 % 32) as u16)
+        } else {
+            (s.0, s.1)
+        };
         let x = 12.0 + ((i * 17) % 220) as f64;
         let y = 12.0 + ((i * 29) % 220) as f64;
         out.push(HistoryItem {
             title: crate::world::tphistory::location_title(&aurora_i18n::tr!("demo-place-numbered-visit", number = format!("{i:04}")), s.2),
-            global: DVec3::new(s.0 as f64 * 256.0 + x, s.1 as f64 * 256.0 + y, 22.0),
+            global: DVec3::new(cell.0 as f64 * 256.0 + x, cell.1 as f64 * 256.0 + y, 22.0),
             date: now - ago_days * DAY,
             slurl: String::new(),
         });
@@ -819,8 +863,26 @@ mod history_stress_tests {
     }
 
     #[test]
+    fn unmapped_visits_lie_in_no_region_the_map_knows() {
+        assert_eq!(parse_unmapped("history:n=2385,unmapped"), Some(4_000));
+        assert_eq!(parse_unmapped("history:unmapped=250,classic"), Some(250));
+        assert_eq!(parse_unmapped("history:unmapped=999999"), Some(50_000));
+        assert_eq!(parse_unmapped("history:n=2385"), None);
+        assert_eq!(parse_unmapped("history:unmapped=many"), None);
+        assert_eq!(parse_unmapped("history"), None);
+        let mut map = crate::world::worldmap::WorldMap::default();
+        map.apply_blocks(demo_sims().iter().map(|s| super::super::map_block(s.0, s.1, s.2, s.3)).collect());
+        map.apply_blocks(mapped_blocks(4_000));
+        assert_eq!(map.sims.len(), 4_000 + demo_sims().len());
+        let in_a_region = |v: &HistoryItem| map.sim_at_global(v.global.x, v.global.y).is_some();
+        assert!(!history_many(2_385, true).iter().any(in_a_region));
+        assert!(history_many(2_385, false).iter().all(in_a_region));
+        assert!(mapped_blocks(0).is_empty());
+    }
+
+    #[test]
     fn history_many_fills_old_sections() {
-        let items = history_many(4_000);
+        let items = history_many(4_000, false);
         assert_eq!(items.len(), 4_000);
         let now = items.last().unwrap().date;
         let sections = crate::ui::places::history_sections(&items, "", now, 0.0);

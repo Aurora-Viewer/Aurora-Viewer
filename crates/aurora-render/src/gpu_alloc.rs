@@ -33,6 +33,68 @@ pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Resul
     refused(oom, invalid).map(|()| buffer)
 }
 
+/// Why [`try_made`] was refused.
+pub struct MadeRefused {
+    /// wgpu's reason, or `AURORA_GPU_OOM`'s.
+    pub reason: String,
+    /// The memory refused it, so it may be made later; otherwise the
+    /// device will never take it as it is ([`memory_refused`]).
+    pub memory: bool,
+    /// What the scopes caught, written as the device's handler writes it
+    /// ("wgpu error: …", the crash report's `GPU errors` row), for the
+    /// caller to log: a full memory refuses hundreds of the interface's
+    /// images in one frame, each error naming its own texture, which no
+    /// throttle keyed on the line would hold back (ui_textures.rs counts
+    /// them).
+    pub errors: Vec<String>,
+}
+
+/// What `make` asked of the device, or why it was refused: for objects a
+/// library makes itself, which cannot go through [`try_buffer`] or
+/// [`try_texture`] (egui-wgpu's texture of a whole image, ui_textures.rs).
+/// `bytes` is their size, for `AURORA_GPU_OOM` (nothing is made then).
+/// What the scopes caught is handed back unlogged ([`MadeRefused::errors`]).
+/// Its reason is the memory's when wgpu said so: the invalid view and bind
+/// group that follow a refused texture say less.
+pub fn try_made(device: &wgpu::Device, bytes: u64, make: impl FnOnce()) -> Result<(), MadeRefused> {
+    if let Some(reason) = injected_failure(bytes) {
+        return Err(MadeRefused {
+            reason,
+            memory: true,
+            errors: Vec::new(),
+        });
+    }
+    #[cfg(test)]
+    let test_refusal = tests::made_refused(bytes);
+    #[cfg(not(test))]
+    let test_refusal = None;
+    if let Some(refused) = test_refusal {
+        return Err(refused);
+    }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    make();
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    made_refusal(oom.as_ref(), invalid.as_ref()).map_or(Ok(()), Err)
+}
+
+/// What [`try_made`]'s scopes caught, as its refusal.
+fn made_refusal(oom: Option<&wgpu::Error>, invalid: Option<&wgpu::Error>) -> Option<MadeRefused> {
+    let invalid_text = invalid.map(ToString::to_string);
+    let memory = memory_refused(oom.map(|_| ""), invalid_text.as_deref());
+    oom.or(invalid).map(|e| MadeRefused {
+        reason: reason(&e.to_string()),
+        memory,
+        errors: oom
+            .into_iter()
+            .chain(invalid)
+            .map(|e| format!("wgpu error: {}", crate::main_thread::error_text(e)))
+            .collect(),
+    })
+}
+
 /// An invalid buffer only shows when it is used: a clear of its first bytes
 /// is recorded into an encoder that is finished and dropped, never
 /// submitted (nothing reaches the GPU), for the error scope around it to
@@ -244,16 +306,27 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
 }
 
 /// [`scoped_apart`] for a caller that must refuse anything the device
-/// refused (shader_reload.rs): the first validation or memory error of
-/// this thread or of the workers it started, as text.
+/// refused (shader_reload.rs, pipeline_fold.rs): the first validation,
+/// internal or memory error of this thread or of the workers it started,
+/// as text.
 pub fn scoped_error<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option<String>) {
     let (made, _, _, error) = scoped_full(device, make);
     (made, error)
 }
 
+/// `internal`: wgpu's internal errors, what a driver's compiler failing
+/// is to wgpu (wgpu-core 30: `hal::PipelineError::Linkage` becomes
+/// `CreateRenderPipelineError::Internal`, Apple's compiler crashing in
+/// `MTLCompilerService` among them). Without that scope a pipeline Metal
+/// could not compile came back invalid with no error in the scope, and a
+/// folded set that held one was drawn: every frame rejected, a black
+/// screen (an M3, 2026-12-09). They count in the error's text only: a
+/// pipeline the driver cannot compile is not a sign of a full memory
+/// ([`memory_refused`]), so a renderer's start is not made again for it.
 fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool, Option<String>) {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let workers = Arc::new(WorkerRefusals::default());
     // the outer scope's back after `make`, a panic in it included (a
     // renderer start caught by `start_guarded`)
@@ -267,16 +340,18 @@ fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, 
     let restore = Restore(ENCLOSING.with(|e| e.replace(Some(workers.clone()))));
     let made = make();
     drop(restore);
+    let internal = pollster::block_on(internal.pop());
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let is_invalid = memory_refused(None, invalid.as_ref().map(ToString::to_string).as_deref());
     // said as outside a scope, refused or not
-    for e in oom.iter().chain(&invalid) {
+    for e in oom.iter().chain(&invalid).chain(&internal) {
         say(e);
     }
     let error = oom
         .iter()
         .chain(&invalid)
+        .chain(&internal)
         .map(crate::main_thread::error_text)
         .next()
         .or_else(|| workers.error.lock().ok().and_then(|e| e.clone()));
@@ -310,6 +385,14 @@ pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
     ENCLOSING.with(|e| e.borrow().clone())
 }
 
+/// Whether this thread is inside a [`scoped`], [`scoped_apart`] or
+/// [`scoped_error`] (or a worker's [`on_worker`]): what the device refuses
+/// there goes to its scopes, not to the device's handler (device_lost.rs
+/// `submit_tracked`).
+pub fn in_scope() -> bool {
+    ENCLOSING.with(|e| e.borrow().is_some())
+}
+
 /// On a worker thread: `work` in scopes of its own when `parent` is a
 /// making thread's [`scoped_apart`], what they catch reported to it.
 pub fn on_worker<T>(device: &wgpu::Device, parent: Option<&WorkerRefusals>, work: impl FnOnce() -> T) -> T {
@@ -321,6 +404,20 @@ pub fn on_worker<T>(device: &wgpu::Device, parent: Option<&WorkerRefusals>, work
         first.get_or_insert(error);
     }
     made
+}
+
+/// An error a scope nested in this thread's [`scoped_error`] caught and kept
+/// for itself (renderer.rs `make_pipeline_folded`, which counts and logs a
+/// pipeline the driver could not compile): told to the enclosing scope, in
+/// its error's text only, as a worker's error is ([`on_worker`]). Without it
+/// a folded set whose pipelines failed was taken for made (pipeline_fold.rs
+/// `compile`), and a shader reload too.
+pub fn note_caught_error(error: String) {
+    if let Some(enclosing) = enclosing()
+        && let Ok(mut first) = enclosing.error.lock()
+    {
+        first.get_or_insert(error);
+    }
 }
 
 /// An error a scope caught, written as the device's handler writes the
@@ -679,6 +776,13 @@ pub struct Refusals {
     /// targets are remade, since a required target can refuse right after.
     said: bool,
     extras: Backoff,
+    /// The water's scene copy (`Targets::water_copy`), an extra with a wait
+    /// of its own: a full-size texture, tried before the others in a
+    /// frame, it would keep them waiting on its refusals while they fit.
+    water_copy: Backoff,
+    /// When a render target or a required target was last refused
+    /// ([`Self::required_quiet`]).
+    required_refused: Option<Instant>,
 }
 
 impl Refusals {
@@ -689,6 +793,7 @@ impl Refusals {
 
     /// The render targets were refused; true the first time (to say so).
     pub fn targets_failed(&mut self, now: Instant) -> bool {
+        self.required_refused = Some(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -713,6 +818,7 @@ impl Refusals {
         if !refused {
             return false;
         }
+        self.required_refused = Some(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -731,6 +837,19 @@ impl Refusals {
         back
     }
 
+    /// No render target or required target refused for `quiet`: a large
+    /// extra that may be what left them no room waits that long after
+    /// (`Targets::water_copy`), so they are made first.
+    pub fn required_quiet(&self, now: Instant, quiet: std::time::Duration) -> bool {
+        self.required_refused.is_none_or(|at| now.duration_since(at) >= quiet)
+    }
+
+    /// The last refusal of a render target or required target `old` knew
+    /// of, kept by these refusals of a renderer made in its place.
+    pub fn keep_required(&mut self, old: &Refusals) {
+        self.required_refused = self.required_refused.max(old.required_refused);
+    }
+
     /// An extra may be made now.
     pub fn extras_ready(&self, now: Instant) -> bool {
         self.extras.ready(now)
@@ -739,21 +858,37 @@ impl Refusals {
     /// The outcome of an extra made on first use; true the first time it
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
-        if !refused {
-            self.extras.succeeded();
-            return false;
-        }
-        // Nothing tried for a whole wait after it was due: no extra was
-        // needed meanwhile, and the memory may have come back and gone
-        // again. Without a success to clear it, a refusal then went
-        // unsaid and waited twice as long as a first one.
-        if self.extras.next.is_some_and(|due| now >= due + self.extras.wait) {
-            self.extras.succeeded();
-        }
-        let first = !self.extras.waiting();
-        self.extras.failed_try(now);
-        first
+        extra_outcome(&mut self.extras, refused, now)
     }
+
+    /// The water's scene copy may be made now (`Self::water_copy`).
+    pub fn water_copy_ready(&self, now: Instant) -> bool {
+        self.water_copy.ready(now)
+    }
+
+    /// The outcome of the water's scene copy, as [`Self::extra`]'s but on
+    /// its own wait: the other extras are not kept waiting by it.
+    pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.water_copy, refused, now)
+    }
+}
+
+/// The outcome of an extra on `wait`; true the first time it is refused.
+fn extra_outcome(wait: &mut Backoff, refused: bool, now: Instant) -> bool {
+    if !refused {
+        wait.succeeded();
+        return false;
+    }
+    // Nothing tried for a whole wait after it was due: no extra was
+    // needed meanwhile, and the memory may have come back and gone
+    // again. Without a success to clear it, a refusal then went
+    // unsaid and waited twice as long as a first one.
+    if wait.next.is_some_and(|due| now >= due + wait.wait) {
+        wait.succeeded();
+    }
+    let first = !wait.waiting();
+    wait.failed_try(now);
+    first
 }
 
 /// Grow a buffer whose contents the caller uploads again in full. Retain
@@ -893,8 +1028,68 @@ pub fn ahead_allowance(budget: u64, usage: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static REFUSE_MADE: Cell<(usize, u64)> = const { Cell::new((0, 0)) };
+    }
+
+    /// The next `n` [`try_made`] of this thread for at least `bytes` are
+    /// refused as a full memory refuses them, with the two errors a refused
+    /// texture leaves (its own, and its view's), and nothing is made: the
+    /// memory's refusal without filling the card.
+    pub(crate) fn refuse_made(n: usize, bytes: u64) {
+        REFUSE_MADE.with(|c| c.set((n, bytes)));
+    }
+
+    /// How many of [`refuse_made`]'s refusals are left.
+    pub(crate) fn refusals_left() -> usize {
+        REFUSE_MADE.with(|c| c.get().0)
+    }
+
+    pub(super) fn made_refused(bytes: u64) -> Option<MadeRefused> {
+        REFUSE_MADE.with(|c| {
+            let (left, at_least) = c.get();
+            (left > 0 && bytes >= at_least).then(|| {
+                c.set((left - 1, at_least));
+                MadeRefused {
+                    reason: "Not enough memory left. (refuse_made)".to_owned(),
+                    memory: true,
+                    errors: vec!["wgpu error: out of memory".to_owned(), "wgpu error: invalid view".to_owned()],
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn a_made_object_refused_says_why_and_hands_its_errors_back() {
+        let oom = wgpu::Error::OutOfMemory {
+            source: Box::new(std::io::Error::other("Not enough memory left.")),
+        };
+        let invalid = |what: &str| wgpu::Error::Validation {
+            source: Box::new(std::io::Error::other("unused")),
+            description: format!("Validation Error\n\nCaused by:\n  In Device::create_texture_view\n    {what}\n"),
+        };
+        let view = invalid("Texture with 'egui_texid_Managed(0)' label is invalid");
+        assert!(made_refusal(None, None).is_none());
+        // the memory's word first: the invalid view after it says less
+        let both = made_refusal(Some(&oom), Some(&view)).expect("refused");
+        assert_eq!((both.reason.as_str(), both.memory), ("Out of Memory", true));
+        assert_eq!(both.errors.len(), 2);
+        assert!(both.errors.iter().all(|e| e.starts_with("wgpu error: ")));
+        assert!(both.errors[0].contains("Not enough memory left."), "{:?}", both.errors);
+        assert!(both.errors[1].contains("label is invalid"));
+        // only the invalid object: the memory's, as a failed allocation shows
+        let alone = made_refusal(None, Some(&view)).expect("refused");
+        assert_eq!(alone.reason, "Texture with 'egui_texid_Managed(0)' label is invalid");
+        assert!(alone.memory);
+        // any other validation error: the device will never take it
+        let wide = made_refusal(None, Some(&invalid("Dimension X value 16385 exceeds the limit of 16384"))).expect("refused");
+        assert!(!wide.memory);
+        assert_eq!(wide.errors.len(), 1);
+    }
 
     #[test]
     fn a_renderer_refused_at_start_is_made_again_unless_the_device_was_lost() {
@@ -1098,6 +1293,53 @@ mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn the_water_copy_waits_apart_from_the_other_extras() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // the copy refused: it waits, the other extras do not
+        assert!(r.water_copy(true, t0), "said the first time");
+        assert!(!r.water_copy_ready(t0 + s(1)));
+        assert!(r.extras_ready(t0 + s(1)));
+        // an extra refused: the copy's wait is its own
+        assert!(r.extra(true, t0 + s(1)));
+        assert!(!r.extras_ready(t0 + s(2)));
+        assert!(r.water_copy_ready(t0 + s(2)));
+        // refused again when due: not said again, the wait doubles
+        assert!(!r.water_copy(true, t0 + s(2)));
+        assert!(!r.water_copy_ready(t0 + s(5)));
+        assert!(r.water_copy_ready(t0 + s(6)));
+        // made: no wait left
+        assert!(!r.water_copy(false, t0 + s(6)));
+        assert!(r.water_copy_ready(t0 + s(6)));
+    }
+
+    #[test]
+    fn a_large_extra_waits_after_a_required_refusal() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        assert!(r.required_quiet(t0, s(60)), "nothing refused yet");
+        // a required target refused, then made: the quiet runs from the refusal
+        r.first_use(true, t0);
+        r.targets_made();
+        assert!(!r.required_quiet(t0 + s(59), s(60)));
+        assert!(r.required_quiet(t0 + s(60), s(60)));
+        // the render targets refused (a resize) start it again
+        r.targets_failed(t0 + s(70));
+        assert!(!r.required_quiet(t0 + s(100), s(60)));
+        assert!(r.required_quiet(t0 + s(130), s(60)));
+        // an extra's refusal does not
+        r.extra(true, t0 + s(140));
+        assert!(r.required_quiet(t0 + s(140), s(60)));
+        // a renderer made in its place keeps the last one
+        let mut fresh = Refusals::default();
+        fresh.keep_required(&r);
+        assert!(!fresh.required_quiet(t0 + s(100), s(60)));
+        assert!(fresh.required_quiet(t0 + s(130), s(60)));
     }
 
     #[test]
@@ -1396,5 +1638,47 @@ mod tests {
         let text = "Validation Error\n\nCaused by:\n  In Queue::write_buffer\n    Buffer with 'vertex arena' label is invalid\n";
         assert_eq!(reason(text), "Buffer with 'vertex arena' label is invalid");
         assert_eq!(reason("Out of Memory"), "Out of Memory");
+    }
+
+    /// An error a nested scope caught and kept for itself (renderer.rs
+    /// `make_pipeline_folded`) reaches the enclosing [`scoped_error`] through
+    /// [`note_caught_error`], and not without it: the folded sets and the
+    /// shader reloads are refused on it.
+    #[test]
+    fn an_error_a_nested_scope_kept_reaches_the_enclosing_one() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default())) else {
+            return;
+        };
+        // (a buffer wgpu refuses: mapped for writing and bound as storage)
+        let refused = |tell: bool| {
+            let inner = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let _buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("nested refusal"),
+                size: 16,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let caught = pollster::block_on(inner.pop());
+            assert!(caught.is_some(), "wgpu refuses the buffer");
+            if tell && let Some(e) = &caught {
+                note_caught_error(crate::main_thread::error_text(e));
+            }
+        };
+        let ((), hidden) = scoped_error(&device, || refused(false));
+        assert_eq!(hidden, None, "the nested scope hides the error from the enclosing one");
+        let ((), told) = scoped_error(&device, || refused(true));
+        assert!(
+            told.is_some_and(|e| e.contains("nested refusal")),
+            "the error is told to the enclosing scope"
+        );
+        // (outside any scope: nothing to tell, nothing kept for the next one)
+        note_caught_error("outside".to_owned());
+        let ((), none) = scoped_error(&device, || ());
+        assert_eq!(none, None);
     }
 }

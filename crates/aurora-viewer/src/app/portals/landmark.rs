@@ -370,7 +370,8 @@ mod tests {
                 .iter()
                 .filter(|c| matches!(c, NetCommand::MapBlockRequest { .. }))
                 .count(),
-            1
+            // one block, in the 64-region requests of LLWorldMap::updateRegions
+            4
         );
         world.map.sims.insert(
             (1, 2),

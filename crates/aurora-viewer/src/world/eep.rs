@@ -42,7 +42,7 @@ pub const DEFAULT_BLOOM_ID: Uuid = uuid::uuid!("3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc
 pub const LEGACY_DOME_OFFSET: f32 = 0.96;
 pub const LEGACY_DOME_RADIUS: f32 = 15000.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyFrame {
     pub sun_rotation: Quat,
     pub moon_rotation: Quat,

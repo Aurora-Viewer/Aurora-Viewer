@@ -30,6 +30,126 @@ fn numbers_names_and_addresses_are_left_alone() {
     assert_eq!(texts(text, &words(text)), ["the", "dogs", "bones", "quoted"]);
 }
 
+/// The scan as it was before #5907: the chunk around every word looked for
+/// from that word, backwards and forwards.
+fn words_chunk_by_word(text: &str) -> Vec<&str> {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut iter = text.char_indices().peekable();
+    let mut skip_until = 0;
+    while let Some((at, c)) = iter.next() {
+        if at < skip_until || !is_part(c) {
+            continue;
+        }
+        let start = text[..at]
+            .rfind(char::is_whitespace)
+            .map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+        let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
+        let chunk = &text[start..end];
+        let lower = chunk.trim_start_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+        let address = chunk.contains("://")
+            || lower.starts_with("www.")
+            || chunk
+                .split_once('@')
+                .is_some_and(|(user, host)| !user.is_empty() && host.contains('.') && !host.ends_with('.'));
+        if address {
+            skip_until = end;
+            continue;
+        }
+        let mut word_end = at + c.len_utf8();
+        let mut count = 1;
+        let mut plain = c.is_alphabetic();
+        let mut prev = c;
+        while let Some(&(i, next)) = iter.peek() {
+            if is_part(next) {
+                plain &= next.is_alphabetic();
+            } else if (next == '\'' || next == '\u{2019}') && prev.is_alphanumeric() {
+                if !text[i + next.len_utf8()..].chars().next().is_some_and(char::is_alphanumeric) {
+                    break;
+                }
+            } else {
+                break;
+            }
+            prev = next;
+            word_end = i + next.len_utf8();
+            count += 1;
+            iter.next();
+        }
+        if plain && !text[..at].ends_with(':') && count >= words::MIN_CHARS {
+            out.push(&text[at..word_end]);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_chunk_found_once_gives_the_same_words() {
+    // white space of every kind between the chunks, addresses at the start,
+    // in the middle and at the end, chunks of many words, text ending in one
+    let texts = [
+        "",
+        " ",
+        "word",
+        "one.two,three;four",
+        "\tfirst\u{a0}second\u{3000}third\r\nfourth\n",
+        "see https://example.com/some/long/path?with=words&more=words then words",
+        "me@exemple.org,other.words here www.exemple.org/words.more",
+        "words.before://after words",
+        "ends.with.an.address@exemple.org",
+        "a.b@c. words@here,then.more",
+        "été.où’est-ce:que l'été,déjà\u{2028}fini",
+        "(www.exemple.org) [mailto:me@exemple.org] {plain.words.here}",
+    ];
+    // the same words, and each one's characters counted to where its bytes are
+    // (an address skipped whole still counts its characters)
+    let same = |text: &str| {
+        let found = words(text);
+        assert_eq!(self::texts(text, &found), words_chunk_by_word(text), "{text:?}");
+        for word in &found {
+            let chars = text[..word.bytes.start].chars().count()..text[..word.bytes.end].chars().count();
+            assert_eq!(word.chars, chars, "{text:?}");
+        }
+    };
+    for text in texts {
+        same(text);
+    }
+    // every text made of a few of these pieces, glued in every order
+    let pieces = ["ab.cde", " ", "\n", "fgh@ij.kl", "://", "www.", ",mno", "pqr's", ":stu", "é’vwx"];
+    for a in pieces {
+        for b in pieces {
+            for c in pieces {
+                for d in pieces {
+                    same(&format!("{a}{b}{c}{d}"));
+                }
+            }
+        }
+    }
+}
+
+/// #5907: a megabyte without a space or a line break took minutes, the
+/// chunk looked for again from each of its words. Found once, it takes
+/// milliseconds; the limit is far above that, for a busy PC.
+#[test]
+fn a_long_text_without_white_space_is_scanned_once() {
+    // each piece with its words: the base64 ones hold a digit and are left alone
+    for (unit, per_unit) in [("hello.world,", 2), ("aGVsbG8+d29ybGQ/", 0), ("wörter,ohne;leerzeichen.", 3)] {
+        let count = 1024 * 1024 / unit.len();
+        let text = unit.repeat(count);
+        let started = std::time::Instant::now();
+        let found = words(&text);
+        let took = started.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "{unit:?}: {took:?} for {} words",
+            found.len()
+        );
+        assert_eq!(found.len(), count * per_unit, "{unit:?}");
+    }
+    // one address a megabyte long is skipped whole
+    let text = format!("before https://example.com/{} after", "path/words.".repeat(100_000));
+    assert_eq!(texts(&text, &words(&text)), ["before", "after"]);
+}
+
 #[test]
 fn the_word_under_the_cursor_includes_its_end() {
     let marked = vec![(6..11, "wrold".to_owned())];

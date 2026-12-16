@@ -4,7 +4,7 @@
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.44";
+string VERSION = "1.45";
 string gURL;
 key gToken;
 key gURLRequest;
