@@ -8450,10 +8450,13 @@ impl App {
         }
         // the store's last answers before the settings and the accounts are
         // written: a password save it refused after the last frame turns
-        // Remember password off; a save still unanswered keeps it on, and
-        // the next start's read finds nothing kept and asks for the password
+        // Remember password off, and so does one still unanswered (a store
+        // waiting on its unlock dialog): it is not claimed as kept
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         self.poll_credentials();
+        for (_, key) in std::mem::take(&mut self.login_form.store_saves) {
+            self.password_save_refused(key);
+        }
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -20231,26 +20234,29 @@ impl App {
                         continue;
                     };
                     let (_, key) = self.login_form.store_saves.remove(index);
-                    if kept {
-                        continue;
-                    }
-                    // the account was saved with the login: it no longer
-                    // claims the password; the settings only when it is
-                    // still the one shown
-                    if key == (self.settings.login_uri(), self.settings.username.trim().to_lowercase()) {
-                        self.password_not_remembered();
-                    } else {
-                        self.world.system_notice(
-                            aurora_i18n::tr!("app-password-not-remembered"),
-                            crate::world::notice_topics::Topic::Warning,
-                        );
-                    }
-                    if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
-                        account.remember_password = false;
-                        crate::login_accounts::save(&mut self.login_form.accounts, account);
+                    if !kept {
+                        self.password_save_refused(key);
                     }
                 }
             }
+        }
+    }
+
+    /// The store did not keep the password typed for the login of `key`:
+    /// the account was saved with the login, and no longer claims it; the
+    /// settings only when it is still the one shown.
+    fn password_save_refused(&mut self, key: (String, String)) {
+        if key == (self.settings.login_uri(), self.settings.username.trim().to_lowercase()) {
+            self.password_not_remembered();
+        } else {
+            self.world.system_notice(
+                aurora_i18n::tr!("app-password-not-remembered"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        }
+        if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+            account.remember_password = false;
+            crate::login_accounts::save(&mut self.login_form.accounts, account);
         }
     }
 
