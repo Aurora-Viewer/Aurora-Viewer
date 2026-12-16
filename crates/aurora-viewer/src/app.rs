@@ -16772,6 +16772,10 @@ impl App {
         self.frame_start = Instant::now();
         self.frame_count += 1;
         self.note_viewer_stats(paced, &gfx.renderer.info);
+        // the trace header names the GPU and frame generation of the
+        // packets being recorded (the last packet's FG time says so)
+        self.frame_profile
+            .set_trace_header(&gfx.renderer.info.name, self.last_render.gpu_fg.is_some_and(|ms| ms > 0.0));
         if self.demo
             && self.frame_count == 1500
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| matches!(v.as_str(), "image-photo" | "image-photo-save"))

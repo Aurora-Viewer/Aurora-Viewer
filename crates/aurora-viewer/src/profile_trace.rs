@@ -87,6 +87,23 @@ struct RenderSample {
     pages_freed_bytes: u64,
 }
 
+/// Main-side packet measurements: building the packet, waiting for
+/// the render thread, pacing, input delay, and its video-memory work.
+/// In threaded mode they are measured while building packet N but
+/// surface on packet N-1's result, so the recorder holds them one
+/// sample and attaches them to the packet they measure.
+#[derive(Clone, Copy, Default)]
+struct PacketScalars {
+    packet_ms: f32,
+    wait_render_ms: f32,
+    pace_ms: f32,
+    input_ms: f32,
+    staged_bytes: u64,
+    moved_bytes: u64,
+    pages_new_bytes: u64,
+    pages_freed_bytes: u64,
+}
+
 struct GpuSample {
     index: u64,
     /// When the sample arrived (µs), for the ring's pruning.
@@ -100,9 +117,11 @@ struct GpuSample {
 /// (the main thread left out), its CPU time as a share of one core (%).
 struct WorkerSample {
     at_us: u64,
-    groups: Vec<(String, f64, usize)>,
-    /// (working set, private bytes) in MB, when known.
-    memory_mb: Option<(f64, f64)>,
+    /// (group, share of one core %, busiest thread's share %, threads)
+    groups: Vec<(String, f64, f64, usize)>,
+    /// (working set, private, peak working set) in MB and page faults
+    /// per second over the interval, when known.
+    memory_mb: Option<(f64, f64, f64, f64)>,
 }
 
 /// What the probe thread sends: when the interval ended, how long it
@@ -120,6 +139,16 @@ pub struct Recorder {
     workers: VecDeque<WorkerSample>,
     last_render: Option<u64>,
     last_gpu: Option<u64>,
+    /// Threaded mode's main-side scalars of the packet being built
+    /// when the last result surfaced; they belong to the next sample.
+    pending_scalars: Option<PacketScalars>,
+    /// Page-fault counter at the previous probe sample (the rate is
+    /// the difference over the interval).
+    last_page_faults: Option<u32>,
+    /// GPU name for the trace header marker, once the app names it.
+    header_gpu: Option<String>,
+    /// Frame generation as last reported with the header.
+    header_fg: bool,
     worker_rx: Option<std::sync::mpsc::Receiver<WorkerReading>>,
     worker_stop: Option<Arc<AtomicBool>>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
@@ -235,12 +264,31 @@ impl Recorder {
             let interval_ms = interval.as_secs_f64() * 1000.0;
             // zero groups stay: a Perfetto counter holds its last
             // value, so an idle group must be emitted as 0.0 to fall
-            let groups: Vec<(String, f64, usize)> = groups
+            let groups: Vec<(String, f64, f64, usize)> = groups
                 .into_iter()
                 .filter(|g| g.group != "main")
-                .map(|g| (g.group.clone(), g.ms / interval_ms.max(1.0) * 100.0, g.threads))
+                .map(|g| {
+                    (
+                        g.group.clone(),
+                        g.ms / interval_ms.max(1.0) * 100.0,
+                        g.busiest_ms / interval_ms.max(1.0) * 100.0,
+                        g.threads,
+                    )
+                })
                 .collect();
-            let memory_mb = memory.map(|m| (m.working_set as f64 / 1_048_576.0, m.private as f64 / 1_048_576.0));
+            let memory_mb = memory.map(|m| {
+                let faults_per_sec = match self.last_page_faults {
+                    Some(previous) => m.page_faults.wrapping_sub(previous) as f64 / interval.as_secs_f64().max(0.001),
+                    None => 0.0,
+                };
+                self.last_page_faults = Some(m.page_faults);
+                (
+                    m.working_set as f64 / 1_048_576.0,
+                    m.private as f64 / 1_048_576.0,
+                    m.peak_working_set as f64 / 1_048_576.0,
+                    faults_per_sec,
+                )
+            });
             if !groups.is_empty() || memory_mb.is_some() {
                 let at_us = self.at(at);
                 self.workers.push_back(WorkerSample { at_us, groups, memory_mb });
@@ -318,6 +366,27 @@ impl Recorder {
         if phases.is_empty() {
             return;
         }
+        // threaded mode: these main-side values were measured building
+        // the NEXT packet (its hand-over returned this packet's
+        // result), so they ride one sample later; inline, the result
+        // is this packet's own and they stay
+        let measured = PacketScalars {
+            packet_ms: stats.packet_ms,
+            wait_render_ms: stats.wait_render_ms,
+            pace_ms: stats.pace_ms,
+            input_ms: stats.input_ms.unwrap_or(0.0),
+            staged_bytes: stats.memory_work.staged_bytes,
+            moved_bytes: stats.memory_work.moved_bytes,
+            pages_new_bytes: stats.memory_work.pages_new_bytes,
+            pages_freed_bytes: stats.memory_work.pages_freed_bytes,
+        };
+        let scalars = if stats.render_thread {
+            let held = self.pending_scalars.take().unwrap_or_default();
+            self.pending_scalars = Some(measured);
+            held
+        } else {
+            measured
+        };
         self.renders.push_back(RenderSample {
             index,
             start_us: self.at(started),
@@ -327,16 +396,16 @@ impl Recorder {
             shadow_draws: stats.shadow_draws,
             triangles: stats.triangles,
             particles: stats.particles,
-            packet_ms: stats.packet_ms,
-            wait_render_ms: stats.wait_render_ms,
+            packet_ms: scalars.packet_ms,
+            wait_render_ms: scalars.wait_render_ms,
             thread_ms: stats.thread_ms,
             thread_idle_ms: stats.thread_idle_ms,
-            pace_ms: stats.pace_ms,
-            input_ms: stats.input_ms.unwrap_or(0.0),
-            staged_bytes: stats.memory_work.staged_bytes,
-            moved_bytes: stats.memory_work.moved_bytes,
-            pages_new_bytes: stats.memory_work.pages_new_bytes,
-            pages_freed_bytes: stats.memory_work.pages_freed_bytes,
+            pace_ms: scalars.pace_ms,
+            input_ms: scalars.input_ms,
+            staged_bytes: scalars.staged_bytes,
+            moved_bytes: scalars.moved_bytes,
+            pages_new_bytes: scalars.pages_new_bytes,
+            pages_freed_bytes: scalars.pages_freed_bytes,
         });
     }
 
@@ -363,6 +432,15 @@ impl Recorder {
             at_us: self.at(at),
             spans,
         });
+    }
+
+    /// Names the GPU and frame generation for the trace header
+    /// marker (the app reports them while recording).
+    pub fn set_header(&mut self, gpu: &str, frame_generation: bool) {
+        if self.header_gpu.as_deref() != Some(gpu) {
+            self.header_gpu = Some(gpu.to_string());
+        }
+        self.header_fg = frame_generation;
     }
 
     /// Set the ring length in seconds (clamped to 1..=3600).
@@ -400,7 +478,8 @@ impl Recorder {
     /// instant marker naming its slowest lap; a render packet's draws,
     /// triangles and thread scalars ride on its last phase, its
     /// video-memory work on counters every fourth packet. Each frame
-    /// also carries frame_ms and work_ms counters. Named steps ride
+    /// also carries frame_ms, work_ms and fps counters (fps is
+    /// 1000/frame_ms). Named steps ride
     /// their own lane. Sub-parts nest
     /// inside their
     /// lap, laid in order from the lap's start: their durations are
@@ -460,7 +539,7 @@ impl Recorder {
         };
         // slow frames: over twice the window's median frame, and over
         // 16 ms however fast the window runs (no marker spam at a cap)
-        let slow_over_us = {
+        let (slow_over_us, totals, median) = {
             let mut totals: Vec<u64> = self
                 .frames
                 .iter()
@@ -469,8 +548,35 @@ impl Recorder {
                 .collect();
             totals.sort_unstable();
             let median = totals.get(totals.len() / 2).copied().unwrap_or(0);
-            (2 * median).max(16_000)
+            ((2 * median).max(16_000), totals, median)
         };
+        // the window's frame times and what made the trace, at the
+        // first frame: a shared trace reads without opening counters
+        if !totals.is_empty()
+            && let Some(first_frame) = self.frames.front()
+        {
+            let at = |p: f64| {
+                let i = ((p / 100.0) * totals.len() as f64).ceil() as usize;
+                totals[i.saturating_sub(1).min(totals.len() - 1)] as f64 / 1000.0
+            };
+            let args = format!(
+                "{{\"median_ms\":{:.3},\"p95_ms\":{:.3},\"p99_ms\":{:.3},\"max_ms\":{:.3},\"frames\":{}}}",
+                median as f64 / 1000.0,
+                at(95.0),
+                at(99.0),
+                *totals.last().expect("non-empty") as f64 / 1000.0,
+                totals.len()
+            );
+            instant(&mut out, &mut first, "frame_ms summary", first_frame.start_us, &args);
+            let gpu = json_escape(self.header_gpu.as_deref().unwrap_or("unknown"));
+            let args = format!(
+                "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{}}}",
+                aurora_version::version(),
+                self.window_us.unwrap_or(WINDOW_US) / 1_000_000,
+                self.header_fg
+            );
+            instant(&mut out, &mut first, "trace header", first_frame.start_us, &args);
+        }
         // Each track is laid with a cursor that never goes backwards:
         // a frame (or packet) whose measured work overruns the next
         // frame's start is laid queued behind it, and parts are
@@ -535,6 +641,28 @@ impl Recorder {
                     frame.start_us,
                     &format!("{:.3}", work_us as f64 / 1000.0),
                 );
+                counter(
+                    &mut out,
+                    &mut first,
+                    "fps",
+                    frame.start_us,
+                    &format!("{:.1}", 1_000_000.0 / total_us as f64),
+                );
+                counter(
+                    &mut out,
+                    &mut first,
+                    "pacing_ms",
+                    frame.start_us,
+                    &format!("{:.3}", pacing_us as f64 / 1000.0),
+                );
+                let off_cpu_us: u64 = frame.laps.iter().map(|&(_, _, off)| us(off)).sum();
+                counter(
+                    &mut out,
+                    &mut first,
+                    "off_cpu_ms",
+                    frame.start_us,
+                    &format!("{:.3}", off_cpu_us as f64 / 1000.0),
+                );
             }
             if frame.seq % 4 == 0 {
                 let c = &frame.counts;
@@ -588,6 +716,7 @@ impl Recorder {
             }
             steps_end = step_cursor;
         }
+        let gpu_totals: HashMap<u64, f32> = self.gpus.iter().map(|g| (g.index, g.spans.iter().map(|s| s.2).sum())).collect();
         let mut render_end = 0u64;
         for sample in &self.renders {
             // the packet's counts ride on its last phase (poll, when it
@@ -624,6 +753,24 @@ impl Recorder {
                 cursor += dur;
             }
             render_end = cursor;
+            // packet totals, every packet: the phases' sum here, the
+            // GPU spans' sum at the submit offset
+            let render_total: f32 = sample.phases.iter().map(|s| s.1).sum();
+            counter(
+                &mut out,
+                &mut first,
+                "render_ms",
+                sample.start_us,
+                &format!("{:.3}", render_total.max(0.0)),
+            );
+            if let Some(&gpu_total) = gpu_totals.get(&sample.index) {
+                let at = if sample.submit_us == u64::MAX {
+                    sample.start_us
+                } else {
+                    sample.start_us + sample.submit_us
+                };
+                counter(&mut out, &mut first, "gpu_ms", at, &format!("{:.3}", gpu_total.max(0.0)));
+            }
             if sample.index % 4 == 0 {
                 for (name, value) in [
                     ("draws", u64::from(sample.draws)),
@@ -646,6 +793,19 @@ impl Recorder {
                         sample.start_us,
                         &format!("{:.3}", bytes as f64 / 1_048_576.0),
                     );
+                }
+                // the packet's thread scalars as counters too (they
+                // also ride its last phase's arguments, which Perfetto
+                // searches badly)
+                for (name, value) in [
+                    ("packet_ms", sample.packet_ms),
+                    ("wait_render_ms", sample.wait_render_ms),
+                    ("thread_ms", sample.thread_ms),
+                    ("thread_idle_ms", sample.thread_idle_ms),
+                    ("pace_ms", sample.pace_ms),
+                    ("input_ms", sample.input_ms),
+                ] {
+                    counter(&mut out, &mut first, name, sample.start_us, &format!("{:.3}", value.max(0.0)));
                 }
             }
         }
@@ -672,13 +832,23 @@ impl Recorder {
             }
         }
         for sample in &self.workers {
-            for (group, pct, _threads) in &sample.groups {
+            for (group, pct, busiest, threads) in &sample.groups {
                 let esc = json_escape(group);
                 counter(&mut out, &mut first, &esc, sample.at_us, &format!("{pct:.1}"));
+                counter(
+                    &mut out,
+                    &mut first,
+                    &format!("{esc} busiest"),
+                    sample.at_us,
+                    &format!("{busiest:.1}"),
+                );
+                counter(&mut out, &mut first, &format!("{esc} threads"), sample.at_us, &threads.to_string());
             }
-            if let Some((working, private)) = sample.memory_mb {
+            if let Some((working, private, peak, faults)) = sample.memory_mb {
                 counter(&mut out, &mut first, "memory working set", sample.at_us, &format!("{working:.1}"));
                 counter(&mut out, &mut first, "memory private", sample.at_us, &format!("{private:.1}"));
+                counter(&mut out, &mut first, "memory peak", sample.at_us, &format!("{peak:.1}"));
+                counter(&mut out, &mut first, "page faults/s", sample.at_us, &format!("{faults:.1}"));
             }
         }
         out.push_str("]}");
@@ -740,6 +910,13 @@ mod tests {
         );
         assert!(json.contains("\"objects\":58"), "{json}");
         assert!(json.contains("\"frame_ms\":7.000}"), "{json}");
+        // fps is 1000/frame_ms: 7 ms frame, 1 ms frame
+        assert!(json.contains("\"fps\":142.9"), "{json}");
+        assert!(json.contains("\"fps\":1000.0"), "{json}");
+        // pacing (limiter + between laps) and off-CPU totals as counters
+        assert!(json.contains("\"name\":\"pacing_ms\",\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"pacing_ms\":0.000"), "{json}");
+        assert!(json.contains("\"name\":\"off_cpu_ms\",\"ph\":\"C\""), "{json}");
         // the bars part starts where the ui lap starts (after events)
         assert!(
             json.contains("\"name\":\"u_bars\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":2000,\"dur\":1000"),
@@ -796,6 +973,9 @@ mod tests {
         // GPU span: render start (1 ms) + to the end of submit (1 + 2 ms)
         // + the span's start (0.5 ms), duration 1.5 ms
         assert!(json.contains("\"ts\":4500,\"dur\":1500"), "{json}");
+        // gpu_ms is the packet's span total (one 1.5 ms span here)
+        assert!(json.contains("\"name\":\"gpu_ms\",\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"gpu_ms\":1.500"), "{json}");
         assert!(json.contains("\"draws\":701"), "{json}");
         // acquire, submit, present and the GPU span carry frame 7
         assert_eq!(json.matches("\"frame\":7").count(), 4, "{json}");
@@ -995,14 +1175,18 @@ mod tests {
         rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
         rec.workers.push_back(WorkerSample {
             at_us: 500,
-            groups: vec![("aurora-jobs".to_string(), 42.5, 3)],
-            memory_mb: Some((123.4, 56.7)),
+            groups: vec![("aurora-jobs".to_string(), 42.5, 80.0, 3)],
+            memory_mb: Some((123.4, 56.7, 200.0, 12.5)),
         });
         let json = rec.to_json();
         assert!(json.contains("\"ph\":\"C\""), "{json}");
         assert!(json.contains("\"aurora-jobs\":42.5"), "{json}");
+        assert!(json.contains("\"aurora-jobs busiest\":80.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs threads\":3"), "{json}");
         assert!(json.contains("\"memory working set\":123.4"), "{json}");
         assert!(json.contains("\"memory private\":56.7"), "{json}");
+        assert!(json.contains("\"memory peak\":200.0"), "{json}");
+        assert!(json.contains("\"page faults/s\":12.5"), "{json}");
     }
 
     #[test]
@@ -1029,6 +1213,8 @@ mod tests {
         let json = rec.to_json();
         // 125 ms of a 250 ms interval is 50% of one core; main is left out
         assert!(json.contains("\"aurora-jobs\":50.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs busiest\":40.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs threads\":2"), "{json}");
         assert!(!json.contains("\"main\":100"), "{json}");
     }
 
@@ -1068,16 +1254,65 @@ mod tests {
             },
             ..Default::default()
         };
+        rec.set_header("Test GPU", true);
         rec.record_render(&stats);
         let json = rec.to_json();
         // frame 4's objects as a counter (its strip form has a comma after)
         assert!(json.contains("\"objects\":13}"), "{json}");
         assert!(json.contains("\"draws\":702}"), "{json}");
-        assert_eq!(json.matches("\"ph\":\"i\"").count(), 1, "{json}");
+        // three instants: the slow frame, the summary and the header
+        assert_eq!(json.matches("\"ph\":\"i\"").count(), 3, "{json}");
         assert!(json.contains("slow frame 40.0ms"), "{json}");
         assert!(json.contains("\"slowest_lap\":\"events\""), "{json}");
         assert!(json.contains("\"packet_ms\":1.250"), "{json}");
         assert!(json.contains("\"vram staged\":1.907"), "{json}");
+        // packet scalars and totals also as counters (packet 8 sampled)
+        assert!(json.contains("\"name\":\"packet_ms\",\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"name\":\"wait_render_ms\",\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"render_ms\":1.000"), "{json}");
+        // window summary at the first frame: totals are 8, 8, 8, 40 ms
+        assert!(json.contains("\"name\":\"frame_ms summary\""), "{json}");
+        assert!(json.contains("\"median_ms\":8.000"), "{json}");
+        assert!(json.contains("\"p95_ms\":40.000"), "{json}");
+        assert!(json.contains("\"max_ms\":40.000"), "{json}");
+        // header marker names the build, GPU, window and FG state
+        assert!(json.contains("\"name\":\"trace header\""), "{json}");
+        assert!(json.contains("\"gpu\":\"Test GPU\""), "{json}");
+        assert!(json.contains("\"frame_generation\":true"), "{json}");
+        assert!(json.contains("\"window_seconds\":20"), "{json}");
+    }
+
+    #[test]
+    fn threaded_scalars_ride_the_packet_they_measure() {
+        // threaded mode: the scalars measured building packet 2
+        // surface on packet 1's result; the recorder holds them one
+        // sample so packet 2 carries them and packet 1 does not
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        let packet = |index: u64, packet_ms: f32| RenderStats {
+            frame_index: index,
+            render_started: Some(t0 + Duration::from_millis(index)),
+            cpu_phases: phases,
+            render_thread: true,
+            packet_ms,
+            ..Default::default()
+        };
+        rec.record_render(&packet(1, 3.0));
+        rec.record_render(&packet(2, 4.0));
+        let json = rec.to_json();
+        assert!(json.contains("\"packet_ms\":0.000"), "packet 1 has no held scalars: {json}");
+        assert_eq!(
+            json.matches("\"packet_ms\":3.000").count(),
+            1,
+            "packet 2 carries packet 2's scalars: {json}"
+        );
+        assert!(
+            !json.contains("\"packet_ms\":4.000"),
+            "packet 3's scalars are not in this export: {json}"
+        );
     }
 
     #[test]

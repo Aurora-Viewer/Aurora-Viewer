@@ -369,12 +369,15 @@ impl App {
                     // Off the main thread: a worker builds the JSON and
                     // writes it, then reveals the file for the default
                     // path; the frame loop shows the result once the
-                    // worker finishes. This frame only hands the
-                    // recorder over.
-                    if let Err(e) = self.frame_profile.dump_trace_async(true) {
-                        log::warn!("profile trace: {e}");
+                    // worker finishes. Only a dump that handed its
+                    // recorder over stops the recording: while a
+                    // previous writer is still running (or startup
+                    // failed) the recording stays on, the error is
+                    // shown here, and switching off again retries.
+                    match self.frame_profile.dump_trace_async(true) {
+                        Ok(_) => self.frame_profile.set_trace(false),
+                        Err(e) => self.world.system_message(tr!("dev-toolbox-p7-failed", error = e)),
                     }
-                    self.frame_profile.set_trace(false);
                 }
             }
             "M1" => crate::media::set_debug(on),
