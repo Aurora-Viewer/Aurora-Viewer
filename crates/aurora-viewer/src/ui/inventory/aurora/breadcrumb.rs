@@ -101,9 +101,13 @@ pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     names.join(&SEPARATOR.to_string())
 }
 
+fn breadcrumb_label(inv: &Inventory, id: Uuid) -> String {
+    folder_choice(folder_name(inv, id), &path_component(inv, id))
+}
+
 /// The subfolders of `folder` in natural order of their names.
 pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
-    subfolders_with(inv, folder, folder_name)
+    subfolders_with(inv, folder, breadcrumb_label)
 }
 
 fn subfolders_with(inv: &Inventory, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<(Uuid, String)> {
@@ -299,6 +303,7 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
     } else {
         [resolve_with(inv, base, head, &display_name), None]
     };
+    let show_parent = matches!(parents, [Some(a), Some(b)] if a != b);
     let tail = tail.to_lowercase();
     let mut seen = HashSet::new();
     parents
@@ -306,13 +311,21 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         .flatten()
         .flat_map(|parent| {
             let tail = &tail;
+            let prefix = show_parent.then(|| path_text(inv, base, parent));
             subfolders_with(inv, parent, &display_name)
                 .into_iter()
                 .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
+                .map(move |(id, label)| {
+                    let choice = folder_choice(label, &path_component(inv, id));
+                    let name = match &prefix {
+                        Some(path) => format!("{path}{SEPARATOR}{choice}"),
+                        None => choice,
+                    };
+                    (id, name)
+                })
         })
         .filter(|(id, _)| seen.insert(*id))
         .take(COMPLETIONS)
-        .map(|(id, label)| (id, folder_choice(label, &path_component(inv, id))))
         .collect()
 }
 
@@ -378,7 +391,7 @@ pub(super) fn show(
         let mut chosen = None;
         menu::dropdown(&more, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for folder in path[..start].iter().rev() {
-                if menu::item(ui, p, "folder-filled", &folder_name(inv, *folder)) {
+                if menu::item(ui, p, "folder-filled", &breadcrumb_label(inv, *folder)) {
                     chosen = Some(*folder);
                 }
             }
@@ -391,7 +404,7 @@ pub(super) fn show(
     for (n, folder) in path[start..].iter().enumerate() {
         let index = start + n;
         let last = index + 1 == path.len();
-        let name = folder_name(inv, *folder);
+        let name = breadcrumb_label(inv, *folder);
         let link = if last {
             ui.add(
                 egui::Label::new(sheet::semibold(ui, &name, 13.0, p.ink))
@@ -910,6 +923,13 @@ mod tests {
         let top_shirts = Uuid::from_u128(3);
 
         assert_eq!(resolve_with(&inv, clothing, "Habits/Shirts", french_name), Some(relative_shirts));
+        assert_eq!(
+            completions_with(&inv, clothing, "Habits/Shi", french_name),
+            [
+                (relative_shirts, "Clothing/Habits/Shirts".to_owned()),
+                (top_shirts, "Clothing/Shirts".to_owned())
+            ]
+        );
         let stored_path = path_text(&inv, clothing, top_shirts);
         assert_eq!(resolve_with(&inv, clothing, &stored_path, french_name), Some(top_shirts));
     }
