@@ -2451,7 +2451,10 @@ fn folder_name_with(inv: &Inventory, id: Uuid, language: &str, translate: impl F
             let parent = folder.info.parent;
             // Firestorm's buildDisplayName matches a protected type and a
             // recognized stored name, with an exception for Library Accessories.
-            // Japanese Clothing follows Second Life; French and Japanese Settings
+            // Aurora also recognizes Initial Outfits, Uncompressed Images and
+            // Uncompressed Sounds by name at the Library root, even if untyped.
+            // Japanese Clothing follows Second Life. Japanese Materials and
+            // both the French and Japanese translations of Settings
             // follow Firestorm, which supplies translations missing in Second Life.
             let system_key = if parent == inv.root || folder.library {
                 match (category, name) {
@@ -4367,11 +4370,12 @@ mod tests {
 
         for (id, stored, _, french, japanese) in folders {
             let id = Uuid::from_u128(id);
+            // qaa has no catalogue, even after community translations catch up.
             for (language, expected) in [
                 ("en", stored),
                 ("en-GB", stored),
                 ("en-AU", stored),
-                ("de", stored),
+                ("qaa", stored),
                 ("fr", french),
                 ("ja", japanese),
             ] {
@@ -4440,7 +4444,8 @@ mod tests {
             );
         }
         for (folder, _, stored, _, _, french, japanese) in cases {
-            for (language, expected) in [("en", stored), ("fr", french), ("ja", japanese), ("de", stored)] {
+            // qaa has no catalogue, even after community translations catch up.
+            for (language, expected) in [("en", stored), ("fr", french), ("ja", japanese), ("qaa", stored)] {
                 assert_eq!(
                     folder_name_with(&inv, id(folder), language, |key| aurora_i18n::text_in(language, key)),
                     expected,

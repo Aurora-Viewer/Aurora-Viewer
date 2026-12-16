@@ -288,7 +288,7 @@ fn duplicates(inv: &Inventory, matched: PathMatch) -> Option<(Uuid, String)> {
 }
 
 /// The folders a typed path could go on with: the subfolders of its
-/// complete part whose names start with its last part, as full paths.
+/// complete part, with menu labels. Tab builds the path from the ID.
 pub(crate) fn completions(inv: &Inventory, base: Uuid, text: &str) -> Vec<(Uuid, String)> {
     completions_with(inv, base, text, folder_name)
 }
@@ -322,15 +322,22 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         .into_iter()
         .flatten()
         .flat_map(|parent| {
-            let prefix = path_text(inv, base, parent);
             let tail = &tail;
             subfolders_with(inv, parent, &display_name)
                 .into_iter()
                 .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
-                .map(move |(id, name)| (id, format!("{prefix}{SEPARATOR}{name}")))
         })
         .filter(|(id, _)| seen.insert(*id))
         .take(COMPLETIONS)
+        .map(|(id, label)| {
+            let component = path_component(inv, id);
+            let name = if component == label {
+                label
+            } else {
+                format!("{label} ({component})")
+            };
+            (id, name)
+        })
         .collect()
 }
 
@@ -570,8 +577,7 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
                     ui.set_min_width(r.rect.width().min(420.0));
-                    for (n, (id, path)) in options.iter().enumerate() {
-                        let name = path.rsplit(SEPARATOR).next().unwrap_or(path);
+                    for (n, (id, name)) in options.iter().enumerate() {
                         if menu::check(ui, p, "folder-filled", name, edit.pick == Some(n), true) {
                             chosen = Some(*id);
                         }
@@ -906,7 +912,7 @@ mod tests {
         let (mut inv, root) = tree();
         let clothing = Uuid::from_u128(2);
         inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
-        let suggestion = vec![(clothing, "~/Habits".into())];
+        let suggestion = vec![(clothing, "Habits (Clothing)".into())];
         assert_eq!(completions_with(&inv, root, "~/clo", french_name), suggestion);
         assert_eq!(completions_with(&inv, root, "~/HAB", french_name), suggestion);
         assert_eq!(
@@ -959,11 +965,12 @@ mod tests {
     fn completions_list_the_matching_subfolders_in_natural_order() {
         let (inv, root) = tree();
         let names = |text: &str| completions(&inv, root, text).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
-        assert_eq!(names("Clothing/sh"), vec!["~/Clothing/Shirts", "~/Clothing/Shoes"]);
-        assert_eq!(names("~/Item"), vec!["~/Item 9", "~/Item 10"]);
+        assert_eq!(names("Clothing/sh"), vec!["Shirts", "Shoes"]);
+        assert_eq!(names("~/Item"), vec!["Item 9", "Item 10"]);
         // the root's translated name still leads to the same folders
         let top = folder_name(&inv, root);
-        assert_eq!(names(&format!("{top}/Item")), vec!["~/Item 9", "~/Item 10"]);
+        assert_eq!(names(&format!("{top}/Item")), vec!["Item 9", "Item 10"]);
         assert!(names("Nowhere/x").is_empty());
+        assert!(names("~/AC").iter().any(|label| label == "AC/DC"));
     }
 }
