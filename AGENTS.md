@@ -1033,12 +1033,12 @@ until that check of the last push has passed.
   (`gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/comments
   --paginate`), and the PR's conversation comments addressed to it
   (`gh pr view <n> --comments`).
-  - A valid finding left unaddressed, a thread it resolved on a wrong
-    reason (a real finding talked away), or a rule they taught it that
-    is not the project's goes into your `## Changes requested` (`-Reply`
-    refuses a resolved thread). A false positive the author rightly
-    dismissed does not.
-  - A wrong learning is reported to your human: a learning taught in
+  - A valid finding left unaddressed, or a thread it resolved on a wrong
+    reason (a real finding talked away), goes into your `## Changes
+    requested` (`-Reply` refuses a resolved thread). A false positive the
+    author rightly dismissed does not.
+  - A wrong learning (a rule they taught it that is not the project's)
+    is reported to your human, not put in the changes requested: a learning taught in
     chat waits 7 days in Pending approvals of CodeRabbit's Learnings
     dashboard, where an admin rejects it; one already approved (the week
     has passed) is deleted from that dashboard's learnings.
