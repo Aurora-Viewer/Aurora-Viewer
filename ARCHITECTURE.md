@@ -1541,7 +1541,13 @@ leaving photo mode restores live surfaces.
 Landmarks root and from the gear or context menu to the selected folder or
 landmark's parent (the link's own parent for linked landmarks). It reuses
 `places/aurora.rs`'s name dialog and `world/inventory/actions.rs::create_folder`;
-the captured parent is checked again before the ordinary inventory mutation.
+the captured parent and the typed name (printable ASCII without pipes) are
+checked again before the ordinary inventory mutation. `app/inventory.rs`
+keeps its shared mutation lock, undo history and server reconciliation, while
+Places owns the completion feedback for the matching request. A rejection is
+shown in Places and Nearby Chat; a successful creation in Landmarks clears
+its filter, expands the new folder's ancestors and reveals its server-assigned
+row without changing Inventory's selection.
 
 `ui/places/drag.rs` shares landmark/history cargo and a floating icon/thumbnail preview
 between all Favorites access modes and both Places layouts. Favorite reordering

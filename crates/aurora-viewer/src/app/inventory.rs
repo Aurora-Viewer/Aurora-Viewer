@@ -463,8 +463,14 @@ impl App {
         places_folder: Option<Uuid>,
     ) {
         // a "+" New Folder's marks go with this change only, sent or not
-        let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
-        let rename = take_new_folder(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor, &change);
+        let (in_all, rename) = if places_folder.is_none() {
+            (
+                std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all),
+                take_new_folder(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor, &change),
+            )
+        } else {
+            (None, false)
+        };
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -501,9 +507,11 @@ impl App {
             self.inventory_pane(selection.window()).begin_delete(request, selection);
         }
         self.inventory_ui.pending_refresh.clone_from(&change.refresh);
-        let pane = self.inventory_pane(editor);
-        pane.expect_created(&change, in_all, rename);
-        pane.message.clear();
+        if places_folder.is_none() {
+            let pane = self.inventory_pane(editor);
+            pane.expect_created(&change, in_all, rename);
+            pane.message.clear();
+        }
         // RLVa judges a Delete's moves to the Trash as removals
         if delete {
             self.world.rlva.deletes.insert(request);
@@ -522,8 +530,9 @@ impl App {
         use aurora_net::inventory::operations::Operation;
 
         if !self.inventory_ui.external_edit_ready() {
-            self.world
-                .system_message(aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish"));
+            let reason = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish");
+            self.places_ui.legacy_folder_notice(reason.to_owned());
+            self.world.system_message(reason);
             return;
         }
         if let [Operation::Folder { id, .. }] = change.operations.as_slice() {
@@ -1096,10 +1105,8 @@ impl App {
         // once the inventory holds it
         let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
         self.world.inventory.changed(request, result.is_ok(), &created);
-        self.places_ui
-            .finish_legacy_folder_creation(request, &self.world.inventory, |id| created.get(&id).copied());
-        match result {
-            Ok(reply) => {
+        match &result {
+            Ok(_) => {
                 if crate::world::appearance::cof(&self.world.inventory).is_some_and(|id| self.inventory_ui.pending_refresh.contains(&id)) {
                     let sync = crate::world::appearance::sync_plan_keeping(
                         &self.world.inventory,
@@ -1117,15 +1124,8 @@ impl App {
                 if self.inventory_ui.consume_clipboard {
                     self.inventory_ui.cancel_cut();
                 }
-                let inv = &self.world.inventory;
-                let pane = pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor);
-                pane.finish_created(inv, &reply.created);
-                pane.message.clear();
             }
-            Err(reason) => {
-                if !thumbnail_upload {
-                    self.inventory_pane(editor).message = reason;
-                }
+            Err(_) => {
                 // A multi-operation request can partially succeed. Re-read parents
                 // before another mutation instead of restoring speculative state.
                 for id in &self.inventory_ui.pending_refresh {
@@ -1135,6 +1135,17 @@ impl App {
                     self.world.inventory.request(*id);
                 }
             }
+        }
+        let places_folder = finish_inventory_feedback(
+            pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor),
+            &mut self.places_ui,
+            request,
+            &self.world.inventory,
+            result.as_ref().map(|reply| &reply.created).map_err(String::as_str),
+            thumbnail_upload,
+        );
+        if places_folder && let Err(reason) = result {
+            self.world.system_message(reason);
         }
         self.inventory_ui.consume_clipboard = false;
         self.inventory_ui.pending_refresh.clear();
@@ -1147,7 +1158,7 @@ impl App {
         self.inventory_mutation_editor = None;
         for w in &mut self.inventory_ui.windows {
             // the folder window that made the change keeps its own message
-            if w.id != editor {
+            if !places_folder && w.id != editor {
                 w.state.message.clone_from(&self.inventory_ui.message);
             }
             w.state.created_selection = None;
@@ -1554,6 +1565,30 @@ fn pane_of<'a>(
     }
 }
 
+/// The shared mutation lock does not make a Places creation an Inventory
+/// pane action. A matching Places reply owns its selection and error notice.
+fn finish_inventory_feedback(
+    pane: &mut ui::inventory::InventoryUi,
+    places: &mut ui::places::PlacesUi,
+    request: Uuid,
+    inv: &crate::world::inventory::Inventory,
+    result: Result<&std::collections::HashMap<Uuid, Uuid>, &str>,
+    thumbnail_upload: bool,
+) -> bool {
+    if places.finish_legacy_folder_creation(request, inv, result) {
+        return true;
+    }
+    match result {
+        Ok(created) => {
+            pane.finish_created(inv, created);
+            pane.message.clear();
+        }
+        Err(reason) if !thumbnail_upload => pane.message = reason.to_owned(),
+        Err(_) => {}
+    }
+    false
+}
+
 /// Whether `change` is a New Folder whose name opens for editing
 /// (`InventoryUi::take_new_folder`): its mark is taken from the pane that
 /// sent it, or from the main window, which holds the marks of a folder
@@ -1572,6 +1607,62 @@ fn take_new_folder(
 mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
+
+    #[test]
+    fn places_folder_creation_feedback_does_not_change_inventory_selection_or_message() {
+        use crate::world::inventory::Inventory;
+        use std::collections::HashMap;
+
+        let id = Uuid::from_u128;
+        let mut pane = InventoryUi::default();
+        let mut places = ui::places::PlacesUi::default();
+        let inv = Inventory::default();
+        pane.selected = Some(id(1));
+        pane.selection.insert(id(1));
+        pane.selection.insert(id(5));
+        let selection = pane.selection.clone();
+        pane.message = "existing inventory message".into();
+        // Even if a pane has a creation mark, this request does not own it.
+        pane.created_selection = Some(id(2));
+        places.expect_legacy_folder(id(10), id(2));
+        let created = HashMap::from([(id(2), id(3))]);
+        assert!(finish_inventory_feedback(&mut pane, &mut places, id(10), &inv, Ok(&created), false));
+        assert_eq!(pane.selected, Some(id(1)));
+        assert_eq!(pane.selection, selection);
+        assert_eq!(pane.message, "existing inventory message");
+        places.expect_legacy_folder(id(11), id(4));
+        assert!(finish_inventory_feedback(
+            &mut pane,
+            &mut places,
+            id(11),
+            &inv,
+            Err("server refused"),
+            false
+        ));
+        assert_eq!(pane.selected, Some(id(1)));
+        assert_eq!(pane.selection, selection);
+        assert_eq!(pane.message, "existing inventory message");
+        assert!(!finish_inventory_feedback(
+            &mut pane,
+            &mut places,
+            id(12),
+            &inv,
+            Err("inventory error"),
+            false
+        ));
+        assert_eq!(pane.message, "inventory error");
+        assert!(!finish_inventory_feedback(
+            &mut pane,
+            &mut places,
+            id(13),
+            &inv,
+            Ok(&created),
+            false
+        ));
+        assert_eq!(pane.selected, Some(id(3)));
+        assert_eq!(pane.selection, HashSet::from([id(3)]));
+        assert!(pane.message.is_empty());
+    }
 
     /// A New Folder's mark is found in its folder window, open, closed
     /// while the Marketplace listings asked about it (the window then gone,
