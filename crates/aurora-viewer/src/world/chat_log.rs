@@ -127,8 +127,7 @@ pub fn grid_labels(settings: &crate::settings::Settings, demo: bool) -> Vec<Stri
     let Some(grid) = crate::grids::active(settings) else {
         return Vec::new();
     };
-    let address = crate::grids::authority(&settings.custom_login_uri);
-    crate::legacy_profile::legacy_labels(&grid.name, address.as_deref())
+    crate::legacy_profile::legacy_labels(&grid.name, Some(&settings.custom_login_uri))
 }
 
 /// The account in the Legacy layout: the names come from the server, so what

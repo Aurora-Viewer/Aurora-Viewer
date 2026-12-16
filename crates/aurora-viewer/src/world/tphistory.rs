@@ -1697,6 +1697,8 @@ mod tests {
         storage.initial_import = Some(rx);
         assert_eq!(storage.poll_initial_import().unwrap().unwrap(), 1);
         assert_eq!(storage.items, places(row));
+        // the merge's save runs on the writer: done before the folder goes
+        storage.flush();
         std::fs::remove_dir_all(root).unwrap();
     }
 

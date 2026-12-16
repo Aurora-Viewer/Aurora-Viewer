@@ -335,9 +335,11 @@ impl Account {
 /// A grid's name as Firestorm writes it in a folder name, after
 /// `<first_last>.`: lower-cased, spaces as `_` (LLDir::setLindenUserDir and
 /// LLDir::setPerAccountChatLogsDir, indra/llfilesystem/lldir.cpp). Empty
-/// for `second_life`, which Firestorm leaves out.
+/// for `second_life`, which Firestorm leaves out. Its `LLStringUtil::toLower`
+/// lowers each byte with C's `tolower` (indra/llcommon/llstring.h), so only
+/// ASCII letters change: "Étoile" stays "Étoile".
 fn folder_label(name: &str) -> String {
-    let label = name.trim().to_lowercase().replace(' ', "_");
+    let label = name.trim().to_ascii_lowercase().replace(' ', "_");
     if label == "second_life" { String::new() } else { label }
 }
 
@@ -349,19 +351,41 @@ fn folder_label(name: &str) -> String {
 /// uses when the grid gives no name: its login address without the scheme,
 /// the final `/` nor a Hypergrid region (LLGridManager::addGrid and
 /// trimHypergrid), taken here as the address's `host[:port]` (`address`,
-/// `grids::authority`), which a folder name can hold. `name` is the grid's
+/// `grids::authority`), which a folder name can hold. Firestorm keeps a port
+/// typed in the address, even the scheme's default one, which Aurora's list
+/// no longer holds (`grids::service`): an address without a port also gives
+/// the label with its scheme's default one. `name` is the grid's
 /// name in Aurora's grid list: without it the grid's `gridname` is not
 /// known, and no label is given rather than one that would miss the
 /// folder. Alchemy and the Second Life viewer add no label: their files on
 /// another grid share the Second Life folder, never taken for another grid.
 pub fn legacy_labels(name: &str, address: Option<&str>) -> Vec<String> {
     let mut labels = Vec::new();
-    for label in [Some(name), address].into_iter().flatten().map(folder_label) {
+    let names = std::iter::once(name.to_owned()).chain(address.map(address_labels).unwrap_or_default());
+    for label in names.map(|name| folder_label(&name)) {
         if !label.is_empty() && !is_beta_label(&label) && !labels.contains(&label) {
             labels.push(label);
         }
     }
     labels
+}
+
+/// The labels of a grid's login address (`legacy_labels`): its `host[:port]`,
+/// and with no port, also `host:80` (`:443` for https) as Firestorm keeps it
+/// when it was typed.
+fn address_labels(address: &str) -> Vec<String> {
+    let Some(authority) = crate::grids::authority(address) else {
+        return Vec::new();
+    };
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    if has_port {
+        return vec![authority];
+    }
+    let secure = crate::grids::service(address).is_ok_and(|service| service.starts_with("https://"));
+    let port = if secure { 443 } else { 80 };
+    vec![authority.clone(), format!("{authority}:{port}")]
 }
 
 /// `<user folder>/<application>` for a home folder and the system's folder
@@ -481,20 +505,33 @@ mod tests {
 
     #[test]
     fn another_grids_labels_as_firestorm_writes_them() {
-        let address = |uri: &str| crate::grids::authority(uri);
-        // the grid's name, then its login address's host and port
-        let osgrid = address("http://login.osgrid.org/");
-        assert_eq!(legacy_labels("OSGrid", osgrid.as_deref()), ["osgrid", "login.osgrid.org"]);
-        let mine = address("https://Grid.Example:8002/");
-        assert_eq!(legacy_labels("My Grid", mine.as_deref()), ["my_grid", "grid.example:8002"]);
+        // the grid's name, then its login address's host and port; with no
+        // port, the scheme's default one too, which Firestorm keeps when it
+        // was typed and Aurora's list does not
+        assert_eq!(
+            legacy_labels("OSGrid", Some("http://login.osgrid.org/")),
+            ["osgrid", "login.osgrid.org", "login.osgrid.org:80"]
+        );
+        assert_eq!(
+            legacy_labels("My Grid", Some("https://Grid.Example:8002/")),
+            ["my_grid", "grid.example:8002"]
+        );
+        assert_eq!(
+            legacy_labels("Secure", Some("https://grid.example/")),
+            ["secure", "grid.example", "grid.example:443"]
+        );
+        // the address as Aurora's list stores one typed with `:80`
+        let typed = crate::grids::service("http://grid.example:80/").unwrap();
+        assert_eq!(legacy_labels("Typed", Some(&typed)), ["typed", "grid.example", "grid.example:80"]);
         // a grid that gives no name: Aurora names it by its address too
-        let local = address("http://127.0.0.1:9000/");
-        assert_eq!(legacy_labels("127.0.0.1:9000", local.as_deref()), ["127.0.0.1:9000"]);
+        assert_eq!(legacy_labels("127.0.0.1:9000", Some("http://127.0.0.1:9000/")), ["127.0.0.1:9000"]);
         // never Second Life's main grid (no label) nor its beta grid's
-        let other = address("http://grid.example/");
-        assert_eq!(legacy_labels("Second Life", other.as_deref()), ["grid.example"]);
-        assert_eq!(legacy_labels("Second Life Beta", other.as_deref()), ["grid.example"]);
+        let other = Some("http://grid.example/");
+        assert_eq!(legacy_labels("Second Life", other), ["grid.example", "grid.example:80"]);
+        assert_eq!(legacy_labels("Second Life Beta", other), ["grid.example", "grid.example:80"]);
         assert!(legacy_labels(" ", None).is_empty());
+        // only ASCII letters are lowered, as Firestorm's byte-wise tolower does
+        assert_eq!(legacy_labels("Étoile Grid", None), ["Étoile_grid"]);
     }
 
     #[test]
@@ -508,12 +545,18 @@ mod tests {
         assert!(osgrid.listed("jane_doe.osgrid"));
         assert!(osgrid.listed("Jane_Doe.OSGrid"));
         assert!(osgrid.listed("jane_doe.login.osgrid.org"));
+        assert!(osgrid.listed("jane_doe.login.osgrid.org:80"));
         assert!(!osgrid.listed("jane_doe.metropolis"));
         assert!(!osgrid.listed("jane_doe"));
         assert!(!osgrid.listed("jane_doe.second_life_beta"));
         assert!(!osgrid.listed("john_doe.osgrid"));
         // a folder picked by hand is still taken as it is
         assert!(osgrid.owns("jane_doe.metropolis"));
+        // a name with other letters than ASCII, as Firestorm writes it
+        let mut star = account("custom_http___grid_example");
+        star.labels = legacy_labels("Étoile", Some("http://grid.example/"));
+        assert!(star.listed("jane_doe.Étoile") && star.listed("JANE_DOE.Étoile"));
+        assert!(!star.listed("jane_doe.étoile"));
         // a Legacy Viewer's folder is shared on Second Life's grids only
         assert_eq!(osgrid.chat_folder(Path::new("/data/Firestorm_x64")), None);
         assert!(!osgrid.is_account_dir(Path::new("/data/Firestorm_x64/jane_doe.osgrid")));
