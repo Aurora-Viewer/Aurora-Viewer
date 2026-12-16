@@ -142,8 +142,10 @@ What each part tells the one who fixes it:
   may still end a window it took for hung after it answers again (exit
   code `0xCFFFFFFF`), and without it the report would say it answered
   until the end. Such a report also gives the stacks of that freeze (the
-  main and render threads' when it began, "what held it"), kept when the
-  window answered again; the crash stays an unexpected shutdown. The end is when the watcher saw the viewer stop; with no
+  main and render threads', as last read while it lasted: they are read
+  again every 15 s, "what held it"), kept when the window answered again;
+  the crash stays an unexpected shutdown. With a freeze or a GPU stall at
+  the end, even one whose stacks could not be read, they are left out. The end is when the watcher saw the viewer stop; with no
   watcher (Linux) it is the viewer's last note, written every 5 s, so M
   can read up to 5 s low (0 for a session ended within 5 s of the window
   answering again).

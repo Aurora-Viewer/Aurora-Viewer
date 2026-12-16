@@ -55,7 +55,8 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the last freeze the window came out of, shown only when Windows ended
     // the window soon after (the Window row)
     let answered_freeze = threads(&text(super::watchdog::FREEZE_ANSWERED));
-    let stall = threads(&text("gpu-stall.txt"));
+    let stall_text = text("gpu-stall.txt");
+    let stall = threads(&stall_text);
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
@@ -286,7 +287,6 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    let stall_text = text("gpu-stall.txt");
     if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
@@ -389,7 +389,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         None => {
             let threads = if !stall.is_empty() {
                 stall
-            } else if freeze.is_empty() && answered_late {
+            // only with no live freeze nor stall, even one whose stacks
+            // could not be read (its file holds its header then)
+            } else if freeze_text.trim().is_empty() && stall_text.trim().is_empty() && answered_late {
                 from_answered = !answered_freeze.is_empty();
                 answered_freeze
             } else {
@@ -2560,6 +2562,22 @@ mod tests {
         assert!(!summary.body.contains("came out of"), "{}", summary.body);
         assert!(summary.body.contains("aurora_viewer+0x5000"), "{}", summary.body);
         assert!(!summary.body.contains("0x9999"), "{}", summary.body);
+        // a freeze at the end whose stacks could not be read: its header
+        // alone, and still no older freeze's stacks
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
+        // nor under a GPU stall with no stack
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), "GPU stall: no frame for 8 s\n").unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1090\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again"), "{body}");
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

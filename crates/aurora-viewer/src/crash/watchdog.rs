@@ -544,11 +544,13 @@ pub const FREEZE_ANSWERED: &str = "freeze-answered.txt";
 /// the report would then read "answering until the end". Written before
 /// the freeze's stacks move and before the log line, which can block on a
 /// logger the main thread holds: a viewer ended in between keeps the
-/// freeze told one way or the other. The stacks move over those of an
-/// earlier freeze: the last one is the one that counts.
+/// freeze told one way or the other. An earlier freeze's stacks go first:
+/// a freeze whose own could not be saved or moved must not show them as
+/// its own.
 fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
     let answered = Answered { at: now, after_s };
     write_alive(dir, Some(now), Some(answered));
+    let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
     if std::fs::rename(dir.join("freeze.txt"), dir.join(FREEZE_ANSWERED)).is_err() {
         // never a live freeze left behind, whatever stopped the move
         let _ = std::fs::remove_file(dir.join("freeze.txt"));
@@ -797,8 +799,8 @@ mod tests {
             std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap(),
             "Freeze: no answer for 20 s\n"
         );
-        // answering again with no stacks saved (none could be read) leaves none
-        std::fs::remove_file(dir.join(FREEZE_ANSWERED)).unwrap();
+        // answering again with no stacks saved (none could be written)
+        // leaves none, not the earlier freeze's
         came_out_of_freeze(&dir, 1140, 6);
         assert!(!dir.join("freeze.txt").exists() && !dir.join(FREEZE_ANSWERED).exists());
         std::fs::remove_dir_all(dir).unwrap();
