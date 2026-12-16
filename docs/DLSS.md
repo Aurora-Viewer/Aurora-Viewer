@@ -328,8 +328,23 @@ Reflex. It runs until neither frame generation nor Reflex wants the
 presenter (both off, the window behind another, or DLSS not drawing:
 *Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
-presenter that stalled (a frame's images not given back within a second)
-is tried once more 5 seconds later; a second stall keeps the fallback.
+presenter that stalled (no frame's images given back for 10 seconds) is
+tried once more 5 seconds later; a second stall keeps the fallback.
+
+**A presenter that is behind.** The compositor may give the presenter no
+window image for a while, as it can when the window is not on screen: the
+presenter then keeps a frame for up to a second. The viewer does not wait
+with it: it skips its frames, about 60 a second, until the presenter has
+given back the last one it took, and the windows outside the viewer's are
+still drawn. sl-ngx says when its window takes no frames
+(`slngxPresenterGetWindow`: a wait of 0.25 s, past the hitches of a window
+that is shown) and when it takes them again (eight in a row without a wait
+of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
+the next ones less; the presenter's pace before the input waits for
+nothing then, nor does Reflex's sleep while the presenter is behind.
+With an sl-ngx that does not say, the viewer counts 0.3 s without a
+frame given back. The log says when it starts (`sl-ngx's presenter is
+behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
 generation fails on turn it off, as if its setting were: NGX's feature is
@@ -380,11 +395,11 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `37f716e`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
-NGX in pixels, frame generation made again after a GPU recovery and kept
-through a frame NGX refuses, and the viewer builds it again at start after
-an update), the SDK's
+builds `de3d72f`, the presenter with its review fixes, its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
+window takes frames, motion vectors handed to NGX in pixels, frame
+generation made again after a GPU recovery and kept through a frame NGX
+refuses, and the viewer builds it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
@@ -601,13 +616,13 @@ frame rate limit applies.
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a
-    frame not released within 1 s, a pause refused, or the video memory
+    or the presenter stopped: no
+    frame released for 10 s, a pause refused, or the video memory
     refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
-    for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex sleep or marker call that fails
+    for frame generation, a presenter that stopped then has 10 s again
+    before it refuses). A Reflex sleep or marker call that fails
     turns Reflex off on the running presenter with frame generation on
     (a mode refused is asked again at the next frame, the sleep and
     markers going on); on a presenter
