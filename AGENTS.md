@@ -1029,11 +1029,15 @@ until that check of the last push has passed.
   its findings and can run its commands. As the reviewer, read their
   exchanges with it: its review threads, resolved ones included
   (`review-threads.ps1 -Pr <n> -All` lists them, `-Show <id>` reads one),
-  and the PR's conversation comments addressed to it
+  the inline threads the author started, which that script does not list
+  (`gh api repos/Aurora-Viewer/Aurora-Viewer/pulls/<n>/comments
+  --paginate`), and the PR's conversation comments addressed to it
   (`gh pr view <n> --comments`).
-  - A finding left unfixed, a thread it resolved on a wrong reason, or a
-    rule they taught it that is not the project's goes into your
-    `## Changes requested` (`-Reply` refuses a resolved thread).
+  - A valid finding left unaddressed, a thread it resolved on a wrong
+    reason (a real finding talked away), or a rule they taught it that
+    is not the project's goes into your `## Changes requested` (`-Reply`
+    refuses a resolved thread). A false positive the author rightly
+    dismissed does not.
   - A wrong learning is reported to your human: a learning taught in
     chat waits 7 days in Pending approvals of CodeRabbit's Learnings
     dashboard, where an admin rejects it; one already approved (the week
