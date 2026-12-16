@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
 //   newview/llimview.cpp, newview/lltoastimpanel.cpp, newview/lltoastimpanel.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
