@@ -19,15 +19,16 @@ use crate::vehicle_hud::Motion;
 /// Under this speed (m/s) nothing widens: walking (3.2) and running (5.1)
 /// leave the view alone.
 const START: f32 = 6.0;
-/// The full widening is reached at this speed (m/s); flying (about 16) gets
-/// roughly half of it, a fast vehicle nearly all.
-const FULL: f32 = 40.0;
+/// The full widening is reached at this speed (m/s): flying (about 16) gets
+/// about three quarters of it, most vehicles all of it. (40 at first: the
+/// human found flying barely widened, 2026-12-16.)
+const FULL: f32 = 25.0;
 /// Half-lives (s) of the angle going to its goal: it opens a little quicker
 /// than it closes, so a stop does not snap the view shut.
 const OPEN_HALF_LIFE: f32 = 0.25;
 const CLOSE_HALF_LIFE: f32 = 0.4;
 /// The strongest widening the setting allows, in degrees of vertical angle.
-pub const MAX_DEGREES: f32 = 15.0;
+pub const MAX_DEGREES: f32 = 25.0;
 
 /// What `SpeedFov::advance` needs to know of the frame.
 pub struct Frame {
@@ -191,9 +192,10 @@ mod tests {
         assert!(early > 0.0 && early < goal(40.0, 10.0) * 0.6, "no jump at once: {early}");
         let open = run(&mut fov, start + Duration::from_millis(500), &mut x, 40.0, 6.0, 10.0, true);
         assert!((open - goal(40.0, 10.0)).abs() < 0.01, "{open}");
-        let closing = run(&mut fov, start + Duration::from_millis(6500), &mut x, 0.0, 0.2, 10.0, true);
+        // (stopped, the speed read takes a moment to fall under `FULL`)
+        let closing = run(&mut fov, start + Duration::from_millis(6500), &mut x, 0.0, 1.0, 10.0, true);
         assert!(closing > 0.0 && closing < open, "{closing}");
-        let closed = run(&mut fov, start + Duration::from_millis(6700), &mut x, 0.0, 10.0, 10.0, true);
+        let closed = run(&mut fov, start + Duration::from_millis(7500), &mut x, 0.0, 10.0, 10.0, true);
         assert_eq!(closed, 0.0);
     }
 
