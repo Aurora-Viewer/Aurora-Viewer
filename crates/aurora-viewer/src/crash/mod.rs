@@ -980,6 +980,7 @@ fn fatal_trace(dir: &Path) -> bool {
     std::fs::metadata(dir.join("native.txt")).is_ok_and(|m| m.len() > 0)
 }
 
+#[cfg(any(windows, test))]
 fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
     std::fs::write(dir.join("exit-code.txt"), format!("0x{exit_code:08X}"))?;
     std::fs::write(dir.join("failed"), [])?;
