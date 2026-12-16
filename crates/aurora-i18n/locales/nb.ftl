@@ -15387,3 +15387,4 @@ picker-local-name = Navn A–Å
 
 command-search-title = Kommandosøk
 command-search-enable = Aktiver kommandosøk
+ui-options-opacity-command-search-override = Overstyr opasiteten til kommandosøket

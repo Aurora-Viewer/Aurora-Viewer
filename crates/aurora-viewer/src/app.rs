@@ -1979,6 +1979,7 @@ fn wanted_opacity(settings: &Settings) -> ui::surface_opacity::Opacity {
         name_tags: settings.chat_bubble_opacity,
         minimap: settings.minimap_opacity,
         pie: settings.pie_opacity_override.then_some(settings.pie_opacity),
+        command_search: settings.command_search_opacity_override.then_some(settings.command_search_opacity),
     };
     if std::env::var_os("AURORA_DEMO").is_some() {
         return ui::surface_opacity::demo_override(opacity);

@@ -268,8 +268,11 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .map(|(_, layers)| layers)
         .unwrap_or_default();
     // FSMenuBackgroundAlpha (LLMenuGL::draw), `ui::surface_opacity`
-    let opacity = crate::ui::surface_opacity::menus();
-    if p.panel_alpha == 255 && distinct.is_empty() && opacity >= 1.0 {
+    let menus = crate::ui::surface_opacity::menus();
+    // Command Search may have an opacity of its own (Appearance › Skin)
+    let palette = crate::ui::surface_opacity::command_search().map(|o| (crate::ui::command_search::layer(), o));
+    let opacity_of = |layer: LayerId| palette.filter(|(l, _)| *l == layer).map_or(menus, |(_, o)| o);
+    if p.panel_alpha == 255 && distinct.is_empty() && menus >= 1.0 && palette.is_none_or(|(_, o)| o >= 1.0) {
         return;
     }
     let tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), p.panel_alpha);
@@ -278,10 +281,8 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
         .into_iter()
         .filter(|layer| layer.order == egui::Order::Foreground)
         .collect();
-    let (blur, tint_alpha) = crate::ui::surface_opacity::glass(p.panel_alpha, opacity);
-    let faded_tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), tint_alpha);
     for layer in &layers {
-        crate::ui::surface_opacity::fade_after(ctx, *layer, egui::layers::ShapeIdx(0), p, opacity);
+        crate::ui::surface_opacity::fade_after(ctx, *layer, egui::layers::ShapeIdx(0), p, opacity_of(*layer));
     }
     ctx.graphics_mut(|graphics| {
         for layer in layers {
@@ -291,6 +292,9 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
             if list.is_empty() {
                 continue;
             }
+            let opacity = opacity_of(layer);
+            let (blur, tint_alpha) = crate::ui::surface_opacity::glass(p.panel_alpha, opacity);
+            let faded_tint = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), tint_alpha);
             list.mutate_shape(egui::layers::ShapeIdx(0), |first| {
                 if let Some((rect, radius, fade)) = stock_frame(&first.shape, tint, frame_border(p)) {
                     let mut frame = std::mem::replace(&mut first.shape, egui::Shape::Noop);

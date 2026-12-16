@@ -15464,3 +15464,4 @@ picker-local-name = Nombre A–Z
 
 command-search-title = Buscar comandos
 command-search-enable = Activar la búsqueda de comandos
+ui-options-opacity-command-search-override = Usar una opacidad específica para la búsqueda de comandos

@@ -17824,3 +17824,4 @@ world-ban-wall-list = Access list only
 world-ban-wall-pass = Pass available
 command-search-title = Command Search
 command-search-enable = Enable Command Search
+ui-options-opacity-command-search-override = Override Command Search’s opacity

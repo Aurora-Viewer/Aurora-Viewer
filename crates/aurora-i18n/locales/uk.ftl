@@ -15720,3 +15720,4 @@ picker-local-name = Назва А–Я
 
 command-search-title = Пошук команд
 command-search-enable = Увімкнути пошук команд
+ui-options-opacity-command-search-override = Власна непрозорість пошуку команд

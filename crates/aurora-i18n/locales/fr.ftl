@@ -17830,3 +17830,4 @@ world-ban-wall-list = Accès sur liste
 world-ban-wall-pass = Pass disponible
 command-search-title = Recherche de commandes
 command-search-enable = Activer la recherche de commandes
+ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche de commandes

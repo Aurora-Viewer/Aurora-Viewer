@@ -15369,3 +15369,4 @@ picker-local-name = 名稱 A–Z
 
 command-search-title = 命令搜尋
 command-search-enable = 啟用命令搜尋
+ui-options-opacity-command-search-override = 單獨設定命令搜尋不透明度

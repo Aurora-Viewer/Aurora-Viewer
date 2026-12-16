@@ -15887,3 +15887,4 @@ picker-local-name = Имя А–Я
 
 command-search-title = Поиск команд
 command-search-enable = Включить поиск команд
+ui-options-opacity-command-search-override = Настраивать непрозрачность поиска команд отдельно

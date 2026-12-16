@@ -37,6 +37,18 @@ const TOOLBAR_ONLY: &[&str] = &[
     "water_walk",
 ];
 
+/// The palette's width, wider than a menu so that long paths stay readable.
+const WIDTH: f32 = 520.0;
+
+fn popup_id() -> egui::Id {
+    egui::Id::unique("command_search")
+}
+
+/// The palette's layer, where `menu::glaze` gives it its own opacity.
+pub(crate) fn layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, popup_id())
+}
+
 #[derive(Default)]
 pub(crate) struct CommandSearch {
     open: bool,
@@ -79,9 +91,9 @@ impl CommandSearch {
         let mut bar = BarAction::None;
         let mut action = None;
         let screen = ctx.content_rect();
-        let width = 360.0_f32.min(screen.width());
+        let width = WIDTH.min(screen.width());
         let pos = egui::pos2(screen.center().x - width / 2.0, screen.top() + 72.0);
-        menu::popup_at(ctx, egui::Id::unique("command_search"), pos, &mut self.open, p, |ui| {
+        menu::popup_at(ctx, popup_id(), pos, &mut self.open, p, |ui| {
             ui.set_min_width(width);
             menu::searchable_with_prompt(ui, p, tr!("command-search-title"), true, |ui| {
                 bars::main_menus(ui, p, panels, status, &mut bar, true);

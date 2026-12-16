@@ -1412,6 +1412,11 @@ pub struct Settings {
     pub pie_opacity_override: bool,
     /// Opacity of the pie menu when overridden (PieMenuOpacity, 0.85).
     pub pie_opacity: f32,
+    /// Command Search takes `command_search_opacity` instead of the
+    /// menus' opacity (off). Aurora's own.
+    pub command_search_opacity_override: bool,
+    /// Opacity of Command Search when overridden (0.85).
+    pub command_search_opacity: f32,
     /// The entry of a conversation that receives a message while another
     /// is shown flashes in violet, then stays tinted until read
     /// (FSFloaterIMContainer::startFlashingTab, FlashCount / FlashPeriod;
@@ -3169,6 +3174,8 @@ impl Default for Settings {
             minimap_opacity: crate::ui::surface_opacity::MINIMAP,
             pie_opacity_override: false,
             pie_opacity: crate::ui::surface_opacity::PIE,
+            command_search_opacity_override: false,
+            command_search_opacity: crate::ui::surface_opacity::COMMAND_SEARCH,
             flash_unread_conversations: true,
             conversation_unread_mark: UnreadMark::Tick,
             chat_latest_button: true,
@@ -4560,6 +4567,7 @@ impl Settings {
             (&mut self.console_opacity, crate::ui::surface_opacity::CONSOLE),
             (&mut self.minimap_opacity, crate::ui::surface_opacity::MINIMAP),
             (&mut self.pie_opacity, crate::ui::surface_opacity::PIE),
+            (&mut self.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH),
         ] {
             *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { default };
         }
@@ -5337,6 +5345,12 @@ mod tests {
         let saved = serde_json::to_string(&disabled).unwrap();
         let restored: super::Settings = serde_json::from_str(&saved).unwrap();
         assert!(!restored.command_search);
+        // its own opacity is off for older preferences, and a broken value
+        // goes back to the default
+        assert!(!old.command_search_opacity_override);
+        assert_eq!(old.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
+        let broken: super::Settings = serde_json::from_str(r#"{"command_search_opacity":7.0}"#).unwrap();
+        assert_eq!(broken.sanitized().command_search_opacity, 1.0);
     }
 
     #[test]

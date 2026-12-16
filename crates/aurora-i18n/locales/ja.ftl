@@ -17583,3 +17583,4 @@ world-ban-wall-list = アクセスリストのみ
 world-ban-wall-pass = 入場許可を販売中
 command-search-title = コマンド検索
 command-search-enable = コマンド検索を有効にする
+ui-options-opacity-command-search-override = コマンド検索の不透明度を上書きする
