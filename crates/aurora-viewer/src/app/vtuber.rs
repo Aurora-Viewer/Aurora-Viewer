@@ -1,0 +1,152 @@
+//! VTuber mode in the frame (`crate::vtuber`): the window, the trackers'
+//! pose laid on our avatar in Avatar Studio, the studio's framing and its
+//! key-colour background.
+
+use super::App;
+use crate::{ik_edit::poser::SubjectPose, theme::Palette, vtuber::ui::Action};
+use std::sync::Arc;
+
+impl App {
+    /// With the other pose layers, each frame.
+    pub(super) fn vtuber_pose(&mut self, dt: f32) {
+        self.vtuber_demo();
+        if !self.panels.vtuber || (!self.panels.avatar_studio && !self.avatar_studio.active) {
+            // the window or the studio closed: the webcam is let go
+            self.vtuber.stop();
+            return;
+        }
+        if !self.vtuber.running() || !self.avatar_studio.active {
+            return;
+        }
+        if self.avatar_studio.animation_editor {
+            // the editor poses the avatar; the tracking gives way to it
+            self.vtuber.stop();
+            return;
+        }
+        let settings = self.settings.vtuber.clone();
+        if !self.vtuber.update(&settings, dt) {
+            return;
+        }
+        let id = self.world.agent_id;
+        if self.vtuber.framed != Some(settings.framing) {
+            let now = std::time::Instant::now();
+            if let Some(head) = self.scene.joint_world(&self.world, &id, "mHead", now) {
+                self.avatar_studio.frame_vtuber(head.z - self.studio_floor_z(), settings.framing);
+                self.vtuber.framed = Some(settings.framing);
+            }
+        }
+        if self.vtuber.base.is_none() {
+            // the avatar's shape, read while it is drawn without our layer
+            if self.vtuber.base_wait > 0 {
+                self.vtuber.base_wait -= 1;
+            } else if let Some(frame) = crate::ik_edit::Frame::subject(&self.world, id) {
+                self.vtuber.base = SubjectPose::capture(&self.world.avatar_lib.rig, &frame).map(Arc::new);
+            }
+            return;
+        }
+        if let Some(pose) = self.vtuber.pose(&self.world.avatar_lib.rig) {
+            self.scene.poser.insert(id, pose);
+        }
+    }
+
+    /// The tracking poses the avatar: the studio keeps it animated, not in
+    /// its T or A pose.
+    pub(super) fn vtuber_tracking(&self) -> bool {
+        self.panels.vtuber && self.vtuber.running()
+    }
+
+    /// The studio's flat background colour while the window is open (linear
+    /// RGB), in place of its stage.
+    pub(super) fn vtuber_key(&self) -> Option<[f32; 3]> {
+        if !self.panels.vtuber || !self.avatar_studio.active {
+            return None;
+        }
+        self.settings.vtuber.background.key().map(crate::director::linear)
+    }
+
+    pub(super) fn show_vtuber(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.panels.vtuber {
+            return;
+        }
+        // opened from the toolbar or a menu: the studio comes with it
+        if !self.panels.avatar_studio && !self.avatar_studio.active && !self.vtuber.running() && !self.vtuber_studio_asked {
+            self.panels.avatar_studio = true;
+        }
+        self.vtuber_studio_asked = true;
+        let before = self.settings.vtuber.clone();
+        let mut open = self.panels.vtuber;
+        let microphone = self.settings.audio.input_device.clone();
+        let restore_keys = self.settings.keybinds.get(crate::keybinds::Action::ToggleUiFeature)[0]
+            .as_ref()
+            .map(|b| b.label());
+        let actions = crate::vtuber::ui::show(
+            &mut self.vtuber,
+            &mut self.settings.vtuber,
+            &microphone,
+            restore_keys.as_deref(),
+            ctx,
+            p,
+            &mut open,
+        );
+        if !open {
+            self.panels.vtuber = false;
+            self.vtuber_studio_asked = false;
+        }
+        for action in actions {
+            match action {
+                Action::Start => {
+                    self.panels.avatar_studio = true;
+                    self.vtuber_close_animation_editor();
+                    self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
+                }
+                Action::Stop => self.vtuber.stop(),
+                Action::Restart => {
+                    self.vtuber.stop();
+                    self.vtuber_close_animation_editor();
+                    self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
+                }
+                Action::Recenter => self.vtuber.recenter(),
+                Action::Reframe => self.vtuber.framed = None,
+                Action::HideInterface => self.interface.ui_off = true,
+            }
+        }
+        if self.settings.vtuber != before && !ctx.input(|i| i.pointer.any_down()) {
+            self.settings.save();
+        }
+    }
+
+    /// The tracking takes the avatar over from the Studio's animation
+    /// editor: the editor closes, its animation kept, as its own button
+    /// closes it.
+    fn vtuber_close_animation_editor(&mut self) {
+        if self.avatar_studio.animation_editor {
+            self.avatar_studio.animation_editor = false;
+            self.ik_editor.close_animation_editor_from_studio();
+        }
+    }
+
+    /// AURORA_DEMO_VTUBER=<video file>: the window opens with Avatar
+    /// Studio, the video plays as the webcam, and the tracking starts.
+    fn vtuber_demo(&mut self) {
+        if !self.demo {
+            return;
+        }
+        let Some(video) = std::env::var_os("AURORA_DEMO_VTUBER") else {
+            return;
+        };
+        if self.frame_count == 600 {
+            self.vtuber.video = Some(video.into());
+            self.vtuber.demo_source = match std::env::var("AURORA_DEMO_VTUBER_SOURCE").as_deref() {
+                Ok("openseeface") => Some(crate::vtuber::TrackingSource::OpenSeeFace),
+                Ok("vmc") => Some(crate::vtuber::TrackingSource::Vmc),
+                _ => None,
+            };
+            self.panels.vtuber = true;
+            self.panels.avatar_studio = true;
+            log::info!("vtuber demo: window and studio opened");
+        }
+        if self.frame_count == 760 && !self.vtuber.running() {
+            self.vtuber.start(&self.settings.vtuber, &self.settings.audio.input_device);
+        }
+    }
+}

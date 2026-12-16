@@ -90,6 +90,7 @@ pub(super) fn category(command: &str) -> Category {
         | "profile"
         | "avatar"
         | "avatar_studio"
+        | "vtuber"
         | "picks"
         | "poser"
         | "pose_stand"
@@ -185,6 +186,7 @@ pub(super) fn alias(command: &str) -> Option<&'static str> {
         "menu:common-world/toolbar-command-region-tracker" => "regiontracker",
         "menu:common-world/toolbar-command-destinations" => "destinations",
         "menu:common-build/avatar-studio-title" => "avatar_studio",
+        "menu:common-build/vtuber-title" => "vtuber",
         "menu:common-me/toolbar-command-avatar-align" => "avatar_align",
         "menu:common-me/toolbar-command-face-nearest" => "face_nearest_avatar",
         "menu:common-world/toolbar-command-resync-animations" => "resync_animations",

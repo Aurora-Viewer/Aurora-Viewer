@@ -1,0 +1,23 @@
+[package]
+name = "aurora-vtuber"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Webcam tracking for Aurora Viewer's VTuber mode: MediaPipe and OpenSeeFace models run on the CPU by tract, a VMC receiver and voice lip sync."
+
+[dependencies]
+glam = "0.34.1"
+log = "0.4.34"
+serde = { version = "1.0.229", features = ["derive"] }
+# Runs the ONNX models in pure Rust: nothing to install beside the viewer
+# (MIT or Apache-2.0).
+tract-onnx = "0.23.11"
+
+[target.'cfg(windows)'.dependencies]
+# The webcam, through Windows' own Media Foundation.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
+
+[lints]
+workspace = true
