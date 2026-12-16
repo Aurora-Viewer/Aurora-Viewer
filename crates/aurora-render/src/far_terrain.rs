@@ -108,6 +108,26 @@ pub struct FarDraw {
     pub real: Option<[u32; 2]>,
 }
 
+/// A 256 m square with real terrain: its corner (region m), and its chunks
+/// as `FarDraw::real`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RealLand {
+    pub origin: [f32; 2],
+    pub real: [u32; 2],
+}
+
+impl RealLand {
+    /// Whether `p` is in the column of one of its chunks, at any height.
+    fn holds(&self, p: Vec3) -> bool {
+        let (x, y) = ((p.x - self.origin[0]) / 256.0, (p.y - self.origin[1]) / 256.0);
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            return false;
+        }
+        let chunk = (y * 8.0) as u32 * 8 + (x * 8.0) as u32;
+        self.real[(chunk / 32) as usize] & (1 << (chunk % 32)) != 0
+    }
+}
+
 /// What a frame draws.
 #[derive(Clone)]
 pub struct FarFrame {
@@ -116,9 +136,12 @@ pub struct FarFrame {
     pub models: Arc<Vec<FarModelDraw>>,
     /// The smallest of their objects drawn (pixels across).
     pub model_pixels: f32,
-    /// Where the real terrain ends (m from the camera), and the width of
-    /// the crossfade before it.
+    /// The real terrain, drawn whole however far it is.
+    pub land: Arc<Vec<RealLand>>,
+    /// Past that (m from the camera), what is not on it is the far
+    /// terrain's, the sea included.
     pub start: f32,
+    /// The width of the blocks' crossfade (m).
     pub band: f32,
     /// Where the real objects end (the draw distance): the blocks start.
     pub objects: f32,
@@ -150,12 +173,12 @@ impl std::fmt::Debug for FarFrame {
 }
 
 impl FarFrame {
-    /// Whether the far terrain is what is drawn at `p`: past the real one's
-    /// end, its crossfade included, or where the real one has not come yet.
-    /// The sea all around it is not (its points are lost with it only past
-    /// the end).
+    /// Whether the far terrain is what is drawn at `p`: where the real one
+    /// has not come. The sea all around it is not (its points are lost with
+    /// it only past `start`).
     pub fn covers(&self, eye: Vec3, p: Vec3) -> bool {
-        if eye.distance(p) > self.start - self.band {
+        let real = self.land.iter().any(|land| land.holds(p));
+        if !real && eye.distance(p) > self.start {
             return true;
         }
         if self.models.iter().any(|m| m.covers(eye, p, self.objects)) {
@@ -166,8 +189,6 @@ impl FarFrame {
             if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
                 return false;
             }
-            let chunk = (y * 8.0) as u32 * 8 + (x * 8.0) as u32;
-            let real = d.real.is_some_and(|mask| mask[(chunk / 32) as usize] & (1 << (chunk % 32)) != 0);
             let (bx, by) = (x * 256.0, y * 256.0);
             if eye.distance(p) > self.objects
                 && d.patch.blocks.iter().any(|b| {
@@ -901,7 +922,7 @@ impl FarTerrain {
         let params = Params {
             planes: std::array::from_fn(|i| planes[i].to_array()),
             eye: eye.extend(pixels_per_radian.max(1.0)).to_array(),
-            reach: [far.start, far.band, far.reach, far.fade],
+            reach: [0.0, 0.0, far.reach, far.fade],
             sea: Vec4::new(far.water, far.floor, count as f32, curvature).to_array(),
             jitter: [jitter, far.objects, far.band, 0.0],
         };
@@ -1189,7 +1210,11 @@ mod tests {
             draws: Arc::new(vec![draw(0.0, Some([1, 0])), draw(256.0, None)]),
             models: Arc::default(),
             model_pixels: crate::far_objects::PIXELS,
-            start: 600.0,
+            land: Arc::new(vec![RealLand {
+                origin: [0.0, 0.0],
+                real: [1, 0],
+            }]),
+            start: 540.0,
             objects: 400.0,
             objects_lead: 0.0,
             band: 60.0,
@@ -1205,8 +1230,11 @@ mod tests {
         assert!(far.covers(eye, Vec3::new(300.0, 50.0, 30.0)), "a region not come yet");
         assert!(!far.covers(eye, Vec3::new(300.0, 50.0, 20.0)), "the sea over it");
         assert!(!far.covers(eye, Vec3::new(300.0, 50.0, 90.0)), "an object above it");
-        assert!(far.covers(eye, Vec3::new(10.0, 570.0, 30.0)), "the crossfade");
+        assert!(far.covers(eye, Vec3::new(10.0, 570.0, 30.0)), "past its start");
         assert!(!far.covers(eye, Vec3::new(10.0, 520.0, 30.0)));
+        let away = Vec3::new(10.0, -2000.0, 40.0);
+        assert!(!far.covers(away, Vec3::new(5.0, 5.0, 30.0)), "real land, however far");
+        assert!(far.covers(away, Vec3::new(100.0, 5.0, 30.0)), "not its chunk");
     }
 
     #[test]
@@ -1217,7 +1245,7 @@ mod tests {
         let params = |curvature: f32| Params {
             planes: std::array::from_fn(|i| planes[i].to_array()),
             eye: [0.0, 0.0, 30.0, 1000.0],
-            reach: [192.0, 64.0, 16_000.0, 1000.0],
+            reach: [0.0, 0.0, 16_000.0, 1000.0],
             sea: [20.0, 10.0, 1.0, curvature],
             jitter: [0.0; 4],
         };
