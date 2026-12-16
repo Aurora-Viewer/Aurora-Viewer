@@ -763,10 +763,7 @@ pub fn show(
         let requested = *form.pending_since.get_or_insert(now);
         // Newly visible egui areas have an invisible sizing pass followed by
         // a short fade. Snapshot only after their real contents are opaque.
-        // A remembered password still being read (a locked store may be
-        // showing its unlock dialog) is waited for a moment; past that the
-        // form opens and says what it waits for.
-        if ctx.will_discard() || now - requested < 0.25 || (form.store_waiting() && now - requested < 1.5) {
+        if ctx.will_discard() || now - requested < 0.25 {
             form.pending_connect = Some(index);
         } else if form.accounts.get(index).is_some_and(|a| a.uri != settings.login_uri()) {
             form.pending_connect = None;
