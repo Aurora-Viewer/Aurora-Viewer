@@ -800,8 +800,9 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
+            // (the loader asked only on Windows, where Optimus is)
             crate::adapter_choice::hint(&candidates, || {
-                crate::adapter_choice::optimus_installed(cfg!(windows), &crate::vulkan_layers::loaded_names())
+                cfg!(windows) && crate::vulkan_layers::installed(crate::adapter_choice::OPTIMUS_LAYER)
             })
         };
         if let Some(n) = notice {
@@ -815,9 +816,6 @@ impl Renderer {
         let mut opened = None;
         let mut failed: Vec<(usize, String)> = Vec::new();
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
-        // the first card in the order tried that lacks a feature Aurora
-        // needs: the start's message names it (#6148)
-        let mut lacked: Option<(usize, crate::adapter_choice::Lack)> = None;
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             let opened_device = open_device(&adapters[i], xr_graphics.as_ref());
@@ -836,23 +834,16 @@ impl Renderer {
                 }
                 Err(e) => {
                     log::warn!("GPU adapter {i} ({}) could not be opened: {e}", candidates[i].name);
-                    if lacked.is_none()
-                        && let RenderError::Device(why) = &e
-                    {
-                        lacked = crate::adapter_choice::Lack::find(why).map(|lack| (i, lack));
-                    }
                     failed.push((i, e.to_string()));
                     failure = e;
                 }
             }
         }
+        // no card opened: the first one tried that lacks a feature Aurora
+        // needs, for the start's message (#6148), else the last error
         let Some((index, o)) = opened else {
-            return Err(match lacked {
-                Some((i, lack)) => RenderError::Lacks {
-                    gpu: candidates[i].name.clone(),
-                    lack,
-                    dozen: dozen_only || crate::adapter_choice::dozen_card(&candidates[i].name).is_some(),
-                },
+            return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
+                Some((gpu, lack, dozen)) => RenderError::Lacks { gpu, lack, dozen },
                 None => failure,
             });
         };

@@ -220,9 +220,19 @@ pub fn hint(candidates: &[Candidate], optimus: impl FnOnce() -> bool) -> Option<
 /// from Vulkan (`hint`).
 pub const OPTIMUS_LAYER: &str = "VK_LAYER_NV_optimus";
 
-/// Whether Optimus can hide a card here: Windows, with its layer installed.
-pub fn optimus_installed(windows: bool, layers: &[String]) -> bool {
-    windows && layers.iter().any(|l| l == OPTIMUS_LAYER)
+/// The card the start's message names when no card opened (#6148): the
+/// first in the order tried whose error is one of Aurora's reasons (`Lack`),
+/// the one the user most likely wants, with that reason and whether Vulkan
+/// showed it only through Dozen (`dozen_only`: listed once Dozen was let
+/// back in, else Dozen's own name). `failed` holds the cards tried and
+/// their errors, in the plan's order. None when no error is one of them:
+/// the last error stands, as before.
+pub fn lacking(candidates: &[Candidate], failed: &[(usize, String)], dozen_only: bool) -> Option<(String, Lack, bool)> {
+    failed.iter().find_map(|(i, why)| {
+        let lack = Lack::find(why)?;
+        let gpu = &candidates.get(*i)?.name;
+        Some((gpu.clone(), lack, dozen_only || dozen_card(gpu).is_some()))
+    })
 }
 
 /// Dozen's name for a card (Mesa's Vulkan on Direct3D 12,
@@ -517,11 +527,40 @@ mod tests {
     }
 
     #[test]
-    fn optimus_counts_on_windows_with_its_layer_only() {
-        let layers = vec!["VK_LAYER_AMD_switchable_graphics".to_owned(), OPTIMUS_LAYER.to_owned()];
-        assert!(optimus_installed(true, &layers));
-        assert!(!optimus_installed(false, &layers));
-        assert!(!optimus_installed(true, &layers[..1]));
+    fn the_start_names_the_first_card_tried_that_lacks_a_feature() {
+        let list = [
+            c("NVIDIA GeForce GTX 660", Kind::Discrete, Some(2048), true),
+            c("Intel(R) HD Graphics 4600", Kind::Integrated, Some(512), true),
+            c(
+                "Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)",
+                Kind::Integrated,
+                Some(512),
+                true,
+            ),
+        ];
+        let lacks = |l: Lack| format!("device request failed: {}", l.message());
+        // a driver's own error first, then two lacks: the first lack, in the
+        // order tried (the plan's, not the list's)
+        let failed = [
+            (0, "device request failed: VK_ERROR_INITIALIZATION_FAILED".to_owned()),
+            (1, lacks(Lack::FirstInstance)),
+            (2, lacks(Lack::DescriptorIndexing)),
+        ];
+        assert_eq!(
+            lacking(&list, &failed, false),
+            Some(("Intel(R) HD Graphics 4600".into(), Lack::FirstInstance, false))
+        );
+        let reversed = [failed[2].clone(), failed[1].clone()];
+        // Dozen's name says it, without the retry
+        assert_eq!(
+            lacking(&list, &reversed, false),
+            Some((list[2].name.clone(), Lack::DescriptorIndexing, true))
+        );
+        // listed only once Dozen was let back in: every card is Dozen's
+        assert_eq!(lacking(&list, &failed, true).map(|l| l.2), Some(true));
+        // no lack among the errors: none, the last error stands
+        assert_eq!(lacking(&list, &failed[..1], false), None);
+        assert_eq!(lacking(&list, &[], false), None);
     }
 
     #[test]
