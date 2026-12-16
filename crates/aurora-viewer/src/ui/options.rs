@@ -1814,7 +1814,9 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
     }
     let table: std::sync::Arc<SettingLabels> =
         std::sync::Arc::new(rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect());
-    let keep = current && aurora_i18n::changes() == changes && LabelsKey::now() == key;
+    // the key, then the count: a change is counted before it shows, so a
+    // key that changed and came back during the build is seen by the count
+    let keep = current && LabelsKey::now() == key && aurora_i18n::changes() == changes;
     if keep {
         let mut tables = link_tables();
         if tables.built.len() >= KEPT_TABLES {
@@ -1980,12 +1982,18 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     // (read before the rows: a table kept during the count was not the one
     // they were matched with)
     let exact = setting_links_exact();
+    // the rows match a link only with the table of the language and money
+    // in use: no row sees it until then
+    let held = if exact { None } else { st.pending_setting.take() };
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
+    if held.is_some() {
+        st.pending_setting = held;
+    }
     // no row took the link while the table of a new language or money is
     // built: it stays, the table is asked for (whether or not a row read
     // it), and the pages are counted again for it next frame (`counting`)
