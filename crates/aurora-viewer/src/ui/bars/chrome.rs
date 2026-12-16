@@ -223,8 +223,7 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
     compact_widths[7..=13].fill(0.0);
     if !settings.top.iter().any(|button| button.command == "bar_system") {
         // the first readout the row really draws: one that is enabled and
-        // still in the top toolbar; the clock `islands::items` falls back to
-        // when every readout is off (#4001)
+        // still in the top toolbar (#4001)
         let top_has = |command: &str| settings.top.iter().any(|button| button.command == command);
         let reads = [
             ("bar_clock", 7, st.system_island.clock),
@@ -236,8 +235,7 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
         let first = reads
             .iter()
             .find(|(command, _, on)| *on && top_has(command))
-            .map(|(_, index, _)| *index)
-            .or_else(|| (reads.iter().all(|(_, _, on)| !*on) && top_has("bar_clock")).then_some(7));
+            .map(|(_, index, _)| *index);
         if let Some(first) = first {
             compact_widths[first] = widths[first];
         }
