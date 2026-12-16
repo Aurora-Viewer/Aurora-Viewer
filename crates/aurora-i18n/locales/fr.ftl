@@ -4390,6 +4390,7 @@ dev-toolbox-p3 = Images lentes
 dev-toolbox-p4 = Que change l'image fixe
 dev-toolbox-p5 = Ce que visite la synchro
 dev-toolbox-p6 = Profil dans le journal
+dev-toolbox-p7 = Chronologie du profil
 dev-toolbox-m1 = Débogage média
 dev-toolbox-t1 = Autotest RLVa
 dev-toolbox-t2 = Recharger les shaders

@@ -8540,6 +8540,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // the profile timeline's file, if the env var asked for one
+        self.frame_profile.dump_trace_on_exit();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -18610,6 +18612,9 @@ impl App {
         let mut parts = std::mem::take(&mut self.scene.parts);
         parts.merge(&std::mem::take(&mut self.ui_parts));
         let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
+        if self.quit_at.is_some() {
+            self.frame_profile.dump_trace_on_exit();
+        }
         self.net_profile.end_frame(&self.net.stats);
         // AURORA_SYNC_SLICE=alt: the sync of each second by one way or the
         // other, named at the end of its line

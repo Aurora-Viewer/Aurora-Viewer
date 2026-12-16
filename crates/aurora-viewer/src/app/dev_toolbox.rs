@@ -304,6 +304,7 @@ impl App {
             "P4" => self.scene.still.is_some(),
             "P5" => self.scene.sync_check_on(),
             "P6" => self.frame_profile.enabled(),
+            "P7" => self.frame_profile.trace_on(),
             "M1" => crate::media::debug_on(),
             _ => false,
         }
@@ -352,6 +353,19 @@ impl App {
             "P6" => {
                 self.frame_profile = crate::frame_profile::FrameProfile::new(on);
                 self.net_profile = crate::net_profile::NetProfile::new(on);
+            }
+            "P7" => {
+                if on {
+                    self.frame_profile.set_trace(true);
+                } else {
+                    // Off the main thread: a worker builds the JSON and
+                    // writes it (errors logged there); this frame only
+                    // hands the recorder over.
+                    if let Err(e) = self.frame_profile.dump_trace_async() {
+                        log::warn!("profile trace: {e}");
+                    }
+                    self.frame_profile.set_trace(false);
+                }
             }
             "M1" => crate::media::set_debug(on),
             _ => {}
