@@ -7777,17 +7777,18 @@ impl App {
         rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
     }
 
-    /// Where the footprints' map is centred: my avatar (zooming the camera
-    /// out keeps them), the camera when I have none.
     /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
     /// its height is taken over my avatar or the ground under it, the
-    /// terrain or the water there, the higher.
+    /// terrain or the water there (that region's water, as the water is
+    /// drawn; the main region's past every loaded region), the higher.
     fn fall_seen_at(&self, eye: Vec3) -> f32 {
-        let water = self.world.main_water_height();
+        let water = self.world.water_height_at(eye).unwrap_or_else(|| self.world.main_water_height());
         let ground = self.world.ground_height(eye).map_or(water, |g| g.max(water));
         crate::weather::fall_seen(eye, self.trail_centre(), ground)
     }
 
+    /// Where the footprints' map is centred: my avatar (zooming the camera
+    /// out keeps them), the camera when I have none.
     fn trail_centre(&self) -> Vec3 {
         if self.in_world() && self.world.agent.position.is_finite() && self.world.agent.position != Vec3::ZERO {
             self.world.agent.position
