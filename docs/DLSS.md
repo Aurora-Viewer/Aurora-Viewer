@@ -518,6 +518,19 @@ Windows.
   another size; 600 `ok` presents in a row give it that retry again. Off
   as DLSS goes (another anti-aliasing,
   another model), its memory let go.
+- **Off without room in the video memory.** Each new upscaler (the window
+  resized, the model changed, a recovery from full video memory) has
+  Streamline make frame generation's feature again, at the first present
+  with it on. Before that present, the video memory free must cover NVIDIA's
+  estimate for the window's size, read as on Linux (*Frame generation*);
+  until then the drawn frames are shown alone, the log says `not made for
+  <W>x<H>` and Preferences that it is not running for now. Once made it is
+  not asked again. Linux's feature outlives an upscaler; Windows' does not.
+- **Off after failures in a row.** Ten frames in a row with a failed
+  Streamline call (its tags, its options or its state) turn it off as on
+  Linux: tried once more 5 seconds later with the window in front, then at
+  another window size or once its setting is off and on; Preferences says
+  so.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
@@ -542,6 +555,9 @@ Windows.
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
   or what Streamline refused) and the frames presented per frame drawn.
+  A warning or an error of Streamline's own that repeats is logged the
+  first time, then once in 600 with how many came; after 10 seconds without
+  it, as a first again.
 - **Not available.** Preferences says why under the setting when Streamline
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
@@ -698,8 +714,9 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
-  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations (on Windows, those asks for one), to see it turned off
+  after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting

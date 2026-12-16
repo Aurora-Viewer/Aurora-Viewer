@@ -2048,7 +2048,8 @@ mod imp {
         });
     }
 
-    /// Whether NGX may make frame generation's feature for `shape` now,
+    /// Whether NGX may make frame generation's feature for a window of
+    /// `size` now (Windows: whether Streamline may be asked for it),
     /// with `room` ([`super::fg_room`]): a reading begun after the last
     /// targets, DLSS feature or images made, whose room holds what it
     /// takes ([`super::fg_fits`]). NVIDIA's library crashed making it with
@@ -2056,7 +2057,7 @@ mod imp {
     /// that reading is said nowhere; a hold is logged once, and once more
     /// as it is made again, after the evaluate that made it
     /// ([`fg_made_again`]).
-    fn fg_room_for(shape: FgShape, room: super::FgRoom) -> bool {
+    fn fg_room_for(size: (u32, u32), room: super::FgRoom) -> bool {
         // (the wait in the debug log alone: each creation has one)
         if room == super::FgRoom::Waiting {
             if !FG_WAITING.swap(true, Ordering::Relaxed) {
@@ -2070,7 +2071,7 @@ mod imp {
         let super::FgRoom::Free(free) = room else {
             return true;
         };
-        let need = super::fg_need(shape.size);
+        let need = super::fg_need(size);
         if super::fg_fits(Some(free), need) {
             return true;
         }
@@ -2078,8 +2079,8 @@ mod imp {
             log::warn!(
                 "DLSS frame generation: not made for {}x{}: {} MB of video memory free, about {} MB needed; \
                  the frames as drawn alone until there is room",
-                shape.size.0,
-                shape.size.1,
+                size.0,
+                size.1,
                 free >> 20,
                 need >> 20
             );
@@ -6053,8 +6054,17 @@ mod imp {
         presents: u64,
         /// the feature (viewport) presented once with frame generation
         /// asked: Streamline makes frame generation's at that present
-        /// ([`Dlss::fg_presenting`])
+        /// ([`Dlss::fg_presenting`]), and the room for it is asked only
+        /// before ([`Dlss::fg_present`]). None once it was asked off
+        /// without its memory kept: it is made again
         presented: Option<u32>,
+        /// the room read before frame generation's feature is made, until
+        /// the present that makes it ended ([`Dlss::fg_end`])
+        making: Option<super::FgRoom>,
+        /// what this frame's calls gave with frame generation asked on:
+        /// the first that failed, or Ok once its state was read after the
+        /// present ([`Dlss::fg_outcome`])
+        outcome: Option<Result<(), String>>,
         /// the feature (viewport) of the last present without a DLSS
         /// frame that was counted ([`Dlss::fg_presenting`]): such a
         /// present (frame generation asked off, which failed) is counted
@@ -6108,6 +6118,16 @@ mod imp {
         slept: bool,
         /// a failure was logged (one line, not one a frame)
         failed: bool,
+    }
+
+    #[cfg(windows)]
+    impl FgWin {
+        /// The feature was made again, on a viewport of its own: frame
+        /// generation went off on the old one ([`Dlss::retire`]) and was
+        /// not yet asked here.
+        fn another(&mut self) {
+            (self.asked, self.used, self.bad) = (0, false, None);
+        }
     }
 
     /// `view` as the library takes it, in the layout wgpu-hal leaves it
@@ -6832,6 +6852,8 @@ mod imp {
                 Some(made) => {
                     active(&self.shape, &made);
                     (self.viewport, self.start, self.made, self.reset) = (made.viewport, made.start, true, true);
+                    #[cfg(windows)]
+                    self.fg_win.another();
                 }
                 None => self.failed = true,
             }
@@ -6945,6 +6967,11 @@ mod imp {
             let commands = self.evaluate(encoder, f);
             #[cfg(windows)]
             if commands.is_ok() {
+                // (its memory taken just now, not at `create`: the next
+                // reading of the video memory must begin after it)
+                if self.evaluated != Some(self.viewport) {
+                    super::fg_allocated();
+                }
                 self.evaluated = Some(self.viewport);
             }
             match commands {
@@ -7002,12 +7029,8 @@ mod imp {
                     match create(self.lib, &self.device, &self.lost, &self.queue, &self.shape, self.report) {
                         Some(made) => {
                             (self.viewport, self.start, self.made, self.reset) = (made.viewport, made.start, true, true);
-                            // (a new viewport: frame generation off on the
-                            // old one, `retire`, and not yet asked here)
                             #[cfg(windows)]
-                            {
-                                (self.fg_win.asked, self.fg_win.used, self.fg_win.bad) = (0, false, None);
-                            }
+                            self.fg_win.another();
                         }
                         None => self.failed = true,
                     }
@@ -7408,6 +7431,8 @@ mod imp {
             ui: Option<&wgpu::TextureView>,
             keep: bool,
         ) -> Option<wgpu::CommandBuffer> {
+            // (one left by a present whose outcome was not taken)
+            self.fg_win.outcome = None;
             let token = self.fg_win.token.filter(|_| fg_ready())?;
             // a frame DLSS drew, its inputs copied: `evaluate` set its
             // constants with the token
@@ -7446,6 +7471,19 @@ mod imp {
             let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
             self.fg_win.small = small;
             let hudless = hudless.filter(|_| !small && self.fg_win.bad.is_none());
+            // (Streamline makes its feature at the first present asked on,
+            // each DLSS's own: only with room for it, as Linux's. Asked no
+            // more once made; asked off until there is room)
+            let hudless = hudless.filter(|view| {
+                if self.fg_win.presented == Some(self.viewport) {
+                    return true;
+                }
+                let size = view.texture().size();
+                let room = super::fg_room(&self.device);
+                let fits = fg_room_for((size.width, size.height), room);
+                self.fg_win.making = fits.then_some(room);
+                fits
+            });
             let mut tagged = match (hudless, &self.fg_win.inputs) {
                 (Some(hudless), Some([depth, motion])) => (|| {
                     Some([
@@ -7517,6 +7555,9 @@ mod imp {
                 }
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
+                    if on && fg_fails() {
+                        return Err(String::from("AURORA_DLSS_FG_FAIL"));
+                    }
                     let f = lib.dlssg()?;
                     if let (Some([hudless, depth, motion]), Some(display)) = (&mut tagged, display) {
                         let mut tags = vec![
@@ -7559,6 +7600,9 @@ mod imp {
                     }
                     self.fg_win.asked = if on { frames } else { 0 };
                     self.fg_win.used |= on;
+                    if !on && !keep {
+                        self.fg_win.presented = None;
+                    }
                     // (its own inputs are drawn for the next frame,
                     // `fg_inputs`)
                     self.fg_ran = on;
@@ -7569,10 +7613,28 @@ mod imp {
                 }
                 Some(Err(e)) => {
                     self.fg_failed(&e);
+                    if on {
+                        // (the room was there: no longer held for it)
+                        FG_HELD.store(false, Ordering::Relaxed);
+                        self.fg_win.outcome.get_or_insert(Err(e));
+                        // (still on from the frame before, this present
+                        // would generate from images not tagged for it)
+                        self.fg_off();
+                    }
                     None
                 }
                 None => None,
             }
+        }
+
+        /// What this frame's calls for Windows' frame generation gave, once
+        /// a frame, after its present ([`Dlss::fg_end`]): None where it was
+        /// not asked on. The renderer turns it off after failures in a row
+        /// (dlss_fg.rs `GaveUp`); a status other than OK is no failed call
+        /// and has its own rule (`bad`).
+        #[cfg(windows)]
+        pub fn fg_outcome(&mut self) -> Option<Result<(), String>> {
+            self.fg_win.outcome.take()
         }
 
         /// Windows' frame generation asked off now, its memory kept: before
@@ -7636,6 +7698,7 @@ mod imp {
                 Some(Ok(())) => Some(state),
                 Some(Err(e)) => {
                     self.fg_failed(&e);
+                    self.fg_win.outcome.get_or_insert(Err(e));
                     None
                 }
                 None => None,
@@ -7644,7 +7707,8 @@ mod imp {
 
         /// Windows' frame generation for Preferences: Streamline's status
         /// when it turned it off at this window size, or why the viewer
-        /// asks it off (its copies not had, a window too small).
+        /// asks it off (its copies not had, a window too small, no room in
+        /// the video memory).
         #[cfg(windows)]
         pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
             use crate::dlss_fg::{FgHeld, FgShown};
@@ -7657,6 +7721,9 @@ mod imp {
             }
             if self.fg_win.small {
                 return FgShown::StreamlineHeld(FgHeld::Small(self.fg_win.min));
+            }
+            if fg_held_for_memory() {
+                return FgShown::HeldForMemory;
             }
             FgShown::Streamline(None)
         }
@@ -7749,9 +7816,18 @@ mod imp {
                 return;
             }
             self.fg_win.presents += 1;
+            // (the present that made its feature: the next reading of the
+            // video memory must begin after it, `fg_allocated`)
+            if self.fg_win.presented == Some(self.viewport)
+                && let Some(room) = self.fg_win.making.take()
+            {
+                super::fg_allocated();
+                fg_made_again(room);
+            }
             let Some(state) = self.fg_state() else {
                 return;
             };
+            self.fg_win.outcome.get_or_insert(Ok(()));
             (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
             self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
             self.fg_win.drawn_total += 1;
@@ -8034,7 +8110,7 @@ mod imp {
                 } else {
                     super::FgRoom::Unknown
                 };
-                if making && !fg_room_for(shape, room) {
+                if making && !fg_room_for(shape.size, room) {
                     // the feature of another shape freed, not kept while
                     // this one waits: it takes the room this one needs,
                     // and sl-ngx frees it only at an evaluate. The next
@@ -8555,6 +8631,11 @@ mod imp {
         }
 
         #[cfg(windows)]
+        pub fn fg_outcome(&mut self) -> Option<Result<(), String>> {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
         pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
             match self.0 {}
         }
@@ -8610,17 +8691,17 @@ static FG_MADE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 /// second; a driver query blocked past this, the older reading decides,
 /// less what wgpu allocated since.
 #[cfg_attr(
-    not(all(feature = "dlss", target_os = "linux")),
-    allow(dead_code, reason = "Linux builds with DLSS only")
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
 )]
 const FG_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The main thread's reading of the video memory, at each frame of a Linux
-/// build with DLSS: the sampler's budget and usage, when its query began,
+/// The main thread's reading of the video memory, at each frame of a build
+/// with DLSS: the sampler's budget and usage, when its query began,
 /// and wgpu's bytes allocated as it ran (None: no reading, nothing held).
 #[cfg_attr(
-    not(all(feature = "dlss", target_os = "linux")),
-    allow(dead_code, reason = "Linux builds with DLSS only")
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
 )]
 pub(crate) fn fg_memory(reading: Option<(u64, u64, std::time::Instant, u64)>) {
     // (from the first frame without one, never moved by what is made, so
