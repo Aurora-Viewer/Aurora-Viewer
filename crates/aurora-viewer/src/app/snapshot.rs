@@ -3108,7 +3108,10 @@ LUT_3D_SIZE {n}
 
     /// The render settings with the photo's levels (`snapshot::light::render_settings`).
     pub(super) fn photo_render_settings(&self) -> aurora_render::RenderSettings {
-        snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot)
+        let mut settings = snapshot::light::render_settings(&self.settings, &self.snapshots.ui.light, self.panels.snapshot);
+        // (the window's focus, for frame generation's copies and log)
+        settings.window_focused = self.focused;
+        settings
     }
 
     /// The exposure the frame is drawn with: the photo's, else Preferences'.

@@ -4936,6 +4936,9 @@ impl Settings {
             dlss_fg: self.dlss_fg,
             dlss_fg_frames: u32::from(self.dlss_fg_frames),
             dlss_fg_unlock: self.dlss_fg_unlock,
+            // (the window's focus is the app's, given each frame over
+            // this: `photo_render_settings`)
+            window_focused: true,
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,

@@ -2267,12 +2267,27 @@ mod imp {
     /// [`FG_UNLOCK_AT_START`] was taken already.
     static FG_UNLOCK_SNAPPED: AtomicBool = AtomicBool::new(false);
 
+    /// Windows: the window has the keyboard focus, given each frame by
+    /// the renderer from the viewer's focus
+    /// (`RenderSettings::window_focused`): Streamline does not
+    /// interpolate an unfocused window, so the frame generation input
+    /// copies are skipped then and the status line says so.
+    static FG_FOCUSED: AtomicBool = AtomicBool::new(true);
+
     /// The debug setting's opt-in for this launch (see [`FG_UNLOCK_WANTED`]).
     pub(crate) fn set_fg_unlock(on: bool) {
         #[cfg(windows)]
         FG_UNLOCK_WANTED.store(on, Ordering::Relaxed);
         #[cfg(not(windows))]
         let _ = on;
+    }
+
+    /// The window's focus for this frame (see [`FG_FOCUSED`]).
+    pub(crate) fn set_fg_focused(focused: bool) {
+        #[cfg(windows)]
+        FG_FOCUSED.store(focused, Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = focused;
     }
 
     /// The multi-frame unlock is opted into for this launch: only by the
@@ -7392,6 +7407,12 @@ mod imp {
             if self.fg_win.token.is_none() || !fg_ready() || self.fg_win.inputs_held.is_some() {
                 return;
             }
+            // (unfocused: Streamline interpolates nothing there, so the
+            // copies would be made for no present; refocused, this
+            // frame's copies go in before its present tags them)
+            if !FG_FOCUSED.load(Ordering::Relaxed) {
+                return;
+            }
             let (depth, motion) = self.fg_views();
             let (depth, motion) = (depth.texture(), motion.texture());
             let fits =
@@ -7871,9 +7892,14 @@ mod imp {
                     _ => String::new(),
                 };
                 self.fg_win.report = Some((n, std::time::Instant::now()));
+                let focus = if FG_FOCUSED.load(Ordering::Relaxed) {
+                    "window focused"
+                } else {
+                    "window unfocused"
+                };
                 log::log!(
                     level,
-                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {}), {rate}reflex sleep last {:.2} ms (longest {:.2} ms since the last report), depth and motion copies at {}",
+                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {}), {rate}{focus}, reflex sleep last {:.2} ms (longest {:.2} ms since the last report), depth and motion copies at {}",
                     sl::dlssg_status(state.status),
                     state.num_frames_actually_presented,
                     state.num_frames_to_generate_max + 1,
@@ -8439,6 +8465,8 @@ mod imp {
     pub(crate) fn set_fg_frames(_: u32) {}
 
     pub(crate) fn set_fg_unlock(_: bool) {}
+
+    pub(crate) fn set_fg_focused(_: bool) {}
 
     pub(crate) fn fg_max() -> u32 {
         0
@@ -9057,8 +9085,8 @@ pub(crate) use imp::{
     fg_restart, fg_unavailable, fg_unlock_current, fg_unlock_refused, fg_unlock_restart, fg_unlocked, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_frames, set_fg_unlock, set_reflex, set_reflex_at_start, snapshot_rr_refused,
-    snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_fg_focused, set_fg_frames, set_fg_unlock, set_reflex, set_reflex_at_start,
+    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};

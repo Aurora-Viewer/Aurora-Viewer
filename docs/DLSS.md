@@ -479,6 +479,15 @@ Windows.
   so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
   interface out, as before, for a comparison: Streamline then takes it from
   the difference itself, and moved it with the scene.
+- **Unfocused: no copies, and what the status line says.** Streamline
+  does not interpolate while the window is unfocused, so while another
+  window has the focus the depth and motion copies are not made.
+  Every 600 presents the log's frame generation line gives the drawn
+  rate since the last one, the focus, Reflex's last and longest sleep
+  and the copies' size, beside the presents-per-drawn ratio that shows
+  interpolation actually running. To split the cost on one machine,
+  change one thing at a time: `AURORA_DLSS_FG_UI=0` (no interface-apart
+  recomposition), Reflex On against Boost, `AURORA_PRESENT_MODE`.
 - **Off for a frame** DLSS did not draw, under a modal's blur, and before
   the window's size or vsync changes (NVIDIA's guide: not while the
   swapchain is made again): the swapchain is made again once a present has

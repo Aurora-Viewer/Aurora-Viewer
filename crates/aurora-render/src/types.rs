@@ -1937,6 +1937,10 @@ pub struct RenderSettings {
     /// multi-frame unlock is opted into (the viewer's `dlss_fg_unlock`
     /// debug setting; counted by `dlss.rs` `fg_unlock_current`).
     pub dlss_fg_unlock: bool,
+    /// The window has the keyboard focus (the viewer's, given each
+    /// frame): Streamline does not interpolate an unfocused window, so
+    /// frame generation's input copies are skipped there (`dlss.rs`).
+    pub window_focused: bool,
     /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
     /// ([`DlssReflex::with_fg`]).
     pub dlss_reflex: DlssReflex,
@@ -2066,6 +2070,7 @@ impl Default for RenderSettings {
             dlss_fg: false,
             dlss_fg_frames: 1,
             dlss_fg_unlock: false,
+            window_focused: true,
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
