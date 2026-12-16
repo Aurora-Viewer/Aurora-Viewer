@@ -12505,9 +12505,13 @@ impl Backend {
     /// The first configuration of a surface made again (`remake_surface`),
     /// checked: whether wgpu took it. Refused, the surface is never asked
     /// for an image (wgpu would panic), and the frames are skipped until a
-    /// later try passes (`retry_window`). A device lost meanwhile is left
-    /// to the recovery.
+    /// later try passes (`retry_window`). Given up, it is not tried again:
+    /// the viewer is already told to close (`RenderStats::window_refused`). A
+    /// device lost meanwhile is left to the recovery.
     fn configure_first(&mut self) -> bool {
+        if self.first_configuration.given_up() {
+            return false;
+        }
         let mut config = self.config.clone();
         crate::present::refuse_for_test(&mut config);
         let taken = crate::present::try_configure_main(&self.surface, &self.device, &self.lost, &config);
@@ -12523,11 +12527,10 @@ impl Backend {
                 true
             }
             Err(why) => {
-                let given_up = self.first_configuration.given_up();
                 let tries = self.first_configuration.refused(Instant::now());
                 if tries == 1 {
                     log::error!("presentation: the window's surface, made again: {why}; no frame is drawn to it until a later try passes");
-                } else if !given_up && self.first_configuration.given_up() {
+                } else if self.first_configuration.given_up() {
                     log::error!("presentation: the window's surface refused {tries} times in a row, given up: {why}");
                 }
                 false
@@ -12561,6 +12564,10 @@ impl Backend {
         // taken again each frame, a window wgpu refuses would never be
         // given up)
         if self.fg_presenter.is_none() && self.vr_takes_window() {
+            return;
+        }
+        // (nor on a window given up: the viewer closes, `configure_first`)
+        if self.first_configuration.given_up() {
             return;
         }
         let alone = self.reflex_alone();

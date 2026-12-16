@@ -383,7 +383,9 @@ impl FirstConfiguration {
                 .is_some_and(|r| r.tries < 2 || now.saturating_duration_since(r.last) >= REFUSED_RETRY)
     }
 
-    /// wgpu refuses the window for good: the viewer closes.
+    /// wgpu refuses the window for good: the viewer closes. Final, as the
+    /// main thread reads it a frame later: the renderer neither configures
+    /// such a window nor gives it to sl-ngx's presenter.
     pub(crate) fn given_up(&self) -> bool {
         !self.configured
             && self
@@ -558,11 +560,9 @@ mod tests {
             first.refused(t0 + REFUSED_FOR / 2);
         }
         assert!(!first.given_up());
-        first.refused(t0 + REFUSED_FOR);
-        assert!(first.given_up());
 
         // taken at last: the refusals are forgotten
-        assert_eq!(first.taken(), REFUSED_TRIES * 2 + 1);
+        assert_eq!(first.taken(), REFUSED_TRIES * 2);
         assert!(first.configured() && !first.given_up());
         first.made_again();
         for i in 1..REFUSED_TRIES {
@@ -570,6 +570,9 @@ mod tests {
         }
         assert!(!first.given_up());
         first.refused(t0 + REFUSED_FOR * REFUSED_TRIES);
+        assert!(first.given_up());
+        // and stays so, its surface made once more
+        first.made_again();
         assert!(first.given_up());
     }
 
