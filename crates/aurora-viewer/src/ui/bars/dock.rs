@@ -277,8 +277,11 @@ fn geometry_fixed(
             };
             let before = (start, x - AFTER_CHAT);
             let past = (x + row_width(&widths, button) + AFTER_CHAT, right);
+            // (a dock wider than the screen can put a room past its edge:
+            // each room keeps within it, so an unseen one is never chosen)
+            let within = |(from, to): (f32, f32)| (from.max(start), to.min(right));
             let rect = sizing::room_beside_chat(
-                [after, before, past],
+                [within(after), within(before), within(past)],
                 |room| thumbs(room, button, height),
                 |room| lone(room, button, height),
             )
@@ -1125,6 +1128,40 @@ mod tests {
         // before the fix the strip stood first and pushed the whole dock
         let before = layout(120.0, ChatBlock::Absent);
         assert!(before.dock.left() > none.dock.left());
+    }
+
+    /// #3552: a dock wider than the screen (a wide separator after the chat)
+    /// leaves no room past the screen's edge: the strip stays on screen or
+    /// goes to the top right, and the dock does not move.
+    #[test]
+    fn thumbnails_never_stand_past_the_screen_edge() {
+        let screen = screen(1240.0);
+        let scopes = [
+            sizing::test_block(0..1, Some(Align::Start)),
+            sizing::test_block(2..3, Some(Align::Center)),
+        ];
+        let layout = |thumbs: f32| {
+            geometry_fixed(
+                screen,
+                0.0,
+                Style::default(),
+                |_| vec![300.0, 1024.0, 34.0],
+                |_, _| {},
+                |room, _, _| room.clamp(0.0, thumbs),
+                |_, _, _| 0.0,
+                |_, _, _| false,
+                &[true, true, false],
+                &[],
+                true,
+                &scopes,
+                false,
+                ChatBlock::Ends(Some(1)),
+            )
+        };
+        let none = layout(0.0);
+        let many = layout(4000.0);
+        assert_eq!(many.dock, none.dock);
+        assert!(many.thumbs.right() <= screen.right() - MARGIN + 0.01, "{:?}", many.thumbs);
     }
 
     /// #3552: a dock centred in one piece, the chat its first block and no
