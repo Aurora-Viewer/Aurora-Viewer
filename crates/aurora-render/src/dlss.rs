@@ -8927,10 +8927,20 @@ pub(crate) struct Drawing {
     pub pixels: u64,
 }
 
-impl Drawing {
-    /// `before` while it has the same pixels, else one that begins now.
-    fn goes_on(before: Option<Self>, pixels: u64, room: Option<i64>) -> Self {
-        before.filter(|d| d.pixels == pixels).unwrap_or(Self { room, pixels })
+/// A photo or film under way, from its first frame to its last.
+#[derive(Debug, Clone, Copy)]
+struct Job {
+    /// its number (none: a 360° capture's faces)
+    id: Option<u64>,
+    drawing: Drawing,
+}
+
+impl Job {
+    /// The job numbered `id`, of `pixels`, is this one, not one that begins.
+    /// The faces of a 360° capture, without a number, follow each other at
+    /// one size.
+    fn is(&self, id: Option<u64>, pixels: Option<u64>) -> bool {
+        self.id == id && (id.is_some() || pixels == Some(self.drawing.pixels))
     }
 }
 
@@ -8942,15 +8952,10 @@ impl Drawing {
 pub(crate) struct CaptureOpen(Option<OpenCapture>);
 
 struct OpenCapture {
-    /// its largest part's pixels
-    pixels: u64,
-    /// a film rendered to files: one decision from its first frame to its
-    /// last, the window's frames and the photos between them included
-    film: bool,
     /// the photo under way, the film's frames between its parts included
-    photo: Option<Drawing>,
-    /// the film's frames, the photos between them included
-    frames: Option<Drawing>,
+    photo: Option<Job>,
+    /// the film, the window's frames and the photos between its own included
+    film: Option<Job>,
     /// the one of the two drawn now
     drawing: Drawing,
 }
@@ -8971,42 +8976,49 @@ impl CaptureOpen {
         self.0.as_ref().map(|open| open.drawing)
     }
 
-    /// A frame, with `room` bytes of video memory free: `photo`, the pixels
-    /// of the largest part of the photo under way (its job, from one part to
-    /// the next), `film`, those of the film's frame it captures (neither:
-    /// the window's), `film_job` while a film is rendered to files.
-    pub(crate) fn turn(&mut self, photo: Option<u64>, film: Option<u64>, film_job: bool, room: Option<i64>) -> Option<CaptureTurn> {
-        let Some(pixels) = film.or(photo) else {
-            if !film_job {
-                return self.0.take().map(|_| CaptureTurn::Ends);
-            }
-            // (between two of the film's frames: the photo there was is over)
-            if let Some(open) = &mut self.0 {
-                open.photo = None;
-            }
-            return None;
-        };
+    /// A frame, with `room` bytes of video memory free: `photo`, the photo
+    /// under way (its job's number, none for a 360° capture's face, and the
+    /// pixels of its largest part), `film`, the pixels of the film's frame
+    /// it captures (neither: the window's), `film_job`, the number of the
+    /// film rendered to files.
+    ///
+    /// A photo or film that begins while another is under way shares its
+    /// decision, whatever its size: the other's parts all draw the same
+    /// way. One that begins as none is decides anew, with a window's frame
+    /// before it or none.
+    pub(crate) fn turn(
+        &mut self,
+        photo: Option<(Option<u64>, u64)>,
+        film: Option<u64>,
+        film_job: Option<u64>,
+        room: Option<i64>,
+    ) -> Option<CaptureTurn> {
         let before = self.0.take();
-        let was_photo = before.as_ref().and_then(|open| open.photo);
-        // (larger than what is under way begins anew: a photo saved as its
-        // preview ends, with no window frame between them; not one taken in
-        // the middle of a film, which goes on as its first frame began)
-        let before = before.filter(|open| pixels <= open.pixels || (open.film && film_job));
-        let begins = before.is_none();
-        let goes_on = |before: Option<Drawing>, pixels| Drawing::goes_on(before, pixels, room);
-        // (what begins anew is read anew; a photo a larger film begins in
-        // the middle of is the one it was)
-        let photo = photo.map(|pixels| goes_on(was_photo.filter(|_| !begins || film.is_some()), pixels));
-        let was_frames = before.as_ref().and_then(|open| open.frames);
-        let frames = film.map(|pixels| goes_on(was_frames, pixels)).or(was_frames);
-        self.0 = Some(OpenCapture {
-            pixels: before.as_ref().map_or(pixels, |open| open.pixels),
-            film: before.is_some_and(|open| open.film) || (film.is_some() && film_job),
+        let photo_before = before
+            .as_ref()
+            .and_then(|open| open.photo)
+            .filter(|job| photo.is_some_and(|(id, pixels)| job.is(id, Some(pixels))));
+        let film_before = before.as_ref().and_then(|open| open.film).filter(|job| job.is(film_job, film));
+        let goes_on = photo_before.is_some() || film_before.is_some();
+        let begins = |id, pixels| Job {
+            id,
+            drawing: Drawing { room, pixels },
+        };
+        let photo = photo.map(|(id, pixels)| photo_before.unwrap_or_else(|| begins(id, pixels)));
+        let frame = film.map(|pixels| film_before.unwrap_or_else(|| begins(film_job, pixels)));
+        // (the window's frame between two of the film's: nothing new drawn)
+        let drawn = frame.or(photo).map(|job| job.drawing);
+        let ended = before.is_some() && !goes_on;
+        let drawing = drawn.or_else(|| before.filter(|_| goes_on).map(|open| open.drawing));
+        self.0 = drawing.map(|drawing| OpenCapture {
             photo,
-            frames,
-            drawing: film.and(frames).or(photo).unwrap_or(Drawing { room, pixels }),
+            film: frame.or(film_before),
+            drawing,
         });
-        begins.then_some(CaptureTurn::Begins)
+        match &self.0 {
+            Some(_) => (!goes_on).then_some(CaptureTurn::Begins),
+            None => ended.then_some(CaptureTurn::Ends),
+        }
     }
 }
 
@@ -9424,11 +9436,10 @@ mod snapshot_rr_tests {
         assert!(!rr.held);
     }
 
-    /// A frame that captures `capture` pixels, `film` when they are the
-    /// film's.
-    fn turn(open: &mut CaptureOpen, capture: Option<u64>, film: bool, film_job: bool) -> Option<CaptureTurn> {
-        let (photo, frame) = if film { (None, capture) } else { (capture, None) };
-        open.turn(photo, frame, film_job, None)
+    /// A frame with `mb` free: `photo`, the number and the size of the photo
+    /// under way, `film`, the size of the film's frame it captures.
+    fn turn(open: &mut CaptureOpen, photo: Option<(u64, u64)>, film: Option<u64>, film_job: Option<u64>, mb: i64) -> Option<CaptureTurn> {
+        open.turn(photo.map(|(id, pixels)| (Some(id), pixels)), film, film_job, Some(mb * MB))
     }
 
     fn drawing(mb: i64, pixels: u64) -> Drawing {
@@ -9441,15 +9452,16 @@ mod snapshot_rr_tests {
     #[test]
     fn a_photo_in_the_middle_of_a_film_decides_nothing() {
         let mut open = CaptureOpen::default();
-        assert_eq!(turn(&mut open, Some(PREVIEW), true, true), Some(CaptureTurn::Begins));
+        let film = Some(1);
+        assert_eq!(turn(&mut open, None, Some(PREVIEW), film, 0), Some(CaptureTurn::Begins));
         // the window's frame, a larger photo, the film's next frame
-        assert_eq!(turn(&mut open, None, false, true), None);
-        assert_eq!(turn(&mut open, Some(PHOTO), false, true), None);
-        assert_eq!(turn(&mut open, Some(PREVIEW), true, true), None);
+        assert_eq!(turn(&mut open, None, None, film, 0), None);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, film, 0), None);
+        assert_eq!(turn(&mut open, None, Some(PREVIEW), film, 0), None);
         // the film over, it ends with the window's frame
-        assert_eq!(turn(&mut open, None, false, false), Some(CaptureTurn::Ends));
+        assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
         assert!(!open.is_open());
-        assert_eq!(turn(&mut open, None, false, false), None);
+        assert_eq!(turn(&mut open, None, None, None, 0), None);
     }
 
     /// Refused at its own size, a smaller film drawn since does not end it.
@@ -9457,18 +9469,18 @@ mod snapshot_rr_tests {
     fn a_photo_refused_in_the_middle_of_a_film_counts_by_its_own_size() {
         let now = Instant::now();
         let mut open = CaptureOpen::default();
-        turn(&mut open, Some(PREVIEW), true, true);
+        turn(&mut open, None, Some(PREVIEW), Some(1), 0);
         assert_eq!(open.drawing().map(|d| d.pixels), Some(PREVIEW));
         // a photo's preview, the photo itself, a smaller last part of it
         // and the film's next frame
         // (a photo's job gives its largest part with each of them)
         for (photo, film, drawing) in [
-            (Some(PREVIEW), None, PREVIEW),
-            (Some(PHOTO), None, PHOTO),
-            (Some(PHOTO), None, PHOTO),
+            (Some((1, PREVIEW)), None, PREVIEW),
+            (Some((2, PHOTO)), None, PHOTO),
+            (Some((2, PHOTO)), None, PHOTO),
             (None, Some(PREVIEW), PREVIEW),
         ] {
-            assert_eq!(open.turn(photo, film, true, None), None);
+            assert_eq!(turn(&mut open, photo, film, Some(1), 0), None);
             assert_eq!(open.drawing().map(|d| d.pixels), Some(drawing));
         }
 
@@ -9513,71 +9525,148 @@ mod snapshot_rr_tests {
     fn a_larger_capture_decides_anew() {
         let mut open = CaptureOpen::default();
         // a photo saved as its preview ends, its parts, then the window
-        assert_eq!(turn(&mut open, Some(PREVIEW), false, false), Some(CaptureTurn::Begins));
-        assert_eq!(turn(&mut open, Some(PHOTO), false, false), Some(CaptureTurn::Begins));
-        assert_eq!(turn(&mut open, Some(PHOTO), false, false), None);
-        assert_eq!(turn(&mut open, None, false, false), Some(CaptureTurn::Ends));
-        // a film that starts under a smaller photo, and a larger photo
-        // right after the film
-        assert_eq!(turn(&mut open, Some(PREVIEW), false, true), Some(CaptureTurn::Begins));
-        assert_eq!(turn(&mut open, Some(PHOTO), true, true), Some(CaptureTurn::Begins));
-        assert_eq!(turn(&mut open, Some(PHOTO + 1), false, true), None);
-        assert_eq!(turn(&mut open, Some(PHOTO + 1), false, false), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((2, PHOTO)), None, None, 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((2, PHOTO)), None, None, 0), None);
+        assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
+        // a film, a larger photo in its middle, and another photo right
+        // after the film
+        assert_eq!(turn(&mut open, None, Some(PHOTO), Some(1), 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((3, PHOTO + 1)), None, Some(1), 0), None);
+        assert_eq!(turn(&mut open, Some((4, PHOTO + 1)), None, None, 0), Some(CaptureTurn::Begins));
     }
+
+    /// A photo begun in a film's middle that outlasts it draws its next
+    /// parts as its first.
+    #[test]
+    fn a_photo_goes_on_past_its_films_end() {
+        let mut open = CaptureOpen::default();
+        turn(&mut open, None, Some(PREVIEW), Some(1), 3000);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, Some(1), 7000), None);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, None, 2000), None);
+        assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+        assert_eq!(turn(&mut open, None, None, None, 2000), Some(CaptureTurn::Ends));
+    }
+
+    /// The Photo window's preview refreshed as the one before it ends: the
+    /// next one's first frame follows the last's, at the same size.
+    #[test]
+    fn a_photo_of_the_same_size_right_after_another_decides_anew() {
+        let mut open = CaptureOpen::default();
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 300), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 200), None);
+        assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        assert_eq!(turn(&mut open, Some((2, PREVIEW)), None, None, 3000), Some(CaptureTurn::Begins));
+        assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
+    }
+
+    /// A 360° capture's faces have no number: one decision for the six, and
+    /// another for a photo after them.
+    #[test]
+    fn the_faces_of_a_360_capture_go_on() {
+        let mut open = CaptureOpen::default();
+        let face = Some((None, PREVIEW));
+        assert_eq!(open.turn(face, None, None, Some(300 * MB)), Some(CaptureTurn::Begins));
+        for _ in 0..5 {
+            assert_eq!(open.turn(face, None, None, Some(200 * MB)), None);
+        }
+        assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 200), Some(CaptureTurn::Begins));
+    }
+
     /// Each photo between two of a film's frames counts by its own size and
-    /// the video memory it began with, the smaller one after the larger too,
-    /// with the window's frame between them or none.
+    /// the video memory it began with, the smaller one after the larger and
+    /// one of the same size too, with the window's frame between them or
+    /// none.
     #[test]
     fn two_photos_between_a_films_frames_count_each_by_its_own() {
         for window_between in [true, false] {
-            let mut open = CaptureOpen::default();
-            open.turn(None, Some(PREVIEW), true, Some(300 * MB));
-            open.turn(Some(PHOTO), None, true, Some(7000 * MB));
-            assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
-            if window_between {
-                open.turn(None, None, true, Some(400 * MB));
+            for (room, pixels) in [(310, PREVIEW), (6000, PHOTO)] {
+                let mut open = CaptureOpen::default();
+                turn(&mut open, None, Some(PREVIEW), Some(1), 300);
+                turn(&mut open, Some((1, PHOTO)), None, Some(1), 7000);
+                assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+                if window_between {
+                    turn(&mut open, None, None, Some(1), 400);
+                }
+                assert_eq!(turn(&mut open, Some((2, pixels)), None, Some(1), room), None);
+                assert_eq!(open.drawing(), Some(drawing(room, pixels)));
             }
-            assert_eq!(open.turn(Some(PREVIEW), None, true, Some(310 * MB)), None);
-            assert_eq!(open.drawing(), Some(drawing(310, PREVIEW)));
         }
-        // the same size again is another photo after the window's frame
-        let mut open = CaptureOpen::default();
-        open.turn(None, Some(PREVIEW), true, Some(300 * MB));
-        open.turn(Some(PHOTO), None, true, Some(7000 * MB));
-        open.turn(None, None, true, Some(400 * MB));
-        open.turn(Some(PHOTO), None, true, Some(6000 * MB));
-        assert_eq!(open.drawing(), Some(drawing(6000, PHOTO)));
     }
 
-    /// A film started between the parts of a larger photo draws as the photo
-    /// does, and counts by its own size and start; the photo's next parts
-    /// count by the photo's.
+    /// A film started between the parts of a photo draws as the photo does,
+    /// and counts by its own size and start; the photo's next parts count by
+    /// the photo's.
     #[test]
     fn a_film_started_during_a_photo_counts_by_its_own_size() {
-        let mut open = CaptureOpen::default();
-        assert_eq!(open.turn(Some(PHOTO), None, false, Some(7000 * MB)), Some(CaptureTurn::Begins));
-        for _ in 0..2 {
-            assert_eq!(open.turn(Some(PHOTO), Some(PREVIEW), true, Some(3000 * MB)), None);
-            assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
-            assert_eq!(open.turn(Some(PHOTO), None, true, Some(2000 * MB)), None);
-            assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+        for (photo, film) in [(PHOTO, PREVIEW), (PREVIEW, PHOTO)] {
+            let mut open = CaptureOpen::default();
+            let photo_job = Some((1, photo));
+            assert_eq!(turn(&mut open, photo_job, None, None, 7000), Some(CaptureTurn::Begins));
+            for _ in 0..2 {
+                assert_eq!(turn(&mut open, photo_job, Some(film), Some(1), 3000), None);
+                assert_eq!(open.drawing(), Some(drawing(3000, film)));
+                assert_eq!(turn(&mut open, photo_job, None, Some(1), 2000), None);
+                assert_eq!(open.drawing(), Some(drawing(7000, photo)));
+            }
+            // the photo over, the film's frames go on as they began
+            assert_eq!(turn(&mut open, None, None, Some(1), 5000), None);
+            assert_eq!(turn(&mut open, None, Some(film), Some(1), 5000), None);
+            assert_eq!(open.drawing(), Some(drawing(3000, film)));
+            assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
         }
-        // the photo over, the film's frames go on as they began
-        assert_eq!(open.turn(None, None, true, Some(5000 * MB)), None);
-        assert_eq!(open.turn(None, Some(PREVIEW), true, Some(5000 * MB)), None);
-        assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
-        assert_eq!(open.turn(None, None, false, None), Some(CaptureTurn::Ends));
+    }
 
-        // a film larger than the photo decides anew, the photo stays its own
+    /// Two films one after the other during one long photo, with a frame
+    /// between them or none: the second counts by the memory free as it
+    /// began.
+    #[test]
+    fn a_second_film_during_a_photo_counts_by_its_own_start() {
+        for frame_between in [true, false] {
+            let mut open = CaptureOpen::default();
+            let photo = Some((1, PHOTO));
+            turn(&mut open, photo, None, None, 7000);
+            turn(&mut open, photo, Some(PREVIEW), Some(1), 3000);
+            if frame_between {
+                assert_eq!(turn(&mut open, photo, None, None, 2000), None);
+            }
+            assert_eq!(turn(&mut open, photo, Some(PREVIEW), Some(2), 300), None);
+            assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        }
+    }
+
+    /// What the renderer does with a frame's turn.
+    fn follow(rr: &mut SnapshotRr, open: &CaptureOpen, turn: Option<CaptureTurn>, now: Instant) {
+        match (turn, open.drawing()) {
+            (Some(CaptureTurn::Begins), Some(new)) => {
+                rr.begins(new.room, new.pixels, false, now);
+            }
+            (Some(CaptureTurn::Ends), _) => rr.ends(),
+            (None, Some(new)) => rr.draws(new),
+            _ => {}
+        }
+    }
+
+    /// A photo tried again, some of its parts drawn, then a larger film
+    /// started: the photo is not over, and a refusal in it is its second.
+    #[test]
+    fn a_larger_film_does_not_end_the_photo_under_way() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
         let mut open = CaptureOpen::default();
-        open.turn(Some(PREVIEW), None, false, Some(7000 * MB));
-        assert_eq!(
-            open.turn(Some(PREVIEW), Some(PHOTO), true, Some(6000 * MB)),
-            Some(CaptureTurn::Begins)
-        );
-        assert_eq!(open.drawing(), Some(drawing(6000, PHOTO)));
-        open.turn(Some(PREVIEW), None, true, Some(2000 * MB));
-        assert_eq!(open.drawing(), Some(drawing(7000, PREVIEW)));
+        let photo = Some((1, PHOTO));
+        let began = turn(&mut open, photo, None, None, 600);
+        follow(&mut rr, &open, began, now);
+        assert!(!rr.held);
+        rr.drawn(PHOTO);
+        let film = turn(&mut open, photo, Some(2 * PHOTO), Some(1), 500);
+        follow(&mut rr, &open, film, now);
+        assert!(!rr.held, "the photo's parts all draw the same way");
+        let next = turn(&mut open, photo, None, Some(1), 400);
+        follow(&mut rr, &open, next, now);
+        assert!(rr.refuse(now));
+        assert_eq!(rr.refused.map(|r| (r.times, r.pixels, r.room)), Some((2, PHOTO, Some(600 * MB))));
     }
 }
 

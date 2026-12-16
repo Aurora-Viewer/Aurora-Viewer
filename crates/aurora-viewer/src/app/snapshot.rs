@@ -210,6 +210,9 @@ type Thumb = (PathBuf, Option<(u32, u32, Vec<u8>)>);
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
+    /// The photos started so far: the number of the one under way
+    /// (`FrameParams::photo_job`).
+    jobs: u64,
     /// The photo frame of the frame being drawn (its interface hidden).
     pub capturing: Option<SnapshotSpec>,
     preview: Option<egui::TextureHandle>,
@@ -570,6 +573,7 @@ impl Default for Snapshots {
             ui: Default::default(),
             job: None,
             capturing: None,
+            jobs: 0,
             preview: None,
             preview_for: None,
             preview_wanted: false,
@@ -1354,6 +1358,7 @@ impl App {
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
+        self.snapshots.jobs += 1;
         self.snapshots.job = Some(Job {
             purpose,
             size,
@@ -1632,11 +1637,14 @@ impl App {
     }
 
     /// A photo is being drawn in parts, waits between them included
-    /// (`FrameParams::photo_job`): the pixels of its largest part.
-    pub(super) fn photo_job_open(&self) -> Option<u64> {
+    /// (`FrameParams::photo_job`).
+    pub(super) fn photo_job_open(&self) -> Option<aurora_render::PhotoJob> {
         let job = self.snapshots.job.as_ref()?;
         let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
-        Some(job.tiles.iter().map(pixels).max().unwrap_or(0))
+        Some(aurora_render::PhotoJob {
+            id: self.snapshots.jobs,
+            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0),
+        })
     }
 
     /// Any photo work that still owns the renderer's snapshot slot: a

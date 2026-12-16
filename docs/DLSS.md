@@ -288,8 +288,8 @@ goes by the lowest budget of that long.) Ray Reconstruction is then tried again 
 for the whole photo, film or 360° capture, never from one of its parts to
 the next, nor for one that begins within two seconds of the last; a photo
 taken while a film is rendered to files goes as the film does, and a film
-started during a larger photo as the photo does, though what each is refused
-counts by its own size and the memory free as it began. A smaller
+started during a photo as the photo does, whatever their sizes, though what
+each is refused counts by its own size and the memory free as it began. A smaller
 capture that draws with it (the Photo window's preview) leaves the larger
 one's refusal as it was. After three refusals, or without a reading of the
 video memory, only **Try again** (shown meanwhile too while Ray

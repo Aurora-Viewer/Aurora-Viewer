@@ -13664,7 +13664,7 @@ impl Backend {
             p.params.photo_scale = 1.0;
             p.params.photo_context = crate::types::PhotoContext::None;
             p.params.photo_job = None;
-            p.params.film_job = false;
+            p.params.film_job = None;
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
@@ -14215,7 +14215,10 @@ impl Backend {
                 _ => (None, None),
             };
             // (a photo's job gives its largest part with each of its frames)
-            let photo = params.photo_job.max(drawn);
+            let photo = params
+                .photo_job
+                .map(|job| (Some(job.id), job.pixels.max(drawn.unwrap_or(0))))
+                .or(drawn.map(|pixels| (None, pixels)));
             // (nor while the window's pipelines are still compiled back: it
             // would draw without the guides)
             let follows =
