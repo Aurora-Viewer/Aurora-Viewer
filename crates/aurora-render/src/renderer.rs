@@ -14218,6 +14218,7 @@ impl Backend {
             let follows =
                 !self.rr_compiled || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
             let film = params.film_job && matches!(&wanted, Some(Capture::Film(_, Some(_), _)));
+            let aside = self.capture_open.aside();
             match self.capture_open.turn(self.capturing.then_some(pixels), film, params.film_job) {
                 Some(crate::dlss::CaptureTurn::Begins) => crate::dlss::snapshot_begins(memory_free, pixels, follows),
                 Some(crate::dlss::CaptureTurn::Ends) => {
@@ -14225,6 +14226,10 @@ impl Backend {
                     self.capture_ended = Some(Instant::now());
                 }
                 None => {}
+            }
+            if self.capture_open.aside() != aside {
+                let room = memory_free.map(|(room, _)| room);
+                crate::dlss::snapshot_aside(self.capture_open.aside().map(|pixels| (room, pixels)));
             }
         }
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();

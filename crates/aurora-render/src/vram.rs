@@ -237,7 +237,8 @@ fn forced_budget() -> Option<u64> {
     })
 }
 
-/// The budget frame generation's gate admits by: AURORA_VRAM_BUDGET_MB
+/// The budget frame generation's gate and the captures' Ray Reconstruction
+/// admit by: AURORA_VRAM_BUDGET_MB
 /// (`forced`) when it is lower than the driver's, to test the refusal, never
 /// when it is higher (its feature would be made where the driver has no room).
 fn gate_budget(forced: Option<u64>, driver: u64) -> u64 {
@@ -631,10 +632,11 @@ impl VideoMemoryProbe {
     }
 
     /// The video memory free in that sample, in bytes, negative past the
-    /// budget, and when its driver query began. No driver call.
+    /// budget (`gate_budget`), and when its driver query began. No driver
+    /// call.
     pub fn free(&self) -> Option<(i64, std::time::Instant)> {
         let (budget, usage, _, began, _) = self.sampler.read_began()?;
-        Some((forced_budget().unwrap_or(budget) as i64 - usage as i64, began))
+        Some((gate_budget(forced_budget(), budget) as i64 - usage as i64, began))
     }
 
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget

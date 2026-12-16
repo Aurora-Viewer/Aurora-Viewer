@@ -287,7 +287,8 @@ memory for a moment. (Memory another program lets go counts after 60 seconds: th
 goes by the lowest budget of that long.) Ray Reconstruction is then tried again by itself,
 for the whole photo, film or 360° capture, never from one of its parts to
 the next, nor for one that begins within two seconds of the last; a photo
-taken while a film is rendered to files goes as the film does. A smaller
+taken while a film is rendered to files goes as the film does, though what it
+is refused counts by its own size. A smaller
 capture that draws with it (the Photo window's preview) leaves the larger
 one's refusal as it was. After three refusals, or without a reading of the
 video memory, only **Try again** (shown meanwhile too while Ray
