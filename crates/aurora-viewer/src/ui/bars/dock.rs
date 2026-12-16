@@ -573,8 +573,10 @@ pub fn bottom(
     });
     // thumbnails in a gap of the dock stand on a layer of their own above
     // the dock's: a press on the dock raises its area, whose background
-    // would then cover the gap and take their clicks (#3552)
-    if geo.thumbs.width() > 0.0 && geo.thumbs.intersects(geo.dock) {
+    // would then cover the gap and take their clicks (#3552). Not while a
+    // toolbar button is dragged: the drop target picks the bar under the
+    // pointer by its layer, and the gap is a place to drop it.
+    if geo.thumbs.width() > 0.0 && geo.thumbs.intersects(geo.dock) && !crate::ui::toolbar::ToolbarUi::dragging(&ctx) {
         chat.thumbnails.stand_over(dock_layer);
     }
     (out, action, screen.bottom() - geo.reserved(), committed)
@@ -1384,7 +1386,7 @@ mod tests {
     /// One frame of a dock and of the conversations' thumbnails standing in
     /// a gap of it, as `bottom` and `thumbnails::show` lay them: their
     /// areas' layers. `over`: the thumbnails stand over the dock's layer
-    /// (`ChatThumbnails::stand_over`).
+    /// (`Thumbnails::stand_over`).
     fn dock_and_gap_strip(
         ctx: &egui::Context,
         events: Vec<egui::Event>,
