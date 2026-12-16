@@ -122,16 +122,33 @@ fn environment(cx: &mut Cx) {
                 tr!("ui-options-planet-radius-help"),
                 &field!(planet_radius_km),
                 |ui, s| {
-                    ui.add(
-                        egui::Slider::new(&mut s.planet_radius_km, crate::settings::PLANET_RADIUS_KM_RANGE)
-                            .logarithmic(true)
-                            .step_by(1.0)
-                            .custom_parser(aurora_i18n::parse_number)
-                            .suffix(" km")
-                            .trailing_fill(true),
-                    )
-                    .changed()
+                    let changed = ui
+                        .add(
+                            egui::Slider::new(&mut s.planet_radius_km, crate::settings::PLANET_RADIUS_KM_RANGE)
+                                .logarithmic(true)
+                                .step_by(1.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .suffix(" km")
+                                .trailing_fill(true),
+                        )
+                        .changed();
+                    // drawn near a quick size, it settles on it
+                    if changed {
+                        s.planet_radius_km = crate::settings::snap_planet_radius(s.planet_radius_km);
+                    }
+                    changed
                 },
+            );
+            // the quick sizes (neither lit between them; a link of its own,
+            // the slider's being the setting's)
+            cx.link_as("graphics.planet_size").choice(
+                tr!("ui-options-planet-size"),
+                tr!("ui-options-planet-size-help"),
+                &field!(planet_radius_km),
+                &[
+                    (crate::settings::PLANET_RADIUS_SL_KM, tr!("ui-options-planet-size-sl"), true),
+                    (crate::settings::PLANET_RADIUS_KM, tr!("ui-options-planet-size-earth"), true),
+                ],
             );
         });
         // an Aurora difference: the land past the draw distance

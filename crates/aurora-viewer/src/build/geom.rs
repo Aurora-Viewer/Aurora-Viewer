@@ -20,6 +20,7 @@
 //! math: screen-size scaling, mouse rays, line / plane intersections,
 //! grid subdivision levels) and the Euler angles of the rotation fields.
 
+use aurora_render::curvature::Curvature;
 use egui::Pos2;
 use glam::{Mat4, Quat, Vec3, Vec4};
 
@@ -42,6 +43,14 @@ pub struct Cam {
     pub width: f32,
     pub height: f32,
     pub ppp: f32,
+    /// Where the camera looks (the focus of an edit).
+    pub target: Vec3,
+    /// The planet's bend the world is drawn with (`Curvature::bend`): the
+    /// handles, the outlines and the rectangle select project where the
+    /// objects are drawn, and the mouse rays are lifted by the drop at the
+    /// focus, so that they meet the flat region's objects around it (flat:
+    /// off).
+    pub curvature: Curvature,
 }
 
 impl Default for Cam {
@@ -59,6 +68,8 @@ impl Default for Cam {
             width: 1.0,
             height: 1.0,
             ppp: 1.0,
+            target: Vec3::X,
+            curvature: Curvature::FLAT,
         }
     }
 }
@@ -81,7 +92,14 @@ impl Cam {
             width: width.max(1.0),
             height: height.max(1.0),
             ppp: ppp.max(0.1),
+            target,
+            curvature: Curvature::FLAT,
         }
+    }
+
+    /// The same, for a world drawn on a planet bent by `curvature`.
+    pub fn bent(self, curvature: Curvature) -> Self {
+        Self { curvature, ..self }
     }
 
     pub fn for_world(eye: Vec3, target: Vec3, view: Mat4, proj: Mat4, fov_y: f32, viewport: [f32; 2], ppp: f32) -> Self {
@@ -98,6 +116,12 @@ impl Cam {
         Self {
             eye: (self.eye.as_dvec3() - origin).as_vec3(),
             clip_origin: (self.clip_origin.as_dvec3() - origin).as_vec3(),
+            target: (self.target.as_dvec3() - origin).as_vec3(),
+            // (the bend's centre in the same offsets)
+            curvature: Curvature {
+                centre: (self.curvature.centre.as_dvec2() - origin.truncate()).as_vec2(),
+                ..self.curvature
+            },
             ..*self
         }
     }
@@ -176,12 +200,15 @@ impl Cam {
         let near = un(ndc(1.0));
         let far = un(ndc(0.001));
         let dir = (far - near).try_normalize().unwrap_or(self.at);
-        (self.eye, dir)
+        // (on a bent planet the ray meets the objects as drawn: lifted by
+        // the drop at the focus, it meets them on the flat region there)
+        let lift = self.curvature.drop_at(self.target.truncate());
+        (self.eye + Vec3::Z * lift, dir)
     }
 
     /// Clip-space position.
     pub fn clip(&self, p: Vec3) -> Vec4 {
-        self.view_proj * (p - self.clip_origin).extend(1.0)
+        self.view_proj * (self.curvature.bend(p) - self.clip_origin).extend(1.0)
     }
 
     /// Clip space -> egui points.

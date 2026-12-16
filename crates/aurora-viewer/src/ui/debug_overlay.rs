@@ -726,6 +726,7 @@ mod tests {
         let paint = |view_proj: Mat4, pos: Vec3, half: Vec3| {
             let ctx = egui::Context::default();
             let proj = Projector {
+                curvature: aurora_render::curvature::Curvature::FLAT,
                 view_proj,
                 width: 800.0,
                 height: 600.0,
@@ -822,6 +823,7 @@ mod tests {
         let paints_box = |scene: &Scene| {
             let ctx = egui::Context::default();
             let proj = Projector {
+                curvature: aurora_render::curvature::Curvature::FLAT,
                 view_proj: Mat4::IDENTITY,
                 width: 800.0,
                 height: 600.0,

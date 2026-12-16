@@ -209,6 +209,7 @@ fn world_objects_use_the_same_baselines_without_changing_avatar_tags() {
     let output = ctx.run_ui(input(1.0), |ui| {
         shift = glyph_shift(ui.ctx(), 12.0);
         let proj = hud::Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             // Project Z vertically. A 0.5 m cube's anchor is Z=0.3,
             // hence screen Y=350, last baseline=337. The radius pull
             // changes depth only with the eye at that same height.
@@ -390,6 +391,7 @@ fn world_cube_frame(settings: &crate::settings::Settings, hover: bool) -> Vec<Sh
     let ctx = context(fonts::INTER, 1.0);
     let mut output = ctx.run_ui(input(1.0), |ui| {
         let proj = hud::Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::from_cols(Vec4::X, Vec4::Z, Vec4::Y, Vec4::W),
             width: 1600.0,
             height: 1000.0,

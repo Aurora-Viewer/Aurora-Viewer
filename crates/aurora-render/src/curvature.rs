@@ -20,12 +20,14 @@ use glam::{Vec2, Vec3};
 /// The Earth's mean radius (m), the default.
 pub const EARTH_RADIUS: f32 = 6_371_000.0;
 
-/// The radii the setting allows (m): from a small moon to a gas giant. The
-/// name tags, hover text, beacons, gizmos, ray picks and the GPU culling
-/// still work in the flat world (TASKS.md); down to 1,000 km they stray by
-/// at most 3 cm at 256 m and half a metre at 1 km, under a pixel to a few
-/// at those distances.
-pub const RADIUS_MIN: f32 = 1_000_000.0;
+/// The radii the setting allows (m): from a planet the size of the world
+/// map's globe (167 km: the mainland's 1,024 regions of 256 m over a quarter
+/// turn) to a gas giant. The name tags, hover text and beacons
+/// (`ui::hud::Projector`, the labels' depth), the build gizmos and the
+/// rectangle select (`build::geom::Cam`), the cursor rays and the GPU
+/// culling follow the bend, so they stay on what is drawn however small
+/// the planet.
+pub const RADIUS_MIN: f32 = 150_000.0;
 pub const RADIUS_MAX: f32 = 100_000_000.0;
 
 /// The bend of one frame.
