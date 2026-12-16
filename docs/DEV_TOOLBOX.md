@@ -71,6 +71,12 @@ How to read a copy:
 - The first line names the build and the tool:
   `Aurora 0.7.2+12.g1a2b3c · J2 · target: nearest avatar · names hidden`.
   Look at that commit's code, not at `main`.
+- In N4, if the walk is idle and 3 folders are `not read yet`, including 2
+  in Marketplace Listings, check the remaining folder separately. Listings
+  load on demand. Open **Marketplace Listings**, let it load and copy N4
+  again. The Listings count disappears at zero. Check failed and over-limit
+  reads separately. The idle log also counts Library folders and includes
+  all unfetched states in `folders left`, so its total can differ from N4.
 - J1 / J2 write, for each prim of the target, every face: drawn ones as
   `[face tex … rgba … legacy/glTF alpha mode cutoff … tex alpha … -> Pass]`,
   the others as `left out:` with the reason (texture-entry alpha 0, no
