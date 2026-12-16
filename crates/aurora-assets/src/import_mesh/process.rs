@@ -35,6 +35,12 @@ pub enum Method {
     Fast,
     /// The Legacy Viewer's own automatic chain, part by part (`legacy_lod`).
     Legacy,
+    /// The Second Life viewer's "Generate Precise": each face on its own, its
+    /// topology kept (`legacy_faces`).
+    Precise,
+    /// The Second Life viewer's "Generate Sloppy": each face on its own, without
+    /// its topology, the precise pass where that fails (`legacy_faces`).
+    Sloppy,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct LodOptions {
@@ -250,6 +256,63 @@ fn legacy_lod(model: &Model, options: LodOptions, cancel: &AtomicBool) -> Result
     Ok(current.unwrap_or_else(|| model.clone()))
 }
 
+/// Port of LLModelPreview::genMeshOptimizerPerFace (llmodelpreview.cpp,
+/// LGPL 2.1): one face simplified alone, `sloppy` for its NO_TOPOLOGY pass
+/// (meshopt_simplifySloppy), else its FULL pass (meshopt_simplify with no
+/// option, as LLMeshOptimizer::simplify). The new indices, or `None` where
+/// the Legacy function returns -1 (fewer than one triangle left).
+fn legacy_per_face(face: &Face, decimator: f32, error: f32, sloppy: bool) -> Option<Vec<u32>> {
+    let size = face.indices.len();
+    if size < 3 {
+        return None;
+    }
+    let target = if decimator > 0.0 {
+        ((size as f32 / decimator).floor() as usize).clamp(3, size)
+    } else {
+        3
+    };
+    let output = if sloppy {
+        meshopt::simplify_sloppy_decoder(&face.indices, &face.vertices, target, error, None)
+    } else {
+        meshopt::simplify_decoder(&face.indices, &face.vertices, target, error, meshopt::SimplifyOptions::None, None)
+    };
+    (output.len() >= 3).then_some(output)
+}
+
+/// Port of the MESH_OPTIMIZER_PRECISE and MESH_OPTIMIZER_SLOPPY branches of
+/// LLModelPreview::genMeshOptimizerLODs (llmodelpreview.cpp, LGPL 2.1): each
+/// face reduced on its own with the model's decimator. Precise keeps a face
+/// it could not reduce as it was; Sloppy falls back to the precise pass, and
+/// a face neither can reduce is left empty, as there (the material floor
+/// then gives it its one triangle back).
+fn legacy_faces(model: &Model, options: LodOptions, sloppy: bool, cancel: &AtomicBool) -> Result<Model, AssetError> {
+    let (decimator, error) = if options.error_only {
+        (0.0, options.error)
+    } else {
+        (model.triangles().max(1) as f32 / options.triangles.max(1) as f32, 1.0)
+    };
+    let mut reduced = model.clone();
+    for (face, source) in reduced.faces.iter_mut().zip(&model.faces) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(AssetError::invalid("cancelled"));
+        }
+        if source.indices.len() < 3 {
+            continue;
+        }
+        let result = if sloppy {
+            legacy_per_face(source, decimator, error, true).or_else(|| legacy_per_face(source, decimator, error, false))
+        } else {
+            legacy_per_face(source, decimator, error, false)
+        };
+        match result {
+            Some(indices) => face.indices = indices,
+            None if sloppy => face.indices.clear(),
+            None => *face = source.clone(),
+        }
+    }
+    Ok(reduced)
+}
+
 pub fn lod(model: &Model, options: LodOptions, cancel: &AtomicBool) -> Result<Model, AssetError> {
     if !options.error.is_finite() || !(0.0..=1.0).contains(&options.error) {
         return Err(AssetError::invalid("LOD error threshold"));
@@ -268,6 +331,8 @@ pub fn lod(model: &Model, options: LodOptions, cancel: &AtomicBool) -> Result<Mo
         } else {
             legacy_lod(model, options, cancel)?
         }
+    } else if matches!(options.method, Method::Precise | Method::Sloppy) {
+        legacy_faces(model, options, options.method == Method::Sloppy, cancel)?
     } else {
         let minimum = minimum_lod_triangles(model);
         let available = model.triangles().saturating_sub(minimum);
@@ -534,6 +599,29 @@ fn has_volume(points: &[Vector], indices: &[[u32; 3]]) -> bool {
         .abs()
         / 6.0;
     volume > extent * extent * extent * 1e-6
+}
+/// A piece of the decomposition fitted to the "vertices per hull" limit.
+/// LLConvexDecompositionVHACD::executeStage keeps every hull V-HACD
+/// returns, past the limit too: V-HACD 4.1 can return one (a 66-point piece
+/// under a 32 limit, from a light Lowest level), which made Aurora fail the
+/// whole shape (round 14 grid test). The piece is brought down to the limit
+/// the way a single hull is (bounded_hull: its farthest points, then their
+/// hull), which keeps the setting stricter than the reference viewers.
+/// Every piece kept meets the base hull's rule (`has_volume`: four points
+/// at least, enclosing a volume), since the upload server refuses a hull of
+/// fewer (MAV_TOO_FEW_VERTICES): a piece that does not, as V-HACD returned
+/// it or once fitted (a limit of 3 leaves a triangle), is left out, and the
+/// shape fails only when none is left.
+pub(super) fn fit_hull(hull: Hull, maximum: u32) -> Option<Hull> {
+    let maximum = maximum as usize;
+    let hull = if hull.vertices.len() <= maximum {
+        hull
+    } else {
+        let points = hull.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
+        bounded_hull(points, hull.indices, maximum).ok()?
+    };
+    let points: Vec<Vector> = hull.vertices.iter().map(|v| Vector::new(v[0], v[1], v[2])).collect();
+    has_volume(&points, &hull.indices).then_some(hull)
 }
 fn bounded_hull(points: Vec<Vector>, indices: Vec<[u32; 3]>, maximum: usize) -> Result<Hull, AssetError> {
     if points.len() <= maximum {

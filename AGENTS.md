@@ -1081,7 +1081,8 @@ open that comment with `## Changes requested`: the PR tracking of
 `aurora-tools.cmd` lists the PR as waiting on its author until a new
 commit of its own (a merge of main does not count). Structure of your review (keep the `## Review` heading and the
 `Verdict:` line as they are: the PR tracking of `aurora-tools.cmd` reads
-them):
+them, from the team's comments only, OWNER, MEMBER or COLLABORATOR: an
+outside contributor's own review doesn't move their PR there):
 
 ```markdown
 ## Review

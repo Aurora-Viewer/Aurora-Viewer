@@ -1,10 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
-//   llui/llfolderviewitem.h, newview/llinventorygallery.cpp,
-//   newview/llinventorygallery.h, newview/llinventorypanel.cpp,
-//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
-//   newview/llpanelmaininventory.h
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfolderview.cpp, llui/llfolderview.h,
+//     llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
+//     newview/llinventorybridge.cpp, newview/llinventorygallery.cpp,
+//     newview/llinventorygallery.h, newview/llinventorypanel.cpp,
+//     newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//     newview/llpanelmaininventory.h, newview/llviewerinventory.cpp,
+//     llcommon/llassettype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -78,6 +80,68 @@ pub fn row_height(ui: &egui::Ui, p: &Palette, st: &InventoryUi) -> f32 {
     ROW_HEIGHT.max(text + 2.0 * crate::ui::widgets::INVENTORY_LABEL_PADDING.y)
 }
 
+/// How an item's name reads in the Legacy-style rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelStyle {
+    pub bold: bool,
+    pub italics: bool,
+    /// The "Link" tag after the name.
+    pub link: bool,
+}
+
+/// LLItemBridge::getLabelStyle (indra/newview/llinventorybridge.cpp): a worn
+/// item's name in bold, otherwise a link's in italics; and
+/// LLItemBridge::getLabelSuffix's link suffix (any link, even worn), shown as
+/// a tag after the name ([`link_tag`]) the way the worn suffix is the "Worn"
+/// tag of Aurora's rows (issue #5102).
+///
+/// `target_type` is the asset type of the item a link points to (`None` for a
+/// folder link or a broken one). Firestorm builds a link's bridge from its
+/// target's type (`LLInventoryPanel::buildViewsTree` passes `item->getType()`,
+/// which LLViewerInventoryItem::getType follows through the link), so a link
+/// to a gesture takes LLGestureBridge::getLabelStyle: bold while the gesture
+/// is active, otherwise plain, never italic. The Second Life viewer and
+/// Alchemy do the same.
+pub fn label_style(worn: bool, asset_type: i32, target_type: Option<i32>) -> LabelStyle {
+    let link = matches!(asset_type, 24 | 25);
+    let gesture_link = link && target_type == Some(GESTURE);
+    LabelStyle {
+        bold: worn,
+        italics: link && !worn && !gesture_link,
+        link,
+    }
+}
+
+/// AT_GESTURE (indra/llcommon/llassettype.h).
+const GESTURE: i32 = 21;
+
+/// The tags after a Legacy-style row's name, left to right, each with
+/// whether it is drawn active (teal): the link tag first, then the worn or
+/// active-gesture one. LLObjectBridge::getLabelSuffix and
+/// LLWearableBridge::getLabelSuffix return LLItemBridge::getLabelSuffix()
+/// (" (link)" / " (broken_link)") followed by " (worn)" or " (worn on
+/// [ATTACHMENT_POINT])", and LLGestureBridge::getLabelSuffix formats
+/// "[GESLABEL] (active)" with the link suffix as GESLABEL
+/// (indra/newview/llinventorybridge.cpp, the same in the Second Life viewer,
+/// Firestorm and Alchemy). Aurora's own layout keeps its pills in its own
+/// order (`aurora::rows::pills`).
+pub fn row_tags<'a>(worn: Option<&'a str>, link: Option<&'a str>) -> Vec<(&'a str, bool)> {
+    link.map(|link| (link, false))
+        .into_iter()
+        .chain(worn.map(|worn| (worn, true)))
+        .collect()
+}
+
+/// The tag of a link's row: LLItemBridge::getLabelSuffix answers
+/// " (broken_link)" for a link whose target is gone (the link keeps its link
+/// type) before " (link)" for the others.
+pub fn link_tag(inv: &Inventory, id: Uuid) -> &'static str {
+    match crate::world::inventory::actions::original(inv, id) {
+        Some(_) => aurora_i18n::tr!("inventory-pill-link"),
+        None => aurora_i18n::tr!("inventory-kind-broken-link"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Folder {
@@ -137,9 +201,8 @@ pub enum Tiles {
 #[derive(Default)]
 pub struct PlainTree {
     open: HashSet<Uuid>,
-    restored: bool,
+    keep: OpenKeep,
     revision: u64,
-    saved: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
@@ -495,18 +558,57 @@ impl PlainTree {
     /// The main window's open folders, kept with the layout like egui's
     /// collapsing states were: read once, written when they change.
     pub fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
-        if !self.restored {
-            self.restored = true;
-            if let Some(open) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
-                self.open.extend(open);
-                self.revision = self.revision.wrapping_add(1);
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
+    }
+}
+
+/// The open folders of the main window, shared by its two trees (this plain
+/// one and the Aurora style's folder column): each writes its changes to the
+/// layout under one id and picks up the other's, so a folder opened in one
+/// view is open in the other and after a restart (#6180). The Second Life
+/// viewer has one tree, so one state.
+#[derive(Default)]
+pub struct OpenKeep {
+    restored: bool,
+    saved: u64,
+    seen: u64,
+    /// The open folders as of this tree's last read or write: what it opened
+    /// or closed since is laid over the shared set it reads, so neither a
+    /// newer shared set nor a folder opened before the first read is lost.
+    base: HashSet<Uuid>,
+}
+
+impl OpenKeep {
+    pub fn sync(&mut self, ctx: &egui::Context, id: egui::Id, open: &mut HashSet<Uuid>, revision: &mut u64) {
+        let turn = id.with("turn");
+        let now = ctx.data_mut(|d| d.get_temp::<u64>(turn)).unwrap_or(0);
+        let mut write = self.saved != *revision;
+        if !self.restored || now != self.seen {
+            // first read, or the other tree wrote since: its folders, with
+            // what this tree opened or closed since its last sync
+            if let Some(shared) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
+                let mut merged = shared.clone();
+                merged.retain(|f| !self.base.contains(f) || open.contains(f));
+                merged.extend(open.difference(&self.base).copied());
+                write = merged != shared;
+                if merged != *open {
+                    *open = merged;
+                    *revision = revision.wrapping_add(1);
+                }
             }
-            self.saved = self.revision;
+            self.restored = true;
+            self.seen = now;
+            self.base = open.clone();
         }
-        if self.saved != self.revision {
-            self.saved = self.revision;
-            let open = self.open.clone();
-            ctx.data_mut(|d| d.insert_persisted(id, open));
+        self.saved = *revision;
+        if write {
+            let shared = open.clone();
+            ctx.data_mut(|d| {
+                d.insert_persisted(id, shared);
+                d.insert_temp(turn, now.wrapping_add(1));
+            });
+            self.seen = now.wrapping_add(1);
+            self.base = open.clone();
         }
     }
 }
@@ -544,7 +646,9 @@ pub(super) fn scroll(
     // the Legacy style sorts as the Legacy Viewer: by name or date, the
     // explorer's columns and reversed orders staying in the Aurora style
     let sort = prefs.sort_for(st.tab);
+    let timed = std::time::Instant::now();
     st.view.prepare(inv, if st.aurora.is_some() { sort } else { sort.legacy() });
+    crate::frame_profile::step("inv_view", timed);
     let collapsed = st.expand_all.take().is_some_and(|open| {
         st.plain.expand(&st.view, inv, root, show_root, prefs.show_library, open);
         !open
@@ -563,7 +667,9 @@ pub(super) fn scroll(
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
+    let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
+    crate::frame_profile::step("inv_tree", timed);
     // what the filter or a closed group hides leaves the selection: a
     // Delete after Ctrl+A acts only on what is shown
     if st.plain.take_hidden() {
@@ -758,6 +864,90 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// #5102: a link reads apart from its original (italics and the Link
+    /// tag), a worn item in bold, a worn link in bold with its Link tag.
+    #[test]
+    fn links_and_worn_items_read_like_the_legacy_viewer() {
+        let plain = LabelStyle {
+            bold: false,
+            italics: false,
+            link: false,
+        };
+        assert_eq!(label_style(false, 6, Some(6)), plain);
+        assert_eq!(label_style(true, 13, Some(13)), LabelStyle { bold: true, ..plain });
+        // A link to an item, a folder link and a broken link.
+        for (link, target) in [(24, Some(13)), (25, None), (24, None)] {
+            assert_eq!(
+                label_style(false, link, target),
+                LabelStyle {
+                    italics: true,
+                    link: true,
+                    ..plain
+                }
+            );
+            assert_eq!(
+                label_style(true, link, target),
+                LabelStyle {
+                    bold: true,
+                    link: true,
+                    ..plain
+                }
+            );
+        }
+    }
+
+    /// #5102 review: a link to a gesture takes LLGestureBridge::getLabelStyle
+    /// in the reference viewers, bold while active and never italic; it keeps
+    /// its Link tag (LLGestureBridge::getLabelSuffix keeps the link suffix).
+    #[test]
+    fn a_gesture_link_is_never_italic() {
+        let link = LabelStyle {
+            bold: false,
+            italics: false,
+            link: true,
+        };
+        assert_eq!(label_style(false, 24, Some(21)), link);
+        assert_eq!(label_style(true, 24, Some(21)), LabelStyle { bold: true, ..link });
+        // A gesture itself: plain, or bold while active (worn).
+        assert!(!label_style(false, 21, Some(21)).italics);
+    }
+
+    /// #5102 review: the link tag comes before the worn one, as Firestorm's
+    /// "name (link) (worn)", "name (link) (worn on Chest)" and
+    /// "name (link) (active)"; a lone tag keeps its place.
+    #[test]
+    fn the_link_tag_comes_before_the_worn_tag_like_firestorm() {
+        assert_eq!(row_tags(Some("Worn"), Some("Link")), [("Link", false), ("Worn", true)]);
+        assert_eq!(
+            row_tags(Some("Worn on Chest"), Some("Broken link")),
+            [("Broken link", false), ("Worn on Chest", true)]
+        );
+        assert_eq!(row_tags(Some("Active"), None), [("Active", true)]);
+        assert_eq!(row_tags(None, Some("Link")), [("Link", false)]);
+        assert!(row_tags(None, None).is_empty());
+    }
+
+    /// #5102: a link whose target is gone is tagged as broken, as
+    /// LLItemBridge::getLabelSuffix's " (broken_link)", the others "Link".
+    #[test]
+    fn a_broken_link_is_tagged_apart() {
+        let (mut inv, _, _) = fixture();
+        inv.add_items(
+            [(120, 100), (121, 999)]
+                .map(|(n, target)| InvItem {
+                    id: id(n),
+                    parent: id(20),
+                    name: "link".into(),
+                    asset_type: 24,
+                    asset_id: id(target),
+                    ..Default::default()
+                })
+                .to_vec(),
+        );
+        assert_eq!(link_tag(&inv, id(120)), aurora_i18n::tr!("inventory-pill-link"));
+        assert_eq!(link_tag(&inv, id(121)), aurora_i18n::tr!("inventory-kind-broken-link"));
     }
 
     /// root 1: folders 10 (items 100, 101; folder 11 with item 110), 20

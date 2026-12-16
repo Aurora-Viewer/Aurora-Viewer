@@ -425,7 +425,13 @@ impl App {
         if plan.fullscreen.is_none() && old_win.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let mut renderer = old.renderer;
+        // the layout watch is the connection's keyboard, not the window's:
+        // it carries over
+        let Gfx {
+            mut renderer,
+            layout_watch,
+            ..
+        } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
         // (#2997: a scene paged out to the disk once took over 10 s here)
@@ -459,6 +465,7 @@ impl App {
             maximize_on_show: plan.maximized,
             fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
             unpresented: None,
+            layout_watch,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session

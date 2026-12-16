@@ -2175,6 +2175,15 @@ pub struct Settings {
     /// Gaming mode (app/gaming_mode.rs) ends by itself when the window
     /// comes back in front. On by default; not in the Legacy Viewer.
     pub gaming_mode_leave_on_focus: bool,
+    /// Lower cap while the system is in Low Power Mode (on by default),
+    /// and while the computer runs hot (experimental, off by default), each
+    /// at 30 frames per second (power_saving.rs). Read where the system
+    /// reports them (macOS); not in the Second Life viewer, Firestorm or
+    /// Alchemy.
+    pub low_power_fps_cap: bool,
+    pub low_power_fps_limit: u32,
+    pub heat_fps_cap: bool,
+    pub heat_fps_limit: u32,
     /// Maximum live particles (0 = particles off).
     pub max_particles: u32,
     /// RenderAttachedParticles: the particles of what avatars wear (on;
@@ -2400,6 +2409,16 @@ pub struct Settings {
     /// graphics card once it is known (`graphics_presets::for_machine`).
     #[serde(skip)]
     pub new_profile: bool,
+    /// settings.json was there but could not be read at the start (another
+    /// program held it): this session runs on the defaults and never writes
+    /// over the player's file, rather than taking it for a first launch.
+    #[serde(skip)]
+    pub(crate) save_blocked: bool,
+    /// The keyboard's defaults were placed for a layout that may only stand
+    /// in for the active one (a new profile, or a file older than version
+    /// 53). Keep this pending across a save and restart until the window hears its layout.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defaults_follow_reported_layout: bool,
     /// Version 33 turned the camera's limits back on in this file: the login
     /// screen says so once (`ui/login/camera_limits_notice.rs`).
     #[serde(skip)]
@@ -2428,6 +2447,23 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
         value.clamp(0.0, MAX_GROUND_FEET_HEIGHT)
     } else {
         DEFAULT_GROUND_FEET_HEIGHT
+    }
+}
+
+/// `AURORA_GROUND_FEET=0|1`: Aurora's foot placement for this launch,
+/// without changing the shared setting (a profile of the placement
+/// must not change it for the next viewers). Read once: the frame
+/// loop asks for it every frame.
+pub fn ground_feet_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| ground_feet_env(std::env::var("AURORA_GROUND_FEET").ok().as_deref()))
+}
+
+fn ground_feet_env(value: Option<&str>) -> Option<bool> {
+    match value?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
     }
 }
 
@@ -3370,6 +3406,10 @@ impl Default for Settings {
             background_gpu_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,
+            low_power_fps_cap: true,
+            low_power_fps_limit: 30,
+            heat_fps_cap: false,
+            heat_fps_limit: 30,
             max_particles: 4096,
             attached_particles: true,
             tracker_beacon: true,
@@ -3444,6 +3484,8 @@ impl Default for Settings {
             settings_version: SETTINGS_VERSION,
             newer_file: None,
             new_profile: false,
+            save_blocked: false,
+            defaults_follow_reported_layout: false,
             camera_limits_restored: false,
         }
     }
@@ -3685,11 +3727,24 @@ impl Settings {
     }
 
     fn load_from(path: &Path) -> Settings {
+        Self::load_read(path, crate::atomic_file::read_published(path))
+    }
+
+    /// [`Self::load_from`] with the file as it was read. Only an absent file
+    /// is a first launch: a file another program held too long (a viewer
+    /// replacing it, an antivirus) gives the defaults for this session, and
+    /// they are never saved over it.
+    fn load_read(path: &Path, read: crate::atomic_file::Published) -> Settings {
+        use crate::atomic_file::Published;
         // what the file says of the window: nothing on a first launch
         let mut saved_window = (None, false);
         let mut newer = None;
-        let file = std::fs::read(path).ok();
-        let new_profile = file.is_none();
+        let (file, refused) = match read {
+            Published::Bytes(bytes) => (Some(bytes), None),
+            Published::Absent => (None, None),
+            Published::Refused(e) => (None, Some(e)),
+        };
+        let new_profile = file.is_none() && refused.is_none();
         let mut s = file
             .and_then(|b| {
                 let Ok(value) = serde_json::from_slice::<serde_json::Value>(&b) else {
@@ -3712,6 +3767,11 @@ impl Settings {
         let forced = std::env::var_os("AURORA_CAPTURE").is_some();
         s.window_maximized = window_starts_maximized(saved_window.0, saved_window.1, forced);
         s.new_profile = new_profile;
+        s.defaults_follow_reported_layout |= new_profile;
+        if let Some(e) = refused {
+            log::error!("settings.json could not be read ({e}): this session uses the defaults and never writes settings.json");
+            s.save_blocked = true;
+        }
         s.finished(newer)
     }
 
@@ -3935,6 +3995,9 @@ impl Settings {
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
+        for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
+            *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
+        }
         // the Legacy Viewer's sliders: 0 to 10 s
         for (secs, default) in [(&mut self.audio.music_fade_in, 3.0), (&mut self.audio.music_fade_out, 2.0)] {
             *secs = if secs.is_finite() { secs.clamp(0.0, 10.0) } else { default };
@@ -4243,6 +4306,13 @@ impl Settings {
             // sharing the file can still write it
             self.audio.enabled[VOICE_CHANNEL] = true;
             self.audio.voice_enabled = false;
+        }
+        if self.settings_version < 53 {
+            // the letter shortcuts of version 12 (or older defaults moved
+            // then) were placed for the first layout of a Wayland keymap,
+            // which only stood in for the active one: they follow the layout
+            // the compositor reports first (`keybinds::LayoutWatch`)
+            self.defaults_follow_reported_layout = true;
         }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
@@ -4560,6 +4630,9 @@ impl Settings {
             window_fullscreen: old.window_fullscreen,
             // a newer build's own values are not this build's to reset
             newer_file: old.newer_file,
+            // a file this session could not read is not this session's to
+            // reset either: what it held was never loaded
+            save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
@@ -4658,6 +4731,13 @@ impl Settings {
 
     /// Write `self`, a copy from `to_saved`, as the file at `path`.
     fn write_saved(&self, path: &Path) {
+        if self.save_blocked {
+            static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log::warn!("settings not saved: settings.json was unreadable at start");
+            }
+            return;
+        }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
@@ -6158,6 +6238,42 @@ mod tests {
         }
     }
 
+    /// A settings file another program held too long is not a first launch:
+    /// the session runs on the defaults and leaves the player's file as it
+    /// is; only an absent file is a new profile, saved as usual.
+    #[test]
+    fn a_refused_settings_file_is_never_overwritten_with_the_defaults() {
+        use crate::atomic_file::Published;
+        let path = scratch_settings_file();
+        let player = Settings {
+            draw_distance: 333.0,
+            ..Settings::default()
+        };
+        player.save_to(&path);
+        let before = std::fs::read(&path).expect("saved settings");
+        let held = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let session = Settings::load_read(&path, Published::Refused(held));
+        assert!(!session.new_profile, "a refused file is no first launch");
+        assert!(session.save_blocked);
+        session.save_to(&path);
+        session.clone().save_to(&path);
+        // Reset everything starts from what this session holds, not from the
+        // file it could not read: still not saved over it
+        let mut reset = session.clone();
+        reset.reset_keeping_account();
+        reset.save_to(&path);
+        assert_eq!(
+            std::fs::read(&path).expect("file kept"),
+            before,
+            "the player's file is left as it is"
+        );
+        let fresh = Settings::load_read(&path, Published::Absent);
+        assert!(fresh.new_profile && !fresh.save_blocked);
+        fresh.save_to(&path);
+        assert_ne!(std::fs::read(&path).expect("new profile saved"), before);
+        assert_eq!(Settings::load_from(&path).draw_distance, fresh.draw_distance);
+    }
+
     #[test]
     fn construction_layout_is_saved_locally_and_shared_between_accounts() {
         use crate::build::layout::{Item, Panel};
@@ -6247,6 +6363,14 @@ mod tests {
             .sanitized();
             assert_eq!(settings.ground_feet_max_height, expected);
         }
+    }
+
+    #[test]
+    fn ground_feet_env_forces_the_placement_for_one_launch() {
+        assert_eq!(ground_feet_env(Some("1")), Some(true));
+        assert_eq!(ground_feet_env(Some("0")), Some(false));
+        assert_eq!(ground_feet_env(Some("yes")), None);
+        assert_eq!(ground_feet_env(None), None);
     }
 
     #[test]
@@ -7356,6 +7480,59 @@ mod tests {
         let bytes = serde_json::to_vec(&existing).expect("serialize synthetic settings");
         let saved: Settings = serde_json::from_slice(&bytes).expect("read synthetic settings");
         assert_eq!(saved.sanitized().keybinds, existing.keybinds);
+    }
+
+    /// A file older than version 53 had its letters placed for the first
+    /// layout of a Wayland keymap: they follow the first reported layout,
+    /// once (`KeyBindings::follow_layout_change`); a newer file waits for none.
+    #[test]
+    fn older_files_follow_the_reported_keyboard_layout_once() {
+        for (version, follows) in [
+            (12, true),
+            (31, true),
+            (33, true),
+            (37, true),
+            (38, true),
+            (39, true),
+            (40, true),
+            (41, true),
+            (42, true),
+            (43, true),
+            (44, true),
+            (45, true),
+            (46, true),
+            (47, true),
+            (48, true),
+            (49, true),
+            (50, true),
+            (51, true),
+            (52, true),
+            (SETTINGS_VERSION, false),
+        ] {
+            let file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            let loaded = file.sanitized();
+            assert_eq!(loaded.defaults_follow_reported_layout, follows, "version {version}");
+            assert_eq!(loaded.settings_version, SETTINGS_VERSION);
+        }
+        let path = scratch_settings_file();
+        let fresh = Settings::load_from(&path);
+        assert!(fresh.defaults_follow_reported_layout);
+        fresh.save_to(&path);
+        let mut reopened = Settings::load_from(&path);
+        assert!(
+            reopened.defaults_follow_reported_layout,
+            "a save before focus preserves pending defaults"
+        );
+        reopened.defaults_follow_reported_layout = false;
+        reopened.save_to(&path);
+        assert!(!Settings::load_from(&path).defaults_follow_reported_layout);
+        assert!(
+            read_back(&path).get("defaults_follow_reported_layout").is_none(),
+            "only pending work is stored"
+        );
     }
 
     /// The move of the letter shortcuts to the layout's letters runs once

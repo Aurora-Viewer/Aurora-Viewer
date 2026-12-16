@@ -26,6 +26,15 @@
 //! then deletes everything renamed, so a large cache never slows the start.
 //! A purge cut short by the exit carries on at the next start.
 //!
+//! Aurora gives each plugin a folder of its own instead,
+//! `<cache_path><viewer pid>-<n>/`, removed as soon as its process has ended
+//! (`aurora-media/src/cef_profile.rs`, an Aurora addition: one session alone
+//! can leave more than 32 GB), and [`purge`] also removes the ones no running
+//! viewer holds: those of plugins still running at the exit or a crash, and
+//! those a removal could not finish. What is left in the shared `cef_cache`
+//! is the profiles of earlier versions, and of a plugin that could not get a
+//! folder of its own.
+//!
 //! On Windows the whole `cef_cache` folder is renamed `cef_cache_old` first;
 //! when that fails (another running viewer holds files in it, or an
 //! unfinished purge left the old one), each profile folder is renamed
@@ -102,8 +111,9 @@ fn in_use(_profile: &Path) -> bool {
     false
 }
 
-/// Delete what [`set_aside`] renamed, now or at an earlier start. Slow on a
-/// large cache: run off the main thread.
+/// Delete what [`set_aside`] renamed, now or at an earlier start, and the
+/// plugins' own folders no running viewer holds. Slow on a large cache: run
+/// off the main thread.
 pub fn purge(root: &Path) {
     let cache = root.join(DIR);
     let mut stale: Vec<PathBuf> = vec![with_old(&cache)];
@@ -120,6 +130,8 @@ pub fn purge(root: &Path) {
     if removed > 0 {
         log::info!("browser cache: {removed} old profile folder(s) removed");
     }
+    // the folders of their own (cef_profile.rs)
+    aurora_media::sweep_browser_profiles(root);
 }
 
 #[cfg(test)]

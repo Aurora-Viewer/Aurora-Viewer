@@ -3700,7 +3700,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -3725,7 +3725,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
@@ -7666,7 +7666,7 @@ checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 [[package]]
 name = "wgpu"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -7695,7 +7695,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "arrayvec",
  "bit-set 0.10.0",
@@ -7729,7 +7729,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-apple"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7737,7 +7737,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-emscripten"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7745,7 +7745,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-wasm"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7753,7 +7753,7 @@ dependencies = [
 [[package]]
 name = "wgpu-core-deps-windows-linux-android"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "wgpu-hal",
 ]
@@ -7761,7 +7761,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -7816,7 +7816,7 @@ dependencies = [
 [[package]]
 name = "wgpu-naga-bridge"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "naga",
  "wgpu-types",
@@ -7825,7 +7825,7 @@ dependencies = [
 [[package]]
 name = "wgpu-types"
 version = "30.0.2"
-source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ef2cadb6458c01a9e8c6416762559419f6c85143#ef2cadb6458c01a9e8c6416762559419f6c85143"
+source = "git+https://github.com/Aurora-Viewer/wgpu?rev=ce9908adca12cd13ceed2e7525de5e267c732b15#ce9908adca12cd13ceed2e7525de5e267c732b15"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",

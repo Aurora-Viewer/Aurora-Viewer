@@ -32,7 +32,8 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant as Deadline;
 
 /// Requests to the appearance service (the bakes) under way at once at
 /// most, whatever the pace (`fetch_pace.rs`) lets the asset CDN have: it
@@ -397,11 +398,19 @@ impl Ord for Node {
 /// the best ones, `LLMeshRepository::notifyLoadedMeshes`, and its texture
 /// fetch follows each texture's current priority), and a cancelled one
 /// leaves, answered at once so that its caller knows it will not come.
-/// Once sent, a request runs to its end and its result comes back: like
-/// the Legacy Viewer, nothing in flight is cancelled.
+/// In-flight transfers run to completion. Only the newest request under
+/// a key may publish its result or return to the queue for another try.
 #[derive(Default)]
 struct FetchQueue {
     heap: BinaryHeap<Node>,
+    // JoinSet IDs distinguish concurrent attempts for the same key. Retain
+    // only live owners, never a generation history of downloaded assets.
+    owners: HashMap<u64, tokio::task::Id>,
+    // No sleeping worker per failed request. Keep delayed requests indexed
+    // both by deadline and by key for cancellation and priority changes.
+    deadlines: std::collections::BTreeSet<(Deadline, u64)>,
+    delayed: HashMap<u64, (Deadline, FetchRequest)>,
+    retries: HashMap<u64, u32>,
     /// key -> the request and the generation of its live heap node
     waiting: HashMap<u64, (FetchRequest, u64)>,
     generation: u64,
@@ -410,9 +419,50 @@ struct FetchQueue {
     queued_at: HashMap<u64, Instant>,
 }
 
+enum WorkerResult {
+    Done(FetchResult),
+    Retry(FetchRequest, Deadline, u32),
+}
+
 impl FetchQueue {
+    fn finish(&mut self, id: tokio::task::Id, result: WorkerResult) -> Option<FetchResult> {
+        let key = match &result {
+            WorkerResult::Done(result) => result.key,
+            WorkerResult::Retry(req, ..) => req.key,
+        };
+        if self.owners.get(&key) != Some(&id) {
+            return None;
+        }
+        self.owners.remove(&key);
+        match result {
+            WorkerResult::Done(result) => Some(result),
+            WorkerResult::Retry(req, due, retry) => {
+                self.park(req, due, retry);
+                None
+            }
+        }
+    }
+
     fn len(&self) -> usize {
-        self.waiting.len()
+        self.waiting.len() + self.delayed.len()
+    }
+    fn park(&mut self, req: FetchRequest, due: Deadline, retry: u32) {
+        let key = req.key;
+        self.deadlines.insert((due, key));
+        self.delayed.insert(key, (due, req));
+        self.retries.insert(key, retry);
+    }
+    fn due(&mut self, now: Deadline) -> Option<Deadline> {
+        while let Some(&(at, key)) = self.deadlines.first() {
+            if at > now {
+                return Some(at);
+            }
+            self.deadlines.pop_first();
+            if let Some((_, req)) = self.delayed.remove(&key) {
+                self.push(req);
+            }
+        }
+        None
     }
 
     fn insert_node(&mut self, key: u64, lane: Lane, priority: f32) -> u64 {
@@ -445,6 +495,10 @@ impl FetchQueue {
 
     /// New priority for a request still waiting (false when it is not).
     fn reprioritise(&mut self, key: u64, priority: f32) -> bool {
+        if let Some((_, r)) = self.delayed.get_mut(&key) {
+            r.priority = priority;
+            return true;
+        }
         let Some(lane) = self.waiting.get(&key).map(|(r, _)| r.lane) else {
             return false;
         };
@@ -458,6 +512,11 @@ impl FetchQueue {
 
     fn cancel(&mut self, key: u64) -> bool {
         self.queued_at.remove(&key);
+        self.retries.remove(&key);
+        if let Some((at, _)) = self.delayed.remove(&key) {
+            self.deadlines.remove(&(at, key));
+            return true;
+        }
         self.waiting.remove(&key).is_some()
     }
 
@@ -487,7 +546,13 @@ impl FetchQueue {
     /// request out of the queue, to send back.
     fn apply(&mut self, msg: Msg) -> Option<FetchResult> {
         match msg {
-            Msg::Request(r) => self.push(r),
+            Msg::Request(r) => {
+                // Invalidate the previous worker even if the replacement
+                // waits through an outage or is itself cancelled.
+                self.owners.remove(&r.key);
+                self.cancel(r.key);
+                self.push(r);
+            }
             Msg::Priority(k, p) => {
                 self.reprioritise(k, p);
             }
@@ -542,7 +607,7 @@ impl Fetcher {
         (Fetcher { tx }, res_rx)
     }
 
-    /// Queue a request (one still waiting under the same key is replaced).
+    /// Queue a request, superseding any older request under the same key.
     pub fn request(&self, r: FetchRequest) {
         let _ = self.tx.send(Msg::Request(r));
     }
@@ -570,90 +635,88 @@ async fn dispatcher(
     stats: Arc<NetStats>,
     policy: RetryPolicy,
 ) {
-    // Every request holds a permit while it is under way (not while it
-    // waits for a retry); the pace decides how many of them may be taken.
-    let most = fixed.unwrap_or(fetch_pace::MAX);
-    let sem = Arc::new(Semaphore::new(most));
     let bakes = Arc::new(Semaphore::new(BAKE_SLOTS));
     let paced = Arc::new(Paced {
         pace: parking_lot::Mutex::new(Pace::new(fixed, Instant::now())),
         logged: parking_lot::Mutex::new((Instant::now(), fixed.unwrap_or(fetch_pace::MIN))),
     });
-    // a request ended: room under the pace again
-    let ended = Arc::new(Notify::new());
+    let mut link = stats.connectivity.subscribe();
+    let mut jobs = tokio::task::JoinSet::new();
     let mut queue = FetchQueue::default();
+    let mut recovery = None;
+    let mut next = Deadline::now();
     loop {
-        // Drain incoming messages without blocking when we have work.
-        loop {
-            let msg = if queue.next_lane().is_none() {
-                stats.http_queued.store(0, Ordering::Relaxed);
-                match rx.recv().await {
-                    Some(m) => m,
-                    None => return,
+        // Bound each drain so continuous priority updates cannot starve completions.
+        for _ in 0..512 {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    if let Some(r) = queue.apply(msg) {
+                        let _ = res_tx.send(r);
+                    }
                 }
-            } else {
-                match rx.try_recv() {
-                    Ok(m) => m,
-                    Err(mpsc::error::TryRecvError::Empty) => break,
-                    Err(mpsc::error::TryRecvError::Disconnected) => return,
-                }
-            };
-            if let Some(r) = queue.apply(msg) {
-                let _ = res_tx.send(r);
+                Err(mpsc::error::TryRecvError::Disconnected) => return,
+                Err(mpsc::error::TryRecvError::Empty) => break,
             }
         }
+        let now = Deadline::now();
+        let mut wake = queue.due(now);
         stats.http_queued.store(queue.len() as u32, Ordering::Relaxed);
         probe::http_queue(queue.len());
-        if queue.next_lane().is_none() {
-            continue;
-        }
-
-        // No room under the pace: wait for a request to end (or a retry to
-        // let its slot go, which tells no one: the short tick), still
-        // accepting messages.
-        let under_way = most - sem.available_permits();
-        if under_way >= paced.pace.lock().limit() {
+        let interrupted = *link.borrow();
+        let ready = queue.next_lane().is_some() && !interrupted && !link.has_changed().unwrap_or(false);
+        let full = jobs.len() >= paced.pace.lock().limit();
+        if ready && full {
             paced.pace.lock().note_saturated();
+        }
+        if !ready || full || now < next {
+            if ready && !full {
+                wake = Some(wake.map_or(next, |at| at.min(next)));
+            }
             tokio::select! {
-                biased;
-                _ = ended.notified() => {}
-                m = rx.recv() => match m {
-                    Some(m) => {
-                        if let Some(r) = queue.apply(m) {
-                            let _ = res_tx.send(r);
+                changed=link.changed()=>{
+                    if changed.is_err(){return;}
+                    if !*link.borrow_and_update(){
+                        next=Deadline::now();
+                        recovery=Some(next+Duration::from_secs(1));
+                    }
+                }
+                m=rx.recv()=>{
+                    let Some(msg)=m else{return;};
+                    if let Some(r)=queue.apply(msg){let _=res_tx.send(r);}
+                }
+                Some(done) = jobs.join_next_with_id(), if !jobs.is_empty() => {
+                    match done {
+                        Ok((id, result)) => {
+                            if let Some(result) = queue.finish(id, result) {
+                                let _ = res_tx.send(result);
+                            }
+                        }
+                        Err(error) => {
+                            queue.owners.retain(|_, id| *id != error.id());
+                            log::warn!("asset worker stopped unexpectedly");
                         }
                     }
-                    None => return,
-                },
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+                _=async {if let Some(at)=wake{tokio::time::sleep_until(at).await;}},if wake.is_some()=>{}
             }
             continue;
         }
-
-        // Wait for a free slot, but keep accepting messages meanwhile: one
-        // may bring a more urgent request, or rank the waiting ones anew.
-        let permit = tokio::select! {
-            biased;
-            p = sem.clone().acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => return,
-            },
-            m = rx.recv() => {
-                match m {
-                    Some(m) => {
-                        if let Some(r) = queue.apply(m) {
-                            let _ = res_tx.send(r);
-                        }
-                    }
-                    None => return,
-                }
-                continue;
-            }
-        };
         let Some(req) = queue.pop() else {
-            drop(permit);
             continue;
         };
+        let retry = queue.retries.remove(&req.key).unwrap_or_default();
+        let bake = if is_bake(&req.url) {
+            let Ok(slot) = bakes.clone().try_acquire_owned() else {
+                queue.park(req, now + Duration::from_millis(100), retry);
+                continue;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        if recovery.is_some_and(|until| now < until) {
+            next = now + Duration::from_millis(20);
+        }
         // (AURORA_PROFILE: the kind of the request, its wait and its time)
         let asset_kind = HttpKind::of_asset(&req.url, req.accept);
         let kind = probe::enabled().then_some(asset_kind);
@@ -661,23 +724,31 @@ async fn dispatcher(
             probe::http_waited(kind, waited);
         }
         let http = http.clone();
-        let res_tx = res_tx.clone();
+        let key = req.key;
         let stats = stats.clone();
-        let sem = sem.clone();
-        let bakes = bakes.clone();
         let paced = paced.clone();
-        let ended = ended.clone();
-        tokio::spawn(async move {
-            stats.http_in_flight.fetch_add(1, Ordering::Relaxed);
+        let worker = jobs.spawn(async move {
+            let _bake = bake;
+            let _active = InFlight::start(&stats);
             let timed = kind.and_then(probe::HttpRequest::start);
-            let _bake = if is_bake(&req.url) {
-                bakes.acquire_owned().await.ok()
-            } else {
-                None
+            let result = match attempt(&http, &req, retry + 1, Some(&paced)).await {
+                Attempt::Done(result) => result,
+                Attempt::Retry { retry_after, .. } if retry < policy.retries => {
+                    stats.http_retries.fetch_add(1, Ordering::Relaxed);
+                    if let Some(kind) = kind {
+                        probe::http_retry(kind);
+                    }
+                    return WorkerResult::Retry(req, Deadline::now() + policy.delay(retry, retry_after), retry + 1);
+                }
+                Attempt::Retry { status, why, .. } => FetchResult {
+                    key: req.key,
+                    status,
+                    complete: true,
+                    offset: 0,
+                    data: Err(format!("{why}, {} attempt(s)", retry + 1)),
+                    cancelled: false,
+                },
             };
-            let result = do_fetch(&http, &req, policy, &sem, permit, &stats, Some(&paced)).await;
-            ended.notify_one();
-            stats.http_in_flight.fetch_sub(1, Ordering::Relaxed);
             if let Some(timed) = timed {
                 let bytes = result.data.as_ref().map_or(0, Vec::len);
                 timed.finish(result.status, bytes, result.data.is_ok());
@@ -697,8 +768,9 @@ async fn dispatcher(
                     stats.http_failed.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            let _ = res_tx.send(result);
+            WorkerResult::Done(result)
         });
+        queue.owners.insert(key, worker.id());
     }
 }
 
@@ -914,47 +986,17 @@ async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, pace
     }
 }
 
-/// Run the attempts of one request. The connection slot is released while
-/// waiting for a retry (llcorehttp parks such requests in a retry queue).
-async fn do_fetch(
-    http: &reqwest::Client,
-    req: &FetchRequest,
-    policy: RetryPolicy,
-    sem: &Arc<Semaphore>,
-    permit: tokio::sync::OwnedSemaphorePermit,
-    stats: &NetStats,
-    paced: Option<&Paced>,
-) -> FetchResult {
-    let mut first = Some(permit);
-    let mut retry = 0u32;
-    loop {
-        let slot = match first.take() {
-            Some(p) => Some(p),
-            None => sem.clone().acquire_owned().await.ok(),
-        };
-        match attempt(http, req, retry + 1, paced).await {
-            Attempt::Done(r) => return r,
-            Attempt::Retry { status, why, retry_after } => {
-                if retry >= policy.retries {
-                    return FetchResult {
-                        key: req.key,
-                        status,
-                        complete: true,
-                        offset: 0,
-                        data: Err(format!("{why}, {} attempt(s)", retry + 1)),
-                        cancelled: false,
-                    };
-                }
-                log::debug!("asset fetch {}: {why}, retry {}", req.key, retry + 1);
-                stats.http_retries.fetch_add(1, Ordering::Relaxed);
-                if probe::enabled() {
-                    probe::http_retry(HttpKind::of_asset(&req.url, req.accept));
-                }
-                drop(slot);
-                tokio::time::sleep(policy.delay(retry, retry_after)).await;
-                retry += 1;
-            }
-        }
+// Dropping the dispatcher aborts its workers, including active requests.
+struct InFlight<'a>(&'a NetStats);
+impl<'a> InFlight<'a> {
+    fn start(stats: &'a NetStats) -> Self {
+        stats.http_in_flight.fetch_add(1, Ordering::Relaxed);
+        Self(stats)
+    }
+}
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.http_in_flight.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -962,6 +1004,85 @@ async fn do_fetch(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn cancelled_retry_and_outage_do_not_send_requests() {
+        let (url, server) = serve(vec![response("503 Service Unavailable", &[], &[]), response("200 OK", &[], b"ok")]).await;
+        let stats = Arc::new(NetStats::default());
+        let (fetcher, rx) = Fetcher::with_policy(
+            &tokio::runtime::Handle::current(),
+            client(),
+            Some(1),
+            stats.clone(),
+            RetryPolicy::FIRESTORM,
+        );
+        let mut r = request(1, 1., Lane::Bulk);
+        r.url = url.clone();
+        fetcher.request(r);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while stats.http_retries.load(Ordering::Relaxed) == 0 || stats.http_queued.load(Ordering::Relaxed) != 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stats.connectivity.observe(Instant::now(), Some(Duration::from_secs(45)));
+        fetcher.cancel(1);
+        let mut fresh = request(2, 1., Lane::Bulk);
+        fresh.url = url;
+        fetcher.request(fresh);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(rx.try_recv().unwrap().cancelled);
+        assert!(rx.is_empty() && !server.is_finished());
+        stats.connectivity.observe(Instant::now(), Some(Duration::ZERO));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().len(),
+            2
+        );
+        let reply = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(5)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(reply.key, 2);
+        assert_eq!(reply.data.unwrap(), b"ok");
+    }
+
+    #[tokio::test]
+    async fn asset_retry_pressure() {
+        let count = 96;
+        let replies = (0..count * 2).map(|_| response("503 Service Unavailable", &[], &[])).collect();
+        let (url, server) = serve(replies).await;
+        let stats = Arc::new(NetStats::default());
+        let policy = RetryPolicy {
+            retries: 1,
+            backoff_min: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(1),
+        };
+        let (fetcher, rx) = Fetcher::with_policy(&tokio::runtime::Handle::current(), client(), Some(4), stats.clone(), policy);
+        for key in 0..count {
+            let mut r = request(key, 1., Lane::Bulk);
+            r.url = url.clone();
+            fetcher.request(r);
+        }
+        let mut peak = 0;
+        let mut completed = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while completed.len() < count as usize {
+                peak = peak.max(stats.http_in_flight.load(Ordering::Relaxed));
+                for result in rx.try_iter() {
+                    assert!(result.data.is_err());
+                    assert!(completed.insert(result.key));
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("bounded retries");
+        let attempts = server.await.unwrap().len();
+        eprintln!("asset attempts={attempts} peak_in_flight={peak} completed={}", completed.len());
+        assert_eq!(attempts, 192);
+        assert!(peak <= 4);
+        assert_eq!(stats.http_in_flight.load(Ordering::Relaxed), 0);
+    }
 
     #[test]
     fn bakes_are_told_from_cdn_assets() {
@@ -1031,6 +1152,34 @@ mod tests {
         // once sent, nothing more happens to it
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
+    }
+
+    #[tokio::test]
+    async fn stale_workers_cannot_replace_a_new_request_or_its_retry() {
+        let mut q = FetchQueue::default();
+        let old = tokio::spawn(async {});
+        let new = tokio::spawn(async {});
+        let now = Deadline::now();
+        let stale = || WorkerResult::Retry(request(7, 1.0, Lane::Bulk), now, 3);
+        q.owners.insert(7, old.id());
+        q.apply(Msg::Request(request(7, 8.0, Lane::Urgent)));
+        assert!(q.finish(old.id(), stale()).is_none());
+        assert_eq!(q.len(), 1);
+        assert!(q.deadlines.is_empty() && q.retries.is_empty());
+        let replacement = q.pop().unwrap();
+        assert_eq!(replacement.lane, Lane::Urgent);
+        q.owners.insert(7, new.id());
+        assert!(q.finish(old.id(), WorkerResult::Done(FetchResult::cancelled(7))).is_none());
+        let due = now + Duration::from_secs(2);
+        q.finish(new.id(), WorkerResult::Retry(replacement, due, 1));
+        q.finish(old.id(), stale());
+        assert_eq!(q.due(now), Some(due));
+        assert_eq!(q.retries[&7], 1);
+        assert!(q.owners.is_empty());
+        assert!(q.cancel(7));
+        q.finish(old.id(), stale());
+        assert_eq!(q.due(due), None);
+        assert_eq!(q.len(), 0);
     }
 
     #[test]
@@ -1253,8 +1402,7 @@ mod tests {
     };
 
     async fn fetch(url: String, range: Option<ByteRange>, policy: RetryPolicy) -> FetchResult {
-        let sem = Arc::new(Semaphore::new(1));
-        let permit = sem.clone().acquire_owned().await.expect("permit");
+        let (fetcher, rx) = Fetcher::with_policy(&tokio::runtime::Handle::current(), client(), Some(1), Arc::default(), policy);
         let req = FetchRequest {
             key: 7,
             url,
@@ -1263,7 +1411,8 @@ mod tests {
             lane: Lane::Bulk,
             accept: "image/x-j2c",
         };
-        do_fetch(&client(), &req, policy, &sem, permit, &NetStats::default(), None).await
+        fetcher.request(req);
+        tokio::task::spawn_blocking(move || rx.recv().unwrap()).await.unwrap()
     }
 
     #[tokio::test]

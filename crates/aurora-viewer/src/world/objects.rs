@@ -799,27 +799,43 @@ pub const MAP_MIN_SIZE: f32 = 7.5;
 /// a floor, a table, not a door handle.
 const MAP_PART_MIN_SIZE: f32 = 1.5;
 
+/// A terse report can move a linkset, change its attachment point and
+/// replace its textures. Neither it nor the end of transform damping
+/// can change a skeleton's membership or skin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    SameSkeleton,
+    General,
+}
+
 /// Object indices noted once each until taken: a change feed.
 #[derive(Default)]
 struct ChangeFeed {
     list: Vec<usize>,
-    mark: Vec<bool>,
+    mark: Vec<Option<Change>>,
 }
 
 impl ChangeFeed {
     fn note(&mut self, idx: usize) {
+        self.note_as(idx, Change::General);
+    }
+
+    fn note_as(&mut self, idx: usize, change: Change) {
         if self.mark.len() <= idx {
-            self.mark.resize(idx + 1, false);
+            self.mark.resize(idx + 1, None);
         }
-        if !self.mark[idx] {
-            self.mark[idx] = true;
+        if self.mark[idx].is_none() {
             self.list.push(idx);
+        }
+        // A later motion update must not hide an earlier full update.
+        if self.mark[idx] != Some(Change::General) {
+            self.mark[idx] = Some(change);
         }
     }
 
     fn take(&mut self, out: &mut Vec<usize>) {
         for &i in &self.list {
-            self.mark[i] = false;
+            self.mark[i] = None;
         }
         out.append(&mut self.list);
     }
@@ -1197,7 +1213,7 @@ impl ObjectStore {
             }
             if pose_ended || scale_ended {
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
             pose_active || scale_active
         });
@@ -1263,7 +1279,7 @@ impl ObjectStore {
                 o.correction = None;
                 o.scale_correction = None;
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
         }
     }
@@ -1393,7 +1409,8 @@ impl ObjectStore {
         };
         let sent = self.sent_edits.filter(key, reported, received.unwrap_or(now));
         let snap_hud = self.snap_hud_root_report(idx, t.state);
-        let Some(o) = self.get_mut(idx) else {
+        self.touch_as(idx, Change::SameSkeleton);
+        let Some(o) = self.get_mut_untracked(idx) else {
             return;
         };
         let drawn = (!snap_hud).then(|| o.predicted(now, visual_clock));
@@ -1536,10 +1553,14 @@ impl ObjectStore {
 
     /// Note an object as changed for the scene sync.
     pub fn touch(&mut self, idx: usize) {
+        self.touch_as(idx, Change::General);
+    }
+
+    fn touch_as(&mut self, idx: usize, change: Change) {
         if self.slots.get(idx).is_none_or(|o| o.is_none()) {
             return;
         }
-        self.touched.note(idx);
+        self.touched.note_as(idx, change);
         self.media_changes.note(idx);
         self.label_changes.note(idx);
         self.note_carried(idx);
@@ -1548,6 +1569,12 @@ impl ObjectStore {
     /// The objects changed since the scene sync last took them.
     pub fn touched(&self) -> &[usize] {
         &self.touched.list
+    }
+
+    /// Changes that can affect a skeleton's rest pose. Transform and
+    /// material synchronization still see the entire `touched` list.
+    pub fn skeleton_changes(&self) -> impl Iterator<Item = &usize> {
+        self.touched.list.iter().filter(|&&i| self.touched.mark[i] == Some(Change::General))
     }
 
     /// The objects changed since the last call (appended to `out`).
@@ -1607,7 +1634,7 @@ impl ObjectStore {
         let mut roots = std::mem::take(&mut self.map_roots);
         for i in 0..self.label_changes.list.len() {
             let idx = self.label_changes.list[i];
-            self.label_changes.mark[idx] = false;
+            self.label_changes.mark[idx] = None;
             let (avatar, texted) = match self.slots.get(idx).and_then(|o| o.as_ref()) {
                 Some(o) => (o.is_avatar(), !o.is_avatar() && !o.text.is_empty()),
                 None => (false, false),
@@ -3527,6 +3554,35 @@ mod tests {
             angular_velocity: Vec3::ZERO,
             texture_entry: None,
         }
+    }
+
+    #[test]
+    fn terse_reports_keep_sync_and_never_erase_a_skeleton_change() {
+        let mut objects = ObjectStore::default();
+        let i = objects.upsert(1, update(5, PRIM, ""));
+        let j = objects.upsert(1, update(6, PRIM, ""));
+        let mut packet = terse(5, Vec3::X, Vec3::Y);
+        packet.is_avatar = false;
+        packet.state = 0x31;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.take_media_changes(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.touched(), [i]);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        let mut media = Vec::new();
+        objects.take_media_changes(&mut media);
+        assert_eq!(media, [i]);
+        objects.touch(j);
+        objects.get_mut(i).unwrap().parent_id = 6;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        assert_eq!(objects.touched(), [i]);
     }
 
     fn near(a: Vec3, b: Vec3) {

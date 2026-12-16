@@ -1000,6 +1000,11 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
+    /// copied or linked by a drop is not selected once it exists, where a
+    /// paste's is (`expect_created`). Selecting it took the explorer into
+    /// the drop's folder (#6208). Taken like `new_folders`.
+    dropped_folders: HashSet<Uuid>,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1475,12 +1480,15 @@ impl InventoryUi {
     }
 
     /// A change about to be sent from this pane: its first new folder is
-    /// selected once the server answers (`finish_created`), shown on the
+    /// selected once the server answers (`finish_created`), unless a drop
+    /// made it (`dropped_folders`), shown on the
     /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
     /// the change is sent or not), renamed when it is a New Folder's
     /// (`rename`, from `take_new_folder`).
     pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
-        self.created_selection = created_folder(change);
+        // a drop's folder is left alone: Firestorm's folder drops select
+        // nothing (LLFolderBridge::dragCategoryIntoFolder)
+        self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
     }
@@ -2201,13 +2209,24 @@ fn item_row(
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
         let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
-        if worn.is_some()
-            && let Some(section) = label.sections.first_mut()
-        {
-            super::widgets::embolden(ui, &mut section.format);
+        // A link's target type: a link to a gesture is never italic.
+        let target_type = rules::original(inv, *id)
+            .and_then(|target| inv.items.get(&target))
+            .map(|target| target.asset_type);
+        let style = rows::label_style(worn.is_some(), it.asset_type, target_type);
+        if let Some(section) = label.sections.first_mut() {
+            if style.bold {
+                super::widgets::embolden(ui, &mut section.format);
+            }
+            section.format.italics = style.italics;
         }
-        // The same worn tag as Aurora's rows and Appearance, before the rights.
-        let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        // Firestorm's " (link)" and " (worn)" suffixes, in its order, as the
+        // tags of Aurora's rows, before the rights.
+        let link = style.link.then(|| rows::link_tag(inv, *id));
+        let tags: Vec<_> = rows::row_tags(worn, link)
+            .into_iter()
+            .map(|(text, active)| (p, text, super::widgets::reserve_row_tag(ui, &mut label, text, p), active))
+            .collect();
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2221,8 +2240,8 @@ fn item_row(
                     label,
                     st.selection.contains(id),
                     egui::Sense::click_and_drag(),
-                    worn.is_some(),
-                    tag,
+                    style.bold,
+                    &tags,
                 )
             })
             .inner;
@@ -2342,7 +2361,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag.as_slice());
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2873,8 +2892,15 @@ fn row_width(
         }
     }
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
-    if !folder && let Some(worn) = facts.worn_label(inv, id) {
-        super::widgets::reserve_row_tag(ui, &mut label, worn, p);
+    if !folder {
+        let link = inv
+            .items
+            .get(&id)
+            .is_some_and(|it| matches!(it.asset_type, 24 | 25))
+            .then(|| rows::link_tag(inv, id));
+        for (text, _) in rows::row_tags(facts.worn_label(inv, id), link) {
+            super::widgets::reserve_row_tag(ui, &mut label, text, p);
+        }
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);
@@ -3100,6 +3126,7 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
 fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts) -> (Uuid, bool) {
+    let _timed = crate::frame_profile::Scope::new("inv_scope");
     // LLSidepanelInventory::observeInboxModifications/onInboxChanged
     // (indra/newview/llsidepanelinventory.cpp): scope and fetch the full FT_INBOX.
     // Aurora presents it as a tab, as requested, instead of a second bottom pane.
@@ -3153,6 +3180,7 @@ fn list(
     filtered: bool,
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let _timed = crate::frame_profile::Scope::new("inv_list");
     let key = ListKey {
         tab: st.tab,
         filtered,
@@ -3437,9 +3465,9 @@ fn title_width_action<'a>(
     narrow: &'a mut bool,
 ) -> widgets::Floater<'a> {
     if layout == aurora::Layout::Compact {
-        floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
+        floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
     } else {
-        floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
+        floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
     }
 }
 
@@ -3472,6 +3500,8 @@ pub fn show(
     script_settings: &super::scripts::settings::ScriptSettings,
     classic: bool,
 ) -> Vec<InvAction> {
+    // the parts of the window's frame, named while profiling (`inv_*`)
+    let timed = std::time::Instant::now();
     let mut actions = Vec::new();
     let mut dual_actions = Vec::new();
     st.dual_layout = dual.is_some();
@@ -3666,6 +3696,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_facts", timed);
     let inv = &mut world.inventory;
     // the split view: each pane knows the other's folder (`other_pane`)
     // (None while it lists Recent, Worn, Favorites or results: no folder
@@ -3745,6 +3776,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_prepare", timed);
     let screen = ctx.content_rect();
     let default_size = if dual.is_some() { DUAL_SIZE } else { DEFAULT_SIZE };
     let default_position = if dual.is_some() {
@@ -3843,6 +3875,7 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
+    crate::frame_profile::step("inv_window", timed);
     if dual.is_some() && (widen || narrow) {
         let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
         let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
@@ -5145,6 +5178,49 @@ mod tests {
             assert_eq!(st.selected, Some(id), "the copy of {source} is selected");
             assert!(st.rename.is_none(), "the copy of {source} is not renamed");
         }
+    }
+
+    #[test]
+    fn a_folder_copied_by_a_drop_leaves_the_folder_shown() {
+        // #6208: a Ctrl-drop on another tab or on the folder column selected
+        // the copy, which took the tab in use into the drop's folder
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let look = Uuid::from_u128(41);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.generation += 1;
+
+        let mut st = InventoryUi {
+            browse: root,
+            selected: Some(look),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        drag::drop_cargo(
+            &inv,
+            &[look],
+            ids.objects,
+            drag::DropMode::Copy,
+            &mut st,
+            &InventoryPreferences::default(),
+            &Facts::default(),
+            &mut actions,
+        );
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+
+        let copy = created_by(&mut inv, &mut st, change);
+        assert_ne!(copy, look, "a copy");
+        assert_eq!(st.selected, Some(look), "the selection stays");
+        assert_eq!(st.reveal, None, "nothing takes the explorer elsewhere");
+
+        // a paste still selects its copy
+        let none = HashSet::new();
+        let change = rules::paste(&inv, &[look], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, change);
+        assert_eq!(st.selected, Some(pasted));
     }
 
     #[test]

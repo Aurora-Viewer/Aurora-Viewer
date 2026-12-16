@@ -24,6 +24,7 @@
 //! crash reports.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use wgpu::PresentMode;
 
@@ -262,13 +263,35 @@ pub(crate) fn try_configure(
     lost: &crate::device_lost::DeviceLost,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), String> {
+    checked(device, lost, || configure(surface, device, lost, config))
+}
+
+/// [`try_configure`] for the main window's surface, through
+/// [`configure_main`], when its renderer is made (renderer.rs `Backend::new`):
+/// the first configuration of a new window at the start and after each
+/// device-lost recovery, and again when the renderer is made again on the
+/// same window (`remake_refused`); and the first one of a surface DLSS frame
+/// generation made again (`Backend::configure_window`, [`FirstConfiguration`]).
+/// Its resizes are not checked here: once a configuration succeeded, wgpu
+/// reports a refusal to the device's error handler instead of panicking.
+pub(crate) fn try_configure_main(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    checked(device, lost, || configure_main(surface, device, lost, config))
+}
+
+/// [`try_configure`]'s wait and error scope around `configure`.
+fn checked(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, configure: impl FnOnce()) -> Result<(), String> {
     match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
         None => return Ok(()),
         Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
         Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(surface, device, lost, config);
+    configure();
     match pollster::block_on(refused.pop()) {
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
@@ -290,6 +313,102 @@ pub(crate) fn configure_main(
     MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
     MAIN_OUTDATED.store(false, Ordering::Relaxed);
     configure_locked(surface, device, lost, config);
+}
+
+/// Whether wgpu took a first configuration of the main window's surface, and
+/// the refusals since it last did. DLSS frame generation makes that surface
+/// again (renderer.rs `remake_surface`), and one whose first configuration
+/// wgpu refused must never be drawn ([`try_configure`]): no image is asked
+/// of it, and the configuration is tried again at the next frame, then every
+/// [`REFUSED_RETRY`], until [`FirstConfiguration::given_up`].
+#[derive(Debug, Default)]
+pub(crate) struct FirstConfiguration {
+    configured: bool,
+    refused: Option<Refused>,
+}
+
+/// The refusals in a row: how many, the first and the last.
+#[derive(Debug)]
+struct Refused {
+    tries: u32,
+    first: Instant,
+    last: Instant,
+}
+
+/// Between two tries of a refused first configuration, after the one at the
+/// next frame: each waits for the whole device.
+const REFUSED_RETRY: Duration = Duration::from_millis(500);
+
+/// The refusals in a row, and the time since the first, after which the
+/// window is given up: both, as a window behind others draws few frames and
+/// one being resized tries at each.
+const REFUSED_TRIES: u32 = 20;
+const REFUSED_FOR: Duration = Duration::from_secs(10);
+
+impl FirstConfiguration {
+    /// The surface was made again, or its window given to sl-ngx's presenter.
+    pub(crate) fn made_again(&mut self) {
+        self.configured = false;
+    }
+
+    /// wgpu took a configuration: how many it had refused before it.
+    pub(crate) fn taken(&mut self) -> u32 {
+        self.configured = true;
+        self.refused.take().map_or(0, |r| r.tries)
+    }
+
+    /// wgpu refused it at `now`: how many in a row.
+    pub(crate) fn refused(&mut self, now: Instant) -> u32 {
+        let r = self.refused.get_or_insert(Refused {
+            tries: 0,
+            first: now,
+            last: now,
+        });
+        r.tries += 1;
+        r.last = now;
+        r.tries
+    }
+
+    /// The surface may be asked for an image.
+    pub(crate) fn configured(&self) -> bool {
+        self.configured
+    }
+
+    /// A refused configuration is to be tried again at `now`.
+    pub(crate) fn retry_due(&self, now: Instant) -> bool {
+        !self.configured
+            && self
+                .refused
+                .as_ref()
+                .is_some_and(|r| r.tries < 2 || now.saturating_duration_since(r.last) >= REFUSED_RETRY)
+    }
+
+    /// wgpu refuses the window for good: the viewer closes. Final, as the
+    /// main thread reads it a frame later: the renderer neither configures
+    /// such a window nor gives it to sl-ngx's presenter.
+    pub(crate) fn given_up(&self) -> bool {
+        !self.configured
+            && self
+                .refused
+                .as_ref()
+                .is_some_and(|r| r.tries >= REFUSED_TRIES && r.last.saturating_duration_since(r.first) >= REFUSED_FOR)
+    }
+}
+
+/// Debug: `AURORA_SURFACE_REFUSE=<from>[-<to>]` has wgpu refuse those first
+/// configurations of a window surface DLSS frame generation made again,
+/// counted from the first (`docs/TESTING.md`), with a size no device takes.
+pub(crate) fn refuse_for_test(config: &mut wgpu::SurfaceConfiguration) {
+    static AT: std::sync::OnceLock<Option<std::ops::RangeInclusive<u64>>> = std::sync::OnceLock::new();
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let Some(at) = AT.get_or_init(|| crate::dlss::fg_fail_range(&std::env::var("AURORA_SURFACE_REFUSE").ok()?)) else {
+        return;
+    };
+    let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if at.contains(&n) {
+        log::warn!("AURORA_SURFACE_REFUSE: first configuration {n} made to be refused");
+        config.width = 1 << 20;
+    }
 }
 
 /// Held while a surface is configured, and by frame generation's pacing
@@ -417,6 +536,44 @@ mod tests {
         assert!(!renews_surface(Mailbox, Fifo, false));
         assert!(!renews_surface(Fifo, Mailbox, false));
         assert!(!renews_surface(Mailbox, Immediate, true));
+    }
+
+    #[test]
+    fn refused_first_configuration_is_tried_again_then_given_up() {
+        let t0 = Instant::now();
+        let mut first = FirstConfiguration::default();
+        // nothing tried yet: not configured, but no retry of its own
+        assert!(!first.configured() && !first.retry_due(t0) && !first.given_up());
+        assert_eq!(first.taken(), 0);
+        assert!(first.configured() && !first.retry_due(t0));
+
+        first.made_again();
+        assert!(!first.configured() && !first.retry_due(t0));
+        // the second try at the next frame, then one every half second
+        assert_eq!(first.refused(t0), 1);
+        assert!(first.retry_due(t0));
+        assert_eq!(first.refused(t0), 2);
+        assert!(!first.retry_due(t0) && !first.retry_due(t0 + REFUSED_RETRY / 2));
+        assert!(first.retry_due(t0 + REFUSED_RETRY));
+        // a resize's tries do not give it up early, nor a slow window's time
+        for _ in 2..REFUSED_TRIES * 2 {
+            first.refused(t0 + REFUSED_FOR / 2);
+        }
+        assert!(!first.given_up());
+
+        // taken at last: the refusals are forgotten
+        assert_eq!(first.taken(), REFUSED_TRIES * 2);
+        assert!(first.configured() && !first.given_up());
+        first.made_again();
+        for i in 1..REFUSED_TRIES {
+            first.refused(t0 + REFUSED_FOR * i);
+        }
+        assert!(!first.given_up());
+        first.refused(t0 + REFUSED_FOR * REFUSED_TRIES);
+        assert!(first.given_up());
+        // and stays so, its surface made once more
+        first.made_again();
+        assert!(first.given_up());
     }
 
     #[test]

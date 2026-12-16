@@ -17,11 +17,15 @@ named on the issue by a team member (the "Member" badge beside their name).
 A comment that offers a file to download as a "fix" or a "diagnostic tool"
 (a zip on a file-sharing site, a chat attachment, a shortened link), above
 all from an account you do not know, is malware: do not open it, and ask on
-the issue when in doubt. If you ran it: delete it, run a full scan with
+the issue when in doubt. So is a command to paste in PowerShell, a terminal
+or the Run box (Win+R) that downloads and runs something: a team member may
+ask you to start the viewer with a setting, never to download and run
+anything. If you ran it: delete what it downloaded, run a full scan with
 your antivirus and change the passwords saved on that PC. The Issue lure
-guard workflow hides such comments when a new account writes them and warns
-the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
-catch everything.
+guard workflow hides such comments (a download when a new account writes
+it, a command whoever writes it) and warns the reporter
+([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not catch
+everything.
 
 ## Crash reports
 
@@ -71,7 +75,9 @@ repository's crash triage.
 What each part tells the one who fixes it:
 
 - **Crash**: `Rust panic`, `Native exception 0x…`, `Startup or event loop
-  failure`, `GPU not responding` (the graphics card still held a frame when
+  failure`, `Window refused by the graphics driver` (Linux, after DLSS frame
+  generation or Reflex: the driver refused the window for ten seconds and
+  the viewer closed), `GPU not responding` (the graphics card still held a frame when
   the session ended, the window answering: closed from the stall notice or
   by other means; the stack is the render thread's, waiting in the driver,
   and the row "GPU not responding" says for how long), `Freeze` (the window

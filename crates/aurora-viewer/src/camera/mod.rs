@@ -27,6 +27,9 @@
 //   newview/rlvhandler.cpp, newview/rlvmodifiers.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/llfloatercamera.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1362,6 +1365,58 @@ impl Camera {
         let distance = extent.length() * 2.0 / angle.atan();
         let dir = (self.position - center).normalize_or(-self.forward());
         self.set_camera_pos_and_focus(center + dir * distance.max(0.1), center, object, s);
+    }
+
+    /// The gamepad's reset view for the views the camera resets alone
+    /// (`App::reset_gamepad_view`, also the Controls window's reset view in
+    /// the headset, #4725): the headset's avatar view brings its pan back on
+    /// the avatar, which would otherwise keep the view displaced
+    /// (`update_vr`); a flycam, the headset's or the joystick's
+    /// (`joystick_flycam`), levels its orientation and keeps flying. False
+    /// for the other views, which the app resets itself.
+    ///
+    /// `view` is the app's headset view, not `self.vr_mode`: the app's
+    /// fallback for a false here is the desktop reset, which sends any
+    /// headset view back to this function, so the two must never disagree
+    /// (a camera replaced at logout while the headset stays engaged has no
+    /// view of its own; reading it here recursed without end).
+    pub fn reset_gamepad_camera_view(
+        &mut self,
+        view: Option<VrView>,
+        agent: &mut AgentState,
+        s: &CameraSettings,
+        joystick_flycam: bool,
+    ) -> bool {
+        match view {
+            Some(VrView::Avatar) => {
+                self.vr_reset_avatar_view(agent, s);
+                true
+            }
+            _ if view == Some(VrView::Flycam) || joystick_flycam => {
+                if let Some(cam) = self.flycam.as_mut() {
+                    cam.reset_orientation();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Controls window's reset view on the desktop (#4725): the photo
+    /// free camera and a pan of the avatar end, as Escape ends them
+    /// (`handle_reset_view`), then `reset_to_defaults` drops the orbit, the
+    /// pitch, the zoom and the lens zoom and brings the camera behind the
+    /// avatar in the view the settings give. The avatar never turns to an
+    /// orbited camera: Firestorm's reset_view button
+    /// (LLFloaterCamera::onClickCameraItem: changeCameraToDefault, then
+    /// switchToPreset) never reads ResetViewTurnsAvatar, which only
+    /// handle_reset_view (Escape, indra/newview/llviewermenu.cpp) does.
+    pub fn reset_controls_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        if self.free.take().is_some() {
+            self.smoothing_stop = true;
+        }
+        self.clear_avatar_pan();
+        self.reset_to_defaults(agent, s);
     }
 
     /// "Reset the camera" of the preferences: the view goes back with the
@@ -7757,6 +7812,112 @@ mod tests {
                 previous = Some(position);
             }
         }
+    }
+
+    /// #4725 review: the gamepad's reset view, which the Controls window's
+    /// reset view runs in the headset, clears a pan of the headset's avatar
+    /// view, as its old orbit reset did.
+    #[test]
+    fn the_gamepad_reset_view_clears_the_headset_avatar_pan() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Avatar, &mut world.agent, &settings, 0.0);
+        camera.gamepad_pan(glam::Vec2::new(0.6, 0.4), &mut world.agent, &settings);
+        assert!(camera.avatar_pan_offset.length() > 0.5);
+        assert!(camera.gamepad_pan_active);
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+        assert_eq!(camera.avatar_pan_offset, Vec3::ZERO);
+        assert!(!camera.gamepad_pan_active);
+        assert!(camera.third_person(), "the headset keeps its avatar view");
+        assert_eq!(camera.vr_mode, Some(VrView::Avatar));
+    }
+
+    /// #4725 review: a flycam, the headset's or the joystick's, is levelled
+    /// by the reset view and keeps flying (the gamepad still moves it).
+    #[test]
+    fn the_gamepad_reset_view_levels_a_flycam_and_keeps_it() {
+        let settings = CameraSettings::default();
+        let level = |camera: &Camera| {
+            let cam = camera.flycam.expect("still flying");
+            assert!(cam.forward().z.abs() < 1e-4, "levelled: {:?}", cam.forward());
+        };
+        // the headset's flycam
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Flycam, &mut world.agent, &settings, 0.0);
+        let cam = camera.flycam.as_mut().expect("VR flycam");
+        cam.rotation = Quat::from_rotation_y(-0.5) * cam.rotation;
+        let position = cam.position;
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+        level(&camera);
+        assert_eq!(camera.flycam.map(|cam| cam.position), Some(position));
+        assert_eq!(camera.vr_mode, Some(VrView::Flycam));
+        // the joystick's flycam on the desktop
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.start_flycam(&settings, false);
+        let cam = camera.flycam.as_mut().expect("joystick flycam");
+        cam.rotation = Quat::from_rotation_y(0.4) * cam.rotation;
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, true));
+        level(&camera);
+        // the desktop follow camera is the app's to reset
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        assert!(!camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+    }
+
+    /// #4725 review: the app's headset view decides, not the camera's. A
+    /// camera replaced at logout while the headset stayed engaged has no
+    /// view; reading its own sent the app's reset back and forth without
+    /// end (`App::reset_gamepad_view`, `App::reset_camera_view`).
+    #[test]
+    fn the_gamepad_reset_view_follows_the_app_headset_view() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        assert_eq!(camera.vr_mode, None);
+        assert!(camera.reset_gamepad_camera_view(Some(VrView::Avatar), &mut world.agent, &settings, false));
+        assert!(camera.reset_gamepad_camera_view(Some(VrView::Flycam), &mut world.agent, &settings, false));
+        assert!(!camera.reset_gamepad_camera_view(None, &mut world.agent, &settings, false));
+    }
+
+    /// #4725 review: the Controls window's reset view leaves the avatar's
+    /// heading alone even with "Esc turns the avatar" on (Firestorm's
+    /// reset_view button never reads ResetViewTurnsAvatar), and ends the
+    /// photo free camera.
+    #[test]
+    fn the_controls_reset_view_never_turns_the_avatar() {
+        let s = CameraSettings {
+            reset_view_turns_avatar: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let rest = cam.position;
+        let mut agent = w.agent.clone();
+        cam.orbit_drag(-200.0, 60.0, 1.0, &mut agent);
+        assert!(cam.orbit_yaw != 0.0);
+        let heading = agent.yaw;
+        cam.start_free(&mut agent, &s);
+        assert!(cam.free().is_some());
+        cam.reset_controls_view(&mut agent, &s);
+        assert!(cam.free().is_none(), "the photo free camera ends");
+        assert_eq!((cam.orbit_yaw, cam.pitch, cam.zoom_fraction), (0.0, 0.0, 1.0));
+        assert_eq!(agent.yaw, heading, "the avatar keeps its heading");
+        w.agent = agent;
+        settle(&mut cam, &mut w, &s);
+        assert!(
+            cam.position.distance(rest) < 0.05,
+            "behind the avatar: {:?} vs {rest:?}",
+            cam.position
+        );
     }
 
     #[test]

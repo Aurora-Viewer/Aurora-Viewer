@@ -182,6 +182,7 @@ pub mod inventory_offers;
 pub mod land;
 pub mod land_buy;
 pub mod land_moderation;
+pub mod land_stage;
 pub mod landmarks;
 pub mod legacy_lists;
 pub mod lookat;
@@ -2954,6 +2955,7 @@ impl World {
         self.aliases_synced = self.contact_sets.generation;
         let aliases = self.contact_sets.pseudonyms().iter().map(|(id, a)| (*id, a.clone())).collect();
         self.social.avatar_names.set_aliases(aliases);
+        self.refresh_all_inventory_offer_names();
     }
 
     /// Save profile fields (the profile window): shown at once, sent with
@@ -4838,16 +4840,18 @@ impl World {
                 None
             }
             NetEvent::Names(list) => {
+                let who: Vec<Uuid> = list.iter().map(|(id, _, _)| *id).collect();
                 for (id, first, last) in list {
                     self.social.avatar_names.on_legacy(id, &first, &last);
                     self.social.names.insert(id, social::format_name(&first, &last));
                 }
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&who);
                 None
             }
             NetEvent::DisplayNames { names, bad_ids, max_age } => {
                 self.social.avatar_names.on_display_names(&names, &bad_ids, max_age);
-                self.refresh_task_inventory_offers();
+                let who: Vec<Uuid> = names.iter().map(|n| n.id).chain(bad_ids.iter().copied()).collect();
+                self.refresh_inventory_offer_names(&who);
                 None
             }
             NetEvent::DisplayNamesFailed(ids) => {
@@ -4856,7 +4860,7 @@ impl World {
             }
             NetEvent::DisplayNameUpdate { name, old_display_name } => {
                 let notice = self.social.avatar_names.on_update(&name, &old_display_name);
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&[name.id]);
                 log::info!("display name update: {notice}");
                 if self.social.avatar_names.notify_changes {
                     self.system_message(notice);
@@ -5380,9 +5384,10 @@ impl World {
             }
             NetEvent::GroupProfile(g) => {
                 self.follow_group_insignia(g.id, g.insignia);
+                let group = g.id;
                 self.search.groups.insert(g.id, *g);
                 self.search.refresh_group_counts(&self.group_data);
-                self.refresh_task_inventory_offers();
+                self.refresh_inventory_offer_names(&[group]);
                 None
             }
             NetEvent::ProductInfo(types) => {
@@ -6284,15 +6289,22 @@ impl World {
                 // of UserGiveItem. Nothing else of its text is rewritten:
                 // the item keeps the name it was given with.
                 let named = self.rlva_names_giver(im.from_agent_id, false);
+                // The name as the name settings show it, not the legacy name
+                // the message carries: Firestorm's and Alchemy's link label
+                // (`…/completename`, NAME_LABEL) and the Second Life viewer's
+                // (`…/about`, NAME_SLURL) both come from the name cache, and
+                // the entry follows it once the name arrives
+                // (`refresh_inventory_offer_names`).
                 let giver = if named {
-                    from.to_string()
+                    self.social.want_name(im.from_agent_id);
+                    self.resident_giver_name(im.from_agent_id, &from)
                 } else {
                     self.rlva_anonymous(im.from_agent_id).display_name.clone()
                 };
                 let n = &mut self.notifications;
                 let entry = n.push(
                     Kind::Inventory,
-                    aurora_i18n::tr!("world-mod-gives-you", from = giver, what = what.to_string()),
+                    aurora_i18n::tr!("world-mod-gives-you", from = giver.clone(), what = what.to_string()),
                     String::new(),
                     Data::Inventory {
                         from: im.from_agent_id,
@@ -6304,7 +6316,7 @@ impl World {
                     },
                 );
                 if named {
-                    n.link_name(entry, from.clone(), notifications::NameTarget::Avatar(im.from_agent_id));
+                    n.link_name(entry, giver, notifications::NameTarget::Avatar(im.from_agent_id));
                 }
                 if self.receive_inventory_offer(im, entry) {
                     return true;
@@ -6435,7 +6447,17 @@ impl World {
             } else {
                 notifications::NameTarget::Avatar(im.from_agent_id)
             };
-            self.notifications.link_name(last, im.from_name.clone(), target);
+            // (a notice that already links its sender keeps that name: a
+            // resident's offer names them as the name settings do, not by
+            // the legacy name the message carries)
+            let linked = self
+                .notifications
+                .list
+                .iter()
+                .any(|n| n.id == last && n.name_links.iter().any(|l| l.target == target));
+            if !linked {
+                self.notifications.link_name(last, im.from_name.clone(), target);
+            }
         }
         let notice = if told && last != before {
             self.notice_of(last, attention::Open::Notifications)

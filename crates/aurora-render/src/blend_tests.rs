@@ -57,6 +57,7 @@ fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -1054,9 +1055,10 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     let pass = &renderer[renderer
         .find("label: Some(\"occlusion depth\")")
         .expect("the occlusion's depth pass")..];
-    let first_draw = pass
-        .find("draw_sided(&mut pass, pipeline, rg.blend, 0);")
-        .expect("the blended depth draw");
+    let compact = renderer.split_whitespace().collect::<String>().replace(",)", ")");
+    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend,0,&lists.blend_double_sided,Coverage::All,depth_draws);"));
+    assert!(compact.contains("draw_sided_list(pass,pipes,rg.blend_under,0,&lists.blend_under_double_sided,Coverage::All,depth_draws);"));
+    let first_draw = pass.find("draw_receivers(&mut pass, pipeline);").expect("the blended depth draw");
     let setup = &pass[..first_draw];
     assert!(setup.contains("match (self.targets.solid_depth.is_some(), normals.is_some())"));
     // Keep the solid depth at 0.95 when layers will read it. When only
@@ -1076,7 +1078,7 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
     assert!(first_draw < copy && copy < rising);
     let rising = &pass[rising..];
     let rising = &rising[..rising
-        .find("draw_sided(&mut pass, &self.pipelines.pre_contact, rg.blend, 0);")
+        .find("draw_receivers(&mut pass, &self.pipelines.pre_contact);")
         .expect("their pipeline")];
     assert!(rising.contains("color_attachments: &[],"), "no normal written");
     assert!(
@@ -1098,14 +1100,16 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
             "{name}: {described}"
         );
         assert!(described.contains("fs_depth_contact"), "{name}: {described}");
+        assert!(described.contains("(\"TRACE_RECEIVER_PASS\", 1.0)"), "{name}: {described}");
     }
     // (the rising texels: from one half, the default of DEPTH_CONTACT_ALPHA)
     let at = renderer
-        .find("base(\"prepass contact\", \"vs_main\"")
+        .find("base(\"prepass contact\", depth_vs")
         .expect("pipeline prepass contact");
     let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..at];
     assert!(described.contains("fs: Some(\"fs_depth_occlusion\"),"), "{described}");
     assert!(!described.contains("DEPTH_CONTACT_ALPHA"), "{described}");
+    assert!(described.contains("depth_compare: wgpu::CompareFunction::Greater,"), "{described}");
     // one value each for the renderer and the shaders
     for (name, value) in [
         ("SCREEN_BLEND_ALPHA", crate::renderer::SCREEN_BLEND_ALPHA),
@@ -1142,8 +1146,13 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
     ] {
         assert!(contact.contains(line), "depth_contact: {line}");
     }
-    // the pipelines that leave faces out, and no other: every fragment of
-    // theirs goes through depth_contact before it writes anything
+    // The solid split and opaque passes test the same product themselves.
+    // Keep this check tied to their thresholds and to the split direction.
+    let split = body(&object, "fs_blend");
+    assert!(split.contains("let half = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a >= 0.5;"));
+    assert!(split.contains("if ((BLEND_SPLIT == 1u) != half) {\n            discard;"));
+    assert!(body(&object, "fs_depth_opaque").contains("sample_tex(rec.tex.x, in.uv).a * rec.base_color.a < 0.95"));
+    assert!(object.contains("override DEPTH_CONTACT_ALPHA: f32 = 0.5;"));
     assert!(
         object.contains("\noverride DEPTH_FACE_CULL: bool = false;\n"),
         "off unless a pipeline asks"
@@ -1183,13 +1192,26 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
             "{name}: before any of its work"
         );
     }
+    for name in ["vs_fiber_depth", "vs_fiber_depth_normal", "cs_depth_commands"] {
+        assert!(
+            body(&object, name).contains("if (depth_contact_none(rec) || depth_fiber_none(rec)) {"),
+            "{name}"
+        );
+    }
+    let extent = body(&object, "texture_last_extent");
+    assert!(extent.contains("textureNumLevels(tex_pages[texture_page_index(loc)]) - 1u"));
+    assert!(extent.contains("textureDimensions(tex_pages[texture_page_index(loc)], last)"));
     // a face of the world, a rigged one (its strands guide the depth) and
     // the portal effect, each with and without traced receivers
     const WORLD: u32 = 0;
+    const SKIN: u32 = 1;
     const PORTAL: u32 = 2;
     const TRACED: u32 = 4;
     // (AURORA_DEPTH_FACE_CULL=off: none is left out)
     const OFF: u32 = 8;
+    const NO_AO: u32 = 16;
+    const WIDE: u32 = 32;
+    const TALL: u32 = 64;
     let functions = shader_function(
         &common,
         "blend_screen_share",
@@ -1205,11 +1227,15 @@ fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
         + &shader_function(&common, "traced_fade_coverage", &[])
         // (the traced bits are read through the ray tracer's path)
         + &shader_function(&common, "traced_mode", &["TRACE_PATH"])
+        + &shader_function(&object, "uses_fiber_guide", &[])
         + &shader_function(&object, "receiver_coverage", &[])
         + &shader_function(&object, "depth_contact_none", &[])
+        + &shader_function(&object, "depth_fiber_none", &[])
+        + &shader_function(&object, "risen_depth", &["OCCLUSION_RISE"])
         + &frame_accessors(&common, &["frame_misc", "frame_light_mode_w"]);
     for limit in [
         0.5,
+        0.95,
         crate::renderer::SCREEN_BLEND_ALPHA as f32,
         crate::renderer::SCREEN_SOLID_ALPHA as f32,
     ] {
@@ -1221,27 +1247,45 @@ struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>}};
 struct Frame {{misc:vec4<f32>,light_mode:vec4<u32>}};
 var<private> frame:Frame;
 var<private> mean_alpha:f32;
-fn sample_tex_level(t:u32,uv:vec2<f32>,lod:f32)->vec4<f32> {{return vec4<f32>(mean_alpha);}}
+var<private> last_extent:vec2<u32>;
+fn texture_last_extent(slot:u32)->vec2<u32> {{return last_extent;}}
+fn sample_tex_level(t:u32,uv:vec2<f32>,lod:f32)->vec4<f32> {{
+    // A partial mip chain can be transparent at the centre but solid elsewhere.
+    let other=any(last_extent!=vec2<u32>(1u)) && any(uv!=vec2<f32>(0.5));
+    return vec4<f32>(select(mean_alpha,1.0,other));
+}}
 fn texture_last_level(t:u32)->f32 {{return 4.0;}}
 {functions}
-// (texel alpha, the face's own, the mean of its texture, the case): 1 when
-// depth_contact keeps the texel, with the receiver's coverage or without,
-// plus 2 when the face is left out
+// Bits 0/1 test the original opacity cull. Bits 2/3 report whether this
+// pipeline could actually write depth, and whether the fiber cull fires.
 fn rule(v:vec4<f32>)->f32 {{
     let mode=u32(v.w);
-    frame.misc.x=1.0;
+    frame.misc.x=select(1.0,0.0,(mode&{NO_AO}u)!=0u);
     frame.light_mode.w=select(0u,TRACED_BLEND_DEPTH,(mode&{TRACED}u)!=0u)|select(0u,DEPTH_FACE_CULL_OFF,(mode&{OFF}u)!=0u);
     mean_alpha=v.z;
+    last_extent=vec2<u32>(select(1u,2u,(mode&{WIDE}u)!=0u),select(1u,2u,(mode&{TALL}u)!=0u));
     var flags=0u;
-    if((mode&3u)==1u){{flags=FLAG_SKINNED;}}
-    if((mode&3u)=={PORTAL}u){{flags=FLAG_PORTAL_EFFECT;}}
+    if((mode&{SKIN}u)!=0u){{flags|=FLAG_SKINNED;}}
+    if((mode&{PORTAL}u)!=0u){{flags|=FLAG_PORTAL_EFFECT;}}
     let rec=DrawRecord(vec4<u32>(flags,0u,0u,0u),vec4<u32>(0u),vec4<f32>(1.0,1.0,1.0,v.y));
     var kept=true;
-    if(flags!=FLAG_PORTAL_EFFECT){{
+    var writes=true;
+    if((flags&FLAG_PORTAL_EFFECT)==0u){{
         let alpha=v.x*v.y;
-        kept=alpha>=DEPTH_CONTACT_ALPHA||receiver_coverage(rec,vec2<f32>(0.5),alpha)>=DEPTH_CONTACT_ALPHA;
+        let coverage=receiver_coverage(rec,vec2<f32>(0.25),alpha);
+        // Comparisons alone would turn a NaN into a false decision.
+        if ((bitcast<u32>(coverage)&0x7f800000u)==0x7f800000u) {{ return -1.0; }}
+        kept=!(alpha<DEPTH_CONTACT_ALPHA)||!(coverage<DEPTH_CONTACT_ALPHA);
+        writes=coverage>=DEPTH_CONTACT_ALPHA;
+        if(DEPTH_CONTACT_ALPHA==0.5){{
+            // The strongest possible rise (no gap to the surface behind it).
+            let depth=risen_depth(vec4<f32>(0.0,0.0,0.5,1.0),0.5,coverage);
+            if ((bitcast<u32>(depth)&0x7f800000u)==0x7f800000u) {{ return -2.0; }}
+            writes=alpha>=DEPTH_CONTACT_ALPHA && depth>0.0;
+        }}
     }}
-    return select(0.0,1.0,kept)+select(0.0,2.0,depth_contact_none(rec));
+    return select(0.0,1.0,kept)+select(0.0,2.0,depth_contact_none(rec))
+        +select(0.0,4.0,writes)+select(0.0,8.0,depth_fiber_none(rec));
 }}
 "#
         );
@@ -1249,6 +1293,7 @@ fn rule(v:vec4<f32>)->f32 {{
         texels.extend([127.0, 128.0, 224.0, 225.0, 243.0, 253.0, 254.0].map(|a| a / 255.0));
         // (the limit itself, and the nearest opacity on each side of it)
         let mut owns: Vec<f32> = (0..=50).map(|a| a as f32 / 50.0).collect();
+        owns.extend([-0.01, 1.01]);
         owns.extend([f32::from_bits(limit.to_bits() - 1), limit, f32::from_bits(limit.to_bits() + 1)]);
         let mut inputs = Vec::new();
         for &texel in &texels {
@@ -1269,11 +1314,55 @@ fn rule(v:vec4<f32>)->f32 {{
                 }
             }
         }
+        // Probe the new cutoff and both depth cutoffs on either side of the
+        // raw alpha test. Include a portal on a rigged face and both axes of
+        // a last mip that still has more than one texel.
+        let cutoff = 0.85_f32;
+        for texel in [0.0, f32::from_bits(0.5_f32.to_bits() - 1), 0.5, 0.88, 0.95, 1.0] {
+            for own in [0.5, 0.88, 0.95, 1.0] {
+                for mean in [
+                    0.0,
+                    0.5,
+                    f32::from_bits(cutoff.to_bits() - 1),
+                    cutoff,
+                    f32::from_bits(cutoff.to_bits() + 1),
+                    0.87,
+                    0.88,
+                    0.9,
+                    0.95,
+                    1.0,
+                ] {
+                    for mode in [
+                        SKIN,
+                        SKIN | TRACED,
+                        SKIN | PORTAL,
+                        SKIN | NO_AO,
+                        SKIN | NO_AO | TRACED,
+                        SKIN | WIDE,
+                        SKIN | TALL,
+                        SKIN | WIDE | TALL | TRACED,
+                        SKIN | OFF,
+                        WORLD,
+                        TRACED,
+                    ] {
+                        inputs.push([texel, own, mean, mode as f32]);
+                    }
+                }
+            }
+        }
+        assert!(inputs.len() <= 65535);
+        assert!(inputs.iter().flatten().all(|v| v.is_finite()));
         let Some(results) = evaluate(&source, &inputs) else {
+            eprintln!("no GPU adapter: skipped depth check at limit {limit}");
             return;
         };
+        assert_eq!(results.len(), inputs.len());
         let mut none = 0;
         for (input, result) in inputs.iter().zip(&results) {
+            assert!(
+                result.is_finite() && *result >= 0.0,
+                "non-finite depth decision {result} for {input:?}"
+            );
             let [texel, own, mean, mode] = *input;
             let (kept, out) = (*result as u32 & 1 != 0, *result as u32 & 2 != 0);
             assert!(
@@ -1283,10 +1372,20 @@ fn rule(v:vec4<f32>)->f32 {{
             // the faces it leaves out: all those under the limit, but the portal effect
             assert_eq!(
                 out,
-                own < limit && mode as u32 & 3 != PORTAL && mode as u32 & OFF == 0,
+                own < limit && mode as u32 & PORTAL == 0 && mode as u32 & OFF == 0,
                 "limit {limit}, own {own}, case {mode}"
             );
             none += u32::from(out);
+            let mode = mode as u32;
+            let writes = *result as u32 & 4 != 0;
+            let fiber_out = *result as u32 & 8 != 0;
+            assert!(!(fiber_out && writes), "lost depth at limit {limit}, input {input:?}");
+            let guide = mode & NO_AO == 0 || mode & TRACED != 0;
+            assert_eq!(
+                fiber_out,
+                mode & (SKIN | PORTAL | OFF | WIDE | TALL) == SKIN && guide && mean < cutoff,
+                "limit {limit}, input {input:?}"
+            );
         }
         assert!(none > 0, "limit {limit}: some are left out");
     }
@@ -1432,6 +1531,7 @@ struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));

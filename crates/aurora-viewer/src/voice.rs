@@ -205,8 +205,8 @@ impl Voice {
 
     /// Leaves every neighbouring region's channel.
     fn leave_neighbours(&mut self) {
-        for (handle, link) in self.neighbours.drain() {
-            log::info!("voice: leaving neighbour region {handle:x}");
+        for (_, link) in self.neighbours.drain() {
+            log::info!("voice: leaving neighbour region");
             self.closing.push(link.session.disconnect());
         }
     }
@@ -230,7 +230,7 @@ impl Voice {
         }
         new.session.set_primary(true);
         new.session.set_mic(self.mic.clone());
-        log::info!("voice: region {region:x} is now the primary voice region (joined as a neighbour)");
+        log::info!("voice: promoted a neighbouring region to primary");
         self.session = Some((key.clone(), new));
         self.receive_volume = None;
         true
@@ -244,13 +244,9 @@ impl Voice {
             return;
         };
         let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
-        if !gone.is_empty() {
-            // a promoted crossing never goes through `leave`
-            self.closing.retain(|session| !session.is_finished());
-        }
         for handle in gone {
             if let Some(link) = self.neighbours.remove(&handle) {
-                log::info!("voice: leaving neighbour region {handle:x}");
+                log::info!("voice: leaving neighbour region");
                 self.closing.push(link.session.disconnect());
             }
         }
@@ -261,7 +257,7 @@ impl Voice {
             let Some(provision) = r.caps.get("ProvisionVoiceAccountRequest") else {
                 continue;
             };
-            log::info!("voice: joining neighbour region {:x} (listen-only)", r.handle);
+            log::info!("voice: joining neighbour region (listen-only)");
             let params = VoiceConnectParams {
                 provision_cap_url: provision.clone(),
                 signaling_cap_url: r.caps.get("VoiceSignalingRequest").cloned(),
@@ -433,6 +429,7 @@ impl Voice {
     }
 
     pub fn update(&mut self, mut v: VoiceInputs) {
+        self.closing.retain(|session| !session.is_finished());
         // until a teleport's arrival, voice stays where the agent was: for
         // the neighbours joined as for the positions sent
         (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
@@ -493,7 +490,7 @@ impl Voice {
                     self.leave();
                     if let Some(engine) = v.engine {
                         match &key {
-                            ChannelKey::Local { region, parcel } => log::info!("voice: joining region {region:x} parcel {parcel:?}"),
+                            ChannelKey::Local { .. } => log::info!("voice: joining local channel"),
                             ChannelKey::Call(_) => log::info!("voice: joining the call's channel"),
                         }
                         let params = VoiceConnectParams {
@@ -555,6 +552,8 @@ impl Voice {
             VoiceStatus::Unsupported(m) => aurora_i18n::tr!("voice-voice-not-supported", m = m.to_string()),
             VoiceStatus::ChannelFull => aurora_i18n::tr!("voice-voice-channel-full").into(),
             VoiceStatus::ChannelLocked => aurora_i18n::tr!("voice-voice-channel-locked").into(),
+            VoiceStatus::DataChannelClosed => aurora_i18n::tr!("voice-data-channel-closed").into(),
+            VoiceStatus::JoinFailed => aurora_i18n::tr!("voice-join-failed").into(),
             VoiceStatus::Error(e) => aurora_i18n::tr!("voice-voice-error", e = e.to_string()),
             VoiceStatus::Disconnected => aurora_i18n::tr!("voice-voice-disconnected").into(),
         };
@@ -640,7 +639,11 @@ impl Voice {
         };
         let s = &link.session;
         let status = match s.status() {
-            VoiceStatus::Connecting | VoiceStatus::Error(_) | VoiceStatus::Disconnected => ChannelStatus::Connecting,
+            VoiceStatus::Connecting
+            | VoiceStatus::DataChannelClosed
+            | VoiceStatus::JoinFailed
+            | VoiceStatus::Error(_)
+            | VoiceStatus::Disconnected => ChannelStatus::Connecting,
             VoiceStatus::Connected => ChannelStatus::Connected,
             VoiceStatus::ChannelFull | VoiceStatus::ChannelLocked => ChannelStatus::Full,
             VoiceStatus::Unsupported(_) => ChannelStatus::Failed,
@@ -930,6 +933,9 @@ fn held_place(last: &mut Option<(DVec3, DVec3)>, placed: bool, avatar: DVec3, ca
 }
 
 /// LLVoiceWebRTC spatial ears: avatar head offset and a 50 m camera tether.
+/// The 1 m head offset is added here and only here: `VoiceSession::set_position`
+/// takes the head as it is, as LLWebRTCVoiceClient::updatePosition sends the
+/// avatar 1 m up and hears the "avatar" ear from that same raised point.
 fn listening_positions(mut avatar: (DVec3, Quat), camera: (DVec3, Quat), ear: crate::settings::VoiceEar) -> ((DVec3, Quat), (DVec3, Quat)) {
     avatar.0.z += 1.0;
     let listener = match ear {

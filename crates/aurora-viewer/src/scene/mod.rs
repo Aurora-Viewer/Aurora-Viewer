@@ -97,7 +97,7 @@ pub mod meshes;
 pub mod morph;
 pub mod particles;
 pub mod physics_shapes;
-mod pick_accel;
+pub(crate) mod pick_accel;
 pub mod picking;
 mod plants;
 pub mod portals;
@@ -275,6 +275,27 @@ pub struct GpuGeom {
     pub max: Vec3,
     pub joint_bounds: Vec<animesh::JointBounds>,
     pub pick_faces: Vec<Option<picking::PickFace>>,
+}
+
+impl GpuGeom {
+    /// Budget once for all material faces of a worn mesh. Preparing a
+    /// single rigid influence pays off only on much denser geometry.
+    fn prepared_joints(&self, binds: u32) -> Option<u32> {
+        if !(1..=256).contains(&binds) || self.joint_bounds.is_empty() {
+            return None;
+        }
+        let vertices = self.faces.iter().flatten().map(|f| f.vertex_count).sum::<u32>();
+        if vertices < 1024 || (self.joint_bounds.len() == 1 && vertices < 65536) {
+            return None;
+        }
+        // A skin can name the full rig but weight just the first few
+        // joints. Preserve its indices and omit the unused tail. The
+        // shader checks even zero-weight slots and can always go direct.
+        let count = u32::from(self.joint_bounds.iter().map(|b| b.joint).max()?) + 1;
+        // Charge only the jobs actually dispatched. Naming the whole
+        // skeleton costs no more here than a skin ending at this joint.
+        (count <= binds && vertices >= count * 48).then_some(count)
+    }
 }
 
 enum GeomState {
@@ -587,12 +608,8 @@ pub struct ObjGpu {
     pub cull_state: u32,
     /// Fading in after its arrival (`CullObject::arrive`).
     pub arrive: u32,
-    /// Placed by the GPU (anchors.rs): the records are placed from this
-    /// anchor (a worn object's attachment point, a rigged mesh's skeleton),
-    /// and the sync no longer visits the object while only its wearer moves.
-    pub anchor: Option<anchors::AnchorRef>,
-    /// Anchored: `center` in the anchor's space (`center` itself is brought
-    /// up to date from the anchor at each frame).
+    /// When placed by the GPU, `center` in the space of the anchor kept
+    /// by `Anchors::of`. The scene updates `center` from it each frame.
     pub local_center: Vec3,
     /// Anchored rigged mesh: what the GPU poses its bounds from.
     pub posed: Option<anchors::Posed>,
@@ -649,6 +666,7 @@ impl ObjGpu {
 
     fn collect_outline(
         &self,
+        anchor: Option<anchors::AnchorRef>,
         root: bool,
         occlude: bool,
         solid: &mut Vec<DrawCmd>,
@@ -664,7 +682,7 @@ impl ObjGpu {
             // culling sphere. Let such a prim have its own viewport.
             let bounds = if self.rigged
                 || self.is_avatar
-                || self.anchor.is_some()
+                || anchor.is_some()
                 || matches!(
                     self.geom,
                     Some(GeomKey::Flexible { .. } | GeomKey::Tree { .. } | GeomKey::Grass { .. })
@@ -689,8 +707,8 @@ impl ObjGpu {
 
     /// Rigged mesh the sync places again at each frame with its skeleton
     /// (one the GPU places needs no visit).
-    pub fn moves_with_skeleton(&self) -> bool {
-        self.rigged && self.anchor.is_none()
+    pub fn moves_with_skeleton(&self, anchor: Option<anchors::AnchorRef>) -> bool {
+        self.rigged && anchor.is_none()
     }
 
     /// Avatar whose limits apply: itself, or the wearer of an attachment.
@@ -699,7 +717,7 @@ impl ObjGpu {
     }
 
     /// Entry of the GPU object table.
-    fn cull_object(&self, idx: usize) -> CullObject {
+    fn cull_object(&self, idx: usize, anchor: Option<anchors::AnchorRef>) -> CullObject {
         if self.faces.is_empty() {
             // nothing to draw, but an avatar's state still rules its
             // attachments
@@ -711,7 +729,7 @@ impl ObjGpu {
         let (c, r) = self.sphere();
         // on the GPU, a worn object's sphere follows its anchor, and a
         // rigged mesh's is posed from its joint boxes (else its skeleton's)
-        let (sphere, anchor) = match (self.anchor, self.posed) {
+        let (sphere, anchor) = match (anchor, self.posed) {
             (Some(a), Some(p)) => (p.rest, a.matrix + 1),
             (Some(a), None) => (self.local_center.extend(self.radius).to_array(), a.matrix + 1),
             (None, _) => ([c.x, c.y, c.z, r], 0),
@@ -1332,7 +1350,7 @@ pub struct Scene {
     /// measured yet (surface_area.rs).
     surface_scanned: usize,
     /// LOD triangle counts by prim shape (complexity.rs).
-    prim_triangles: std::sync::Mutex<HashMap<u64, [u32; 4]>>,
+    prim_triangles: std::sync::RwLock<complexity::PrimTriangles>,
     /// Attachment surface area of each avatar (m², RenderAutoMuteSurfaceAreaLimit).
     pub avatar_area: HashMap<Uuid, f32>,
     complexity_rules: u64,
@@ -1440,9 +1458,11 @@ pub struct Scene {
     pub landmark_results: Vec<aurora_net::FetchResult>,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
-    /// Palette slots handed out since the last upload (a slot of movers
-    /// stays until `palettes` holds it, anchors.rs): their first pose is
-    /// also their previous one (`Renderer::seed_palette_slots`).
+    /// Once after a skeleton leaves, clear its weather marks if the
+    /// slot has not already been taken by a new owner or mover.
+    palette_retired: bool,
+    /// Seed history on allocation and on the first animated pose. Movers
+    /// wait until `palettes` holds them (anchors.rs).
     palette_fresh: Vec<usize>,
     palette_count: u32,
     palettes: Vec<[[f32; 4]; 4]>,
@@ -1477,14 +1497,15 @@ pub struct Scene {
     anim_boxes: FastMap<Uuid, anim_box::AnimBox>,
     /// Skeleton owner of each object listed in a cached skeleton's members.
     skeleton_member_of: FastMap<usize, Uuid>,
-    /// Mesh metadata generation the cached skeletons were checked against.
-    skeleton_meta_gen: u64,
-    /// Playing motions and held pose per skeleton owner.
-    motions: FastMap<Uuid, anim::Controller>,
-    /// The frame's poses (`update_poses`), empty between frames: each
-    /// entry carries a controller and its physics, about a kilobyte, and
-    /// the list grew again from nothing every frame.
+    /// Playing motions and held pose per skeleton owner. Box the controller
+    /// once so handing it to a pose worker and back moves only a pointer.
+    motions: FastMap<Uuid, Box<anim::Controller>>,
+    /// Retain the allocation between frames. Each job also carries
+    /// its physics inputs by value.
     pose_work: Vec<PoseWork>,
+    /// Next rest-to-pose matrices by job. The previous frame's matrices
+    /// stay readable by all support traces until the workers finish.
+    attachment_poses: Vec<Vec<Mat4>>,
     /// The skeleton owners visited by `update_poses`, same.
     pose_owners: Vec<(Uuid, u32)>,
     /// Skin bindings uploaded to the GPU: the default skeleton first (system
@@ -2475,6 +2496,7 @@ impl Scene {
             object_signals: Default::default(),
             palette_slots: Default::default(),
             palette_free: Vec::new(),
+            palette_retired: false,
             palette_fresh: Vec::new(),
             palette_count: lips.slots,
             palettes: lips.matrices.clone(),
@@ -2493,9 +2515,9 @@ impl Scene {
             rig_extents: Default::default(),
             anim_boxes: Default::default(),
             skeleton_member_of: Default::default(),
-            skeleton_meta_gen: 0,
             motions: Default::default(),
             pose_work: Vec::new(),
+            attachment_poses: Vec::new(),
             pose_owners: Vec::new(),
             skin_binds: Default::default(),
             auto_hover: Default::default(),
@@ -2556,12 +2578,16 @@ impl Scene {
         self.geom_zero.push_back((key, self.frame));
     }
 
+    fn geom_gc(&mut self, renderer: &mut Renderer) {
+        self.collect_preview_meshes(renderer);
+        self.collect_unused_geometry(|face| renderer.free_mesh(face));
+    }
+
     /// Free the geometries nobody used for `GEOM_KEEP_FRAMES` frames: only
     /// the entries whose last reference went away that long ago are looked
     /// at, not every geometry, and at most `GEOM_FREED_PER_FRAME` a frame
     /// (those of a region left by teleport all come due in the same frame).
-    fn geom_gc(&mut self, renderer: &mut Renderer) {
-        self.collect_preview_meshes(renderer);
+    fn collect_unused_geometry(&mut self, mut free: impl FnMut(MeshAlloc)) {
         let mut looked = 0;
         while let Some(&(key, since)) = self.geom_zero.front() {
             if self.frame.wrapping_sub(since) <= GEOM_KEEP_FRAMES || looked >= GEOM_FREED_PER_FRAME {
@@ -2576,7 +2602,7 @@ impl Scene {
             match self.geoms.remove(&key).map(|e| e.state) {
                 Some(GeomState::Ready(g)) => {
                     for f in g.faces.iter().flatten() {
-                        renderer.free_mesh(*f);
+                        free(*f);
                     }
                     self.joint_boxes.release(&key);
                     self.geom_trash.push(g);
@@ -3223,11 +3249,19 @@ impl Scene {
         self.loading = Default::default();
         self.last_origin = None;
         self.sets.clear();
+        self.mat_changes.clear_users();
         self.anchors.clear();
         self.hud_roots.clear();
         self.selection_contours.clear();
         self.give_marks = Default::default();
         self.posed_slots.clear();
+        self.attachment_poses.clear();
+        self.palette_free.extend(self.palette_slots.values().copied());
+        self.palette_retired = true;
+        let headers = self.retire_weather(renderer);
+        if !headers.is_empty() && !renderer.device_lost() {
+            renderer.clear_palette_headers(&self.palettes, &headers);
+        }
         self.palette_slots.clear();
         self.motions.clear();
         self.palette_free.clear();
@@ -3705,7 +3739,7 @@ impl Scene {
                 let out = left_out(idx, g.hud);
                 if (g.hidden, g.unseen) != out {
                     (g.hidden, g.unseen) = out;
-                    renderer.cull.objects.set(idx, g.cull_object(idx));
+                    renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 }
             }
         } else if iso.hides() || types.any_object() || world.avatar_studio || preview {
@@ -3960,7 +3994,7 @@ impl Scene {
                 self.sets.arrivals.push(idx);
                 continue;
             }
-            let rigged = self.gpu.get(idx).is_some_and(|g| g.moves_with_skeleton());
+            let rigged = self.gpu.get(idx).is_some_and(|g| g.moves_with_skeleton(self.anchors.of(idx)));
             self.sets.touched(&world.objects, agent, idx, rigged);
             if let Some(object) = world.objects.get_mut_untracked(idx)
                 && std::mem::take(&mut object.render.click_pick_dirty)
@@ -3978,18 +4012,24 @@ impl Scene {
         let mat_gen = self.materials.generation;
         if mat_gen != self.sets.seen_mat_gen {
             self.sets.seen_mat_gen = mat_gen;
+            let targeted = mat_changes::mode() == mat_changes::Mode::Targeted;
             for &idx in self.sets.material_users.as_slice() {
+                if targeted && !self.mat_changes.candidate(idx) {
+                    continue;
+                }
                 if self
                     .gpu
                     .get(idx)
                     .is_some_and(|g| self.mat_changes.stale(&g.material_ids, g.mat_generation, mat_gen))
                 {
+                    self.mat_changes.retry(idx);
                     self.sets.dirty.insert(idx);
                     if let Some((_, wearer)) = Self::wearer_avatar(world, idx) {
                         self.bom_stale.insert(wearer);
                     }
                 }
             }
+            self.mat_changes.checked();
         }
         // detail level checks: by events, or the slice of every object
         let events = !sync_sets::slice_mode();
@@ -4001,6 +4041,7 @@ impl Scene {
         let list = {
             let state = FrameState {
                 gpu: &self.gpu,
+                anchors: &self.anchors,
                 geoms: &self.geoms,
                 textures: &self.textures,
                 mat_gen,
@@ -4074,7 +4115,7 @@ impl Scene {
                 world
                     .objects
                     .get(idx)
-                    .map(|o| sync_check::Kind::of(world, idx, o, self.gpu.get(idx)))
+                    .map(|o| sync_check::Kind::of(world, idx, o, self.gpu.get(idx), self.anchors.of(idx)))
             });
             let mut note = |outcome| {
                 if let (Some(c), Some(kind)) = (&mut check, kind) {
@@ -4199,7 +4240,7 @@ impl Scene {
         // the same flags for the lists
         for idx in synced {
             if let Some(g) = self.gpu.get(idx) {
-                renderer.cull.objects.set(idx, g.cull_object(idx));
+                renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
                 self.pick.set(idx, hover::PickEntry::of(g));
                 self.list_index.set(idx, g);
             }
@@ -4210,7 +4251,7 @@ impl Scene {
         for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
             if let Some(g) = self.gpu.get_mut(idx) {
                 g.arrive = arrive;
-                renderer.cull.objects.set(idx, g.cull_object(idx));
+                renderer.cull.objects.set(idx, g.cull_object(idx, self.anchors.of(idx)));
             }
         }
         for idx in crate::world::object_motion_trace::slots() {
@@ -4225,7 +4266,8 @@ impl Scene {
                 // The vertex shader also applies the moving object's or
                 // attachment's palette anchor. Compare the final matrix,
                 // as update_anchors' mover verification does.
-                gpu.anchor
+                self.anchors
+                    .of(idx)
                     .and_then(|a| self.palettes.get(a.matrix as usize))
                     .map_or(local, |anchor| Mat4::from_cols_array_2d(anchor) * local)
             });
@@ -4241,7 +4283,7 @@ impl Scene {
                 gpu.built_faces,
                 gpu.hidden,
                 gpu.parcel_hidden,
-                gpu.anchor.is_some(),
+                self.anchors.of(idx).is_some(),
                 damping_view.map(|v| v.visible),
                 damping_view.map(|v| v.distance_squared),
                 world.objects.parent_of(o),
@@ -4281,7 +4323,7 @@ impl Scene {
             let gpu = &self.gpu;
             let name = |idx: usize| match world.objects.get(idx) {
                 Some(o) => {
-                    let kind = sync_check::Kind::of(world, idx, o, gpu.get(idx));
+                    let kind = sync_check::Kind::of(world, idx, o, gpu.get(idx), self.anchors.of(idx));
                     let faces = gpu.get(idx).map_or(0, |g| g.faces.len());
                     format!("{kind:?} {} ({faces} faces)", o.key.local_id)
                 }
@@ -4495,7 +4537,6 @@ impl Scene {
         }
         g.center = m.center;
         g.radius = m.radius;
-        g.anchor = m.anchor;
         g.local_center = m.local_center;
         if m.changed {
             if let Some(still) = &mut self.still
@@ -4579,9 +4620,23 @@ impl Scene {
             let Some(wanted) = ctx.wanted_now(idx, o) else {
                 continue;
             };
-            let at = if g.anchor.is_some() { 2 } else { 0 };
+            let at = if self.anchors.of(idx).is_some() { 2 } else { 0 };
             out[at] += 1;
             if wanted != g.wanted_geom {
+                let detail = |key: GeomKey| match key {
+                    GeomKey::Mesh { lod, alt, .. } => Some((lod, alt)),
+                    _ => key.level().map(|lod| (lod, 0)),
+                };
+                log::debug!(
+                    target: "aurora_viewer::scene::sync_check",
+                    "detail change during sweep: frame={} slot={idx} anchor={:?} mesh={} rigged={} requested={:?} previous_request={:?}",
+                    self.frame,
+                    self.anchors.of(idx).map(|a| (a.wearer, a.slot)),
+                    o.visual_volume().is_mesh(),
+                    g.rigged,
+                    wanted.and_then(detail),
+                    g.wanted_geom.and_then(detail),
+                );
                 out[at + 1] += 1;
             }
         }
@@ -4699,8 +4754,9 @@ impl Scene {
             self.sets.material_users.remove(idx);
         } else {
             self.sets.material_users.insert(idx);
+            self.mat_changes.watch(idx, &g.material_ids, mats_changed);
         }
-        let rigged = g.moves_with_skeleton();
+        let rigged = g.moves_with_skeleton(self.anchors.of(idx));
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
     }
 
@@ -4918,7 +4974,7 @@ impl Scene {
             let g = &mut self.gpu[idx];
             g.center = pos;
             g.radius = radius;
-            g.anchor = None;
+            self.anchors.unbound(idx);
             g.posed = None;
             g.wide = None;
             if let Some(o) = world.objects.get_mut_untracked(idx) {
@@ -5007,7 +5063,7 @@ impl Scene {
         let rig_order = skeleton_owner.filter(|_| rigged).map(|(_, skeleton)| {
             // eyelashes, brows: the joints of a nonzero weight all of the face
             let skin = match geom_key {
-                GeomKey::Mesh { id, .. } => self.meshes.meta(&id).and_then(|m| m.skin),
+                GeomKey::Mesh { id, .. } => self.meshes.skin(&id),
                 _ => None,
             };
             let face_detail = skin.is_some_and(|skin| {
@@ -5022,7 +5078,6 @@ impl Scene {
         let g = &mut self.gpu[idx];
         g.center = center;
         g.radius = radius;
-        g.anchor = anchor;
         g.local_center = local_center;
         g.posed = posed;
         g.wide = g.wide.filter(|_| posed.is_some());
@@ -5086,7 +5141,18 @@ impl Scene {
         });
         self.palette_slots.insert(owner, slot);
         self.palette_fresh.push(slot as usize);
-        slot * anim::PALETTE_JOINTS as u32
+        // Sync can draw this owner immediately, before update_poses runs
+        // again. Never deform a new resident with a departed one's pose.
+        let base = slot as usize * anim::PALETTE_JOINTS;
+        let end = base + anim::PALETTE_JOINTS;
+        if self.palettes.len() < end {
+            self.palettes.resize(end, [[0.0; 4]; 4]);
+        }
+        let block = &mut self.palettes[base..end];
+        block[self.avatar_lib.rig.len()..live_morphs::WEIGHTS].fill(Mat4::IDENTITY.to_cols_array_2d());
+        block[live_morphs::WEIGHTS..].fill([[0.0; 4]; 4]);
+        self.avatar_lib.rig.write_rest(block);
+        base as u32
     }
 
     /// `model`: the object's placement, relative to `anchor` when the GPU
@@ -5112,14 +5178,18 @@ impl Scene {
         let ignored = !g.hud && o.click_action == crate::interaction::code::IGNORE;
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
         let rigged_owner = match g.geom {
-            Some(GeomKey::Mesh { id, .. }) => match self.meshes.meta(&id).and_then(|m| m.skin).filter(|s| !s.joint_names.is_empty()) {
-                Some(skin) => {
-                    Self::skeleton_owner(world, idx).map(|(owner, i)| (owner, i, self.skin_binds.mesh(id, &skin, &self.avatar_lib.rig)))
+            Some(GeomKey::Mesh { id, .. }) => match self.meshes.skin(&id) {
+                Some(skin) if !skin.joint_names.is_empty() && skin.joint_names.len() == skin.inverse_bind.len() => {
+                    Self::skeleton_owner(world, idx).map(|(owner, _)| {
+                        let count = skin.joint_names.len();
+                        (owner, count as u32, self.skin_binds.mesh(id, skin, &self.avatar_lib.rig))
+                    })
                 }
-                None => None,
+                _ => None,
             },
             _ => None,
         };
+        let prepared_joints = rigged_owner.and_then(|(_, count, _)| geom.prepared_joints(count));
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
         let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains_key(&idx);
@@ -5421,7 +5491,11 @@ impl Scene {
                     && matches!(legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND)),
             );
             rec.set_anchor(anchor.map(|a| a.matrix));
-            let record = renderer.records.alloc(rec);
+            let record = if let Some(count) = prepared_joints {
+                renderer.records.alloc_rigged(rec, count)
+            } else {
+                renderer.records.alloc(rec)
+            };
             g.faces.push(FaceDraw {
                 te_index: fi as u8,
                 record,
@@ -5674,38 +5748,64 @@ impl Scene {
             if let Some(o) = world.objects.get(i)
                 && let Some(te) = &o.te
             {
-                for (fi, _) in te.faces.iter().enumerate() {
-                    let mut maps = [Some(o.visual_texture_face(fi).texture), None, None, None, None];
-                    if let Some(mid) = o.visual_material(fi) {
-                        let ov = world
-                            .gltf_overrides
-                            .get(&o.key)
-                            .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
-                            .map(|(_, ov)| ov)
-                            .filter(|_| {
-                                o.local_appearance(fi)
-                                    .and_then(crate::world::objects::LocalAppearance::surface)
-                                    .is_none()
-                            });
-                        let status = self
-                            .materials
-                            .peek(&mid)
-                            .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
-                        let mut m = meshes::render_material(&status, ov);
-                        if let Some(appearance) = o.local_appearance(fi) {
-                            appearance.apply_pbr(&mut m);
-                        }
-                        maps = [
-                            maps[0],
-                            m.base_color_texture,
-                            m.normal_texture,
-                            m.metallic_roughness_texture,
-                            m.emissive_texture,
-                        ];
+                let mark = |bits: &mut u64, texture: Uuid| {
+                    if let Some((slot, _)) = avatar::bake_slot_for(&texture) {
+                        *bits |= 1u64 << slot.min(63);
                     }
-                    for id in maps.into_iter().flatten() {
-                        if let Some((slot, _)) = avatar::bake_slot_for(&id) {
-                            mask |= 1u64 << slot.min(63);
+                };
+                let material = |bits: &mut u64, fi: usize, mid: Uuid| {
+                    let appearance = o.local_appearance(fi);
+                    let ov = world
+                        .gltf_overrides
+                        .get(&o.key)
+                        .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
+                        .map(|(_, ov)| ov)
+                        .filter(|_| appearance.and_then(crate::world::objects::LocalAppearance::surface).is_none());
+                    let status = self
+                        .materials
+                        .peek(&mid)
+                        .map_or(meshes::MaterialStatus::Pending, meshes::MaterialStatus::Loaded);
+                    let mut m = meshes::render_material(&status, ov);
+                    if let Some(appearance) = appearance {
+                        appearance.apply_pbr(&mut m);
+                    }
+                    for id in [
+                        m.base_color_texture,
+                        m.normal_texture,
+                        m.metallic_roughness_texture,
+                        m.emissive_texture,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        mark(bits, id);
+                    }
+                };
+                if o.render.local_appearance.is_empty() && te.faces.len() <= u64::BITS as usize {
+                    // The decoded entry usually repeats its default over many slots.
+                    let mut previous = Uuid::nil();
+                    for face in &te.faces {
+                        if face.texture != previous {
+                            previous = face.texture;
+                            mark(&mut mask, previous);
+                        }
+                    }
+                    // visual_material takes the first match, even if it is nil.
+                    let mut seen = o.render.blinn_phong_faces;
+                    for &(face, mid) in &o.extra.render_materials {
+                        if face as usize >= te.faces.len() || seen & (1u64 << face) != 0 {
+                            continue;
+                        }
+                        seen |= 1u64 << face;
+                        if !mid.is_nil() {
+                            material(&mut mask, face as usize, mid);
+                        }
+                    }
+                } else {
+                    for fi in 0..te.faces.len() {
+                        mark(&mut mask, o.visual_texture_face(fi).texture);
+                        if let Some(mid) = o.visual_material(fi) {
+                            material(&mut mask, fi, mid);
                         }
                     }
                 }
@@ -5723,6 +5823,15 @@ impl Scene {
             }
         }
         mask
+    }
+
+    fn body_part_weights(&self, world: &World, owner: Uuid) -> HashMap<i32, f32> {
+        // A shape transition may have advanced since the pose was evaluated.
+        let values = world.visual_params(&owner).unwrap_or(&[]);
+        let mut weights = self.avatar_lib.shape_params.effective_weights(values);
+        // LLHandMotion moves the live hands relative to this baked pose.
+        weights.insert(default_motions::RELAXED_HANDS, 1.0);
+        weights
     }
 
     fn sync_avatar(&mut self, renderer: &mut Renderer, world: &World, idx: usize, pos: Vec3, rot: Quat) {
@@ -5803,13 +5912,7 @@ impl Scene {
                 // system body under a mesh one)
                 let mut key = GeomKey::AvatarPart(pi as u8);
                 let morphed = (!hidden).then(|| {
-                    let w = weights.get_or_insert_with(|| {
-                        let mut w = lib.shape_params.effective_weights(world.visual_params(&o.full_id).unwrap_or(&[]));
-                        // the relaxed hands of LLHandMotion, the pose most of
-                        // the time, are baked: the live weights move from them
-                        w.insert(default_motions::RELAXED_HANDS, 1.0);
-                        w
-                    });
+                    let w = weights.get_or_insert_with(|| self.body_part_weights(world, o.full_id));
                     self.avatar_morph(pi as u8, w)
                 });
                 if let Some(morphed) = morphed.flatten() {
@@ -6418,7 +6521,7 @@ impl Scene {
             }
             if self.gpu[i].cull_state != st {
                 self.gpu[i].cull_state = st;
-                renderer.cull.objects.set(i, self.gpu[i].cull_object(i));
+                renderer.cull.objects.set(i, self.gpu[i].cull_object(i, self.anchors.of(i)));
             }
         }
         let hidden_loading = if self.hide_loading { Some(&self.loading.indices) } else { None };
@@ -6454,26 +6557,24 @@ impl Scene {
                         .is_some_and(|(avatars, _)| g.avatar(i).is_some_and(|a| avatars.contains(&a)))
             };
             if by_index {
-                // (the pictured avatars and what they wear: read in the
-                // objects, on the frames a picture is taken)
-                let capturing = !plan.capture.is_empty();
-                for (i, bits) in self.list_index.with(list_index::DRAWN) {
-                    let usage = usage_due(i);
-                    if usage
-                        || bits & list_index::SPECIAL != 0
-                        || debug
-                        || selection.contains_key(&i)
-                        || self.selection_contours.contains_key(&i)
-                        || self.has_picks(i)
-                        || self.photo_marks.contains(&i)
-                        || self.give_marks.1.contains(&i)
-                        || self.beacon_highlights.contains(&i)
-                        || (capturing && self.gpu.get(i).is_some_and(|g| captured(g, i)))
-                        || self.gpu.get(i).is_some_and(|g| posed(g, i))
-                    {
-                        visit.push((i, usage));
-                    }
-                }
+                let marked = selection
+                    .keys()
+                    .chain(self.selection_contours.keys())
+                    .chain(self.selection_faces.keys())
+                    .chain(self.pattern_faces.keys())
+                    .chain(&self.photo_marks)
+                    .chain(&self.give_marks.1)
+                    .chain(&self.beacon_highlights)
+                    .copied();
+                let inspect = !plan.capture.is_empty() || self.poser_part.is_some() || self.fit_clip.is_some();
+                self.list_index.visits(
+                    usage_phase,
+                    fresh.iter().copied(),
+                    marked,
+                    debug,
+                    inspect.then_some(|i: usize| self.gpu.get(i).is_some_and(|g| captured(g, i) || posed(g, i))),
+                    &mut visit,
+                );
             } else {
                 for (i, g) in self.gpu.iter().enumerate() {
                     if g.faces.is_empty() || g.hud {
@@ -6641,12 +6742,12 @@ impl Scene {
             visible: 0,
             usage: Vec::new(),
         };
-        let result = frame_par::fold(&visit, LISTS_GRAIN, new_local, |mut l: Local, &(idx, usage)| {
+        let parts = frame_par::fold_mut(&visit, LISTS_GRAIN, new_local, |l: &mut Local, &(idx, usage)| {
             let Some(g) = self.gpu.get(idx) else {
-                return l;
+                return;
             };
             if g.faces.is_empty() || g.hud {
-                return l;
+                return;
             }
             if g.hidden {
                 // left out of the photo, not of the scene: its textures held
@@ -6660,13 +6761,13 @@ impl Scene {
                         note_face_usage(&mut l.usage, f, px, false);
                     }
                 }
-                return l;
+                return;
             }
             let own_first_person = self
                 .first_person
                 .filter(|_| self.agent_idx.is_some() && g.avatar(idx) == self.agent_idx);
             if own_first_person == Some(false) {
-                return l;
+                return;
             }
             // The exact placement written to the GPU, including this frame's
             // moving/worn anchor, without visiting the world's parent chain,
@@ -6688,7 +6789,7 @@ impl Scene {
             if let Some(a) = avatar.filter(|a| !avatar_ok.get(*a).copied().unwrap_or(true)) {
                 // (too complex: its silhouette alone, without what it wears)
                 if !avatar_far.get(a).copied().unwrap_or(false) || g.owner_avatar.is_some_and(|a| self.too_complex.contains(&a)) {
-                    return l;
+                    return;
                 }
                 if let Some(&slot) = plan.capture.get(&a) {
                     // its blended faces as the scene files them (below), the
@@ -6747,7 +6848,7 @@ impl Scene {
                         note_face_usage(&mut l.usage, f, px, in_view);
                     }
                 }
-                return l;
+                return;
             }
             let Some(ObjVis {
                 sphere: (sc, sr),
@@ -6765,7 +6866,7 @@ impl Scene {
                 |a| hidden_loading.is_some_and(|h| h.contains(&a)),
             )
             else {
-                return l;
+                return;
             };
             if in_view {
                 l.visible += 1;
@@ -6773,7 +6874,7 @@ impl Scene {
             // texture usage and blend order on the object's own bounds: its
             // textures as the Legacy Viewer sizes them, finer near the camera
             // and in the middle of the view
-            let px = texture_importance::texture_pixels(view, g.center, g.radius, in_view && boost_textures);
+            let px = usage.then(|| texture_importance::texture_pixels(view, g.center, g.radius, in_view && boost_textures));
             // a rigged mesh's blended faces take their place among those of
             // its skeleton, by the skeleton's distance (`blend_order`)
             let rig = g.rig_order.filter(|_| g.rigged);
@@ -6805,6 +6906,7 @@ impl Scene {
                     &mut l.select_outline_child
                 };
                 g.collect_outline(
+                    self.anchors.of(idx),
                     root,
                     self.selection_occlusion,
                     solid,
@@ -6960,7 +7062,7 @@ impl Scene {
                         rig,
                     });
                 }
-                if usage {
+                if let Some(px) = px {
                     // (out of view too: what memory pressure may not
                     // lower a texture under, see `note_usage_away`)
                     note_face_usage(&mut l.usage, f, px, in_view);
@@ -7021,10 +7123,30 @@ impl Scene {
                     Pass::Hidden => {}
                 }
             }
-            l
-        })
-        .into_iter()
-        .reduce(|mut a, mut b| {
+        });
+        let mut parts = parts.into_iter();
+        let mut result = parts.next().unwrap_or_else(new_local);
+        let rest = parts.as_slice();
+        // Grow the main vectors once before appending chunks in visit order.
+        // Include the additional blended faces appended just after the join.
+        let extra_blend = self.banlines.cmds.len() + self.portals.cmds.len() + self.spinning_cat.cmds.len();
+        result.opaque.reserve_exact(rest.iter().map(|p| p.opaque.len()).sum());
+        result.opaque2.reserve_exact(rest.iter().map(|p| p.opaque2.len()).sum());
+        result.mask.reserve_exact(rest.iter().map(|p| p.mask.len()).sum());
+        result.mask2.reserve_exact(rest.iter().map(|p| p.mask2.len()).sum());
+        result
+            .blend
+            .reserve_exact(rest.iter().map(|p| p.blend.len()).sum::<usize>() + extra_blend);
+        result.blend_under.reserve_exact(rest.iter().map(|p| p.blend_under.len()).sum());
+        result.casters.reserve_exact(rest.iter().map(|p| p.casters.len()).sum());
+        result.shelter.reserve_exact(rest.iter().map(|p| p.shelter.len()).sum());
+        result.refl.reserve_exact(rest.iter().map(|p| p.refl.len()).sum());
+        result.probe.reserve_exact(rest.iter().map(|p| p.probe.len()).sum());
+        result.usage.reserve_exact(rest.iter().map(|p| p.usage.len()).sum());
+        // Terrain has its own lists. Object casters start empty after DrawLists::clear.
+        debug_assert!(self.lists.shadow_casters.is_empty() && self.lists.shelter_casters.is_empty());
+        for mut b in parts {
+            let a = &mut result;
             a.water_exclusion.append(&mut b.water_exclusion);
             a.opaque.append(&mut b.opaque);
             a.opaque2.append(&mut b.opaque2);
@@ -7058,9 +7180,7 @@ impl Scene {
             a.probe.append(&mut b.probe);
             a.visible += b.visible;
             a.usage.append(&mut b.usage);
-            a
-        })
-        .unwrap_or_else(new_local);
+        }
         self.visit_tmp = visit;
         self.lists.opaque = result.opaque;
         self.lists.water_exclusion = result.water_exclusion;
@@ -7119,8 +7239,8 @@ impl Scene {
         self.lists.blend_under_double_sided.extend(under.iter().map(|e| e.double_sided));
         self.lists.blend_glow.extend(self.blend_tmp.iter().map(|e| e.glow));
         self.lists.blend_double_sided.extend(self.blend_tmp.iter().map(|e| e.double_sided));
-        self.lists.shadow_casters.extend(result.casters);
-        self.lists.shelter_casters.extend(result.shelter);
+        self.lists.shadow_casters = result.casters;
+        self.lists.shelter_casters = result.shelter;
         self.lists.reflection = result.refl;
         // the rigged first, in the Legacy Viewer's order and writing depth as
         // LLDrawPoolAlpha::forwardRender(true); the rest the mirror sorts
@@ -7233,9 +7353,8 @@ impl Scene {
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
         let t = self.parts.lap(Part::Assets, t);
-        for dirty in self.skin_binds.take_dirty() {
-            renderer.set_skin_binds(self.skin_binds.list(), dirty);
-        }
+        let dirty = self.skin_binds.take_dirty();
+        renderer.set_skin_binds(self.skin_binds.list(), &dirty);
         let t = self.parts.lap(Part::Skin, t);
         let pages_before = renderer.textures.page_create_ms();
         self.textures.upload(renderer, &self.jobs, textures::UploadBudget::for_frame(frame));
@@ -7374,12 +7493,19 @@ impl Scene {
                     self.palette_free.push(slot);
                 }
             }
+            // Revisit headers kept for faces that were still being drawn
+            // during the last sweep, even if no new skeleton left.
+            self.palette_retired = !self.palette_free.is_empty();
         }
         self.stats.posed = 0;
         self.foot_scope.support_frames = 0;
         self.stats.skeletons_rebuilt = 0;
         let n = self.palette_count as usize * anim::PALETTE_JOINTS;
         if n == 0 {
+            // Sync can consume attachment changes before palettes return.
+            for skeleton in self.skeletons.values_mut() {
+                skeleton.recheck = true;
+            }
             world.avatar_poses.clear();
             world.avatar_models.clear();
             return completed;
@@ -7393,12 +7519,13 @@ impl Scene {
         let mut shape_dz: Vec<(Uuid, f32)> = Vec::new();
         let mut posed: Vec<(Uuid, usize)> = Vec::new();
         self.posed_now.clear();
-        // impostors keeping their last pose
-        let mut held: Vec<Uuid> = Vec::new();
+        // Only a held impostor without a cached skeleton needs an
+        // exception when retaining poses by the owners with a height.
+        let mut held_without_shape = Vec::new();
         let every_frame = impostors::pose_every_frame();
         let mut owners = std::mem::take(&mut self.pose_owners);
         owners.extend(self.palette_slots.iter().map(|(k, v)| (*k, *v)));
-        let changed = self.changed_skeletons(world);
+        self.mark_changed_skeletons(world);
         for (owner, slot) in owners.drain(..) {
             let Some(idx) = world.objects.index_of_uuid(&owner) else {
                 continue;
@@ -7452,9 +7579,9 @@ impl Scene {
             });
             let mut motions = self.motions.remove(&owner).unwrap_or_else(|| {
                 if control {
-                    anim::Controller::for_control_avatar()
+                    Box::new(anim::Controller::for_control_avatar())
                 } else {
-                    anim::Controller::default()
+                    Box::default()
                 }
             });
             motions.control = control;
@@ -7532,7 +7659,7 @@ impl Scene {
             let anims = &mut self.anims;
             if motions.control {
                 let playing = self.object_signals.entry(owner).or_default().update(world, idx);
-                motions.sync(&playing, now, |id| anims.get(id));
+                motions.sync(playing, now, |id| anims.get(id));
             } else {
                 let mut playing;
                 let signals = if owner == world.agent_id
@@ -7565,23 +7692,57 @@ impl Scene {
                 && self.impostors.pose_can_wait(a, eye, at, now)
             {
                 if let Some(s) = self.skeletons.get(&owner) {
-                    shape_dz.push((owner, s.shape_dz));
+                    let animated = if control || motions.sitting {
+                        0.0
+                    } else {
+                        motions.body_size_dz(&rig, &s.base)
+                    };
+                    shape_dz.push((owner, s.shape_dz + animated));
+                } else {
+                    held_without_shape.push(owner);
                 }
                 self.motions.insert(owner, motions);
-                held.push(owner);
                 continue;
             }
-            let cached = changed.as_ref().is_some_and(|c| !c.contains(&owner))
-                && self.skeletons.get(&owner).is_some_and(|s| {
-                    s.appearance_gen == world.appearance_generation(&owner)
-                        && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner)
-                });
-            let (base, dz) = match self.skeletons.get(&owner).filter(|_| cached) {
-                Some(s) => (s.base.clone(), s.shape_dz),
-                None => {
+            let (base, dz) = match self
+                .skeletons
+                .get_mut(&owner)
+                .filter(|s| !s.recheck && !s.reindex && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner))
+            {
+                Some(s) if s.appearance_gen == world.appearance_generation(&owner) => (s.base.clone(), s.shape_dz),
+                // Only the visual parameters move during an appearance
+                // interpolation. mark_changed_skeletons already checked
+                // both owners of each touched object and every new skin.
+                // Keep the original deadline for the next full traversal.
+                Some(s)
+                    if !control
+                        && s.signature.is_some()
+                        && s.members.first() == Some(&idx)
+                        && world.shape_tweens.shown(&owner).is_some() =>
+                {
+                    let inputs = SkeletonInputs {
+                        signature: s.signature,
+                        at: s.at,
+                        members: std::mem::take(&mut s.members),
+                        mesh_ids: std::mem::take(&mut s.mesh_ids),
+                        overrides: std::mem::take(&mut s.overrides),
+                    };
+                    self.stats.skeletons_rebuilt += 1;
+                    self.rebuild_shape(world, owner, idx, world.appearance_generation(&owner), inputs)
+                }
+                _ => {
                     self.stats.skeletons_rebuilt += 1;
                     self.skeleton_of(world, owner, idx, now)
                 }
+            };
+            // A standing root follows the body measured at the last
+            // animation change, animated leg joints included (#6044): a
+            // feral AO that moves them stands as high in other viewers. A
+            // seated root keeps the seat's offset (`skeleton_of`).
+            let dz = if control || motions.sitting {
+                dz
+            } else {
+                dz + motions.body_size_dz(&rig, &base)
             };
             shape_dz.push((owner, dz));
             for frame in [&mut motions.ground, &mut motions.legacy_ground].into_iter().flatten() {
@@ -7607,9 +7768,17 @@ impl Scene {
         // Keep the scene available for read-only support traces on pose workers.
         let mut pal = std::mem::take(&mut self.palettes);
         let mut chunks: Vec<Option<&mut [[[f32; 4]; 4]]>> = pal.chunks_mut(anim::PALETTE_JOINTS).map(Some).collect();
-        let mut jobs: Vec<(&mut [[[f32; 4]; 4]], &mut PoseWork)> = work
+        let mut next = std::mem::take(&mut self.attachment_poses);
+        if next.len() < work.len() {
+            next.resize_with(work.len(), Vec::new);
+        }
+        let mut jobs: Vec<_> = work
             .iter_mut()
-            .filter_map(|w| chunks.get_mut(w.0).and_then(|c| c.take()).map(|c| (c, w)))
+            .zip(&mut next)
+            .filter_map(|(w, dst)| {
+                dst.clear();
+                chunks.get_mut(w.0).and_then(|c| c.take()).map(|c| (c, w, dst))
+            })
             .collect();
         let neutral_owner = (self.neutral_pose_test == Some(true)).then_some(world.agent_id);
         let studio_pose = if world.avatar_studio {
@@ -7630,44 +7799,58 @@ impl Scene {
             let shift = world.couple_shift(id, model)?;
             Some((id, model.inverse() * shift * model))
         });
-        frame_par::for_each_mut(&mut jobs, POSES_GRAIN, |(chunk, (_, motions, base, owner, pose_now, physics))| {
-            // (the anchors after the joints are the sync's)
-            for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
-                *m = Mat4::IDENTITY.to_cols_array_2d();
-            }
-            // (the ground-sit frame serves a ground sit when foot placement
-            // has no frame; foot placement still needs `ground`)
-            let frame = motions.support_frame();
-            let native_frame = motions.legacy_ground;
-            motions.evaluate_with_support(
-                &rig,
-                *pose_now,
-                Some(base),
-                chunk,
-                |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now)),
-                |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
-            );
-            if motions.poser.is_none()
-                && let (Some(job), Some(physics_rig)) = (physics, physics_rig.as_deref())
-            {
-                job.run(physics_rig, &rig, now, chunk);
-            }
-            if neutral_owner == Some(*owner) {
-                let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
-                for (dst, matrix) in chunk.iter_mut().zip(neutral) {
-                    *dst = matrix.to_cols_array_2d();
+        let support_rays = hover::SupportRays::new(&self.pick, &self.gpu, self.anchors.members().len());
+        frame_par::for_each_mut(
+            &mut jobs,
+            POSES_GRAIN,
+            |(chunk, (_, motions, base, owner, pose_now, physics), dst)| {
+                // (the anchors after the joints are the sync's)
+                for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
+                    *m = Mat4::IDENTITY.to_cols_array_2d();
                 }
-            }
-            if let Some((_, local)) = couple_local.filter(|(id, _)| id == owner) {
-                shift_display_pose(local, chunk);
-            }
-            if *owner == world.agent_id {
-                avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
-                if world.avatar_studio {
-                    avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                // (the ground-sit frame serves a ground sit when foot placement
+                // has no frame; foot placement still needs `ground`)
+                let frame = motions.support_frame();
+                let native_frame = motions.legacy_ground;
+                motions.evaluate_with_support(
+                    &rig,
+                    *pose_now,
+                    Some(base),
+                    chunk,
+                    |point| frame.and_then(|frame| self.ground_surface(world, frame, point, now, &support_rays)),
+                    |point| native_frame.and_then(|frame| self.legacy_ground_surface(world, frame, point)),
+                );
+                if motions.poser.is_none()
+                    && let (Some(job), Some(physics_rig)) = (physics, physics_rig.as_deref())
+                {
+                    job.run(physics_rig, &rig, now, chunk);
                 }
-            }
-        });
+                if neutral_owner == Some(*owner) {
+                    let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+                    for (dst, matrix) in chunk.iter_mut().zip(neutral) {
+                        *dst = matrix.to_cols_array_2d();
+                    }
+                }
+                if let Some((_, local)) = couple_local.filter(|(id, _)| id == owner) {
+                    shift_display_pose(local, chunk);
+                }
+                if *owner == world.agent_id {
+                    avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
+                    if world.avatar_studio {
+                        avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                    }
+                }
+                // After every correction, while this worker still has the
+                // palette hot. Attachment points are in the default pose.
+                dst.extend(
+                    chunk
+                        .iter_mut()
+                        .take(rig.len())
+                        .zip(&rig.default_world_inv)
+                        .map(|(m, inv)| skin_binds::checked_pose(m) * *inv),
+                );
+            },
+        );
         drop(jobs);
         drop(chunks);
         self.palettes = pal;
@@ -7690,14 +7873,15 @@ impl Scene {
         self.physics.retain(|id, _| slots.contains_key(id));
         self.object_signals.retain(|id, _| slots.contains_key(id));
         // joint matrices for the attachments (rest -> posed, skeleton space)
-        let joints = rig.len().min(anim::PALETTE_JOINTS);
-        world
-            .avatar_poses
-            .retain(|id, _| posed.iter().any(|p| p.0 == *id) || held.contains(id));
         world.avatar_shape_dz.clear();
         world.avatar_shape_dz.extend(shape_dz);
+        // Every newly posed owner has a height. Only a held impostor
+        // without a cached skeleton can have a pose without one.
+        world
+            .avatar_poses
+            .retain(|id, _| world.avatar_shape_dz.contains_key(id) || held_without_shape.contains(id));
         self.skeletons
-            .retain(|id, _| world.avatar_poses.contains_key(id) || posed.iter().any(|p| p.0 == *id));
+            .retain(|id, _| world.avatar_poses.contains_key(id) || world.avatar_shape_dz.contains_key(id));
         if self.skeleton_member_of.len() > 4 * self.skeletons.values().map(|s| s.members.len()).sum::<usize>() + 1024 {
             let skeletons = &self.skeletons;
             self.skeleton_member_of.retain(|_, owner| skeletons.contains_key(owner));
@@ -7707,24 +7891,30 @@ impl Scene {
         // wear, which need their owner's place in this frame
         self.posed_slots.clear();
         self.posed_slots.extend(posed.iter().map(|p| p.1));
-        for (owner, slot) in posed {
-            let base = slot * anim::PALETTE_JOINTS;
-            let Some(src) = self.palettes.get(base..base + joints) else {
+        for ((owner, slot), matrices) in posed.into_iter().zip(&mut next) {
+            if matrices.is_empty() && !rig.default_world_inv.is_empty() {
                 continue;
-            };
+            }
             if owner == world.agent_id {
                 // the lift this stored pose carries, for the editors' `Frame`
                 world.avatar_studio_lift = if world.avatar_studio { self.studio_hover_height } else { 0.0 };
             }
-            let dst = world.avatar_poses.entry(owner).or_default();
-            dst.clear();
-            // rest -> posed (attachment points are given in the default pose)
-            dst.extend(
-                src.iter()
-                    .zip(&rig.default_world_inv)
-                    .map(|(m, inv)| Mat4::from_cols_array_2d(m) * *inv),
-            );
+            let dst = world.avatar_poses.entry(owner).or_insert_with(|| {
+                // The allocation frame may already have uploaded the rest
+                // pose. Start motion history at the first evaluated pose.
+                self.palette_fresh.push(slot);
+                Vec::new()
+            });
+            std::mem::swap(dst, matrices);
         }
+        // A group of impostors can wake together after many frames with
+        // just one job. Size the spare buffers by the poses still resident,
+        // including held ones, and release excess storage after departures.
+        let residents = world.avatar_poses.len();
+        if next.len() > residents * 2 + 16 {
+            next.truncate(residents);
+        }
+        self.attachment_poses = next;
         completed
     }
 }
@@ -7925,7 +8115,9 @@ impl Scene {
     ///   lock_scale_if_joint_position the joint keeps its default scale),
     /// - LLVOAvatar::updateRootPositionAndRotation: standing/ground-sit roots
     ///   use body size and shape hover. Adjustable hover is applied live by
-    ///   object_transform_in, outside this cache (also while seated).
+    ///   object_transform_in, outside this cache (also while seated), and
+    ///   the body change of animated joints by the pose loop
+    ///   (`anim::Controller::body_size_dz`).
     ///
     /// Joint overrides never cross a control-avatar boundary. Rebuild when
     /// topology, skin metadata or appearance changes, including late assets.
@@ -7933,14 +8125,13 @@ impl Scene {
         use std::hash::{Hash, Hasher};
         let members = animesh::members(&world.objects, owner_idx);
         let mut signature = std::collections::hash_map::DefaultHasher::new();
-        let seated = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar() && o.parent_id != 0);
         for &i in &members {
             if let Some(o) = world.objects.get(i) {
                 (o.full_id, o.pcode, o.parent_id, o.extra.extended_mesh_flags).hash(&mut signature);
-                if let Some(s) = o.visual_volume().sculpt {
+                if let Some(s) = o.visual_volume().sculpt.filter(|s| s.is_mesh()) {
                     s.texture.hash(&mut signature);
-                    if let Some(skin) = self.meshes.meta(&s.texture).and_then(|m| m.skin) {
-                        (Arc::as_ptr(&skin) as usize).hash(&mut signature);
+                    if let Some(skin) = self.meshes.skin(&s.texture) {
+                        std::ptr::from_ref(skin).hash(&mut signature);
                     }
                 }
             }
@@ -7948,39 +8139,81 @@ impl Scene {
         let signature = signature.finish();
         let generation = world.appearance_generation(&owner);
         self.note_skeleton_members(owner, &members);
-        if let Some(s) = self.skeletons.get_mut(&owner)
-            && s.appearance_gen == generation
-            && s.signature == signature
-            && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner)
-        {
-            if s.members != members {
-                s.members = members;
+        let rig = &self.avatar_lib.rig;
+        let mut overrides = joint_overrides::Resolved::default();
+        let mut mesh_ids = Vec::new();
+        let mut verified = None;
+        if let Some(s) = self.skeletons.get_mut(&owner) {
+            if s.signature == Some(signature) && now.duration_since(s.at).as_secs_f32() < skeleton_max_age(&owner) {
+                if s.appearance_gen == generation {
+                    if s.members != members {
+                        s.members = members;
+                    }
+                    s.recheck = false;
+                    return (s.base.clone(), s.shape_dz);
+                }
+                // The signature includes every mesh and skin. Keep the
+                // original deadline even during continuous shape editing.
+                verified = Some(s.at);
             }
-            return (s.base.clone(), s.shape_dz);
+            overrides = std::mem::take(&mut s.overrides);
+            mesh_ids = std::mem::take(&mut s.mesh_ids);
         }
-        let rig = self.avatar_lib.rig.clone();
-        let mut overrides = joint_overrides::JointOverrides::new(&rig);
-        for &i in &members {
-            let Some(o) = world.objects.get(i) else {
-                continue;
-            };
-            if !o.visual_volume().is_mesh() {
-                continue;
+        if verified.is_none() {
+            mesh_ids.clear();
+            // Record the dependency before the skin is available. The
+            // first header may arrive several frames after the object.
+            mesh_ids.extend(members.iter().filter_map(|&i| {
+                let mesh = world.objects.get(i)?.visual_volume().sculpt.filter(|s| s.is_mesh())?;
+                Some(mesh.texture)
+            }));
+            mesh_ids.sort_unstable();
+            mesh_ids.dedup();
+            // All copies of an asset have the same override and priority.
+            // Scale locks accumulate across distinct assets independently.
+            let mut candidates = joint_overrides::JointOverrides::new(rig);
+            for &mesh in &mesh_ids {
+                if let Some(skin) = self.meshes.skin(&mesh) {
+                    candidates.add(rig, mesh, skin);
+                }
             }
-            if let Some(mesh) = o.visual_volume().sculpt
-                && let Some(skin) = self.meshes.meta(&mesh.texture).and_then(|m| m.skin)
-            {
-                overrides.add(&rig, mesh.texture, &skin);
-            }
+            overrides.update(rig, &candidates);
         }
+        let inputs = SkeletonInputs {
+            signature: Some(signature),
+            at: verified.unwrap_or(now),
+            members,
+            mesh_ids,
+            overrides,
+        };
+        self.rebuild_shape(world, owner, owner_idx, generation, inputs)
+    }
+
+    fn rebuild_shape(
+        &mut self,
+        world: &World,
+        owner: Uuid,
+        owner_idx: usize,
+        generation: u64,
+        inputs: SkeletonInputs,
+    ) -> (Arc<anim::SkeletonBase>, f32) {
+        let SkeletonInputs {
+            signature,
+            at,
+            members,
+            mesh_ids,
+            overrides,
+        } = inputs;
+        let rig = &self.avatar_lib.rig;
+        let seated = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar() && o.parent_id != 0);
         let avatar = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar());
         let mut physics = None;
         let (mut local_pos, mut scale, hover) = if avatar {
             let values = world.visual_params(&owner).unwrap_or(&[]);
-            let s = self.avatar_lib.shape_params.shape(values, &rig);
+            let params = &self.avatar_lib.shape_params;
+            let (s, effective) = params.shape_and_weights(values, rig);
             if let Some(physics_rig) = &self.physics_rig {
-                let weights = self.avatar_lib.shape_params.effective_weights(values);
-                physics = body_physics::Params::from_weights(physics_rig, &weights, s.male).map(Arc::new);
+                physics = body_physics::Params::from_lookup(physics_rig, effective, s.male).map(Arc::new);
             }
             (s.local_pos, s.scale, s.hover)
         } else {
@@ -7988,29 +8221,29 @@ impl Scene {
         };
         // Server baking derives the standing agent size from the wearables,
         // before local mesh joint overrides; it never sees those mesh assets.
-        let neutral_body_height = if avatar {
-            shape::body_size(&rig, &local_pos, &scale).1
-        } else {
-            0.0
-        };
-        overrides.apply(&rig, &mut local_pos, &mut scale);
+        let neutral_body_height = if avatar { shape::body_size(rig, &local_pos, &scale).1 } else { 0.0 };
+        overrides.apply(rig, &mut local_pos, &mut scale);
         let (shape_dz, neutral_root_height) = if avatar {
-            let (pelvis_to_foot, height) = shape::body_size(&rig, &local_pos, &scale);
-            let standing = hover + overrides.pelvis_fixup() - (0.5 * height - pelvis_to_foot);
+            let (pelvis_to_foot, height) = shape::body_size(rig, &local_pos, &scale);
+            let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
             // Neutral geometry and the physical centre share one coordinate
             // frame, including arbitrary mesh pelvis translations. Seating
             // changes only the live rendered root, never this standing model.
             (if seated { 0.0 } else { standing }, local_pos[rig.pelvis].z - standing)
         } else {
-            (overrides.pelvis_fixup(), 0.0)
+            (overrides.pelvis_fixup, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         self.skeletons.insert(
             owner,
             AvatarSkeleton {
-                at: now,
+                at,
                 appearance_gen: generation,
                 signature,
+                mesh_ids,
+                overrides,
+                recheck: false,
+                reindex: false,
                 base: base.clone(),
                 shape_dz,
                 neutral_root_height,
@@ -8115,48 +8348,82 @@ impl Scene {
     /// Note which objects a skeleton is made of (its previous members that
     /// left are forgotten).
     fn note_skeleton_members(&mut self, owner: Uuid, members: &[usize]) {
-        if let Some(s) = self.skeletons.get(&owner) {
+        if let Some(s) = self.skeletons.get_mut(&owner) {
             if s.members == members {
-                return;
-            }
-            for i in &s.members {
-                if self.skeleton_member_of.get(i) == Some(&owner) {
-                    self.skeleton_member_of.remove(i);
+                if !s.reindex {
+                    return;
+                }
+            } else {
+                for i in &s.members {
+                    if self.skeleton_member_of.get(i) == Some(&owner) {
+                        self.skeleton_member_of.remove(i);
+                    }
                 }
             }
+            s.reindex = false;
         }
         for &i in members {
-            self.skeleton_member_of.insert(i, owner);
+            if let Some(previous) = self.skeleton_member_of.insert(i, owner)
+                && previous != owner
+                && let Some(s) = self.skeletons.get_mut(&previous)
+            {
+                // A held wearer can get this whole subtree back before
+                // its next pose. Its member list will look unchanged.
+                s.recheck = true;
+                s.reindex = true;
+            }
         }
     }
 
-    /// Skeleton owners whose rest skeleton may have changed since the last
-    /// frame (None: any of them): the owners, old and new, of the objects
-    /// changed or removed since (their shape, links, meshes), or all of them
-    /// when mesh metadata arrived. The others keep their cached skeleton
-    /// without hashing their members again (still rebuilt every 2 s and on
-    /// a new appearance). Poses run before the sync takes these lists.
-    fn changed_skeletons(&mut self, world: &World) -> Option<std::collections::HashSet<Uuid>> {
-        if self.meshes.meta_generation != self.skeleton_meta_gen {
-            self.skeleton_meta_gen = self.meshes.meta_generation;
-            return None;
-        }
-        let mut changed = std::collections::HashSet::new();
-        for &idx in world.objects.touched().iter().chain(&world.objects.removed_slots) {
-            if let Some(&owner) = self.skeleton_member_of.get(&idx) {
-                changed.insert(owner);
+    /// Poses run before the sync takes the object changes. Keep each
+    /// invalidation until the next evaluation, even if an impostor holds
+    /// its pose for several frames. Unrelated mesh arrivals need no walk
+    /// of the attachment trees and no hashing of their members.
+    fn mark_changed_skeletons(&mut self, world: &World) {
+        let changed = &mut self.meshes.changed_meta;
+        if !changed.is_empty() {
+            for s in self.skeletons.values_mut().filter(|s| s.signature.is_some()) {
+                let affected = if changed.len() < s.mesh_ids.len() {
+                    changed.iter().any(|id| s.mesh_ids.binary_search(id).is_ok())
+                } else {
+                    s.mesh_ids.iter().any(|id| changed.contains(id))
+                };
+                if affected {
+                    // A local replacement can reuse both the UUID and the
+                    // allocation of its skin. A pending object check alone
+                    // would then accept the old signature, even after a hold.
+                    s.signature = None;
+                    s.recheck = true;
+                }
             }
-            if let Some((owner, _)) = Self::skeleton_owner(world, idx) {
-                changed.insert(owner);
+            changed.clear();
+        }
+        // A reparenting can change both owners' overrides.
+        for &idx in world.objects.skeleton_changes().chain(&world.objects.removed_slots) {
+            if let Some(owner) = self.skeleton_member_of.get(&idx)
+                && let Some(s) = self.skeletons.get_mut(owner)
+            {
+                s.recheck = true;
+            }
+            if let Some((owner, _)) = Self::skeleton_owner(world, idx)
+                && let Some(s) = self.skeletons.get_mut(&owner)
+            {
+                s.recheck = true;
             }
         }
-        Some(changed)
     }
 }
 
 /// One skeleton's pose of the frame: palette slot, motions, rest skeleton,
 /// owner, pose clock and body physics.
-type PoseWork = (usize, anim::Controller, Arc<anim::SkeletonBase>, Uuid, Instant, Option<PhysicsJob>);
+type PoseWork = (
+    usize,
+    Box<anim::Controller>,
+    Arc<anim::SkeletonBase>,
+    Uuid,
+    Instant,
+    Option<PhysicsJob>,
+);
 
 /// One avatar's body physics, run with its pose.
 struct PhysicsJob {
@@ -8180,15 +8447,37 @@ impl PhysicsJob {
                 self.state.update(physics_rig, &self.params, now, [chest, pelvis]);
             }
         }
-        let mut offsets = Vec::with_capacity(4);
+        // Reuse the collision volume scratch on the worker that poses
+        // this avatar. A nested evaluation gets its own empty buffer.
+        thread_local! {
+            static OFFSETS: std::cell::Cell<Vec<(usize, Vec3)>> = const { std::cell::Cell::new(Vec::new()) };
+        }
+        let mut offsets = OFFSETS.take();
         self.state.offsets(physics_rig, &self.params, &mut offsets);
         body_physics::apply(rig, &offsets, palette);
+        OFFSETS.set(offsets);
     }
+}
+
+/// The attachment inputs to one rest skeleton, unchanged between
+/// interpolation steps until a dependency changes or expires.
+struct SkeletonInputs {
+    signature: Option<u64>,
+    at: Instant,
+    members: Vec<usize>,
+    mesh_ids: Vec<Uuid>,
+    overrides: joint_overrides::Resolved,
 }
 
 /// Cached rest skeleton of one skeleton owner.
 struct AvatarSkeleton {
-    signature: u64,
+    signature: Option<u64>,
+    /// Sorted unique mesh IDs, including skins that have not arrived.
+    mesh_ids: Vec<Uuid>,
+    overrides: joint_overrides::Resolved,
+    recheck: bool,
+    /// A different skeleton claimed at least one of our object slots.
+    reindex: bool,
     at: Instant,
     appearance_gen: u64,
     base: Arc<anim::SkeletonBase>,
@@ -8553,6 +8842,50 @@ mod tests {
         assert!(worn_error_budgets(4.0, 1080.0)[2] > metres[2]);
     }
 
+    #[test]
+    fn dense_skin_products_cover_the_used_prefix_across_faces() {
+        let face = |vertex_count| {
+            Some(MeshAlloc {
+                vertex_count,
+                vertex_offset: 0,
+                index_count: 3,
+                index_offset: 0,
+            })
+        };
+        let bound = |joint| animesh::JointBounds {
+            joint,
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+        };
+        let mut geom = GpuGeom {
+            faces: vec![face(32768), None],
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+            joint_bounds: vec![bound(2)],
+            pick_faces: Vec::new(),
+        };
+        assert_eq!(geom.prepared_joints(206), None);
+        geom.faces.push(face(32768));
+        assert_eq!(geom.prepared_joints(206), Some(3));
+        assert_eq!(geom.prepared_joints(2), None);
+        geom.joint_bounds = vec![bound(0)];
+        assert_eq!(geom.prepared_joints(1), Some(1));
+        geom.joint_bounds = vec![bound(255), bound(0)];
+        assert_eq!(geom.prepared_joints(256), Some(256));
+        assert_eq!(geom.prepared_joints(257), None);
+        geom.joint_bounds = vec![bound(0), bound(10), bound(6)];
+        assert_eq!(geom.prepared_joints(206), Some(11));
+        geom.faces = vec![face(1024)];
+        assert_eq!(geom.prepared_joints(206), Some(11));
+        assert_eq!(geom.prepared_joints(12), Some(11));
+        geom.joint_bounds.push(bound(205));
+        assert_eq!(geom.prepared_joints(206), None);
+        geom.faces = vec![face(206 * 48)];
+        assert_eq!(geom.prepared_joints(206), Some(206));
+        geom.joint_bounds.clear();
+        assert_eq!(geom.prepared_joints(12), None);
+    }
+
     /// At exit the geometries are let go, not freed on the main thread (the
     /// count would fall back to the test's own copy).
     #[test]
@@ -8899,6 +9232,24 @@ mod tests {
             legacy_mask,
             "removed PBR maps preserve the legacy texture-entry visibility"
         );
+        world.gltf_overrides.remove(&key);
+        let object = world.objects.get_mut(att).unwrap();
+        object.extra.render_materials = vec![(0, Uuid::nil()), (0, asset), (1, asset), (255, asset)];
+        object.render.blinn_phong_faces = 1 << 1;
+        assert_eq!(scene.bom_mask(&world, avatar), legacy_mask, "first entry, preview and bounds");
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.blinn_phong_faces = 0;
+        object
+            .render
+            .local_appearance
+            .insert(Some(1), crate::world::objects::LocalAppearance::Texture(maps[2].2));
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask | (1 << maps[2].0),
+            "local texture replaces PBR"
+        );
+        world.objects.get_mut(att).unwrap().render.local_appearance.clear();
+        assert_eq!(scene.bom_mask(&world, avatar), expected);
     }
 
     #[test]
@@ -9128,6 +9479,272 @@ mod tests {
         assert_eq!(posed(&mut scene, 64), 1);
         scene.watched.clear();
         assert_eq!(posed(&mut scene, 80), 0);
+    }
+
+    #[test]
+    fn gliding_body_and_skeleton_use_the_values_of_their_own_step() {
+        use std::time::Duration;
+
+        let (mut world, [idx, _, _]) = posed_attachment();
+        let id = world.objects.get(idx).unwrap().full_id;
+        let lib = world.avatar_lib.clone();
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(id);
+        let start = Instant::now();
+        let params = &lib.shape_params;
+        let from = params.values_with(&[(33, 0.1), (80, 0.0)]);
+        let to = params.values_with(&[(33, 0.9), (80, 1.0)]);
+        world.shape_tweens.start(id, from, to, start);
+        for ms in [0, 40, 100, 160, 200, 320, 400, 640, 700] {
+            let now = start + Duration::from_millis(ms);
+            let expected = params.shape(world.visual_params(&id).unwrap_or(&[]), &lib.rig);
+            scene.update_poses(&mut world, Vec3::ZERO, now);
+            world.objects.take_touched(&mut Vec::new());
+            let base = &scene.skeletons[&id].base;
+            assert_eq!(base.local_pos, expected.local_pos);
+            assert_eq!(base.scale, expected.scale);
+            // The application advances before the body is synchronized.
+            world.shape_tweens.step(now);
+            let mut shown = params.effective_weights(world.visual_params(&id).unwrap_or(&[]));
+            shown.insert(default_motions::RELAXED_HANDS, 1.0);
+            assert_eq!(scene.body_part_weights(&world, id), shown);
+            // An extra appearance change before poses invalidates this step.
+            if ms == 160 {
+                world.shape_tweens.step(now + Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[test]
+    fn attachment_poses_follow_their_owner_through_holds_and_palette_reuse() {
+        use std::time::Duration;
+
+        let lib = Arc::new(AvatarLibrary::load());
+        let rig = lib.rig.clone();
+        let mut world = World::new(lib.clone());
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        // Enough jobs to use the parallel path, with distinct shapes.
+        // The last resident starts without a palette.
+        let ids: [Uuid; 11] = std::array::from_fn(|i| Uuid::from_u128(0xa600 + i as u128));
+        let waiting = ids[10];
+        world.agent_id = ids[0];
+        world.apply(NetEvent::MainRegionChanged { handle: 1 });
+        for (i, &id) in ids.iter().enumerate() {
+            let mut avatar = crate::demo::action_avatar(false);
+            avatar.full_id = id;
+            avatar.local_id += i as u32;
+            world.objects.upsert(1, avatar);
+            world.apply(NetEvent::Appearance(aurora_net::AvatarAppearance {
+                avatar_id: id,
+                texture_entry: None,
+                visual_params: lib.shape_params.values_with(&[(33, i as f32 * 0.1)]),
+                cof_version: 1,
+                appearance_version: 1,
+                hover_height: 0.0,
+                attachments: Vec::new(),
+            }));
+            if id != waiting {
+                scene.palette_base(id);
+            }
+        }
+        let start = Instant::now();
+        let frame = |scene: &mut Scene, world: &mut World, ms: u64, count: usize| {
+            scene.update_poses(world, Vec3::ZERO, start + Duration::from_millis(ms));
+            assert_eq!(world.avatar_poses.len(), count);
+            // Reference the final palette by owner, independent of job order.
+            for (id, pose) in &world.avatar_poses {
+                let base = scene.palette_of(id).expect("pose without a palette") as usize;
+                assert_eq!(pose.len(), rig.len());
+                for (j, (&got, &inv)) in pose.iter().zip(&rig.default_world_inv).enumerate() {
+                    let expected = Mat4::from_cols_array_2d(&scene.palettes[base + j]) * inv;
+                    assert_eq!(
+                        got.to_cols_array().map(f32::to_bits),
+                        expected.to_cols_array().map(f32::to_bits),
+                        "{id} joint {j}"
+                    );
+                }
+            }
+        };
+        world.avatar_studio = true;
+        scene.studio_pose = crate::avatar_studio::Pose::A;
+        scene.studio_hover_height = 0.25;
+        frame(&mut scene, &mut world, 0, 10);
+        assert_eq!(world.avatar_studio_lift, 0.25);
+        assert!(!world.avatar_poses.contains_key(&waiting));
+        world.avatar_studio = false;
+
+        // Holding the first remote owner shifts the following jobs forward.
+        let held = *scene.palette_slots.keys().find(|&&id| id != world.agent_id).unwrap();
+        let saved = world.avatar_poses[&held].clone();
+        let idx = world.objects.index_of_uuid(&held).unwrap();
+        let base = scene.palette_of(&held).unwrap();
+        scene.far_avatars.insert(
+            idx,
+            impostors::Far {
+                idx,
+                center: Vec3::ZERO,
+                distance: 50.0,
+                in_view: false,
+                silhouette: false,
+            },
+        );
+        frame(&mut scene, &mut world, 16, 10);
+        assert_eq!(world.avatar_studio_lift, 0.0);
+        if impostors::pose_every_frame() {
+            assert_eq!(scene.stats.posed, 10);
+        } else {
+            assert_eq!(scene.stats.posed, 9);
+            assert_eq!(world.avatar_poses[&held], saved);
+            assert!(world.avatar_shape_dz.contains_key(&held));
+            scene.reset_skeleton(held, false);
+            frame(&mut scene, &mut world, 32, 10);
+            assert!(!world.avatar_shape_dz.contains_key(&held));
+            assert_eq!(world.avatar_poses[&held], saved);
+        }
+        scene.far_avatars.clear();
+        frame(&mut scene, &mut world, 48, 10);
+        assert!(world.avatar_shape_dz.contains_key(&held));
+
+        world.objects.remove_idx(idx);
+        scene.last_palette_gc = Instant::now() - Duration::from_secs(3);
+        frame(&mut scene, &mut world, 64, 9);
+        assert!(!world.avatar_poses.contains_key(&held));
+        assert!(!scene.skeletons.contains_key(&held));
+        assert_eq!(scene.palette_base(waiting), base);
+        let first = base as usize;
+        let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        for (i, m) in rest.iter().enumerate() {
+            assert_eq!(scene.palettes[first + i], m.to_cols_array_2d());
+        }
+        assert_eq!(scene.palettes[first + rig.len()], Mat4::IDENTITY.to_cols_array_2d());
+        assert_eq!(scene.palettes[first + live_morphs::WEIGHTS], [[0.0; 4]; 4]);
+        // Sync consumes the allocation before the next update_poses.
+        scene.palette_fresh.clear();
+        frame(&mut scene, &mut world, 80, 10);
+        assert_eq!(scene.palette_fresh, [first / anim::PALETTE_JOINTS]);
+        assert_ne!(world.avatar_poses[&waiting], saved);
+    }
+
+    #[test]
+    fn held_impostors_keep_attachment_buffers_until_they_leave() {
+        use std::time::Duration;
+
+        if impostors::pose_every_frame() {
+            return;
+        }
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        let ids: [Uuid; 24] = std::array::from_fn(|i| Uuid::from_u128(0xa700 + i as u128));
+        world.agent_id = ids[0];
+        world.apply(NetEvent::MainRegionChanged { handle: 1 });
+        for (i, &id) in ids.iter().enumerate() {
+            let mut avatar = crate::demo::action_avatar(false);
+            avatar.full_id = id;
+            avatar.local_id = 15000 + i as u32;
+            world.objects.upsert(1, avatar);
+            scene.palette_base(id);
+        }
+        let start = Instant::now();
+        let frame = |scene: &mut Scene, world: &mut World, ms| {
+            scene.update_poses(world, Vec3::ZERO, start + Duration::from_millis(ms));
+        };
+        // Fill both sets of buffers, then hold all but the local avatar.
+        frame(&mut scene, &mut world, 0);
+        frame(&mut scene, &mut world, 16);
+        for id in &ids[1..] {
+            let idx = world.objects.index_of_uuid(id).unwrap();
+            scene.far_avatars.insert(
+                idx,
+                impostors::Far {
+                    idx,
+                    center: Vec3::ZERO,
+                    distance: 60.0,
+                    in_view: false,
+                    silhouette: false,
+                },
+            );
+        }
+        frame(&mut scene, &mut world, 32);
+        assert_eq!(scene.stats.posed, 1);
+        assert_eq!(scene.attachment_poses.len(), ids.len());
+        assert!(scene.attachment_poses.iter().all(|v| v.capacity() >= lib.rig.len()));
+        // At this distance every remote pose is due after 0.95 seconds.
+        frame(&mut scene, &mut world, 1016);
+        assert_eq!(scene.stats.posed, ids.len());
+        for id in &ids {
+            let base = scene.palette_of(id).unwrap() as usize;
+            for (j, inv) in lib.rig.default_world_inv.iter().enumerate() {
+                let expected = Mat4::from_cols_array_2d(&scene.palettes[base + j]) * *inv;
+                assert_eq!(
+                    world.avatar_poses[id][j].to_cols_array().map(f32::to_bits),
+                    expected.to_cols_array().map(f32::to_bits)
+                );
+            }
+        }
+        for id in &ids[1..] {
+            let idx = world.objects.index_of_uuid(id).unwrap();
+            world.objects.remove_idx(idx);
+        }
+        frame(&mut scene, &mut world, 1032);
+        assert_eq!(world.avatar_poses.len(), 1);
+        assert_eq!(scene.attachment_poses.len(), 1);
+    }
+
+    #[test]
+    fn interpolation_keeps_its_attachment_deadline_and_sees_replacements() {
+        use aurora_prim::params::{LL_SCULPT_TYPE_MESH, SculptParams};
+        use std::time::Duration;
+
+        let (mut world, [idx, _, child]) = posed_attachment();
+        let lib = world.avatar_lib.clone();
+        let id = world.objects.get(idx).unwrap().full_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(id);
+        let joint = lib.rig.names["mHipLeft"];
+        let texture = Uuid::from_u128(42);
+        world.objects.get_mut(child).unwrap().volume.sculpt = Some(SculptParams {
+            texture,
+            sculpt_type: LL_SCULPT_TYPE_MESH,
+        });
+        let skin = |offset| aurora_assets::SkinInfo {
+            joint_names: vec!["mHipLeft".into()],
+            inverse_bind: vec![Mat4::IDENTITY],
+            alt_inverse_bind: vec![Mat4::from_translation(offset)],
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let first = Vec3::new(0.1, 0.12, -0.1);
+        let replacement = Vec3::new(0.2, 0.1, -0.2);
+        scene.meshes.insert_demo_skin(texture, skin(first));
+        let pose = |scene: &mut Scene, world: &mut World, ms: u64| {
+            let now = start + Duration::from_millis(ms);
+            world.shape_tweens.step(now);
+            scene.update_poses(world, Vec3::ZERO, now);
+            world.objects.take_touched(&mut Vec::new());
+            let s = &scene.skeletons[&id];
+            assert!(s.members.contains(&child));
+            let current = s.base.local_pos[joint];
+            (s.at, current)
+        };
+        let a = lib.shape_params.values_with(&[(33, 0.0)]);
+        let b = lib.shape_params.values_with(&[(33, 1.0)]);
+        world.shape_tweens.start(id, a.clone(), b.clone(), start);
+        assert_eq!(pose(&mut scene, &mut world, 0), (start, first));
+        let members = scene.skeletons[&id].members.as_ptr();
+        assert_eq!(pose(&mut scene, &mut world, 64), (start, first));
+        assert_eq!(scene.skeletons[&id].members.as_ptr(), members);
+        // A skin arrives at the same UUID without a linkset update.
+        scene.meshes.insert_demo_skin(texture, skin(replacement));
+        let arrival = start + Duration::from_millis(128);
+        assert_eq!(pose(&mut scene, &mut world, 128), (arrival, replacement));
+        assert_eq!(pose(&mut scene, &mut world, 190), (arrival, replacement));
+        world.objects.get_mut(child).unwrap().volume.sculpt = None;
+        let changed = pose(&mut scene, &mut world, 230);
+        assert_ne!(changed.1, replacement);
+        assert!(!scene.skeletons[&id].mesh_ids.contains(&texture));
+        world.shape_tweens.start(id, b, a, start + Duration::from_secs(4));
+        assert_eq!(pose(&mut scene, &mut world, 4080).0, start + Duration::from_millis(4080));
     }
 
     #[test]
@@ -9944,12 +10561,38 @@ mod tests {
         scene.skeleton_of(&world, avatar_id, avatar, now);
         let mut drained = Vec::new();
         world.objects.take_touched(&mut drained);
-        let changed = |scene: &mut Scene, world: &World| scene.changed_skeletons(world).expect("no new mesh");
-        assert!(changed(&mut scene, &world).is_empty());
+        let changed = |scene: &mut Scene, world: &World| {
+            scene.mark_changed_skeletons(world);
+            scene.skeletons[&avatar_id].recheck
+        };
+        assert!(!changed(&mut scene, &world));
+        // A simulator move needs a new world placement and pose but no
+        // traversal of the clothes attached to the same skeleton.
+        let o = world.objects.get(avatar).unwrap();
+        let report = aurora_net::objects::TerseUpdate {
+            local_id: o.key.local_id,
+            state: o.state,
+            is_avatar: true,
+            foot_plane: None,
+            position: o.position + Vec3::Y,
+            velocity: Vec3::X,
+            acceleration: Vec3::ZERO,
+            rotation: Quat::from_rotation_z(0.35),
+            angular_velocity: Vec3::ZERO,
+            texture_entry: None,
+        };
+        world.objects.apply_terse(avatar, &report);
+        assert!(world.objects.touched().contains(&avatar));
+        assert!(!changed(&mut scene, &world));
         // a prim of an attachment updated
         world.objects.touch(child);
-        assert!(changed(&mut scene, &world).contains(&avatar_id));
+        assert!(changed(&mut scene, &world));
         world.objects.take_touched(&mut drained);
+        // The next pose can be several frames away. Only checking the
+        // signature clears the pending invalidation.
+        assert!(changed(&mut scene, &world));
+        scene.skeleton_of(&world, avatar_id, avatar, now);
+        assert!(!changed(&mut scene, &world));
         // the hat dropped on the ground: its old owner is checked again
         let region = world.objects.get(hat).expect("hat").key.region;
         let mut u = crate::demo::action_avatar(false);
@@ -9958,14 +10601,121 @@ mod tests {
         u.full_id = world.objects.get(hat).expect("hat").full_id;
         u.parent_id = 0;
         world.objects.upsert(region, u);
-        assert!(changed(&mut scene, &world).contains(&avatar_id));
+        assert!(changed(&mut scene, &world));
         world.objects.take_touched(&mut drained);
-        // mesh metadata arrived: every skeleton
-        scene
-            .meshes
-            .insert_demo_skin(crate::demo::ANIMESH_MESH, aurora_assets::SkinInfo::default());
-        assert!(scene.changed_skeletons(&world).is_none());
-        assert!(changed(&mut scene, &world).is_empty());
+        scene.skeleton_of(&world, avatar_id, avatar, now);
+        // An unrelated asset coming in does not invalidate this skeleton.
+        scene.meshes.insert_demo_skin(Uuid::new_v4(), aurora_assets::SkinInfo::default());
+        assert!(!changed(&mut scene, &world));
+    }
+
+    #[test]
+    fn held_wearer_recovers_ownership_of_a_returning_linkset() {
+        let (mut world, [avatar, hat, child]) = posed_attachment();
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let owner = world.objects.get(avatar).unwrap().full_id;
+        let control = world.objects.get(hat).unwrap().full_id;
+        let flags = world.objects.get(hat).unwrap().extra.extended_mesh_flags;
+        let now = Instant::now();
+        let (before, _) = scene.skeleton_of(&world, owner, avatar, now);
+        world.objects.take_touched(&mut Vec::new());
+
+        // The linkset gets its own skeleton, then rejoins the wearer
+        // before the wearer's next pose. Only the root was touched.
+        world.objects.get_mut(hat).unwrap().extra.extended_mesh_flags = Some(aurora_prim::extra::EXTENDED_MESH_ANIMATED);
+        scene.mark_changed_skeletons(&world);
+        world.objects.take_touched(&mut Vec::new());
+        scene.skeleton_of(&world, control, hat, now);
+        assert_eq!(scene.skeleton_member_of[&child], control);
+        world.objects.get_mut(hat).unwrap().extra.extended_mesh_flags = flags;
+        scene.mark_changed_skeletons(&world);
+        world.objects.take_touched(&mut Vec::new());
+        let (after, _) = scene.skeleton_of(&world, owner, avatar, now);
+        assert!(Arc::ptr_eq(&before, &after));
+        assert_eq!(scene.skeleton_member_of[&child], owner);
+        assert!(!scene.skeletons[&owner].recheck);
+
+        world.objects.remove_idx(child);
+        scene.mark_changed_skeletons(&world);
+        assert!(scene.skeletons[&owner].recheck);
+    }
+
+    #[test]
+    fn changing_a_mesh_to_a_sculpt_with_the_same_id_removes_its_overrides() {
+        use aurora_prim::params::{LL_SCULPT_TYPE_MESH, LL_SCULPT_TYPE_SPHERE, SculptParams};
+
+        let (mut world, [avatar, _, child]) = posed_attachment();
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let owner = world.objects.get(avatar).unwrap().full_id;
+        let joint = world.avatar_lib.rig.names["mHipLeft"];
+        let now = Instant::now();
+        let (rest, _) = scene.skeleton_of(&world, owner, avatar, now);
+        let texture = Uuid::from_u128(123);
+        let moved = Vec3::new(0.1, 0.12, -0.1);
+        scene.meshes.insert_demo_skin(
+            texture,
+            aurora_assets::SkinInfo {
+                joint_names: vec!["mHipLeft".into()],
+                inverse_bind: vec![Mat4::IDENTITY],
+                alt_inverse_bind: vec![Mat4::from_translation(moved)],
+                ..Default::default()
+            },
+        );
+        let sculpt = |sculpt_type| Some(SculptParams { texture, sculpt_type });
+        world.objects.get_mut(child).unwrap().volume.sculpt = sculpt(LL_SCULPT_TYPE_MESH);
+        let (mesh, _) = scene.skeleton_of(&world, owner, avatar, now);
+        assert_eq!(mesh.local_pos[joint], moved);
+        world.objects.get_mut(child).unwrap().volume.sculpt = sculpt(LL_SCULPT_TYPE_SPHERE);
+        let (plain, _) = scene.skeleton_of(&world, owner, avatar, now);
+        assert_eq!(plain.local_pos[joint], rest.local_pos[joint]);
+    }
+
+    #[test]
+    fn late_skin_marks_all_wearers_until_their_next_pose() {
+        use aurora_prim::params::{LL_PCODE_VOLUME, LL_SCULPT_TYPE_MESH, SculptParams};
+
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        let mut scene = Scene::new(Default::default(), lib);
+        let now = Instant::now();
+        let shared = Uuid::from_u128(0x55);
+        let owners = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
+        for (i, &id) in owners.iter().enumerate() {
+            let mut avatar = crate::demo::action_avatar(false);
+            avatar.full_id = id;
+            let parent = 700 + i as u32;
+            avatar.local_id = parent;
+            let idx = world.objects.upsert(1, avatar);
+            for k in 0..3 {
+                let mut piece = crate::demo::action_avatar(false);
+                piece.pcode = LL_PCODE_VOLUME;
+                piece.local_id = 1000 + 10 * i as u32 + k;
+                piece.full_id = Uuid::from_u128(u128::from(piece.local_id));
+                piece.parent_id = parent;
+                piece.volume.sculpt = Some(SculptParams {
+                    texture: if i < 2 && k < 2 { shared } else { Uuid::new_v4() },
+                    sculpt_type: LL_SCULPT_TYPE_MESH,
+                });
+                world.objects.upsert(1, piece);
+            }
+            scene.skeleton_of(&world, id, idx, now);
+        }
+        world.objects.take_touched(&mut Vec::new());
+        let pending = |scene: &Scene| owners.map(|id| scene.skeletons[&id].recheck);
+        assert_eq!(scene.skeletons[&owners[0]].mesh_ids.len(), 2);
+        scene.meshes.insert_demo_skin(shared, aurora_assets::SkinInfo::default());
+        scene.mark_changed_skeletons(&world);
+        assert_eq!(pending(&scene), [true, true, false]);
+        let before = scene.skeleton_base(&owners[0]).unwrap();
+        let first = world.objects.index_of_uuid(&owners[0]).unwrap();
+        let (after, _) = scene.skeleton_of(&world, owners[0], first, now);
+        assert!(!Arc::ptr_eq(&before, &after));
+        scene.mark_changed_skeletons(&world);
+        assert_eq!(pending(&scene), [false, true, false]);
+        scene.meshes.remove_local(&shared);
+        scene.meshes.insert_demo_skin(Uuid::new_v4(), aurora_assets::SkinInfo::default());
+        scene.mark_changed_skeletons(&world);
+        assert_eq!(pending(&scene), [true, true, false]);
     }
 
     pub(in crate::scene) fn test_face(p: Pass, glow: bool) -> FaceDraw {
@@ -10016,7 +10766,7 @@ mod tests {
                 };
                 let mut solid = Vec::new();
                 let mut prims = OutlinePrims::default();
-                g.collect_outline(false, true, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
+                g.collect_outline(None, false, true, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
                 assert_eq!(prims.prims.len(), usize::from(independent));
                 assert_eq!(prims.draws.len(), usize::from(independent));
                 assert_eq!(solid.len(), usize::from(!independent));
@@ -10489,6 +11239,7 @@ mod tests {
             .collect();
         let palettes: Vec<[[f32; 4]; 4]> = anchor_at.iter().map(|t| Mat4::from_translation(*t).to_cols_array_2d()).collect();
         let mut gpu: Vec<ObjGpu> = (0..n).map(|_| ObjGpu::default()).collect();
+        let mut refs = vec![None; n];
         for (i, g) in gpu.iter_mut().enumerate() {
             g.center = eye + Vec3::new(rand(400) as f32 - 200.0, rand(400) as f32 - 200.0, rand(60) as f32 - 30.0);
             g.radius = 0.02 + rand(400) as f32 * 0.01;
@@ -10503,7 +11254,7 @@ mod tests {
                     // placed by the GPU: the table holds its sphere
                     // relative to the anchor
                     let matrix = rand(anchor_at.len() as u32);
-                    g.anchor = Some(anchors::AnchorRef { wearer, slot: 1, matrix });
+                    refs[i] = Some(anchors::AnchorRef { wearer, slot: 1, matrix });
                     g.local_center = g.center - anchor_at[matrix as usize];
                 }
             }
@@ -10512,7 +11263,6 @@ mod tests {
             g.skeleton_owner = (rand(10) == 0).then(Uuid::new_v4);
             let faces = rand(3) as usize;
             g.faces = (0..faces).map(|_| test_face(passes[rand(6) as usize], false)).collect();
-            let _ = i;
         }
         let full: Vec<bool> = (0..n).map(|i| gpu[i].is_avatar && rand(3) != 0).collect();
         let complex: Vec<bool> = (0..n).map(|i| gpu[i].is_avatar && rand(5) == 0).collect();
@@ -10569,7 +11319,7 @@ mod tests {
         frame.probe = frame.water;
         frame.probe_eye = [0.0, 0.0, 0.0, 1e9];
         frame.sizes[1] = n as u32;
-        let objects: Vec<CullObject> = gpu.iter().enumerate().map(|(i, g)| g.cull_object(i)).collect();
+        let objects: Vec<CullObject> = gpu.iter().enumerate().map(|(i, g)| g.cull_object(i, refs[i])).collect();
         let spheres = aurora_render::gpu_cull::world_spheres(&objects, &palettes, &[], &[]);
         let mut faces = Vec::new();
         let mut owner = Vec::new();

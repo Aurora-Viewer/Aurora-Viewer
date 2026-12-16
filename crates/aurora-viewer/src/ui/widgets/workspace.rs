@@ -31,11 +31,12 @@ pub(crate) fn inventory_item_label(
     sense: Sense,
     bold: bool,
 ) -> egui::Response {
-    inventory_item_label_tagged(ui, label, selected, sense, bold, None)
+    inventory_item_label_tagged(ui, label, selected, sense, bold, &[])
 }
 
-/// `inventory_item_label` with a row tag (`paint_row_tag`), such as "Worn" (active),
-/// in the room `reserve_row_tag` left in `label` before the character `at`.
+/// `inventory_item_label` with row tags (`paint_row_tag`), such as "Worn"
+/// (active) or "Link", each in the room `reserve_row_tag` left in `label`
+/// before its character `at`.
 ///
 /// `bold` says the label's first section is a bold name (`embolden`): when
 /// the interface font has no semi-bold face, that name is painted a second
@@ -46,7 +47,7 @@ pub(crate) fn inventory_item_label_tagged(
     selected: bool,
     sense: Sense,
     bold: bool,
-    tag: Option<(&Palette, &str, usize, bool)>,
+    tags: &[(&Palette, &str, usize, bool)],
 ) -> egui::Response {
     inventory_spacing(ui);
     let bold_name = bold
@@ -54,11 +55,16 @@ pub(crate) fn inventory_item_label_tagged(
         .flatten()
         .and_then(|offset| Some((offset, faux_bold_name(ui, &label)?)));
     let text_id = egui::IdSalt::new("label");
-    let tag = tag.map(|(p, text, at, active)| {
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(label.clone()));
-        let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        (p, text, x - row_tag_width(ui, text), active)
-    });
+    let galley = (!tags.is_empty()).then(|| ui.fonts_mut(|fonts| fonts.layout_job(label.clone())));
+    let tags: Vec<_> = galley
+        .iter()
+        .flat_map(|galley| {
+            tags.iter().map(|&(p, text, at, active)| {
+                let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+                (p, text, x - row_tag_width(ui, text), active)
+            })
+        })
+        .collect();
     ui.add_sized([ui.available_width(), 20.0], |ui: &mut egui::Ui| {
         let response = egui::Button::selectable(selected, "")
             .left_text(egui::Atom::from(label).atom_id(text_id))
@@ -72,8 +78,10 @@ pub(crate) fn inventory_item_label_tagged(
             let color = ui.visuals().text_color();
             ui.painter().galley(rect.min + offset, name, color);
         }
-        if let Some(((p, text, x, active), rect)) = tag.zip(response.rect(text_id)) {
-            paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+        if let Some(rect) = response.rect(text_id) {
+            for (p, text, x, active) in tags {
+                paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+            }
         }
         response.response
     })
@@ -1078,7 +1086,7 @@ mod tests {
                         embolden(ui, &mut label.sections[0].format);
                         let at = reserve_row_tag(ui, &mut label, "Worn", &p);
                         label.append(" C M T", 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.0), p.muted));
-                        inventory_item_label_tagged(ui, label, false, Sense::click(), true, Some((&p, "Worn", at, true)));
+                        inventory_item_label_tagged(ui, label, false, Sense::click(), true, &[(&p, "Worn", at, true)]);
                     },
                 );
                 // Headless tests do not submit texture uploads to a renderer.
@@ -1113,6 +1121,78 @@ mod tests {
             );
             assert!((bold.pos.y - label.pos.y).abs() < 0.001, "same baseline at {ppp}");
         }
+    }
+
+    /// #5102: a worn link's two tags (Link, then Worn, as `rows::row_tags`
+    /// orders them) are painted in their own reserved room, left to right
+    /// after the name, without overlapping each other or the name.
+    #[test]
+    fn two_row_tags_paint_in_order_after_the_name() {
+        fn collect(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos.x)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                _ => {}
+            }
+        }
+        let name = "Jane Doe's linked jacket";
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let mut widths = (0.0, 0.0);
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut label = name_with_suffix(name, "", egui::FontId::proportional(13.0), p.ink);
+                    let link = reserve_row_tag(ui, &mut label, "Link", &p);
+                    let worn = reserve_row_tag(ui, &mut label, "Worn", &p);
+                    label.append(" C M T", 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.0), p.muted));
+                    widths = (row_tag_width(ui, "Link"), row_tag_width(ui, "Worn"));
+                    inventory_item_label_tagged(
+                        ui,
+                        label,
+                        false,
+                        Sense::click(),
+                        false,
+                        &[(&p, "Link", link, false), (&p, "Worn", worn, true)],
+                    );
+                },
+            );
+            // Headless tests do not submit texture uploads to a renderer.
+            output.textures_delta.clear();
+        }
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts);
+        }
+        let x = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|&(_, x)| x)
+                .unwrap_or_else(|| panic!("{text} painted: {texts:?}"))
+        };
+        let label = texts.iter().find(|(t, _)| t.starts_with(name)).expect("label painted");
+        let name_end = label.1
+            + ctx.fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(name.to_owned(), egui::FontId::proportional(13.0), p.ink)
+                    .size()
+                    .x
+            });
+        let (link, worn) = (x("Link"), x("Worn"));
+        assert!(link > name_end, "the Link tag after the name: {link} vs {name_end}");
+        assert!(
+            link + widths.0 <= worn,
+            "the Worn tag after the whole Link tag: {link} + {} vs {worn}",
+            widths.0
+        );
+        assert!(widths.1 > 0.0);
     }
 
     #[test]

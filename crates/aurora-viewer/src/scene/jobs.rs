@@ -69,6 +69,124 @@ pub struct PreparedGeom {
     pub pick_faces: Vec<Option<PickFace>>,
 }
 
+/// A joint is one byte in the parallel stream. Keep each box in two
+/// vectors and use their fourth lanes to mark boxes that received a point.
+fn skin_joint_bounds(faces: &[FaceData]) -> Vec<JointBounds> {
+    use glam::Vec4;
+    if !faces.iter().flatten().any(|f| f.skin.is_some()) {
+        return Vec::new();
+    }
+    let mut boxes = [(Vec4::splat(f32::INFINITY), Vec4::splat(f32::NEG_INFINITY)); 256];
+    for f in faces.iter().flatten() {
+        if let Some(skin) = &f.skin {
+            for (v, s) in f.vertices.iter().zip(skin) {
+                let p = Vec3::from_array(v.pos).extend(1.0);
+                for (&joint, &w) in s.joints.iter().zip(&s.weights) {
+                    if w != 0 {
+                        let (lo, hi) = &mut boxes[joint as usize];
+                        // Vec3 takes the second operand on ties and unordered
+                        // comparisons. SSE does too, other SIMD min/max can differ.
+                        if cfg!(target_feature = "sse2") {
+                            *lo = lo.min(p);
+                            *hi = hi.max(p);
+                        } else {
+                            *lo = Vec4::select(lo.cmplt(p), *lo, p);
+                            *hi = Vec4::select(hi.cmpgt(p), *hi, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    boxes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(joint, (lo, hi))| {
+            (hi.w == 1.0).then_some(JointBounds {
+                joint: joint as u8,
+                min: lo.truncate(),
+                max: hi.truncate(),
+            })
+        })
+        .collect()
+}
+
+/// A cache-friendly triangle order can still jump between distant parts
+/// of both vertex streams, particularly after welding a scattered asset.
+/// Sample 16 short runs so well-ordered clothes pay no full scan or copy.
+fn scattered_indices(indices: &[u16]) -> bool {
+    if indices.len() < 8192 {
+        return false;
+    }
+    let mut jumps = 0;
+    for run in indices.chunks(indices.len().div_ceil(16)) {
+        jumps += run.windows(2).take(64).filter(|p| p[0].abs_diff(p[1]) > 1024).count();
+    }
+    jumps >= 16 * 64 / 4
+}
+
+/// The two-influence shader reads a pair. A pair spread over three or
+/// four slots can use the same path. Preserve the first slot and the
+/// order of every nonzero term, including for motion and picking.
+fn pack_skin_pairs(skin: &mut [SkinVertex]) {
+    for s in skin {
+        let [_, y, z, w] = s.weights;
+        if y == 0 && (z != 0) != (w != 0) {
+            let other = if z != 0 { 2 } else { 3 };
+            s.weights.swap(1, other);
+            s.joints.swap(1, other);
+        }
+    }
+}
+
+/// Number vertices in order of first use. Never change which corner gets
+/// which attributes, the order of the triangles (including blended ones),
+/// or the split vertices along a seam. The body uses vertex-indexed morph
+/// tables, so only uploaded mesh assets are eligible.
+fn localize_skin_vertices(face: &mut FaceGeom) {
+    let FaceGeom {
+        vertices,
+        indices,
+        skin: Some(skin),
+    } = face
+    else {
+        return;
+    };
+    let n = vertices.len();
+    // On small faces both streams are cheap to fetch even when scattered.
+    // At 6,144 vertices they already occupy 216 KiB between them.
+    if !(6144..=65536).contains(&n)
+        || skin.len() != n
+        || !scattered_indices(indices)
+        || indices.iter().copied().max().is_some_and(|i| usize::from(i) >= n)
+    {
+        return;
+    }
+    // 65535 is a valid vertex, including in the output.
+    let mut remap = vec![u32::MAX; n];
+    let mut ordered = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
+    for index in indices {
+        let i = usize::from(*index);
+        if remap[i] == u32::MAX {
+            remap[i] = ordered.len() as u32;
+            ordered.push(vertices[i]);
+            weights.push(skin[i]);
+        }
+        *index = remap[i] as u16;
+    }
+    if ordered.len() < n {
+        for (i, &id) in remap.iter().enumerate() {
+            if id == u32::MAX {
+                ordered.push(vertices[i]);
+                weights.push(skin[i]);
+            }
+        }
+    }
+    *vertices = ordered;
+    *skin = weights;
+}
+
 impl PreparedGeom {
     /// Every face staged was staged in `pool`: false for data of a GPU
     /// device lost since (app/gpu_recovery.rs); faces kept in memory are
@@ -83,6 +201,14 @@ impl PreparedGeom {
     /// `pick`: keep a copy of the triangles for ray picking (not for the
     /// avatar's own body parts).
     pub fn new(faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>) -> Self {
+        Self::prepare(faces, min, max, pick, pool, false)
+    }
+
+    pub(super) fn mesh(faces: Vec<FaceData>, min: Vec3, max: Vec3, pool: Option<&StagingPool>) -> Self {
+        Self::prepare(faces, min, max, true, pool, true)
+    }
+
+    fn prepare(faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>, mesh: bool) -> Self {
         let pick_faces = if pick {
             faces
                 .iter()
@@ -99,31 +225,27 @@ impl PreparedGeom {
         } else {
             Vec::new()
         };
-        let mut boxes = std::collections::HashMap::<u8, (Vec3, Vec3)>::new();
-        for f in faces.iter().flatten() {
-            if let Some(skin) = &f.skin {
-                for (v, s) in f.vertices.iter().zip(skin) {
-                    let p = Vec3::from_array(v.pos);
-                    for (&j, &w) in s.joints.iter().zip(&s.weights) {
-                        if w != 0 {
-                            let b = boxes.entry(j).or_insert((p, p));
-                            b.0 = b.0.min(p);
-                            b.1 = b.1.max(p);
-                        }
-                    }
-                }
-            }
-        }
-        let joint_bounds = boxes
-            .into_iter()
-            .map(|(joint, (min, max))| JointBounds { joint, min, max })
-            .collect();
+        let joint_bounds = skin_joint_bounds(&faces);
         let faces = faces
             .into_iter()
             .map(|f| {
-                let f = f?;
+                let mut f = f?;
+                // Picking, diagnostics and joint reductions keep their
+                // original inputs. Only the GPU copy uses the new numbering.
+                if mesh && let Some(skin) = &mut f.skin {
+                    pack_skin_pairs(skin);
+                    if legacy_triangle_order() {
+                        localize_skin_vertices(&mut f);
+                    }
+                }
                 Some(
-                    match pool.and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices)) {
+                    // After the final save no frames can return staging
+                    // chunks. Avoid a separate timeout per remaining face.
+                    // Keep the normal backpressure until finish_for_exit.
+                    match pool
+                        .filter(|_| !mesh_pool_closing())
+                        .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices))
+                    {
                         Some(staged) => FaceUpload::Staged(staged),
                         None => FaceUpload::Memory(f),
                     },
@@ -236,6 +358,14 @@ pub enum JobResult {
     Done,
 }
 
+/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
+/// below normal priority, and off the cores kept for the frame
+/// (sys_probe/cores.rs).
+fn background_pool_thread() {
+    below_normal_priority();
+    crate::sys_probe::cores::register_background_thread();
+}
+
 /// Background jobs give way to the frame: while decodes keep every core
 /// busy (arrival in a region), the main thread, the workers that help it
 /// (frame_par.rs) and the encoder threads would otherwise wait for a core
@@ -281,10 +411,14 @@ impl JobResult {
         (area, grid_area): (f32, f32),
         pool: Option<&StagingPool>,
     ) -> Self {
-        let pick = !matches!(key, GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. });
+        let geom = match key {
+            GeomKey::Mesh { .. } => PreparedGeom::mesh(faces, min, max, pool),
+            GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => PreparedGeom::new(faces, min, max, false, pool),
+            _ => PreparedGeom::new(faces, min, max, true, pool),
+        };
         JobResult::Geometry {
             key,
-            geom: PreparedGeom::new(faces, min, max, pick, pool),
+            geom,
             area,
             grid_area,
         }
@@ -326,6 +460,9 @@ pub struct Jobs {
     /// (the parallel loops of frame_par.rs): a frame never waits behind a
     /// JPEG 2000 decode or a disk read.
     pool: Arc<rayon::ThreadPool>,
+    /// Free slots for queued and running picking hierarchies. Shared by
+    /// support and hover rays, including every clone of this pool.
+    pub(super) pick_slots: Arc<AtomicUsize>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
     /// Every job queued or running, any kind, a batch's dispatcher included:
@@ -440,17 +577,23 @@ impl Jobs {
         // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
         // with this pool's idle threads: each thread tells it where the pool
         // counts its jobs)
-        let counted = in_flight.clone();
+        let closing = Arc::new(AtomicBool::new(false));
+        let mesh_pool = MeshPool {
+            in_flight: in_flight.clone(),
+            closing: closing.clone(),
+        };
+        let fallback = mesh_pool.clone();
         // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
         // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
+        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                below_normal_priority();
-                aurora_assets::j2k::pool_thread(counted.clone());
+                background_pool_thread();
+                aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
+                MESH_POOL.set(Some(mesh_pool.clone()));
             })
             .panic_handler(job_stopped)
             .build()
@@ -461,6 +604,7 @@ impl Jobs {
                 Arc::new(
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(1)
+                        .start_handler(move |_| MESH_POOL.set(Some(fallback.clone())))
                         .panic_handler(job_stopped)
                         .build()
                         .expect("one-thread pool"),
@@ -470,10 +614,13 @@ impl Jobs {
             Jobs {
                 tx,
                 in_flight,
+                // Leave at least half the workers available for assets on
+                // a burst of new faces. Even a one-worker pool can progress.
+                pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
                 pool,
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),
-                closing: Arc::new(AtomicBool::new(false)),
+                closing,
                 frames_over: Arc::new(AtomicBool::new(false)),
             },
             rx,
@@ -896,82 +1043,217 @@ pub fn mesh_to_faces(
     let out = faces
         .iter()
         .map(|f| {
-            if f.positions.is_empty() || f.indices.len() < 3 || f.positions.len() > 65536 {
-                return None;
-            }
-            let mut verts: Vec<Vertex> = f
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let mut v = Vec3::from_array(*p);
-                    let mut n = f.normals.get(i).map(|n| Vec3::from_array(*n)).unwrap_or(Vec3::Z);
-                    if let (Some(m), Some(nm)) = (xform, normal_m) {
-                        v = m.transform_point3(v);
-                        n = nm * n;
-                    }
-                    let n = n.normalize_or(Vec3::Z);
-                    min = min.min(v);
-                    max = max.max(v);
-                    let uv = f.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                    Vertex::new(v.to_array(), n.to_array(), uv)
-                })
-                .collect();
-            let mut indices = f.indices.clone();
-            // (the vertex each one comes from, when the tangents split some)
-            let mut sources: Option<Vec<u16>> = None;
-            let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
-            if let Some(mut corners) = super::tangents::mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale) {
-                if let Some(m) = xform {
-                    // a rigged face's tangents go through the bind shape like
-                    // its positions, as the Legacy Viewer's skinning moves them
-                    // (avatarSkinV.glsl matrices, materialV.glsl)
-                    for (t, _) in &mut corners {
-                        *t = m.transform_vector3(Vec3::from_array(*t)).normalize_or(Vec3::X).to_array();
-                    }
-                }
-                match super::tangents::weld(&verts, &f.indices, &corners) {
-                    Some(welded) => {
-                        verts = welded.vertices;
-                        indices = welded.indices;
-                        sources = Some(welded.sources);
-                    }
-                    None => super::tangents::pack_volume_tangents(&mut verts, &f.indices),
-                }
-            }
-            if legacy_triangle_order() {
-                aurora_assets::legacy_triangle_order(&mut indices, verts.len());
-            }
-            let skin: Option<Vec<SkinVertex>> = match joint_map {
-                Some(map) if !map.is_empty() && f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len() => Some(
-                    f.joints
-                        .iter()
-                        .zip(f.weights.iter())
-                        .map(|(j, w)| {
-                            let mut sv = SkinVertex::default();
-                            for k in 0..4 {
-                                // LLSkinningUtil::getPerVertexSkinMatrix:
-                                // clamp in the mesh's palette before remapping.
-                                sv.joints[k] = map[(j[k] as usize).min(map.len() - 1)];
-                                sv.weights[k] = aurora_render::pack_skin_weight(w[k]);
-                            }
-                            sv
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            };
-            let skin = match (skin, &sources) {
-                (Some(skin), Some(sources)) => Some(sources.iter().map(|&s| skin[s as usize]).collect()),
-                (skin, _) => skin,
-            };
-            Some(FaceGeom {
-                vertices: verts,
-                indices,
-                skin,
-            })
+            let verts = mesh_vertices(f, xform, normal_m, &mut min, &mut max)?;
+            Some(finish_face(f, verts, xform, joint_map))
         })
         .collect();
+    if min.x > max.x {
+        min = Vec3::splat(-0.5);
+        max = Vec3::splat(0.5);
+    }
+    (out, min, max)
+}
+
+fn mesh_vertices(
+    f: &aurora_assets::MeshFace,
+    xform: Option<glam::Mat4>,
+    normal_m: Option<glam::Mat3>,
+    min: &mut Vec3,
+    max: &mut Vec3,
+) -> Option<Vec<Vertex>> {
+    if f.positions.is_empty() || f.indices.len() < 3 || f.positions.len() > 65536 {
+        return None;
+    }
+    let verts: Vec<Vertex> = f
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut v = Vec3::from_array(*p);
+            let mut n = f.normals.get(i).map(|n| Vec3::from_array(*n)).unwrap_or(Vec3::Z);
+            if let (Some(m), Some(nm)) = (xform, normal_m) {
+                v = m.transform_point3(v);
+                n = nm * n;
+            }
+            let n = n.normalize_or(Vec3::Z);
+            *min = min.min(v);
+            *max = max.max(v);
+            let uv = f.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+            Vertex::new(v.to_array(), n.to_array(), uv)
+        })
+        .collect();
+
+    Some(verts)
+}
+
+fn finish_face(f: &aurora_assets::MeshFace, mut verts: Vec<Vertex>, xform: Option<glam::Mat4>, joint_map: Option<&[u8]>) -> FaceGeom {
+    let mut indices = f.indices.clone();
+    // (the vertex each one comes from, when the tangents split some)
+    let mut sources: Option<Vec<u16>> = None;
+    let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
+    if let Some(corners) = super::tangents::mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale) {
+        match super::tangents::weld(&verts, &f.indices, &corners, xform) {
+            Some(welded) => {
+                verts = welded.vertices;
+                indices = welded.indices;
+                sources = Some(welded.sources);
+            }
+            None => super::tangents::pack_volume_tangents(&mut verts, &f.indices),
+        }
+    }
+    if legacy_triangle_order() {
+        aurora_assets::legacy_triangle_order(&mut indices, verts.len());
+    }
+    let skin: Option<Vec<SkinVertex>> = match joint_map {
+        Some(map) if !map.is_empty() && f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len() => Some(
+            f.joints
+                .iter()
+                .zip(f.weights.iter())
+                .map(|(j, w)| {
+                    let mut sv = SkinVertex::default();
+                    for k in 0..4 {
+                        // LLSkinningUtil::getPerVertexSkinMatrix:
+                        // clamp in the mesh's palette before remapping.
+                        sv.joints[k] = map[(j[k] as usize).min(map.len() - 1)];
+                        sv.weights[k] = aurora_render::pack_skin_weight(w[k]);
+                    }
+                    sv
+                })
+                .collect(),
+        ),
+        // All the faces of a rigged mesh share the SKINNED flag. A face
+        // with no Weights field must never read a recycled vertex stream.
+        // Match unpack_weights' default for a missing vertex.
+        Some(map) if !map.is_empty() => Some(vec![
+            SkinVertex {
+                joints: [map[0]; 4],
+                weights: [u16::MAX, 0, 0, 0],
+            };
+            f.positions.len()
+        ]),
+        _ => None,
+    };
+    let skin = match (skin, &sources) {
+        (Some(skin), Some(sources)) => Some(sources.iter().map(|&s| skin[s as usize]).collect()),
+        (skin, _) => skin,
+    };
+
+    FaceGeom {
+        vertices: verts,
+        indices,
+        skin,
+    }
+}
+
+#[derive(Clone, Default)]
+struct MeshPool {
+    /// Estimate of worker demand, excluding helpers already lent to a decoder.
+    in_flight: Arc<AtomicUsize>,
+    closing: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static MESH_POOL: std::cell::RefCell<Option<MeshPool>> = const { std::cell::RefCell::new(None) };
+}
+
+fn mesh_pool_closing() -> bool {
+    MESH_POOL.with_borrow(|p| p.as_ref().is_some_and(|p| p.closing.load(Ordering::Relaxed)))
+}
+
+fn mesh_helpers(faces: &[aurora_assets::MeshFace]) -> usize {
+    if faces.len() < 2 {
+        return 0;
+    }
+    let Some(jobs) = MESH_POOL.with_borrow(|p| p.as_ref().map(|p| p.in_flight.load(Ordering::Relaxed))) else {
+        return 0;
+    };
+    let idle = rayon::current_num_threads().saturating_sub(jobs.max(1));
+    mesh_helper_limit(faces, idle)
+}
+
+/// Bound the extra MikkTSpace scratch space per mesh, even when the
+/// asset contains several very large material faces.
+fn mesh_helper_limit(faces: &[aurora_assets::MeshFace], idle: usize) -> usize {
+    const DENSE: usize = 2048;
+    const LARGE: usize = 65536;
+    if idle == 0 || faces.iter().map(|f| f.positions.len()).sum::<usize>() > 131072 {
+        return 0;
+    }
+    let dense = faces
+        .iter()
+        .filter(|f| {
+            let n = f.positions.len();
+            f.indices.len() >= 3 * DENSE && (1..=65536).contains(&n) && f.normals.len() == n && f.uvs.len() == n
+        })
+        .count();
+    // At most one extra MikkTSpace table for the largest meshes,
+    // and never two tables for faces above 65,536 triangles.
+    let cap = if faces.iter().map(|f| f.indices.len()).sum::<usize>() <= 3 * LARGE {
+        3
+    } else if faces.iter().filter(|f| f.indices.len() > 3 * LARGE).count() <= 1 {
+        1
+    } else {
+        0
+    };
+    idle.min(cap).min(dense.saturating_sub(1))
+}
+
+/// The owner can always finish the whole queue. Late helpers see it empty.
+/// Never wait in a Rayon join on this pool, which could nest other asset
+/// jobs on this thread's stack (#1689).
+pub(super) fn mesh_job_faces(
+    faces: Vec<aurora_assets::MeshFace>,
+    xform: Option<glam::Mat4>,
+    joint_map: Option<Vec<u8>>,
+) -> (Vec<FaceData>, Vec3, Vec3) {
+    let helpers = if xform.is_some() { mesh_helpers(&faces) } else { 0 };
+    if helpers == 0 {
+        return mesh_to_faces(&faces, xform, joint_map.as_deref());
+    }
+
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    let normal_m = xform.map(|m| glam::Mat3::from_mat4(m).inverse().transpose());
+    let mut out: Vec<FaceData> = (0..faces.len()).map(|_| None).collect();
+    // Reduce positions in the original order, including ties and NaNs.
+    let mut work: Vec<_> = faces
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let verts = mesh_vertices(&f, xform, normal_m, &mut min, &mut max)?;
+            Some((i, f, verts))
+        })
+        .collect();
+    // Start the large faces first. The output order is still by face slot.
+    work.sort_unstable_by_key(|(_, f, _)| std::cmp::Reverse(f.indices.len()));
+    let (submit, tasks) = crossbeam_channel::bounded(work.len());
+    let (send, results) = crossbeam_channel::bounded(work.len());
+    for (i, f, v) in work {
+        submit.send((i, f, v, send.clone())).expect("mesh queue open");
+    }
+    drop((submit, send));
+    let run = move || {
+        for (i, f, v, reply) in &tasks {
+            let face = std::panic::catch_unwind(|| finish_face(&f, v, xform, joint_map.as_deref()));
+            let _ = reply.send((i, face));
+        }
+    };
+    for _ in 0..helpers {
+        rayon::spawn(run.clone());
+    }
+    run();
+    // Only the tasks themselves hold senders. A helper still waiting for a
+    // worker holds no result open and no reference to a mesh after the drain.
+    let mut failure = None;
+    for (i, result) in results {
+        match result {
+            Ok(face) => out[i] = Some(face),
+            Err(panic) => failure = Some(panic),
+        }
+    }
+    if let Some(panic) = failure {
+        std::panic::resume_unwind(panic);
+    }
     if min.x > max.x {
         min = Vec3::splat(-0.5);
         max = Vec3::splat(0.5);
@@ -982,6 +1264,317 @@ pub fn mesh_to_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_skin_pairs_keeps_the_order_of_every_nonzero_weight() {
+        for mask in 0u8..16 {
+            let mut s = SkinVertex {
+                joints: [3, 5, 7, 11],
+                weights: std::array::from_fn(|i| if mask & (1 << i) == 0 { 0 } else { 100 + i as u16 }),
+            };
+            let pairs = |s: SkinVertex| s.joints.into_iter().zip(s.weights).filter(|(_, w)| *w != 0).collect::<Vec<_>>();
+            let before = s;
+            pack_skin_pairs(std::slice::from_mut(&mut s));
+            assert_eq!(s.joints[0], before.joints[0]);
+            assert_eq!(s.weights[0], before.weights[0]);
+            assert_eq!(pairs(s), pairs(before));
+            if (mask >> 1).count_ones() == 1 {
+                assert_eq!(&s.weights[2..], &[0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_skin_fetch_keeps_every_corner_and_the_original_pick_indices() {
+        let vertex = |i: u16| Vertex {
+            pos: [f32::from(i), -0.0, -1.0],
+            normal: [0, 0, 127, i as i8],
+            uv: [0.25, f32::from(i) / 65535.0],
+        };
+        let skin = |i: u16| SkinVertex {
+            joints: [i as u8, 0, 1, 2],
+            weights: [i, u16::MAX - i, 0, 0],
+        };
+        let mut order: Vec<_> = (0..=u16::MAX).map(|i| i.wrapping_mul(19321)).collect();
+        order.extend([0, u16::MAX]);
+        assert!(scattered_indices(&order));
+        let face = FaceGeom {
+            vertices: (0..=u16::MAX).map(vertex).collect(),
+            skin: Some((0..=u16::MAX).map(skin).collect()),
+            indices: order.clone(),
+        };
+        let prepared = PreparedGeom::mesh(vec![Some(face)], Vec3::ZERO, Vec3::ONE, None);
+        assert_eq!(prepared.pick_faces[0].as_ref().unwrap().indices, order);
+        let Some(FaceUpload::Memory(gpu)) = &prepared.faces[0] else {
+            panic!("no face")
+        };
+        assert_eq!(gpu.vertices.len(), 65536);
+        assert_eq!(gpu.indices.len(), order.len());
+        if legacy_triangle_order() {
+            assert_eq!(gpu.indices[65535], u16::MAX);
+            assert!(!scattered_indices(&gpu.indices));
+        } else {
+            assert_eq!(gpu.indices, order);
+        }
+        for (&old, &new) in order.iter().zip(&gpu.indices) {
+            let v = gpu.vertices[usize::from(new)];
+            let s = gpu.skin.as_ref().unwrap()[usize::from(new)];
+            assert_eq!(v.pos.map(f32::to_bits), vertex(old).pos.map(f32::to_bits));
+            assert_eq!(v.normal, vertex(old).normal);
+            assert_eq!(v.uv, vertex(old).uv);
+            assert_eq!(s.joints, skin(old).joints);
+            assert_eq!(s.weights, skin(old).weights);
+        }
+    }
+
+    #[test]
+    fn skin_fetch_keeps_unused_vertices_and_never_partly_remaps_a_bad_face() {
+        let mut face = FaceGeom {
+            vertices: (0..6144)
+                .map(|i| Vertex {
+                    pos: [i as f32; 3],
+                    ..Default::default()
+                })
+                .collect(),
+            skin: Some(vec![SkinVertex::default(); 6144]),
+            indices: [6000, 1, 4000].repeat(3000),
+        };
+        face.indices.push(6144);
+        let before = face.indices.clone();
+        localize_skin_vertices(&mut face);
+        assert_eq!(face.indices, before);
+        face.indices.pop();
+        localize_skin_vertices(&mut face);
+        assert_eq!(face.indices, [0, 1, 2].repeat(3000));
+        assert_eq!(face.vertices.len(), 6144);
+        assert_eq!(face.vertices[0].pos, [6000.0; 3]);
+        assert_eq!(face.vertices[3].pos, [0.0; 3]);
+        assert_eq!(face.vertices[6143].pos, [6143.0; 3]);
+    }
+
+    #[test]
+    fn body_and_morph_uploads_keep_the_vertex_numbers_of_the_morph_bank() {
+        let indices = [6000, 1, 4000].repeat(3000);
+        assert!(scattered_indices(&indices));
+        let skin = SkinVertex {
+            joints: [3, 5, 7, 11],
+            weights: [32768, 0, 32767, 0],
+        };
+        for key in [GeomKey::AvatarPart(1), GeomKey::AvatarMorph { part: 1, weights: 72 }] {
+            let face = FaceGeom {
+                vertices: (0..6144)
+                    .map(|i| Vertex {
+                        pos: [i as f32; 3],
+                        ..Default::default()
+                    })
+                    .collect(),
+                indices: indices.clone(),
+                skin: Some(vec![skin; 6144]),
+            };
+            let data = (vec![Some(face)], Vec3::ZERO, Vec3::ONE);
+            let JobResult::Geometry { geom, .. } = JobResult::geometry(key, data, (1.0, 0.0), None) else {
+                panic!("body upload missing")
+            };
+            let Some(FaceUpload::Memory(gpu)) = &geom.faces[0] else {
+                panic!("body face missing")
+            };
+            assert_eq!(gpu.indices, indices);
+            assert!(gpu.vertices.iter().enumerate().all(|(i, v)| v.pos == [i as f32; 3]));
+            assert!(
+                gpu.skin
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .all(|s| s.joints == skin.joints && s.weights == skin.weights)
+            );
+        }
+    }
+
+    #[test]
+    fn joint_boxes_keep_vertex_order_on_ties_and_nan() {
+        let positions = [
+            [-0.0, 0.0, f32::NAN],
+            [0.0, -0.0, f32::INFINITY],
+            [-0.0, 0.0, f32::NEG_INFINITY],
+            [0.0, -0.0, f32::NAN],
+        ];
+        for n in 1..=positions.len() {
+            let face = FaceGeom {
+                vertices: positions[..n].iter().map(|&pos| Vertex { pos, ..Vertex::default() }).collect(),
+                indices: Vec::new(),
+                skin: Some(vec![
+                    SkinVertex {
+                        joints: [0, 1, 255, 1],
+                        weights: [0, 0, 1, 0]
+                    };
+                    n
+                ]),
+            };
+            let bounds = skin_joint_bounds(&[Some(face)]);
+            let p = Vec3::from_array(positions[0]);
+            let (lo, hi) = positions[..n]
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .fold((p, p), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            assert_eq!(bounds.len(), 1);
+            assert_eq!(bounds[0].joint, 255);
+            assert_eq!(bits(bounds[0].min), bits(lo));
+            assert_eq!(bits(bounds[0].max), bits(hi));
+        }
+    }
+
+    #[test]
+    fn joint_boxes_cover_every_weighted_byte_across_faces() {
+        let face = |positions: &[[f32; 3]], skin| {
+            Some(FaceGeom {
+                vertices: positions.iter().map(|&p| Vertex::new(p, [0.0, 0.0, 1.0], [0.0; 2])).collect(),
+                indices: Vec::new(),
+                skin,
+            })
+        };
+        let rigid = face(&[[90.0; 3]], None);
+        assert!(skin_joint_bounds(&[None, rigid]).is_empty());
+        let positions: Vec<_> = (0..=u8::MAX).map(|j| [f32::from(j); 3]).collect();
+        let influences = (0..=u8::MAX)
+            .map(|j| SkinVertex {
+                joints: [j, 0, 255, j],
+                weights: [1, 0, 0, 65534],
+            })
+            .collect();
+        let split = SkinVertex {
+            joints: [0, 255, 254, 1],
+            weights: [0, 1, 0, 65534],
+        };
+        let bounds = skin_joint_bounds(&[
+            face(&positions, Some(influences)),
+            None,
+            face(&[[-2.0, 3.0, 0.0]], Some(vec![split])),
+        ]);
+        assert_eq!(bounds.len(), 256);
+        for b in bounds {
+            let p = Vec3::splat(f32::from(b.joint));
+            let (lo, hi) = if matches!(b.joint, 1 | 255) {
+                let s = Vec3::new(-2.0, 3.0, 0.0);
+                (p.min(s), p.max(s))
+            } else {
+                (p, p)
+            };
+            assert_eq!(b.min, lo);
+            assert_eq!(b.max, hi);
+        }
+    }
+
+    #[test]
+    fn dense_faces_only_share_spare_capacity_within_the_mesh_limits() {
+        let face = |vertices: usize, triangles: usize| aurora_assets::MeshFace {
+            positions: vec![[0.0; 3]; vertices],
+            normals: vec![[0.0; 3]; vertices],
+            uvs: vec![[0.0; 2]; vertices],
+            indices: vec![0; 3 * triangles],
+            ..Default::default()
+        };
+        let mut faces = vec![face(1024, 2048); 5];
+        assert_eq!(mesh_helper_limit(&faces, 0), 0);
+        assert_eq!(mesh_helper_limit(&faces, 2), 2);
+        assert_eq!(mesh_helper_limit(&faces, 8), 3);
+        faces[1] = face(1024, 65537);
+        assert_eq!(mesh_helper_limit(&faces, 8), 1);
+        faces[2] = face(1024, 65537);
+        assert_eq!(mesh_helper_limit(&faces, 8), 0);
+        let mut large = vec![face(65536, 32768); 2];
+        assert_eq!(mesh_helper_limit(&large, 2), 1);
+        large.push(face(1, 0));
+        assert_eq!(mesh_helper_limit(&large, 2), 0);
+    }
+
+    #[test]
+    fn mesh_staging_keeps_backpressure_through_the_last_save() {
+        let (jobs, _rx) = Jobs::new();
+        assert!(!jobs.pool.install(mesh_pool_closing));
+        jobs.no_more_frames();
+        assert!(!jobs.pool.install(mesh_pool_closing));
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(5)));
+        assert!(jobs.pool.install(mesh_pool_closing));
+        assert!(!mesh_pool_closing());
+    }
+
+    #[test]
+    fn mesh_job_keeps_the_serial_bounds_slots_and_corner_attributes() {
+        let mut panel = aurora_assets::MeshFace::default();
+        for y in 0..=32u16 {
+            for x in 0..=32u16 {
+                let (u, v) = (f32::from(x) / 32.0, f32::from(y) / 32.0);
+                panel.positions.push([u, v, -0.0]);
+                panel.normals.push([0.0, 0.0, 1.0]);
+                panel.uvs.push([u, v]);
+                panel.joints.push([0, 1, 2, 255]);
+                panel.weights.push([u, 0.0, 1.0 - u, 0.0]);
+                if x != 0 && y != 0 {
+                    let i = y * 33 + x;
+                    panel.indices.extend([i - 34, i - 33, i - 1, i - 1, i - 33, i]);
+                }
+            }
+        }
+        let mut mirrored = panel.clone();
+        for p in &mut mirrored.positions {
+            p[0] = -p[0];
+            p[2] = 0.0;
+        }
+        // Force the last face to start first.
+        mirrored.indices.extend([0, 1, 33]);
+        let faces = vec![panel, aurora_assets::MeshFace::default(), mirrored];
+        let xform = Some(glam::Mat4::from_scale(Vec3::new(0.75, -1.5, 1.0)));
+        let map = vec![1, 9, 7];
+        let (a, lo, hi) = mesh_to_faces(&faces, xform, Some(&map));
+        assert_eq!(mesh_helpers(&faces), 0);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
+            .build()
+            .unwrap();
+        let (b, min, max) = pool.install(|| {
+            assert_eq!(mesh_helpers(&faces), 1);
+            mesh_job_faces(faces, xform, Some(map))
+        });
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.is_some(), b.is_some());
+            if let (Some(a), Some(b)) = (a, b) {
+                assert_eq!(a.indices, b.indices);
+                let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+                assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
+                let weights = |s: &SkinVertex| (s.joints, s.weights);
+                assert!(
+                    a.skin
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .map(weights)
+                        .eq(b.skin.as_ref().unwrap().iter().map(weights))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rigged_face_with_missing_weights_initializes_every_vertex() {
+        let face = aurora_assets::MeshFace {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let (faces, _, _) = mesh_to_faces(std::slice::from_ref(&face), None, Some(&[7, 3]));
+        let geom = faces[0].as_ref().unwrap();
+        let skin = geom.skin.as_ref().unwrap();
+        assert_eq!(skin.len(), geom.vertices.len());
+        assert!(skin.iter().all(|s| s.joints == [7; 4] && s.weights == [u16::MAX, 0, 0, 0]));
+        let (faces, _, _) = mesh_to_faces(&[face], None, None);
+        assert!(faces[0].as_ref().unwrap().skin.is_none());
+    }
 
     #[test]
     fn rigged_skin_parity_bounds_indices_before_mapping_and_keeps_weights() {

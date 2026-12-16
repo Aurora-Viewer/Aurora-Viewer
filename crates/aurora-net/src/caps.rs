@@ -1065,7 +1065,13 @@ pub async fn event_queue_loop(
                     held.as_secs_f32(),
                     wait.as_secs()
                 );
-                tokio::time::sleep(wait).await;
+                // Keep healthy long polls and their acknowledgments untouched.
+                // A failed poll retains its ack. Stagger its retry with the other
+                // circuits on recovery, giving up immediately on session end.
+                tokio::select! {
+                    _=tx.closed()=>return,
+                    _=retry_poll(&stats.connectivity,wait)=>{}
+                }
             }
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
@@ -1077,10 +1083,36 @@ pub async fn event_queue_loop(
     }
 }
 
+async fn retry_poll(link: &crate::connectivity::Connectivity, wait: Duration) {
+    let mut rx = link.subscribe();
+    if !*rx.borrow_and_update() {
+        tokio::select! {
+            _=tokio::time::sleep(wait)=>if !*rx.borrow_and_update(){return;},
+            _=rx.changed()=>{}
+        }
+    }
+    if rx.wait_for(|quiet| !*quiet).await.is_ok() {
+        tokio::time::sleep(jittered(Duration::from_millis(500))).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_poll_resumes_once_after_an_outage() {
+        let link = crate::connectivity::Connectivity::default();
+        let start = tokio::time::Instant::now();
+        link.observe(start.into_std(), Some(Duration::from_secs(12)));
+        let resume = async {
+            tokio::time::sleep(Duration::from_secs(33)).await;
+            link.observe(tokio::time::Instant::now().into_std(), Some(Duration::ZERO));
+        };
+        tokio::join!(retry_poll(&link, Duration::from_secs(1)), resume);
+        assert!((Duration::from_millis(33500)..Duration::from_secs(34)).contains(&start.elapsed()));
+    }
 
     const HELD: Duration = Duration::from_secs(30);
     const FAST: Duration = Duration::from_millis(200);

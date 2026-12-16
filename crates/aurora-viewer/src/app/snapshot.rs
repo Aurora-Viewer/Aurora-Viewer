@@ -271,6 +271,11 @@ pub(super) struct Snapshots {
     /// The photo quality's step for the video memory while it is on
     /// (`snapshot::quality::plan`).
     fit: Option<QualityFit>,
+    /// The last frame whose 3D targets were not full size
+    /// (`App::photo_targets_small`), stamped every frame whether the photo
+    /// quality is on or not: turned on just after, it holds too
+    /// (`quality_start`).
+    targets_small_at: Option<Instant>,
     /// The photo quality was just lowered: the viewfinder says so once.
     fit_note: bool,
     /// What a pixel costs the GPU: the pixels of a photo pass.
@@ -351,8 +356,89 @@ struct QualityFit {
     changed: Instant,
     /// Rising from where it came on (`quality::choose`), each step once
     /// the one before has settled; over at the first reading that leaves
-    /// no room for the next, or at a step down. The shutter waits for it.
+    /// no room for the next (not a fresh plan's, `quality_fit_reading`),
+    /// or at a step down. The shutter waits for it.
     climbing: bool,
+    /// Came on from the user's own settings because the 3D targets were
+    /// small (`quality_start`): the first step up is planned afresh, as a
+    /// turn-on is, not one step at a time (`quality_fit_from`).
+    held_start: bool,
+}
+
+/// Whether the photo quality may step up now, `wait` after its last
+/// change, and [`FIT_RAISE_AFTER`] after the 3D targets were last seen
+/// small (`App::photo_targets_small`). While the drawing is paused they
+/// are a sixteenth of the window on each side, and after a rebuild the
+/// video memory refused they are a pixel, so the driver's figures show
+/// room the full-size frame does not have: on a card near its budget, a
+/// step raised then (a further draw distance, higher shadows) left no room
+/// for the targets made again when the drawing resumed, and the world went
+/// black behind the video-memory notice. The wait is the longer one even
+/// while climbing: the frames of a busy card can take a second or more,
+/// and the figures must follow the targets made again first. A step down
+/// is never held.
+fn quality_may_raise(since_change: Duration, since_small: Option<Duration>, wait: Duration) -> bool {
+    since_change >= wait && since_small.is_none_or(|small| small >= FIT_RAISE_AFTER)
+}
+
+/// Where the photo quality starts when it comes on: the step the driver's
+/// figures allow (`None`, `quality::choose`), or the user's own settings
+/// (the last step, `usize::MAX`) when the 3D targets were small within
+/// [`FIT_RAISE_AFTER`], whose figures show room that is not there
+/// (`quality_may_raise`); it climbs from there once they are back. Turned
+/// on just after the drawing resumes (the photo window opened right after
+/// the click that brings the viewer back), the first frames still have the
+/// small targets, and the figures follow the ones made again.
+fn quality_start(since_small: Option<Duration>) -> Option<usize> {
+    since_small.is_some_and(|small| small < FIT_RAISE_AFTER).then_some(usize::MAX)
+}
+
+/// The step a reading of the photo quality starts from: the one it holds,
+/// or none (the step the figures allow, `quality::choose`, as at a turn-on)
+/// at the first reading allowed to raise after it came on held back
+/// (`quality_start`). Held back, it did not climb: on a card with room,
+/// one step every `FIT_SETTLE` from the user's own settings took some
+/// twenty seconds and as many rebuilds to reach what a turn-on gives at
+/// once.
+fn quality_fit_from(step: usize, held_start: bool, may_raise: bool) -> Option<usize> {
+    (!(held_start && may_raise)).then_some(step)
+}
+
+/// What a reading of the photo quality leaves: its step, whether it still
+/// climbs, whether its next step up is still to be planned afresh
+/// (`quality_fit_from`), and whether the climb ended at this reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitReading {
+    step: usize,
+    climbing: bool,
+    held_start: bool,
+    climbed: bool,
+}
+
+/// One reading of the photo quality, from the step it held (`current`)
+/// and the step planned (`planned`), planned afresh or not (`fresh`). The
+/// climb ends where no step up fits, but not on a fresh plan: that one
+/// judges a step up as a turn-on does, its cost doubled, so the next
+/// reading still tries the one step. Planned afresh only once, and never
+/// after the step changed: the fresh plan counts the step held as the
+/// user's own settings, which only the held start is.
+fn quality_fit_reading(current: usize, planned: usize, climbing: bool, held_start: bool, fresh: bool, may_raise: bool) -> FitReading {
+    if planned == current {
+        let climbed = climbing && may_raise && !fresh;
+        return FitReading {
+            step: current,
+            climbing: climbing && !climbed,
+            held_start: held_start && !fresh,
+            climbed,
+        };
+    }
+    let lowered = planned > current;
+    FitReading {
+        step: planned,
+        climbing: climbing && !lowered && planned > 0,
+        held_start: false,
+        climbed: false,
+    }
 }
 
 /// The video memory read again this often while the photo quality is on…
@@ -513,6 +599,7 @@ impl Default for Snapshots {
             detail_wait: None,
             detail_ready: false,
             fit: None,
+            targets_small_at: None,
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
@@ -962,14 +1049,17 @@ impl App {
             return Some(profile::Web {
                 profile: server.url.clone(),
                 openid: profile::demo::OPENID.into(),
+                openid_host: profile::demo::SIGN_IN_HOST.into(),
                 user_agent,
             });
         }
         let login = self.world.login.as_ref()?;
         let base = profile::grid_web_profile(&self.settings.grid, &login.raw["web_profile_url"].to_string_value())?;
+        let (cookie, raw) = self.media.openid.current()?;
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
-            openid: self.media.openid.raw()?,
+            openid: raw,
+            openid_host: cookie.domain,
             user_agent,
         })
     }
@@ -978,7 +1068,7 @@ impl App {
     pub(super) fn photo_profile_view(&self, window: (u32, u32)) -> ProfileView {
         ProfileView {
             connected: self.demo || self.world.login.is_some(),
-            ready: self.demo || (self.world.login.is_some() && self.media.openid.raw().is_some()),
+            ready: self.demo || (self.world.login.is_some() && self.media.openid.current().is_some()),
             size: self.photo_size(window),
         }
     }
@@ -1765,6 +1855,9 @@ impl App {
             }
             Err(e) => {
                 log::warn!("photo: not posted to the profile feed: {e}");
+                // the web profile's session may be the cause: the next post
+                // asks for a new one instead of failing the same way again
+                *s.web_auth.lock() = None;
                 s.reel.done(None, None);
                 // CannotUploadSnapshotWebTooBig when the PNG is over the limit
                 let text = if too_big {
@@ -3060,6 +3153,10 @@ LUT_3D_SIZE {n}
             self.settings.snapshot.quality = false;
             self.snapshots.quality_ask = true;
         }
+        let now = Instant::now();
+        if self.photo_targets_small() {
+            self.snapshots.targets_small_at = Some(now);
+        }
         let want = self.panels.snapshot && self.settings.snapshot.quality;
         match (&self.settings.photo_held, want) {
             (None, true) => {
@@ -3071,7 +3168,12 @@ LUT_3D_SIZE {n}
                 // with room for what the estimate leaves out: the whole
                 // boost is never drawn first on a card short of it, it
                 // climbs there a step at a time (`photo_quality_fit`)
-                let plan = self.photo_quality_plan(renderer, held.user(), None, false);
+                // (with the 3D targets small, or just back, their figures
+                // show room that is not there: from the user's own
+                // settings, climbing once the targets are back,
+                // `quality_start`)
+                let start = quality_start(self.snapshots.targets_small_at.map(|at| now.duration_since(at)));
+                let plan = self.photo_quality_plan(renderer, held.user(), start, false);
                 if plan.reduced() {
                     held.retarget(&mut self.settings, plan.values);
                 }
@@ -3092,12 +3194,12 @@ LUT_3D_SIZE {n}
                 if plan.reduced() {
                     self.photo_quality_log(renderer, &plan);
                 }
-                let now = Instant::now();
                 self.snapshots.fit = Some(QualityFit {
                     step: plan.step,
                     checked: now,
                     changed: now,
                     climbing: plan.reduced(),
+                    held_start: start.is_some(),
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -3160,8 +3262,22 @@ LUT_3D_SIZE {n}
 
     /// The photo quality still climbing towards the whole boost: a photo
     /// taken now waits for it (with the details, quality::DETAIL_WAIT).
+    /// Not while the drawing is paused: the climb waits for it to resume
+    /// (`quality_may_raise`), the photo does not. A rebuild the video
+    /// memory refused is still waited for, paused or not: the photo would
+    /// be drawn while the targets are a pixel.
     fn photo_quality_climbing(&self) -> bool {
-        self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+        self.settings.photo_held.is_some()
+            && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+            && (!self.drawing_paused() || self.last_render.video_memory_full)
+    }
+
+    /// The 3D targets are not full size: the drawing paused
+    /// (`App::drawing_paused`, a sixteenth of the window on each side) or
+    /// their rebuild refused by the video memory (a pixel, made again on a
+    /// backoff). The driver's figures then show room that is not there.
+    fn photo_targets_small(&self) -> bool {
+        self.drawing_paused() || self.last_render.video_memory_full
     }
 
     /// The photo quality follows the video memory while it is on (the
@@ -3171,7 +3287,8 @@ LUT_3D_SIZE {n}
     /// photo is drawn: its passes keep the targets they started with.
     fn photo_quality_fit(&mut self, renderer: &Renderer, held: &mut snapshot::quality::Held) {
         let now = Instant::now();
-        let Some(fit) = &self.snapshots.fit else {
+        let since_small = self.snapshots.targets_small_at.map(|at| now.duration_since(at));
+        let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
@@ -3179,28 +3296,31 @@ LUT_3D_SIZE {n}
         }
         // climbing, the next step once this one settled; then only with
         // time between; never before the renderer has the step's targets,
-        // which the readings must hold
+        // which the readings must hold, nor on the readings of small 3D
+        // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let (current, may_raise) = (fit.step, now.duration_since(fit.changed) >= wait && renderer.settings_applied());
-        let plan = self.photo_quality_plan(renderer, held.user(), Some(current), may_raise);
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.settings_applied();
+        let current = fit.step;
+        let from = quality_fit_from(current, fit.held_start, may_raise);
+        let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         fit.checked = now;
-        if plan.step == current {
-            if fit.climbing && may_raise {
+        let next = quality_fit_reading(current, plan.step, fit.climbing, fit.held_start, from.is_none(), may_raise);
+        (fit.climbing, fit.held_start) = (next.climbing, next.held_start);
+        if next.step == current {
+            if next.climbed {
                 // no room for the next step: the climb ends here
-                fit.climbing = false;
                 self.snapshots.fit_note = current > 0;
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
             return;
         }
-        let lowered = plan.step > current;
-        fit.step = plan.step;
+        let lowered = next.step > current;
+        fit.step = next.step;
         fit.changed = now;
-        fit.climbing &= !lowered && plan.step > 0;
         held.retarget(&mut self.settings, plan.values);
         self.snapshots.settings_changed = true;
         self.snapshots.fit_note |= lowered;
@@ -3729,5 +3849,131 @@ mod tests {
         assert_eq!(photo_window_id(PhotoWindowStyle::Legacy), crate::ui::snapshot::CLASSIC_WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Panel), crate::ui::snapshot::WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Aurora), crate::ui::snapshot::WINDOW);
+    }
+
+    /// The photo quality never climbs on the figures of small 3D targets (a
+    /// paused drawing, a rebuild refused), nor on the first ones after
+    /// them: a step up waits FIT_RAISE_AFTER after they were last small,
+    /// climbing or not; the step timer still applies.
+    #[test]
+    fn photo_quality_never_raises_on_small_targets() {
+        let s = Duration::from_secs;
+        assert!(quality_may_raise(FIT_SETTLE, None, FIT_SETTLE), "never small: climbs on its timer");
+        assert!(!quality_may_raise(s(30), Some(Duration::ZERO), FIT_SETTLE), "small now");
+        assert!(!quality_may_raise(s(30), Some(Duration::from_millis(300)), FIT_SETTLE), "just back");
+        assert!(!quality_may_raise(s(30), Some(s(3)), FIT_SETTLE), "climbing: still the longer wait");
+        assert!(quality_may_raise(s(30), Some(FIT_RAISE_AFTER), FIT_SETTLE), "settled after them");
+        assert!(!quality_may_raise(s(1), None, FIT_SETTLE), "too soon after a step");
+    }
+
+    /// Turned on while the 3D targets are small, or within FIT_RAISE_AFTER
+    /// of them, the photo quality starts from the user's own settings
+    /// whatever room the figures show; otherwise from what they allow.
+    #[test]
+    fn photo_quality_turned_on_on_small_targets_starts_from_the_users_settings() {
+        assert_eq!(quality_start(None), None, "never small: from the figures");
+        assert_eq!(quality_start(Some(Duration::ZERO)), Some(usize::MAX), "small now");
+        assert_eq!(
+            quality_start(Some(Duration::from_millis(300))),
+            Some(usize::MAX),
+            "the first frames after a pause"
+        );
+        assert_eq!(quality_start(Some(FIT_RAISE_AFTER)), None, "back long enough");
+        let room = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: 1 << 30,
+            pressure: 0,
+        };
+        let costs = [3 << 30, 2 << 30, 1 << 30, 0];
+        let made = |_: usize, _: usize| 0;
+        let step = |since| snapshot::quality::choose(Some(room), &costs, made, quality_start(since), false);
+        assert_eq!(step(None), 0, "full size: the whole boost");
+        assert_eq!(step(Some(Duration::ZERO)), 3, "small: the user's own");
+    }
+
+    /// Readings of the photo quality as `photo_quality_fit` makes them, on
+    /// fixed figures: the user's own settings take `base`, the step held its
+    /// cost on top; each entry of `allowed` is a reading, allowed to raise
+    /// or not. Gives the step each reading started from and what it left.
+    fn fit_readings(base: u64, costs: &[u64], held_start: bool, allowed: &[bool]) -> Vec<(Option<usize>, FitReading)> {
+        let last = costs.len() - 1;
+        let mut r = FitReading {
+            step: last,
+            climbing: true,
+            held_start,
+            climbed: false,
+        };
+        let mut out = Vec::new();
+        for &may_raise in allowed {
+            let memory = snapshot::quality::Memory {
+                budget: 32 << 30,
+                usage: base + costs[r.step],
+                pressure: 0,
+            };
+            let from = quality_fit_from(r.step, r.held_start, may_raise);
+            let planned = snapshot::quality::choose(Some(memory), costs, |_, _| 0, from, may_raise);
+            r = quality_fit_reading(r.step, planned, r.climbing, r.held_start, from.is_none(), may_raise);
+            out.push((from, r));
+        }
+        out
+    }
+
+    /// Came on held back, the first reading allowed to raise plans afresh
+    /// (the whole boost at once where there is room), once; a fresh plan
+    /// that finds no room at a turn-on's doubled cost does not end the
+    /// climb, the next reading tries the one step; a change of step ends
+    /// the fresh plan; a normal climb ends where no step up fits.
+    #[test]
+    fn photo_quality_held_back_plans_afresh_once_allowed_to_raise() {
+        const GB: u64 = 1 << 30;
+        let costs = [3 * GB, 2 * GB, GB, 0];
+        // room for everything
+        let r = fit_readings(GB, &costs, true, &[false, false, true, true]);
+        assert_eq!((r[0].0, r[1].0), (Some(3), Some(3)), "held: from the step held");
+        assert!(r[1].1.held_start && r[1].1.climbing, "held: still to plan afresh");
+        assert_eq!(r[2].0, None, "allowed: planned afresh");
+        assert_eq!(r[2].1.step, 0, "the whole boost at once");
+        assert!(!r[2].1.held_start && !r[2].1.climbing);
+        assert_eq!(r[3].0, Some(0), "afresh only once");
+        // a normal climb on the same figures: one step
+        assert_eq!(fit_readings(GB, &costs, false, &[true])[0].1.step, 2);
+        // a card with room for the next step at its cost, not at the doubled
+        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 3 GB of room; a
+        // step up needs its cost and 1.6 GB more, the step up costs 1 GB)
+        let tight = 32 * GB - 16 * GB / 5 - 3 * GB;
+        let memory = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: tight,
+            pressure: 0,
+        };
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, None, true),
+            3,
+            "afresh: no room"
+        );
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, Some(3), true),
+            2,
+            "one step: room"
+        );
+        let r = fit_readings(tight, &costs, true, &[true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 3), "afresh: stays");
+        assert!(r[0].1.climbing && !r[0].1.climbed, "the climb goes on");
+        assert_eq!((r[1].0, r[1].1.step), (Some(3), 2), "then one step up");
+        // 5 GB of room: the fresh plan lands between (step 2: 2 + 1.6 GB, not
+        // step 1: 4 + 1.6 GB), the climb goes on one step (1: 2 + 1.6 GB), and
+        // ends short of the whole boost (0: 6 + 1.6 GB)
+        let r = fit_readings(32 * GB - 16 * GB / 5 - 5 * GB, &costs, true, &[true, true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 2), "afresh: a step between");
+        assert!(r[0].1.climbing && !r[0].1.held_start, "still climbing, from the step reached");
+        assert_eq!((r[1].0, r[1].1.step), (Some(2), 1), "then one step");
+        assert_eq!((r[2].0, r[2].1.step), (Some(1), 1));
+        assert!(r[2].1.climbed && !r[2].1.climbing, "the climb ends there");
+        // a normal climb where no step up fits ends there
+        let top = quality_fit_reading(2, 2, true, false, false, true);
+        assert!(top.climbed && !top.climbing);
+        // a step down before the hold ends: no fresh plan from that step
+        let down = quality_fit_reading(0, 2, true, true, false, false);
+        assert_eq!((down.step, down.held_start, down.climbing), (2, false, false));
     }
 }
