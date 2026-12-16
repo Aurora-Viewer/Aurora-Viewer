@@ -60,6 +60,21 @@ fn pick(new: Uuid, shown: Option<Uuid>, new_ready: bool, shown_ready: bool) -> U
     }
 }
 
+/// Whether a held bake's avatar is to be built again now: once, when the
+/// bake is ready (it has pixels, or none are coming). One that waits again
+/// before that build swaps it in, because video memory dropped its write
+/// (a streamed bake loads again, `send_again_entries`; a demo bake is made
+/// again, `note_lost_local`), asks again once it is ready again, or the
+/// avatar would keep the old bake.
+fn ask_refresh(ready: bool, asked: &mut bool) -> bool {
+    if ready {
+        !std::mem::replace(asked, true)
+    } else {
+        *asked = false;
+        false
+    }
+}
+
 /// The bake a worn face shows for its channel, or `None` when the wearer has
 /// none there: no texture, the default avatar texture or `IMG_DEFAULT`
 /// (LLVOAvatar::isTextureDefined). A channel no worn layer fills (the skirt
@@ -147,13 +162,16 @@ impl Scene {
             let current = world.objects.index_of_uuid(&avatar).and_then(|i| world.bake_texture(i, te));
             if current != Some(*id) {
                 gone.push((avatar, te));
-            } else if self.textures.is_loaded(id) || self.textures.is_unavailable(id) {
-                // (once: the sync that builds the avatar swaps it in)
-                if !std::mem::replace(asked, true) {
+            } else {
+                // (loaded, not coming, or a demo bake made after its page
+                // was refused: the sync that builds the avatar swaps it in)
+                let ready = self.textures.is_loaded(id) || self.textures.is_local(id) || self.textures.is_unavailable(id);
+                if ask_refresh(ready, asked) {
                     refresh.push(avatar);
                 }
-            } else {
-                self.textures.note_usage(id, HELD_PIXELS);
+                if !ready {
+                    self.textures.note_usage(id, HELD_PIXELS);
+                }
             }
         }
         for key in gone {
@@ -203,6 +221,19 @@ mod tests {
         // from the default or invisible bake: the new one, as it comes
         assert_eq!(pick(new, Some(avatar::IMG_DEFAULT_AVATAR), false, true), new);
         assert_eq!(pick(new, Some(avatar::IMG_INVISIBLE), false, true), new);
+    }
+
+    #[test]
+    fn a_held_bake_waiting_again_asks_for_its_avatar_again() {
+        let mut asked = false;
+        // it has pixels: its avatar is built again, once
+        assert!(ask_refresh(true, &mut asked));
+        assert!(!ask_refresh(true, &mut asked));
+        // its write dropped before that build swapped it in: it waits again
+        assert!(!ask_refresh(false, &mut asked));
+        // made again: the avatar is built again with it
+        assert!(ask_refresh(true, &mut asked));
+        assert!(!ask_refresh(true, &mut asked));
     }
 
     #[test]

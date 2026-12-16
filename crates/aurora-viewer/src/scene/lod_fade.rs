@@ -153,6 +153,11 @@ impl LodFades {
         self.fading.get(&idx).map_or(&[], |f| f.old_faces.as_slice())
     }
 
+    /// Old draw records that can still reference a retired palette.
+    pub fn old_records(&self) -> impl Iterator<Item = u32> + '_ {
+        self.fading.values().flat_map(|fade| fade.old_faces.iter().map(|face| face.record))
+    }
+
     /// Object `idx` starts fading: `fade` holds its old level. A fade it was
     /// already in is handed back, to be let go at once.
     pub fn start(&mut self, idx: usize, fade: Fade) -> Option<Fade> {

@@ -1246,7 +1246,7 @@ struct Particle {
 
 #[derive(Default)]
 pub(super) struct Motion {
-    fit: Option<(u64, u64, Option<u64>)>,
+    fit: Option<(Option<u64>, u64, Option<u64>)>,
     base: u32,
     flip: bool,
     at: Option<Instant>,

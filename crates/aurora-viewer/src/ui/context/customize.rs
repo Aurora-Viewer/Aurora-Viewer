@@ -348,6 +348,8 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::InviteToGroup(..) => "InviteToGroup",
         CtxAction::GiveCallingCard(..) => "GiveCallingCard",
         CtxAction::CreateLandmark => "CreateLandmark",
+        CtxAction::SetHomeHere => "SetHomeHere",
+        CtxAction::ShowPlaceOnMap { .. } => "ShowPlaceOnMap",
         CtxAction::ReportAbuse(..) => "ReportAbuse",
         CtxAction::ToggleBlockObject { .. } => "ToggleBlockObject",
         CtxAction::BlockObjectOwner { .. } => "BlockObjectOwner",

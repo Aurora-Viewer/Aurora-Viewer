@@ -18,9 +18,10 @@
 //! the vertex shaders' skinning) into a bottom level each, built again only
 //! when the skeleton moved, in a top level of their own. Every instance
 //! carries its record, so a hit finds its surface (shaders/rt_common.wgsl):
-//! an alpha-masked face lets the ray through under its cutoff. Not yet:
-//! blended faces. The shadow maps still shade those passes the mask does
-//! not cover (blended faces, reflections).
+//! an alpha-masked face lets the ray through under its cutoff, a blended
+//! one is met by the shadow rays alone (`GLASS`, `STRANDS`). The shadow
+//! maps still shade those passes the mask does not cover (blended faces,
+//! reflections).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -28,6 +29,7 @@ use std::sync::{Arc, OnceLock};
 use bytemuck::{Pod, Zeroable};
 
 use crate::arena::RecordStore;
+use crate::compute_modules::ComputeModules;
 use crate::gpu_cull::{CullFace, CullObject, CullTables, GpuTable, NO_OBJECT, object_flags, pass};
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DrawRecord, flags};
@@ -190,6 +192,8 @@ pub struct Posed {
     pub first_index: u32,
     pub index_count: u32,
     pub opaque: bool,
+    /// Whether it is blended, a hair's strands or a sheer top ([`STRANDS`]).
+    pub strands: bool,
 }
 
 /// A skeleton's faces (an avatar with what it wears, or an animated
@@ -1584,12 +1588,23 @@ impl Skeleton {
         self.models.clear();
         self.vertices = 0;
         self.morphed = false;
+        // (its strands last: a level of their own, [`Level::parts`])
+        let mut faces: Vec<_> = faces.collect();
+        faces.sort_by_key(|(face, ..)| face.strands);
         for (face, model, rf) in faces {
             if self.faces.is_empty() {
                 self.first = rf;
             }
             self.morphed |= rf & flags::LIP_SYNC != 0;
-            (face.record, face.base_vertex, face.first_index, face.index_count, face.opaque).hash(&mut hasher);
+            (
+                face.record,
+                face.base_vertex,
+                face.first_index,
+                face.index_count,
+                face.opaque,
+                face.strands,
+            )
+                .hash(&mut hasher);
             self.vertices += face.index_count;
             self.faces.push(face);
             self.models.push(model);
@@ -1792,6 +1807,10 @@ fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 /// a ray, and the blended faces, which only colour the shadow rays.
 const SOLID: u32 = 1;
 const GLASS: u32 = 2;
+/// The blended faces an avatar wears: the rays to the sun and to the
+/// projectors alone meet them, and stop where their texture is dense
+/// (rt_common.wgsl `strand_stops`), as in the Second Life viewer's maps.
+const STRANDS: u32 = 4;
 
 /// Whether a face of the records is glass: a blended one
 /// ([`Instance::glass`]).
@@ -2182,8 +2201,7 @@ impl World<'_> {
 impl PoseTracker {
     /// Looks at face `id`: whether it is one to trace (the opaque,
     /// alpha-masked and blended faces of the terrain and of the objects
-    /// that are no HUD and not hidden; the blended faces of a skeleton are
-    /// not traced yet), a skeleton's or a placed one, and where.
+    /// that are no HUD and not hidden), a skeleton's or a placed one, and where.
     fn look(&mut self, id: usize, w: &World) {
         if self.placed.seen(id, w.frame) {
             return;
@@ -2212,9 +2230,7 @@ impl PoseTracker {
             Some(object) => {
                 let solid = matches!(face.bits & pass::BITS, pass::OPAQUE | pass::OPAQUE_2S | pass::MASK | pass::MASK_2S)
                     && rf & flags::ALPHA_BLEND == 0;
-                // (glass: a blended face of a placed object; a worn or
-                // rigged one, posed, is not traced yet)
-                let glass = face.bits & pass::BITS == pass::BLEND && rf & flags::ALPHA_BLEND != 0 && !is_posed(object, rf);
+                let glass = face.bits & pass::BITS == pass::BLEND && rf & flags::ALPHA_BLEND != 0;
                 object.flags & object_flags::ACTIVE != 0
                     && object.flags & (object_flags::HUD | object_flags::HIDDEN) == 0
                     && (solid || glass)
@@ -2229,7 +2245,8 @@ impl PoseTracker {
         if object.is_some_and(|o| is_posed(o, rf)) {
             let key = record.flags[1];
             // (how it is posed and tested is part of what it is)
-            let shape = shape ^ (rf & (flags::ALPHA_MASK | flags::SKINNED | flags::ANCHORED)).wrapping_mul(0x9e37_79b1);
+            let shape =
+                shape ^ (rf & (flags::ALPHA_MASK | flags::ALPHA_BLEND | flags::SKINNED | flags::ANCHORED)).wrapping_mul(0x9e37_79b1);
             let same = was == Some(key) && self.placed.is(id, place, shape);
             self.placed.other(id, w.frame, place, shape, POSED, key);
             if was != Some(key) {
@@ -2399,6 +2416,7 @@ pub(crate) fn gather(
                     first_index: face.first_index,
                     index_count: whole_triangles(face.index_count),
                     opaque,
+                    strands: false,
                 },
             });
         }
@@ -2441,7 +2459,8 @@ pub(crate) fn gather(
                 base_vertex: face.base_vertex as u32,
                 first_index: face.first_index,
                 index_count: whole_triangles(face.index_count),
-                opaque: rf & flags::ALPHA_MASK == 0,
+                opaque: rf & flags::ALPHA_MASK == 0 && !is_glass(record),
+                strands: is_glass(record),
             };
             Some((face, record.model, rf))
         }));
@@ -2893,6 +2912,9 @@ struct Poser {
     /// their levels ([`PosedGroup::place`]), and the moving placed faces
     /// after them.
     placed: Vec<(u32, [f32; 12])>,
+    /// Whether the top level was filled with `hair` taken out
+    /// ([`ab_hair_off`]).
+    bald: bool,
     movers: usize,
     /// The slots of the top level its last build filled.
     filled: usize,
@@ -2908,15 +2930,23 @@ struct Poser {
     heavy: u64,
 }
 
-/// A skeleton's bottom level: a geometry per face, so a hit's geometry index
-/// is its face (`records`).
+/// A skeleton's bottom levels: its solid faces', then its strands'
+/// ([`Posed::strands`]), which only some shadow rays meet, or the one it has.
 struct Level {
-    blas: wgpu::Blas,
-    /// The hash of the faces it was made for.
+    parts: Vec<Part>,
+    /// The hash of the faces they were made for.
     faces: u64,
+    used: u64,
+}
+
+/// One of a skeleton's bottom levels: a geometry per face, so a hit's
+/// geometry index is its face (`records`).
+struct Part {
+    blas: wgpu::Blas,
+    /// [`SOLID`] or [`STRANDS`].
+    mask: u32,
     records: Vec<u32>,
     sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>,
-    used: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3063,6 +3093,7 @@ pub(crate) struct LightTargets {
 }
 
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+const LAYER_LAMPS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
@@ -3095,6 +3126,10 @@ struct Ab {
     own: bool,
     /// `beside`: the contact shadow of the faces of a pixel's own rounding.
     beside: bool,
+    /// `strands`: the lamps' shadows on blended layers.
+    strands: bool,
+    /// `hair`: the shadows the worn blended faces cast.
+    hair: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3115,6 +3150,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         turned: false,
         own: false,
         beside: false,
+        strands: false,
+        hair: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3127,6 +3164,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turned" => ab.turned = true,
             "own" => ab.own = true,
             "beside" => ab.beside = true,
+            "strands" => ab.strands = true,
+            "hair" => ab.hair = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3216,6 +3255,19 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `strands` is taken out this frame: the lamps' shadows on
+/// blended layers are then picked, read and left unsmoothed as they were
+/// (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`).
+pub(crate) fn ab_strands_off() -> bool {
+    ab_out().is_some_and(|ab| ab.strands)
+}
+
+/// Whether `hair` is taken out this frame: the blended faces of an avatar
+/// and of what it wears then cast no traced shadow, as they did.
+fn ab_hair_off() -> bool {
+    ab_out().is_some_and(|ab| ab.hair)
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -3379,6 +3431,10 @@ struct Lights {
     noted: bool,
     layer_layout: wgpu::BindGroupLayout,
     layer: wgpu::ComputePipeline,
+    /// The lamps' rays from the translucent layers, before `layer`
+    /// (rt_lights.wgsl `cs_layer_lamps`).
+    layer_lamps_layout: wgpu::BindGroupLayout,
+    layer_lamps: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
     reuse_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
@@ -3418,12 +3474,17 @@ struct Lights {
     frame: u32,
 }
 
-/// The nearest fading receiver, independent of the opaque background.
+/// The fading receivers, independent of the opaque background: images of
+/// twice `size`'s height, the nearest one of each pixel in the upper half,
+/// the furthest rigged one before the solid surfaces in the lower half
+/// (a top under a hair: object.wgsl `fs_sky_layer`).
 pub(crate) struct LayerTargets {
-    size: (u32, u32),
+    pub size: (u32, u32),
     pub surface: wgpu::TextureView,
     pub depth: wgpu::TextureView,
     pub direct: wgpu::TextureView,
+    /// What arrives there of the lamps' light, before `direct` smooths it.
+    lamps: wgpu::TextureView,
 }
 
 /// The traced indirect light's history, at half resolution (two of each:
@@ -3576,6 +3637,55 @@ const GI_HISTORY_FRAMES: (f32, f32) = (32.0, 128.0);
 /// which nothing was measured for; past 4 the light's detail goes.
 fn gi_grid_step(step: u32) -> u32 {
     step.clamp(2, 4)
+}
+
+/// The world's pixels up to which a quality's grid traces as it says:
+/// 1.4 times 2560 x 1440, so that a 3440 x 1440 screen keeps it.
+const GI_GRID_PIXELS: u64 = 2560 * 1440 * 14 / 10;
+
+/// The grid of the indirect light for a world of `width` x `height`: the
+/// quality's (`gi_grid_step`) up to [`GI_GRID_PIXELS`], coarser past it,
+/// so that a larger world traces about as many rays as that one does. The
+/// indirect light is soft and upsampled through the depth: at 3840 x 2054
+/// a grid of 3 gives each ray the screen's share a grid of 2 gives it at
+/// 2560 x 1369, the same picture, where the grid of 2 traced 1.97 million
+/// rays, half of the frame's ray tracing in a forest with a crowd
+/// (24.4 ms of 42.4 on an RTX 5080 Laptop GPU, 2026-12-03). The fading
+/// receivers' images ([`LayerTargets`]) take the same grid, as they took
+/// the quality's.
+fn gi_grid_step_at(step: u32, width: u32, height: u32) -> u32 {
+    let base = gi_grid_step(step);
+    if gi_grid_kept() {
+        return base;
+    }
+    let pixels = width as u64 * height as u64;
+    // the rays the quality's grid traces at GI_GRID_PIXELS
+    let rays = GI_GRID_PIXELS / (base * base) as u64;
+    (base..=4).find(|s| pixels / (s * s) as u64 <= rays).unwrap_or(4)
+}
+
+/// `AURORA_RT_GI_GRID=quality`: the quality's grid at every size, as
+/// before [`gi_grid_step_at`], to compare the two on the grid.
+fn gi_grid_kept() -> bool {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    *KEPT.get_or_init(|| gi_grid_kept_named(std::env::var("AURORA_RT_GI_GRID").ok().as_deref()))
+}
+
+fn gi_grid_kept_named(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("quality"))
+}
+
+/// The grid the log named last ([`gi_grid_news`]): 0 for the quality's own.
+static GI_GRID_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether the log is to name the grid `step` chosen in place of the
+/// quality's `base`: when it is not the quality's, and not the one `logged`
+/// already holds. A window being resized makes its targets again at each
+/// size it passes through, and the line was written at each of them.
+fn gi_grid_news(logged: &std::sync::atomic::AtomicU32, step: u32, base: u32) -> bool {
+    // both are 2 to 4 (`gi_grid_step`)
+    let now = if step == base { 0 } else { (step << 8) | base };
+    logged.swap(now, std::sync::atomic::Ordering::Relaxed) != now && now != 0
 }
 
 /// The neighbours the indirect light's reuse weighs (rt_gi.wgsl
@@ -4134,11 +4244,8 @@ pub(crate) struct RtShadows {
     /// waited, in frames.
     left_waiting: (u32, f32),
     waited: u32,
-    /// The last frame's start, and since the timer's last report: the
-    /// frames, the vertices they posed and their time (ms, each frame's up
-    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
-    /// [`next_budget`].
-    paced: (std::time::Instant, u32, u64, f64),
+    /// The measure [`next_budget`] is given at the timer's next report.
+    paced: Paced,
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -4180,8 +4287,61 @@ pub(crate) struct RtShadows {
     posed_live: bool,
 }
 
+/// The frames since the timer's last report, for [`next_budget`].
+struct Paced {
+    /// The last frame's start.
+    last: std::time::Instant,
+    /// The frames, and their time (ms, each frame's up to
+    /// [`POSE_FRAME_MS`]: a pause or a load is no slow frame).
+    frames: u32,
+    ms: f64,
+}
+
+impl Paced {
+    fn new(last: std::time::Instant) -> Self {
+        Self { last, frames: 0, ms: 0.0 }
+    }
+}
+
 /// Readbacks in flight for the pass's timestamps.
 const RING: usize = 4;
+
+/// What the frames a [`Timer`] measured weighed (the shadows': the vertices
+/// they posed), kept with each readback until its timestamps are taken: a
+/// mean of the times is of the frames whose timestamps were accepted, and
+/// what is divided by it has to be of those same frames. A frame that is
+/// not timed, one whose timestamps are refused ([`one_frame`]) and one
+/// still in flight at a report are in no time the report has.
+#[derive(Default)]
+struct Weighed {
+    /// This frame's, until its timestamps go to a readback.
+    frame: u64,
+    slots: [u64; RING],
+    /// Of the timestamps accepted since the last report.
+    sum: u64,
+}
+
+impl Weighed {
+    fn frame(&mut self, weight: u64) {
+        self.frame = weight;
+    }
+
+    /// This frame's timestamps go to the readback `slot`.
+    fn stamped(&mut self, slot: usize) {
+        self.slots[slot] = self.frame;
+    }
+
+    /// The timestamps of `slot` are read: one frame's, or refused.
+    fn taken(&mut self, slot: usize, accepted: bool) {
+        if accepted {
+            self.sum += self.slots[slot];
+        }
+    }
+
+    fn report(&mut self) -> u64 {
+        std::mem::take(&mut self.sum)
+    }
+}
 
 /// The GPU time of a pass's steps: a timestamp at each step's start and one
 /// at the last one's end, resolved and read back a few frames later; their
@@ -4189,6 +4349,8 @@ const RING: usize = 4;
 /// (before the pose, after it, before the trace, after it), the reflections
 /// two.
 pub(crate) struct Timer {
+    /// The set this frame's passes write; on Metal its readback's own
+    /// ([`Later`]).
     pub(crate) queries: wgpu::QuerySet,
     /// Timestamps a frame writes.
     count: u32,
@@ -4199,6 +4361,48 @@ pub(crate) struct Timer {
     sums: Vec<f64>,
     samples: u32,
     frames: u32,
+    later: Option<Later>,
+    weighed: Weighed,
+    /// What the frames of the last report weighed ([`Timer::weigh`]).
+    pub(crate) weight: u64,
+}
+
+/// Metal: one frame in [`Later::EVERY`] is timed, and its timestamps are
+/// read at the end of a later frame, once the GPU has finished it. An Apple
+/// GPU writes them when the frame's commands complete: read by those same
+/// commands, right after the passes, they were an earlier frame's or none,
+/// and the read stood between the frame's passes. Reading them costs frame
+/// time wherever it is. Everything traced, with the profile's timers
+/// (five), the frame took (Apple M5 Pro, 2026-12-12, ms): 28.8 with none
+/// read, 36 read by the frame's own commands after each trace, 31.4 a
+/// finished frame's read there instead, 30.0 read at the frame's end, 28.9
+/// one frame in eight read there. The frame's own timer reads at the
+/// frame's end too (renderer.rs `GpuTimer::slot_sets`).
+struct Later {
+    queue: wgpu::Queue,
+    /// One set per readback of the ring.
+    sets: Vec<wgpu::QuerySet>,
+    /// The set of a frame that is not timed: never read.
+    spare: wgpu::QuerySet,
+    /// The readback of this frame's set, in a frame that is timed.
+    slot: Option<usize>,
+    /// Frames since the last one timed.
+    since: u32,
+    /// What a mark's pass runs ([`Timer::mark`]), in a timer that has some.
+    mark: Option<wgpu::ComputePipeline>,
+}
+
+impl Later {
+    /// Frames from one timed to the next: the means are of 30 frames in
+    /// [`Timer::REPORT`], and the reads cost an eighth.
+    const EVERY: u32 = 8;
+}
+
+/// Whether `stamps` are one frame's, all written: none is 0 (a timestamp
+/// the GPU never wrote: its step would be the hours the clock has run), and
+/// none is before the one before it (a step timed in an earlier frame).
+fn one_frame(stamps: &[u64]) -> bool {
+    stamps.first().is_some_and(|&first| first != 0) && stamps.windows(2).all(|w| w[1] >= w[0])
 }
 
 /// `Timer::ring` states.
@@ -4206,6 +4410,12 @@ const FREE: u8 = 0;
 const WRITTEN: u8 = 1;
 const MAPPING: u8 = 2;
 const MAPPED: u8 = 3;
+/// [`Later`]: the frame wrote the readback's set, and is to be submitted.
+const STAMPED: u8 = 4;
+/// [`Later`]: the GPU has that frame.
+const RUNNING: u8 = 5;
+/// [`Later`]: the GPU has finished that frame, its set is read next.
+const DONE: u8 = 6;
 
 impl Timer {
     const REPORT: u32 = 240;
@@ -4217,19 +4427,48 @@ impl Timer {
         if !crate::renderer::profile() {
             return None;
         }
-        Self::pacing(device, queue, count)
+        Self::made(device, queue, count, false)
     }
 
     /// A timer in every run, on a device with timestamps: the shadows',
     /// whose pose and build times set what a frame poses ([`next_budget`]).
+    /// It times between passes too ([`Timer::mark`]).
     fn pacing(device: &wgpu::Device, queue: &wgpu::Queue, count: u32) -> Option<Self> {
+        Self::made(device, queue, count, true)
+    }
+
+    fn made(device: &wgpu::Device, queue: &wgpu::Queue, count: u32, marks: bool) -> Option<Self> {
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return None;
         }
-        let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("rt timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count,
+        let set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("rt timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            })
+        };
+        let queries = set();
+        let later = (device.adapter_info().backend == wgpu::Backend::Metal).then(|| Later {
+            queue: queue.clone(),
+            sets: (0..RING).map(|_| set()).collect(),
+            spare: queries.clone(),
+            slot: None,
+            since: Later::EVERY,
+            mark: marks.then(|| {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("rt timer mark"),
+                    source: wgpu::ShaderSource::Wgsl("@compute @workgroup_size(1) fn mark() {}".into()),
+                });
+                device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                    label: Some("rt timer mark"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("mark"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            }),
         });
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt timestamps"),
@@ -4258,17 +4497,66 @@ impl Timer {
             sums: vec![0.0; count as usize - 1],
             samples: 0,
             frames: 0,
+            later,
+            weighed: Weighed::default(),
+            weight: 0,
         })
+    }
+
+    /// The timestamp `index`, between two passes: the start of a pass of
+    /// its own, empty. On Metal the pass runs a shader that does nothing:
+    /// an Apple GPU keeps no time for a pass with nothing in it, and the
+    /// timestamp stayed 0. It runs in the frames that are not timed too:
+    /// left out of those, the frame took 1 ms more with everything traced
+    /// and 0.5 ms more with the indirect light alone (Apple M5 Pro,
+    /// 2026-12-12; the mark before the pose is the one that counts).
+    pub(crate) fn mark(&self, encoder: &mut wgpu::CommandEncoder, label: &str, index: u32) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.queries,
+                beginning_of_pass_write_index: Some(index),
+                end_of_pass_write_index: None,
+            }),
+        });
+        if let Some(mark) = self.later.as_ref().and_then(|later| later.mark.as_ref()) {
+            pass.set_pipeline(mark);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    }
+
+    /// Whether this frame's times are read, between [`Timer::harvest`] and
+    /// [`Timer::resolve`]: every frame's, on Metal ([`Later`]) one frame's
+    /// in [`Later::EVERY`].
+    #[cfg(test)]
+    pub(crate) fn timed(&self) -> bool {
+        self.later.as_ref().is_none_or(|later| later.slot.is_some())
+    }
+
+    /// What this frame weighs, for [`Timer::weight`] if its timestamps are
+    /// taken.
+    pub(crate) fn weigh(&mut self, weight: u64) {
+        self.weighed.frame(weight);
     }
 
     /// Before this frame's work: the readbacks the last frames wrote are
     /// mapped, those mapped are read. Every [`Timer::REPORT`] frames, the
-    /// mean time of each step (ms) and the frames they cover.
+    /// mean time of each step (ms) and the frames they cover. On Metal
+    /// ([`Later`]) the frame's set is chosen too: a readback's own in a
+    /// frame that is timed, the spare one in the others.
     pub(crate) fn harvest(&mut self) -> Option<(Vec<f64>, u32)> {
         use std::sync::atomic::Ordering;
         let n = self.count as usize;
-        for (buffer, state) in &self.ring {
+        for (slot, (buffer, state)) in self.ring.iter().enumerate() {
             match state.load(Ordering::Acquire) {
+                STAMPED => {
+                    // (its frame is submitted: the GPU's word that it is done)
+                    if let Some(later) = &self.later {
+                        state.store(RUNNING, Ordering::Release);
+                        let state = state.clone();
+                        later.queue.on_submitted_work_done(move || state.store(DONE, Ordering::Release));
+                    }
+                }
                 WRITTEN => {
                     state.store(MAPPING, Ordering::Release);
                     let state = state.clone();
@@ -4280,19 +4568,28 @@ impl Timer {
                     if let Ok(data) = buffer.slice(..).get_mapped_range() {
                         let mut t = vec![0u64; n];
                         bytemuck::cast_slice_mut::<u64, u8>(&mut t).copy_from_slice(&data[..n * 8]);
-                        if t.windows(2).all(|w| w[1] >= w[0]) {
+                        let accepted = one_frame(&t);
+                        if accepted {
                             let ms = |a: u64, b: u64| (b - a) as f64 * self.period_ns as f64 / 1e6;
                             for (k, sum) in self.sums.iter_mut().enumerate() {
                                 *sum += ms(t[k], t[k + 1]);
                             }
                             self.samples += 1;
                         }
+                        self.weighed.taken(slot, accepted);
                     }
                     buffer.unmap();
                     state.store(FREE, Ordering::Release);
                 }
                 _ => {}
             }
+        }
+        if let Some(later) = &mut self.later {
+            later.since += 1;
+            later.slot = (later.since >= Later::EVERY)
+                .then(|| self.ring.iter().position(|(_, state)| state.load(Ordering::Acquire) == FREE))
+                .flatten();
+            self.queries = later.slot.map_or(&later.spare, |slot| &later.sets[slot]).clone();
         }
         self.frames += 1;
         if self.frames < Self::REPORT || self.samples == 0 {
@@ -4304,17 +4601,43 @@ impl Timer {
         self.sums.iter_mut().for_each(|s| *s = 0.0);
         self.samples = 0;
         self.frames = 0;
+        self.weight = self.weighed.report();
         Some((means, samples))
     }
 
-    /// After this frame's work: its timestamps to a free readback.
+    /// Metal ([`Later`]), at the frame's end: the timestamps of the frames
+    /// the GPU has finished since, to their readbacks.
+    pub(crate) fn read(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        use std::sync::atomic::Ordering;
+        let Some(later) = &self.later else { return };
+        for ((buffer, state), set) in self.ring.iter().zip(&later.sets) {
+            if state.load(Ordering::Acquire) == DONE {
+                encoder.resolve_query_set(set, 0..self.count, &self.resolve, 0);
+                encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
+                state.store(WRITTEN, Ordering::Release);
+            }
+        }
+    }
+
+    /// After this frame's work: its timestamps to a free readback. On
+    /// Metal ([`Later`]) a timed frame's wait for the GPU instead
+    /// ([`Timer::read`]).
     pub(crate) fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
         use std::sync::atomic::Ordering;
+        if let Some(later) = &mut self.later {
+            if let Some(slot) = later.slot.take() {
+                self.ring[slot].1.store(STAMPED, Ordering::Release);
+                self.weighed.stamped(slot);
+                later.since = 0;
+            }
+            return;
+        }
         encoder.resolve_query_set(&self.queries, 0..self.count, &self.resolve, 0);
         let (buffer, state) = &self.ring[self.next];
         if state.load(Ordering::Acquire) == FREE {
             encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
             state.store(WRITTEN, Ordering::Release);
+            self.weighed.stamped(self.next);
             self.next = (self.next + 1) % RING;
         }
     }
@@ -4332,7 +4655,7 @@ impl RtShadows {
         // anew)
         POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
             source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
@@ -4481,7 +4804,7 @@ impl RtShadows {
             lamps_still: Vec::new(),
             stats: RtStats::default(),
             timer: Timer::pacing(device, queue, 4),
-            paced: (std::time::Instant::now(), 0, 0, 0.0),
+            paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -4495,9 +4818,16 @@ impl RtShadows {
     }
 }
 
+/// The parts of a skeleton's faces `run`, each with what its rays are met
+/// by ([`Level::parts`]).
+fn posed_parts(run: &[Posed]) -> impl Iterator<Item = (&[Posed], u32)> {
+    let (solid, strands) = run.split_at(run.partition_point(|f| !f.strands));
+    [(solid, SOLID), (strands, STRANDS)].into_iter().filter(|(run, _)| !run.is_empty())
+}
+
 impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows pose"),
             source: wgpu::ShaderSource::Wgsl(
                 source(&[include_str!("shaders/hair_read.wgsl"), include_str!("shaders/rt_pose.wgsl")]).into(),
@@ -4552,6 +4882,7 @@ impl Poser {
             levels: HashMap::new(),
             tlas: None,
             placed: Vec::new(),
+            bald: false,
             movers: 0,
             filled: 0,
             offsets: Vec::new(),
@@ -4707,16 +5038,27 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
-            let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-            let Some(blas) = making.blas(
-                device,
-                "rt shadows skeleton",
-                posed_build_flags(),
-                posed_update(),
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: sizes.clone(),
-                },
-            ) else {
+            let parts: Option<Vec<Part>> = posed_parts(run)
+                .map(|(run, mask)| {
+                    let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
+                    let blas = making.blas(
+                        device,
+                        "rt shadows skeleton",
+                        posed_build_flags(),
+                        posed_update(),
+                        wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            descriptors: sizes.clone(),
+                        },
+                    )?;
+                    Some(Part {
+                        blas,
+                        mask,
+                        records: run.iter().map(|f| f.record).collect(),
+                        sizes,
+                    })
+                })
+                .collect();
+            let Some(parts) = parts else {
                 // refused (rt_levels.rs): the skeleton is not traced, nor
                 // its level of other faces built from these, and it is
                 // posed again for a later try
@@ -4727,10 +5069,8 @@ impl Poser {
             self.levels.insert(
                 group.key,
                 Level {
-                    blas,
+                    parts,
                     faces: group.faces,
-                    records: run.iter().map(|f| f.record).collect(),
-                    sizes,
                     used: frame,
                 },
             );
@@ -4749,8 +5089,11 @@ impl Poser {
         // which a skeleton's pace outlasts
         let mut list = std::mem::take(&mut self.record_scratch);
         list.clear();
-        let of_level = |g: &PosedGroup| self.levels.get(&g.key).map_or(&[][..], |l| &l.records[..]);
-        let starts = motion_records(&mut list, held().map(|g| (g.motion, of_level(g))));
+        let parts_of = |key: u32| self.levels.get(&key).map_or(&[][..], |l| &l.parts[..]);
+        let starts = motion_records(
+            &mut list,
+            held().flat_map(|g| parts_of(g.key).iter().map(|p| (g.motion, &p.records[..]))),
+        );
         let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
         if list != self.record_list {
             let bytes = (list.len().max(1) * 4) as u64;
@@ -4763,10 +5106,11 @@ impl Poser {
         self.record_scratch = list;
         // nothing posed, the same skeletons where they were, no face that
         // moves (nor one to take out): the top level stands
-        if self.offsets.is_empty() && placed == self.placed && movers.is_empty() && self.movers == 0 {
+        let bald = ab_hair_off();
+        if self.offsets.is_empty() && placed == self.placed && bald == self.bald && movers.is_empty() && self.movers == 0 {
             return (0, placed.len());
         }
-        let wanted = (placed.len() + movers.len()).max(1).next_power_of_two().max(64);
+        let wanted = (starts.len() + movers.len()).max(1).next_power_of_two().max(64);
         if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
             let Some(tlas) = making.tlas(device, "rt shadows skeletons", wanted as u32) else {
                 // refused (rt_levels.rs): nothing posed is traced until it
@@ -4792,59 +5136,59 @@ impl Poser {
         {
             // this frame's slots, and those the last build filled past
             // them, which would keep its instances
-            let filled = placed.len() + movers.len();
+            let filled = starts.len() + movers.len();
             let slots = filled.max(std::mem::replace(&mut self.filled, filled));
             let slots = tlas.get_mut_slice(0..slots).expect("the top level's own slots");
-            for (n, slot) in slots.iter_mut().enumerate() {
-                *slot = match n.checked_sub(placed.len()) {
-                    None => self
-                        .levels
-                        .get(&placed[n].0)
-                        // a skeleton's faces are met from both sides: its
-                        // level is posed in the world, all its faces
-                        // together (an Aurora difference: the Legacy
-                        // Viewer's maps cull an avatar's backs too, which a
-                        // closed body does not show), and placed where its
-                        // anchor took it since
-                        .map(|l| {
-                            wgpu::TlasInstance::new(&l.blas, placed[n].1, starts[n] & 0xff_ffff, SOLID as u8)
-                                .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
-                        }),
-                    Some(m) => movers.get(m).map(|mover| {
-                        wgpu::TlasInstance::new(mover.blas, mover.transform, mover_starts[m] & 0xff_ffff, mover.mask)
-                            .with_flags(mover.flags)
-                    }),
-                };
+            let parts = placed
+                .iter()
+                .flat_map(|(key, place)| self.levels.get(key).into_iter().flat_map(|l| &l.parts).map(move |p| (p, *place)));
+            // a skeleton's faces are met from both sides: its level is posed
+            // in the world, all its faces together (an Aurora difference: the
+            // Legacy Viewer's maps cull an avatar's backs too, which a closed
+            // body does not show), and placed where its anchor took it since
+            let parts = parts.zip(&starts).map(|((part, place), &start)| {
+                let mask = if bald && part.mask == STRANDS { 0 } else { part.mask as u8 };
+                wgpu::TlasInstance::new(&part.blas, place, start & 0xff_ffff, mask)
+                    .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
+            });
+            let movers = movers.iter().zip(&mover_starts).map(|(mover, &start)| {
+                wgpu::TlasInstance::new(mover.blas, mover.transform, start & 0xff_ffff, mover.mask).with_flags(mover.flags)
+            });
+            let mut instances = parts.chain(movers);
+            for slot in slots {
+                *slot = instances.next();
             }
         }
         let entries: Vec<wgpu::BlasBuildEntry<'_>> = match self.vertices.as_ref() {
             Some(buffer) => self
                 .offsets
                 .iter()
-                .filter_map(|&(g, offset)| {
-                    let level = self.levels.get(&faces.groups[g].key)?;
+                .filter_map(|&(g, offset)| Some((self.levels.get(&faces.groups[g].key)?, offset)))
+                .flat_map(|(level, offset)| {
                     let mut first = offset;
-                    let geometries = level
-                        .sizes
-                        .iter()
-                        .map(|size| {
-                            let geometry = wgpu::BlasTriangleGeometry {
-                                size,
-                                vertex_buffer: buffer,
-                                first_vertex: first,
-                                vertex_stride: POSED_BYTES,
-                                index_buffer: None,
-                                first_index: None,
-                                transform_buffer: None,
-                                transform_buffer_offset: None,
-                            };
-                            first += size.vertex_count;
-                            geometry
-                        })
-                        .collect();
-                    Some(wgpu::BlasBuildEntry {
-                        blas: &level.blas,
-                        geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+                    level.parts.iter().map(move |part| {
+                        let geometries = part
+                            .sizes
+                            .iter()
+                            .map(|size| {
+                                let geometry = wgpu::BlasTriangleGeometry {
+                                    size,
+                                    vertex_buffer: buffer,
+                                    first_vertex: first,
+                                    vertex_stride: POSED_BYTES,
+                                    index_buffer: None,
+                                    first_index: None,
+                                    transform_buffer: None,
+                                    transform_buffer_offset: None,
+                                };
+                                first += size.vertex_count;
+                                geometry
+                            })
+                            .collect();
+                        wgpu::BlasBuildEntry {
+                            blas: &part.blas,
+                            geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+                        }
                     })
                 })
                 .collect(),
@@ -4854,6 +5198,7 @@ impl Poser {
         let built = entries.len();
         drop(entries);
         self.placed = placed;
+        self.bald = bald;
         self.movers = movers.len();
         (built, self.placed.len())
     }
@@ -4931,7 +5276,16 @@ pub(crate) fn source(parts: &[&str]) -> String {
     src.push_str(include_str!("shaders/cloth.wgsl"));
     src.push('\n');
     for part in parts {
-        src.push_str(part);
+        // A screen bounce traces the same lights as hit_direct, but with its
+        // existing query. Expand the shared selection in both scopes to keep
+        // the two arrays of rays and contributions local to their caller.
+        if let Some((before, after)) = part.split_once("/*HIT_LIGHT_PLAN*/") {
+            src.push_str(before);
+            src.push_str(include_str!("shaders/rt_hit_plan.wgsl"));
+            src.push_str(after);
+        } else {
+            src.push_str(part);
+        }
         src.push('\n');
     }
     src
@@ -5025,7 +5379,15 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
-        let step = gi_grid_step(gi_step);
+        let step = gi_grid_step_at(gi_step, size.0, size.1);
+        let base = gi_grid_step(gi_step);
+        if gi_grid_news(&GI_GRID_LOGGED, step, base) {
+            log::info!(
+                "ray tracing: indirect light traced on a grid of {step} at {}x{} (the quality asks {base})",
+                size.0,
+                size.1
+            );
+        }
         let half = (size.0.div_ceil(step), size.1.div_ceil(step));
         let layer = LayerTargets {
             size: half,
@@ -5033,7 +5395,7 @@ impl Targets {
                 device,
                 "rt alpha surface",
                 half.0,
-                half.1,
+                2 * half.1,
                 GI_FORMAT,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -5043,7 +5405,7 @@ impl Targets {
                 device,
                 "rt alpha depth",
                 half.0,
-                half.1,
+                2 * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -5053,8 +5415,18 @@ impl Targets {
                 device,
                 "rt alpha direct light",
                 half.0,
-                half.1,
+                2 * half.1,
                 MID_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+            .1,
+            lamps: crate::renderer::make_view(
+                device,
+                "rt alpha lamps",
+                half.0,
+                2 * half.1,
+                LAYER_LAMPS_FORMAT,
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             )
@@ -5374,18 +5746,22 @@ impl RtShadows {
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
-            let last = std::mem::replace(&mut self.paced.0, started);
-            self.paced.1 += 1;
-            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
+            let last = std::mem::replace(&mut self.paced.last, started);
+            self.paced.frames += 1;
+            self.paced.ms += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
             let report = timer.harvest();
-            if let Some((ms, _)) = &report {
-                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
-                let frames = frames.max(1) as f64;
-                let frame_ms = spent / frames;
+            // the frames a report covers: the main thread's sums below are
+            // of all of them, the timer's count of those it read alone (on
+            // Metal one in eight, [`Later`])
+            let encoded = self.paced.frames;
+            if let Some((ms, samples)) = &report {
+                let paced = std::mem::replace(&mut self.paced, Paced::new(started));
+                let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
                 let next = next_budget(
                     budget,
-                    posed as f64 / frames,
+                    // (of the frames those times are of, [`Weighed`])
+                    timer.weight as f64 / f64::from((*samples).max(1)),
                     ms[0] + ms[1],
                     frame_ms,
                     pose_share(),
@@ -5429,8 +5805,8 @@ impl RtShadows {
                     pose_budget(self.poser.ceiling),
                     late[0] * 100.0,
                     late[1],
-                    main[0] as f64 / 1000.0 / frames.max(1) as f64,
-                    main[2] / frames.max(1) as u64,
+                    main[0] as f64 / 1000.0 / encoded.max(1) as f64,
+                    main[2] / encoded.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
                     sets,
                     cpu.us as f64 / 1000.0 / cpu.frames.max(1) as f64,
@@ -5439,16 +5815,9 @@ impl RtShadows {
                     cpu.slowest,
                 );
             }
-            // the pose's start: an empty pass's timestamp, as the pose may
-            // not run and wgpu times no build of its own
-            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("rt shadows start"),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.queries,
-                    beginning_of_pass_write_index: Some(0),
-                    end_of_pass_write_index: None,
-                }),
-            }));
+            // the pose's start: a mark, as the pose may not run and wgpu
+            // times no build of its own
+            timer.mark(encoder, "rt shadows start", 0);
         }
         if faces.rebased != self.rebased {
             self.rebased = faces.rebased;
@@ -5538,16 +5907,15 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
-        self.paced.2 += posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
-        if let Some(timer) = &self.timer {
-            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("rt shadows posed"),
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: &timer.queries,
-                    beginning_of_pass_write_index: Some(1),
-                    end_of_pass_write_index: None,
-                }),
-            }));
+        // (the vertices posed are the timer's to keep with the frame's
+        // timestamps: counted over every frame, with a timer that reads one
+        // frame in eight and the levels built one frame in eight,
+        // `AURORA_RT_POSE_EVERY`, they were the builds' and the time that
+        // of frames that posed nothing, or of the builds alone: the budget
+        // went to the ceiling, or was held at an eighth of the card's)
+        if let Some(timer) = &mut self.timer {
+            timer.weigh(posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>());
+            timer.mark(encoder, "rt shadows posed", 1);
         }
         part(0);
         let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
@@ -6035,7 +6403,7 @@ pub(crate) fn tlas_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl Reflect {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt reflections"),
             source: wgpu::ShaderSource::Wgsl(reflect_source().into()),
         });
@@ -6669,7 +7037,7 @@ impl Denoise {
         atrous: &'static str,
         passes: usize,
     ) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
         });
@@ -6882,7 +7250,7 @@ impl Gi {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
         let diag = GiDiag::from_env();
         let counts = (diag.asked == Some(GI_DIAG_COUNT)).then(|| crate::rt_gi_counts::GiCounts::new(device));
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt gi"),
             source: wgpu::ShaderSource::Wgsl(gi_source(counts.is_some()).into()),
         });
@@ -7106,7 +7474,7 @@ impl Lights {
         points: bool,
     ) -> Self {
         let noted = lights_diag().is_some();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
             source: wgpu::ShaderSource::Wgsl(lights_source(noted).into()),
         });
@@ -7136,6 +7504,20 @@ impl Lights {
                 texture_entry(27, unfiltered),
                 storage_texture_entry(28, MID_FORMAT),
                 storage_entry(30, false),
+                texture_entry(32, unfiltered),
+            ],
+        });
+        let layer_lamps_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt translucent lamps"),
+            entries: &[
+                uniform_entry::<LightsU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                lights_entry,
+                tlas_entry(5),
+                tlas_entry(6),
+                texture_entry(27, unfiltered),
+                storage_entry(30, false),
+                storage_texture_entry(31, LAYER_LAMPS_FORMAT),
             ],
         });
         let mut reuse_entries = vec![
@@ -7206,6 +7588,11 @@ impl Lights {
             &[Some(&layer_layout), Some(scene_layout), Some(textures)],
             "cs_layer_direct",
         );
+        let layer_lamps = pipeline(
+            "rt translucent lamps",
+            &[Some(&layer_lamps_layout), Some(scene_layout), Some(textures)],
+            "cs_layer_lamps",
+        );
         // the reuse traces the sun's further rays at a sharp shadow's edge
         // (rt_lights.wgsl `sun_more`), and counts the pixels that ask for
         // them in `sun_asks`: this frame's and last frame's, by share
@@ -7243,6 +7630,8 @@ impl Lights {
             noted,
             layer,
             layer_layout,
+            layer_lamps,
+            layer_lamps_layout,
             trace_layout,
             reuse_layout,
             filter_layout,
@@ -7508,6 +7897,23 @@ impl RtShadows {
         }
     }
 
+    /// At the frame's end: the timers' reads that wait for it
+    /// ([`Timer::read`]).
+    pub(crate) fn read_timers(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let gi = self.gi.as_mut();
+        let (gi, probes) = gi.map_or((None, None), |g| (g.timer.as_mut(), g.probes.timer_mut()));
+        let timers = [
+            self.timer.as_mut(),
+            self.lights.as_mut().and_then(|l| l.timer.as_mut()),
+            self.reflect.as_mut().and_then(|r| r.timer.as_mut()),
+            gi,
+            probes,
+        ];
+        for timer in timers.into_iter().flatten() {
+            timer.read(encoder);
+        }
+    }
+
     /// Whether the point lights' shadows are traced: the frame then binds
     /// the mask with their share (common.wgsl `local_share`).
     pub(crate) fn traces_lights(&self) -> bool {
@@ -7625,7 +8031,7 @@ impl RtShadows {
                 changed.count as f32,
                 0.0,
                 changed.flags()[2],
-                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart())),
+                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
             ],
             sets: [
                 light.light_sets.forward[0],
@@ -7679,6 +8085,43 @@ impl RtShadows {
             binding: 0,
             resource: l.buffer.as_entire_binding(),
         };
+        if layer_drawn && round.first() && !l.listed.is_empty() {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt translucent lamps"),
+                layout: &l.layer_lamps_layout,
+                entries: &[
+                    uniform.clone(),
+                    view(1, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                    },
+                    view(27, &t.layer.surface),
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: self.glass.counts.as_entire_binding(),
+                    },
+                    view(31, &t.layer.lamps),
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt translucent lamps"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.layer_lamps);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+        }
         if layer_drawn && round.first() {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt translucent direct light"),
@@ -7704,6 +8147,7 @@ impl RtShadows {
                         binding: 30,
                         resource: self.glass.counts.as_entire_binding(),
                     },
+                    view(32, &t.layer.lamps),
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -7714,7 +8158,7 @@ impl RtShadows {
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
-            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), t.layer.size.1.div_ceil(8), 1);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
         }
         let trace_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights trace"),
@@ -9137,6 +9581,47 @@ mod tests {
         for (asked, step) in [(0, 2), (1, 2), (2, 2), (3, 3), (4, 4), (9, 4)] {
             assert_eq!(gi_grid_step(asked), step);
         }
+        // the quality's grid up to 1.4 times 1440p, coarser past it, never
+        // past 4, and never more rays than that size traces
+        assert!(gi_grid_kept_named(Some(" Quality ")));
+        assert!(!gi_grid_kept_named(Some("auto")) && !gi_grid_kept_named(None));
+        for (asked, (w, h), step) in [
+            (2, (1920, 1080), 2),
+            (2, (2560, 1440), 2),
+            (2, (3440, 1440), 2),
+            (2, (3187, 1704), 3),
+            (2, (3840, 2160), 3),
+            (3, (3840, 2160), 4),
+            (4, (3840, 2160), 4),
+            (2, (7680, 4320), 4),
+            (3, (1920, 1080), 3),
+        ] {
+            assert_eq!(gi_grid_step_at(asked, w, h), step, "quality {asked} at {w}x{h}");
+        }
+        for asked in 2..=4u32 {
+            let base = gi_grid_step(asked);
+            for (w, h) in [(2560u32, 1440u32), (3187, 1704), (3840, 2160), (5120, 2880)] {
+                let step = gi_grid_step_at(asked, w, h);
+                if step < 4 {
+                    assert!((w as u64 * h as u64) / (step * step) as u64 <= GI_GRID_PIXELS / (base * base) as u64);
+                }
+            }
+        }
+        // the log names a coarser grid once: not at each size of a window
+        // being resized, again when the grid or the quality changes, never
+        // for the quality's own
+        let logged = std::sync::atomic::AtomicU32::new(0);
+        for (step, base, news) in [
+            (2, 2, false),
+            (3, 2, true),
+            (3, 2, false),
+            (4, 2, true),
+            (4, 3, true),
+            (4, 4, false),
+            (4, 3, true),
+        ] {
+            assert_eq!(gi_grid_news(&logged, step, base), news, "grid {step} for a quality of {base}");
+        }
         // the traced pixels cover the screen, each the first of its block
         for step in 2..=4u32 {
             let (w, h) = (2561u32, 1369u32);
@@ -9167,7 +9652,7 @@ mod tests {
             src[start..end].to_string()
         };
         let (from, to) = ("const MAX_PROBES: u32", "    probes: array<Probe, MAX_PROBES>,\n};");
-        assert_eq!(block(RT_PROBES, from, to), block(include_str!("shaders/common.wgsl"), from, to));
+        assert_eq!(block(RT_PROBES, from, to), block(crate::common_wgsl(), from, to));
     }
 
     /// The traced copy of a face with live morphs (the system avatar's lip
@@ -9180,7 +9665,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_posed_faces_take_their_live_morphs() {
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let line = "fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }";
         assert!(rt.contains(line) && object.contains(line));
         assert!(rt.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
@@ -9210,7 +9695,7 @@ mod tests {
             src[start..end].to_string()
         };
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         for (from, to) in [
             ("fn planar_st(", "\n}"),
             ("fn ll_xform(", "\n}"),
@@ -9218,7 +9703,7 @@ mod tests {
         ] {
             assert_eq!(block(rt, from, to), block(object, from, to), "{from}");
         }
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         for flag in ["FLAG_PBR", "FLAG_PLANAR", "FLAG_TEX_ANIM", "FLAG_ALPHA_BLEND"] {
             let line = format!("const {flag}: u32 = ");
             assert_eq!(block(rt, &line, ";"), block(common, &line, ";"), "{flag}");
@@ -9303,6 +9788,8 @@ mod tests {
             turned: false,
             own: false,
             beside: false,
+            strands: false,
+            hair: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -9320,6 +9807,8 @@ mod tests {
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
+        assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
+        assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -9329,6 +9818,8 @@ mod tests {
                 turned: true,
                 own: true,
                 beside: true,
+                strands: false,
+                hair: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -9399,7 +9890,9 @@ mod tests {
     /// Vulkan 1.4 device with ray queries (`spirv_fix::writer_options`).
     #[test]
     fn rt_shaders_have_no_null_ray_query() {
+        const OP_TYPE_POINTER: u32 = 32;
         const OP_CONSTANT_NULL: u32 = 46;
+        const OP_VARIABLE: u32 = 59;
         const OP_TYPE_RAY_QUERY: u32 = 4472;
         let vulkan_1_4 = (1 << 22) | (4 << 12);
         let facts = crate::spirv_fix::VulkanFacts {
@@ -9479,11 +9972,17 @@ mod tests {
                     // the instructions after the 5-word header: word count in the
                     // high half of their first word, opcode in the low half
                     let (mut ray_query, mut at) = (None, 5);
+                    let mut query_pointer = None;
+                    let mut queries = 0;
                     while at < words.len() {
                         let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
                         assert!(count > 0, "{name} {}: a broken instruction", entry.name);
                         if op == OP_TYPE_RAY_QUERY {
                             ray_query = Some(words[at + 1]);
+                        } else if op == OP_TYPE_POINTER && Some(words[at + 3]) == ray_query {
+                            query_pointer = Some(words[at + 1]);
+                        } else if op == OP_VARIABLE && Some(words[at + 1]) == query_pointer {
+                            queries += 1;
                         }
                         assert!(
                             !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
@@ -9491,6 +9990,11 @@ mod tests {
                             entry.name
                         );
                         at += count;
+                    }
+                    // The compiled pass has one query for the entire bounce and
+                    // one in follows for a previous hit on a moving surface.
+                    if entry.name == "cs_gi" {
+                        assert_eq!(queries, 2, "{name}: screen bounce with snow={snow}");
                     }
                 }
             }
@@ -9596,6 +10100,7 @@ mod tests {
             ("rt_common", common),
             ("rt_lights", include_str!("shaders/rt_lights.wgsl")),
             ("rt_light", RT_LIGHT),
+            ("rt_hit_plan", include_str!("shaders/rt_hit_plan.wgsl")),
             ("rt_view", RT_VIEW),
             ("rt_gi", include_str!("shaders/rt_gi.wgsl")),
             ("rt_reflect", include_str!("shaders/rt_reflect.wgsl")),
@@ -9675,6 +10180,7 @@ mod tests {
                 first_index: 0,
                 index_count: indices,
                 opaque: true,
+                strands: false,
             };
             (face, model, 0)
         }));
@@ -9734,6 +10240,7 @@ mod tests {
             first_index: 0,
             index_count: 300,
             opaque: true,
+            strands: false,
         };
         let model = glam::Mat4::IDENTITY.to_cols_array_2d();
         t.entry(0)
@@ -10026,6 +10533,75 @@ mod tests {
         for (posed, ms, frame) in [(0.0, 1.0, 13.3), (3.2e6, 0.0, 13.3), (3.2e6, f64::NAN, 13.3), (3.2e6, 1.0, 0.0)] {
             assert_eq!(next_budget(least * 2, posed, ms, frame, POSE_SHARE, ceiling), least * 2);
         }
+    }
+
+    #[test]
+    fn rt_shadows_what_a_timer_weighs_is_of_the_frames_whose_times_it_took() {
+        let mut weighed = Weighed::default();
+        // read and accepted
+        weighed.frame(100);
+        weighed.stamped(0);
+        weighed.taken(0, true);
+        // its timestamps are refused
+        weighed.frame(900);
+        weighed.stamped(1);
+        weighed.taken(1, false);
+        // not timed
+        weighed.frame(500);
+        // still in flight at the report: the next one's
+        weighed.frame(300);
+        weighed.stamped(2);
+        assert_eq!(weighed.report(), 100);
+        weighed.taken(2, true);
+        assert_eq!(weighed.report(), 300);
+        assert_eq!(weighed.report(), 0);
+    }
+
+    /// The budget's measure is of the frames whose GPU times are read. A
+    /// timer that reads one frame in eight (Metal, [`Later`]), with the
+    /// levels built again one frame in eight (`AURORA_RT_POSE_EVERY=8`),
+    /// reads every build's frame or none: the vertices of the frames it
+    /// did not read are in no time it has.
+    #[test]
+    fn rt_shadows_the_pose_budget_measures_the_frames_whose_times_are_read() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        let frame_ms = 13.3;
+        // a build's frame poses the least in half its share of the frame:
+        // the card has the time for twice as much; a frame between poses
+        // nothing, and its marks and its top level take 0.05 ms
+        let (built, between) = (frame_ms * POSE_SHARE / 2.0, 0.05);
+        let budget_after = |read: u64| {
+            let mut paced = Paced::new(std::time::Instant::now());
+            let mut weighed = Weighed::default();
+            let (mut gpu_ms, mut samples) = (0.0, 0u32);
+            for frame in 0..Timer::REPORT as u64 {
+                paced.frames += 1;
+                paced.ms += frame_ms;
+                let builds = ceiling_at(frame, 8, ceiling) > 0;
+                weighed.frame(if builds { least } else { 0 });
+                if frame % u64::from(Later::EVERY) == read {
+                    let slot = samples as usize % RING;
+                    weighed.stamped(slot);
+                    weighed.taken(slot, true);
+                    gpu_ms += if builds { built } else { between };
+                    samples += 1;
+                }
+            }
+            let frame_ms = paced.ms / f64::from(paced.frames);
+            next_budget(
+                least,
+                weighed.report() as f64 / f64::from(samples),
+                gpu_ms / f64::from(samples),
+                frame_ms,
+                POSE_SHARE,
+                ceiling,
+            )
+        };
+        // the frames read posed nothing: no measure, the budget as it was
+        assert_eq!(budget_after(4), least);
+        // the frames read are the builds': twice what they posed fits
+        let fits = budget_after(0);
+        assert!((least * 2 - 16..=least * 2 + 16).contains(&fits), "{fits} of {least}");
     }
 
     /// The budget stays at the least while the video memory is short: from
@@ -10355,6 +10931,7 @@ mod tests {
             first_index: 0,
             index_count: 300,
             opaque: true,
+            strands: false,
         };
         t.entry(key)
             .or_default()
@@ -10840,6 +11417,7 @@ mod tests {
             first_index: 0,
             index_count: triangles * 3,
             opaque,
+            strands: false,
         };
         // the cells' faces come opaque first, in their records' order
         let mut smalls: Vec<Small> = [(7, 2, false), (3, 5, true), (9, 1, true), (4, 4, false), (8, 3, true)]
@@ -11049,6 +11627,7 @@ mod tests {
                 first_index: record * 6,
                 index_count: 6,
                 opaque: true,
+                strands: false,
             },
         }
     }
@@ -11167,6 +11746,47 @@ mod tests {
         let masked = instance_of(2, &solid, &masked);
         assert!(!masked.glass && !masked.opaque);
         assert_eq!(mask_of(&masked), SOLID as u8);
+    }
+
+    /// What an avatar wears blended (hair, a sheer top) is traced apart from
+    /// its solid faces, in whatever order they come: met by the rays that
+    /// look for it alone. It cast no traced shadow.
+    #[test]
+    fn rt_shadows_worn_strands_are_a_level_of_their_own() {
+        let face = |record: u32, strands: bool| Posed {
+            record,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 3,
+            opaque: !strands,
+            strands,
+        };
+        let model = |x: f32| glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array_2d();
+        let parts = |worn: &[(u32, bool)]| {
+            let mut skeleton = Skeleton::default();
+            skeleton.read(
+                worn.iter()
+                    .map(|&(record, strands)| (face(record, strands), model(record as f32), 0)),
+            );
+            // each face keeps its own place
+            for (face, at) in skeleton.faces.iter().zip(&skeleton.models) {
+                assert_eq!(at[3][0], face.record as f32);
+            }
+            posed_parts(&skeleton.faces)
+                .map(|(run, mask)| (mask, run.iter().map(|f| f.record).collect::<Vec<_>>()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parts(&[(1, true), (2, false), (3, true), (4, false)]),
+            [(SOLID, vec![2, 4]), (STRANDS, vec![1, 3])]
+        );
+        assert_eq!(parts(&[(1, false)]), [(SOLID, vec![1])]);
+        assert_eq!(parts(&[(1, true)]), [(STRANDS, vec![1])]);
+        // each mask a bit of its own, the shaders' own
+        let common = include_str!("shaders/rt_common.wgsl");
+        for (name, mask) in [("SOLID", SOLID), ("GLASS", GLASS), ("STRANDS", STRANDS)] {
+            assert!(common.contains(&format!("const {name}: u32 = {mask}u;")), "{name}");
+        }
     }
 
     /// The glass has a traversal of its own where the rays weigh many
@@ -11394,7 +12014,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_fiber_table_is_the_shaders() {
         let gi = include_str!("shaders/rt_gi.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
         assert!(gi.contains(&slots) && common.contains(&slots));
         assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
@@ -11528,6 +12148,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_shares_pooling_takes_the_dots_and_keeps_an_edge() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
@@ -11816,6 +12437,7 @@ mod tests {
             first_index: 0,
             index_count: whole_triangles(index_count),
             opaque: true,
+            strands: false,
         };
         let faces = Faces {
             posed: vec![face(7), face(2), face(9), face(5)],
@@ -12294,5 +12916,123 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             r[8] * p.x + r[9] * p.y + r[10] * p.z + r[11],
         );
         assert!(got.distance(want) < 1e-4, "{got} != {want}");
+    }
+
+    #[test]
+    fn a_frames_timestamps_are_all_written_and_in_order() {
+        assert!(one_frame(&[10, 10, 25, 40]));
+        // a mark the GPU never wrote
+        assert!(!one_frame(&[0, 0, 25, 40]));
+        assert!(!one_frame(&[0, 0, 0, 0]));
+        // a pass that did not run this frame keeps an earlier frame's time
+        assert!(!one_frame(&[50, 60, 25, 40]));
+        assert!(!one_frame(&[10, 20, 0, 0]));
+    }
+
+    /// A device with timestamps, for [`Timer`]'s test: none (skipped)
+    /// without a GPU, or on one that has no timestamps.
+    fn timed_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            eprintln!("no timestamps on this GPU: skipped");
+            return None;
+        }
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: wgpu::Features::TIMESTAMP_QUERY,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    /// Frames of a mark then a pass, as the shadows time their pose and
+    /// their trace: the steps come out as times a frame can take. On Metal
+    /// a frame's own commands do not read its timestamps: an Apple GPU has
+    /// not written them yet.
+    #[test]
+    fn the_timer_reads_the_marks_and_the_passes_of_a_frame_gpu() {
+        use std::sync::atomic::Ordering;
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = timed_device() else { return };
+        let metal = device.adapter_info().backend == wgpu::Backend::Metal;
+        let mut timer = Timer::pacing(&device, &queue, 3).expect("a device with timestamps");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                "@group(0) @binding(0) var<storage, read_write> cells: array<u32>;
+                 @compute @workgroup_size(64) fn work(@builtin(global_invocation_id) at: vec3<u32>) {
+                     cells[at.x] = cells[at.x] * 1664525u + 1013904223u;
+                 }"
+                .into(),
+            ),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("work"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let cells = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4 << 16,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cells.as_entire_binding(),
+            }],
+        });
+        let mut timed = 0;
+        for frame in 0..8 * Later::EVERY {
+            timer.harvest();
+            timed += u32::from(timer.timed());
+            timer.weigh(1);
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            timer.mark(&mut encoder, "mark", 0);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: None,
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: &timer.queries,
+                        beginning_of_pass_write_index: Some(1),
+                        end_of_pass_write_index: Some(2),
+                    }),
+                });
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1 << 10, 1, 1);
+            }
+            timer.resolve(&mut encoder);
+            if metal && frame == 0 {
+                let read = timer.ring.iter().any(|(_, state)| state.load(Ordering::Acquire) == WRITTEN);
+                assert!(!read, "the frame's own commands read its timestamps");
+            }
+            timer.read(&mut encoder);
+            queue.submit([encoder.finish()]);
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        }
+        assert!(timer.samples > 0, "no frame's timestamps were read");
+        // (the frames it says it reads, whose vertices the pose budget
+        // counts: one in `Later::EVERY` on Metal, and no time but theirs)
+        assert_eq!(timed, if metal { 8 } else { 8 * Later::EVERY });
+        assert!(timer.samples <= timed, "{} frames read of {timed} timed", timer.samples);
+        // (each frame weighed 1: what the timer weighs is its samples')
+        assert_eq!(timer.weighed.sum, u64::from(timer.samples));
+        for (step, sum) in timer.sums.iter().enumerate() {
+            let ms = sum / f64::from(timer.samples);
+            assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");
+        }
     }
 }

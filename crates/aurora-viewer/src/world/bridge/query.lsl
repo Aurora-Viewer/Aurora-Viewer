@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query, posing-consent and physics-sync services v1.46: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query, posing-consent and physics-sync services v1.47: Firestorm's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.46";
+string VERSION = "1.47";
 string gURL;
 key gToken;
 key gURLRequest;

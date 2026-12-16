@@ -31,16 +31,23 @@
 //!   is painted as in a text field.
 //! - The pieces recorded this frame find the character under the pointer
 //!   (`hit`).
+//! - A line's head (its time and its sender's name, `head_begin` /
+//!   `head_end`) stands before its text, as in Firestorm's transcript, where
+//!   a line is the text "[12:34] Name: text": the selection covers it when
+//!   it starts on it (or above the line) or crosses it to reach the line's
+//!   text, and it is then painted selected.
 //! - The copy takes the selected text; the lines out of sight give the text
-//!   they would show. A drag, a double or a triple click never takes a
-//!   line's time and sender, which are not painted selected (human's
-//!   choice, #5416); Ctrl+A copies the whole conversation as a transcript,
-//!   each line with them ("[12:34] Name: text", Firestorm's transcript
-//!   lines).
+//!   they would show. A line whose head is covered starts with its time and
+//!   sender ("[12:34] Name: text", Firestorm's transcript lines): every line
+//!   after the first one of a drag across several messages, the first one
+//!   too when the drag starts on its head, and every line of Ctrl+A. A drag
+//!   that starts on a message's first letter, a double or a triple click
+//!   copy the text alone (#5416).
 
 use crate::ui::bidi::{self, Visual};
 use egui::{Pos2, Rect};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -48,21 +55,44 @@ use std::sync::Arc;
 mod document;
 pub(crate) use document::show as document;
 
-/// One end of a selection: a line (its number) and a character of its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// One end of a selection: a line (its number) and a character of its text,
+/// or the line's head (its time and sender), which comes before its first
+/// character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Point {
     pub seq: u64,
-    /// Characters before it in the line's text (`usize::MAX`: its end).
+    /// Characters before it in the line's text (`usize::MAX`: its end); 0 on
+    /// its head.
     pub at: usize,
+    /// On the line's head, before its text.
+    pub on_head: bool,
+}
+
+impl Ord for Point {
+    fn cmp(&self, other: &Point) -> Ordering {
+        (self.seq, !self.on_head, self.at).cmp(&(other.seq, !other.on_head, other.at))
+    }
+}
+
+impl PartialOrd for Point {
+    fn partial_cmp(&self, other: &Point) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Point {
+    /// Character `at` of a line's text.
+    pub fn text(seq: u64, at: usize) -> Point {
+        Point { seq, at, on_head: false }
+    }
+
+    /// The very start of a line: its head, before its text.
     pub fn start(seq: u64) -> Point {
-        Point { seq, at: 0 }
+        Point { seq, at: 0, on_head: true }
     }
 
     pub fn end(seq: u64) -> Point {
-        Point { seq, at: usize::MAX }
+        Point::text(seq, usize::MAX)
     }
 }
 
@@ -76,9 +106,6 @@ pub struct Selection {
     /// The text of the lines its ends are in, as laid out when they were
     /// set (a partly selected line is copied from it).
     texts: HashMap<u64, String>,
-    /// Set by Ctrl+A: the copy is a transcript, each line with its
-    /// "[time] Name: " prefix.
-    all: bool,
 }
 
 impl Selection {
@@ -100,7 +127,6 @@ impl Selection {
 
     /// Start a selection at a point (a press on the lines).
     pub fn start_at(&mut self, p: Point, row_text: &str) {
-        self.all = false;
         self.texts.clear();
         self.texts.insert(p.seq, row_text.to_owned());
         self.anchor = Some(p);
@@ -117,23 +143,22 @@ impl Selection {
 
     /// Characters `range` of one line (a double click on a word).
     pub fn select_in_row(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
-        self.all = false;
         self.texts.clear();
         self.texts.insert(seq, row_text.to_owned());
-        self.anchor = Some(Point { seq, at: range.start });
-        self.head = Some(Point { seq, at: range.end });
+        self.anchor = Some(Point::text(seq, range.start));
+        self.head = Some(Point::text(seq, range.end));
     }
 
     /// Characters `range` of one line (a triple click on a paragraph),
     /// copied as a drag over them is: the text alone.
     pub fn select_paragraph(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
-        self.start_at(Point { seq, at: range.start }, row_text);
-        self.head = Some(Point { seq, at: range.end });
+        self.start_at(Point::text(seq, range.start), row_text);
+        self.head = Some(Point::text(seq, range.end));
     }
 
-    /// Every line, from the first to the last one shown.
+    /// Every line, from the first to the last one shown, their heads
+    /// included.
     pub fn select_all(&mut self, first: u64, last: u64) {
-        self.all = true;
         self.texts.clear();
         self.anchor = Some(Point::start(first));
         self.head = Some(Point::end(last));
@@ -150,14 +175,32 @@ impl Selection {
         (from < to).then_some(from..to)
     }
 
+    /// Whether the selection covers a line's head (its time and sender):
+    /// it starts on it or before the line, and ends past it, in the line's
+    /// text or after the line. In Firestorm's transcript the head is the
+    /// start of the line's text, selected as the rest of it.
+    pub fn covers_head(&self, seq: u64) -> bool {
+        let Some((s, e)) = self.bounds() else {
+            return false;
+        };
+        let from_before = seq > s.seq || (seq == s.seq && s.on_head);
+        let to_after = seq < e.seq || (seq == e.seq && !e.on_head);
+        from_before && to_after
+    }
+
     /// The selection as plain text, one line of the conversation per line:
     /// `rows` are the numbers of the lines shown, in order; `row` gives a
-    /// line's prefix ("[12:34] Name: ") and the text it shows.
+    /// line's prefix ("[12:34] Name: ") and the text it shows. A line whose
+    /// head is covered starts with its prefix.
     pub fn copy_text(&self, rows: impl IntoIterator<Item = u64>, row: impl Fn(u64) -> (String, String)) -> String {
         let mut out: Vec<String> = Vec::new();
         for seq in rows {
-            let Some(range) = self.of_row(seq) else {
-                continue;
+            let head = self.covers_head(seq);
+            let range = match self.of_row(seq) {
+                Some(range) => range,
+                // its head alone (a drag from it to its first letter)
+                None if head => 0..0,
+                None => continue,
             };
             let (prefix, shown) = row(seq);
             // a line whose end was set by the pointer: the text laid out then
@@ -165,8 +208,9 @@ impl Selection {
             let chars = text.chars().count();
             let (from, to) = (range.start.min(chars), range.end.min(chars));
             let part: String = text.chars().skip(from).take(to - from).collect();
-            if from == 0 && self.all {
-                out.push(format!("{prefix}{part}"));
+            if head {
+                let line = format!("{prefix}{part}");
+                out.push(if part.is_empty() { line.trim_end().to_owned() } else { line });
             } else if from == 0 || !part.is_empty() {
                 // a line crossed from its start is a line of the copy, even
                 // an empty one (the blank line between a notice's
@@ -263,6 +307,8 @@ pub struct Row {
     pub rect: Rect,
     pub text: String,
     pieces: Vec<Piece>,
+    /// Where its head (time, sender's name) stands (`head_end`).
+    heads: Vec<Rect>,
 }
 
 /// The line being drawn.
@@ -271,6 +317,9 @@ struct Current {
     text: String,
     chars: usize,
     selected: Option<Range<usize>>,
+    /// Its head is selected (`Selection::covers_head`).
+    head_selected: bool,
+    heads: Vec<Rect>,
     /// Selection colours of the pieces (background, text): the theme's,
     /// else what a bubble asks for (`colors`).
     colors: Option<(egui::Color32, egui::Color32)>,
@@ -285,12 +334,27 @@ thread_local! {
 /// Draw a line whose text can be selected: `selected` is its part of the
 /// selection; `painted` false when it is only measured.
 pub fn row<R>(ui: &mut egui::Ui, seq: u64, selected: Option<Range<usize>>, painted: bool, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    row_with_head(ui, seq, selected, false, painted, draw)
+}
+
+/// [`row`] for a line of a conversation, whose head (`head_end`) is
+/// painted selected when `head_selected`.
+pub fn row_with_head<R>(
+    ui: &mut egui::Ui,
+    seq: u64,
+    selected: Option<Range<usize>>,
+    head_selected: bool,
+    painted: bool,
+    draw: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     CURRENT.with_borrow_mut(|c| {
         *c = Some(Current {
             seq,
             text: String::new(),
             chars: 0,
             selected,
+            head_selected,
+            heads: Vec::new(),
             colors: None,
             pieces: Vec::new(),
         });
@@ -306,6 +370,7 @@ pub fn row<R>(ui: &mut egui::Ui, seq: u64, selected: Option<Range<usize>>, paint
                 rect,
                 text: c.text,
                 pieces: c.pieces,
+                heads: c.heads,
             });
         });
     }
@@ -558,6 +623,30 @@ fn bidi_label(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, fro
     (pos, visual, response)
 }
 
+/// Before a piece of a line's head (its time, its sender's name): its place
+/// under it for the selection's background, when a line is drawn.
+pub fn head_begin(ui: &egui::Ui) -> Option<egui::layers::ShapeIdx> {
+    atom_begin(ui)
+}
+
+/// After it: where it stands. Recorded for the pointer (`hit`), and painted
+/// selected when the selection covers the line's head. Its text is not the
+/// line's: the copy writes the head as "[12:34] Name: " (`copy_text`).
+pub fn head_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, rect: Rect) {
+    let Some(behind) = behind else {
+        return;
+    };
+    let selected = CURRENT.with_borrow_mut(|c| {
+        let c = c.as_mut()?;
+        c.heads.push(rect);
+        c.head_selected
+            .then(|| c.colors.map_or(ui.visuals().selection.bg_fill, |(bg, _)| bg))
+    });
+    if let Some(bg) = selected {
+        ui.painter().set(behind, egui::Shape::rect_filled(rect, 0.0, bg));
+    }
+}
+
 /// Before a piece selected whole (a link, a name, an emoji): its place
 /// under the text for the selection's background, when a line is drawn.
 pub fn atom_begin(ui: &egui::Ui) -> Option<egui::layers::ShapeIdx> {
@@ -621,13 +710,39 @@ pub fn hit(rows: &[Row], pos: Pos2) -> Option<(Point, &str)> {
         return Some((Point::end(last.seq), &last.text));
     }
     let row = rows.iter().find(|r| pos.y < r.rect.bottom()).unwrap_or(last);
+    if on_head(row, pos) {
+        return Some((Point::start(row.seq), &row.text));
+    }
     let at = match nearest_piece(row, pos) {
         Some(p) => p.at(pos),
         // a line without text (a card): its start or its end
         None if pos.y < row.rect.center().y => 0,
         None => usize::MAX,
     };
-    Some((Point { seq: row.seq, at }, &row.text))
+    Some((Point::text(row.seq, at), &row.text))
+}
+
+/// Whether `pos` is on a line's head, before its text, as the head starts
+/// the line in Firestorm's transcript: on a piece of it, above the text's
+/// first row (the head of a group, its picture), or left of the head on
+/// its own band (the time column and the name before a compact row's
+/// text). A line that draws no head has none to select: a press left of
+/// its text starts at its first letter.
+fn on_head(row: &Row, pos: Pos2) -> bool {
+    if row.heads.is_empty() {
+        return false;
+    }
+    let first_row_top = row.pieces.iter().min_by_key(|p| p.start).map(|p| match &p.shape {
+        Shape::Galley { pos: origin, visual } => visual.galley.rect.top() + origin.y,
+        Shape::Atom(r) => r.top(),
+        Shape::AtomRows(rows) => rows.first().map_or(f32::INFINITY, |r| r.top()),
+    });
+    if first_row_top.is_some_and(|top| pos.y < top) {
+        return true;
+    }
+    row.heads
+        .iter()
+        .any(|h| h.expand(2.0).contains(pos) || (h.y_range().contains(pos.y) && pos.x <= h.right()))
 }
 
 /// What a double click at `pos` selects, like LLTextEditor::handleDoubleClick
@@ -773,10 +888,10 @@ mod tests {
     fn the_ends_come_in_any_order() {
         let mut sel = Selection::default();
         assert!(sel.is_empty());
-        sel.start_at(Point { seq: 12, at: 4 }, "Jane waves");
+        sel.start_at(Point::text(12, 4), "Jane waves");
         assert!(sel.is_empty(), "a press alone selects nothing");
-        sel.extend_to(Point { seq: 10, at: 6 }, "hello there");
-        assert_eq!(sel.bounds(), Some((Point { seq: 10, at: 6 }, Point { seq: 12, at: 4 })));
+        sel.extend_to(Point::text(10, 6), "hello there");
+        assert_eq!(sel.bounds(), Some((Point::text(10, 6), Point::text(12, 4))));
         assert_eq!(sel.of_row(10), Some(6..usize::MAX));
         assert_eq!(sel.of_row(11), Some(0..usize::MAX));
         assert_eq!(sel.of_row(12), Some(0..4));
@@ -784,18 +899,44 @@ mod tests {
         assert_eq!(sel.of_row(9), None);
     }
 
-    /// A drag copies the text alone, never a line's time and sender, even
-    /// for the lines it crosses from their start (#5416); Ctrl+A copies a
-    /// transcript, each line with them.
+    /// A line's time and sender are copied when the selection covers its
+    /// head, as Firestorm's transcript copies the "[12:34] Name: " the
+    /// selection covers: the lines a drag reaches past the first one, the
+    /// first one when the drag starts on its head, every line of Ctrl+A. A
+    /// selection within one message's text copies the text alone (#5416).
     #[test]
-    fn only_select_all_copies_the_times_and_names() {
+    fn the_times_and_names_the_selection_covers_are_copied() {
         let mut sel = Selection::default();
-        sel.start_at(Point { seq: 10, at: 6 }, "hello there");
-        sel.extend_to(Point { seq: 12, at: 4 }, "Jane waves");
-        assert_eq!(copy(&sel, &LINES), "there\nhi Jane\nJane");
+        sel.start_at(Point::text(10, 6), "hello there");
+        sel.extend_to(Point::text(12, 4), "Jane waves");
+        assert_eq!(copy(&sel, &LINES), "there\n[12:01] Bob: hi Jane\n[12:02] Jane");
+        // the same drag the other way
+        sel.start_at(Point::text(12, 4), "Jane waves");
+        sel.extend_to(Point::text(10, 6), "hello there");
+        assert_eq!(copy(&sel, &LINES), "there\n[12:01] Bob: hi Jane\n[12:02] Jane");
+        // from the first line's head
+        sel.start_at(Point::start(10), "hello there");
+        sel.extend_to(Point::text(11, 2), "hi Jane");
+        assert_eq!(copy(&sel, &LINES), "[12:00] Jane: hello there\n[12:01] Bob: hi");
+        // from a message's first letter: its text alone (#5416)
+        sel.start_at(Point::text(10, 0), "hello there");
+        sel.extend_to(Point::text(10, 5), "hello there");
+        assert_eq!(copy(&sel, &LINES), "hello");
+        // from its head to its end: the whole line
+        sel.start_at(Point::start(13), "bye");
+        sel.extend_to(Point::end(13), "bye");
+        assert_eq!(copy(&sel, &LINES), "[12:03] Bob: bye");
+        // its head alone
+        sel.extend_to(Point::text(13, 0), "bye");
+        assert_eq!(copy(&sel, &LINES), "[12:03] Bob:");
+        // a drag that ends on the next line's head does not take it
+        sel.start_at(Point::text(10, 6), "hello there");
+        sel.extend_to(Point::start(11), "hi Jane");
+        assert_eq!(copy(&sel, &LINES), "there");
+        assert!(!sel.covers_head(10) && !sel.covers_head(11));
         // within one line
-        sel.start_at(Point { seq: 11, at: 3 }, "hi Jane");
-        sel.extend_to(Point { seq: 11, at: 7 }, "hi Jane");
+        sel.start_at(Point::text(11, 3), "hi Jane");
+        sel.extend_to(Point::text(11, 7), "hi Jane");
         assert_eq!(copy(&sel, &LINES), "Jane");
         // the whole conversation, out of sight or not
         sel.select_all(10, 13);
@@ -810,13 +951,14 @@ mod tests {
     }
 
     /// A drag over a notice's paragraphs keeps the empty line between them,
-    /// as Ctrl+A does: each line it crosses whole is a line of the copy.
+    /// as Ctrl+A does: each line it crosses whole is a line of the copy (a
+    /// notice's paragraphs have no head: an empty prefix).
     #[test]
     fn a_drag_keeps_the_empty_lines_it_crosses() {
         let lines = [(0, "", "first paragraph"), (1, "", ""), (2, "", "second one")];
         let mut sel = Selection::default();
-        sel.start_at(Point { seq: 0, at: 6 }, "first paragraph");
-        sel.extend_to(Point { seq: 2, at: 6 }, "second one");
+        sel.start_at(Point::text(0, 6), "first paragraph");
+        sel.extend_to(Point::text(2, 6), "second one");
         assert_eq!(copy(&sel, &lines), "paragraph\n\nsecond");
         sel.select_all(0, 2);
         assert_eq!(copy(&sel, &lines), "first paragraph\n\nsecond one");
@@ -827,9 +969,9 @@ mod tests {
         // the end was set on a line whose text shows a name the copy of a
         // line out of sight would not know yet
         let mut sel = Selection::default();
-        sel.start_at(Point { seq: 10, at: 0 }, "hello there");
-        sel.extend_to(Point { seq: 11, at: 7 }, "hi @Jane Doe");
-        assert_eq!(copy(&sel, &LINES), "hello there\nhi @Jan");
+        sel.start_at(Point::text(10, 0), "hello there");
+        sel.extend_to(Point::text(11, 7), "hi @Jane Doe");
+        assert_eq!(copy(&sel, &LINES), "hello there\n[12:01] Bob: hi @Jan");
     }
 
     /// LLTextEditor::handleDoubleClick: the word under the caret (letters,
@@ -910,9 +1052,9 @@ mod tests {
         assert_eq!((a.text.as_str(), b.text.as_str()), ("first line", "second line"));
         // the start of the second line, its end, between two letters
         let left = Pos2::new(b.rect.left() - 5.0, b.rect.center().y);
-        assert_eq!(hit(&drawn, left).map(|(p, _)| p), Some(Point { seq: 6, at: 0 }));
+        assert_eq!(hit(&drawn, left).map(|(p, _)| p), Some(Point::text(6, 0)));
         let right = Pos2::new(b.rect.right() + 50.0, b.rect.center().y);
-        assert_eq!(hit(&drawn, right).map(|(p, _)| p), Some(Point { seq: 6, at: 11 }));
+        assert_eq!(hit(&drawn, right).map(|(p, _)| p), Some(Point::text(6, 11)));
         let inside = hit(&drawn, Pos2::new(b.rect.left() + b.rect.width() * 0.5, b.rect.center().y)).map(|(p, _)| p.at);
         assert!(inside.is_some_and(|at| (3..9).contains(&at)), "{inside:?}");
         // above and below the lines
@@ -926,5 +1068,71 @@ mod tests {
         );
         // outside a line nothing is recorded: the usual label
         assert!(CURRENT.with_borrow(Option::is_none));
+    }
+
+    /// A press on a line's head (its name, above its text as a group's head,
+    /// or before it on the same band as a compact row's) starts before the
+    /// text; one on the text's first letter does not.
+    #[test]
+    fn the_pointer_on_a_head_starts_before_the_text() {
+        let ctx = egui::Context::default();
+        let mut drawn = Vec::new();
+        let mut heads = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                ..Default::default()
+            },
+            |ui| {
+                // a group's head above its text
+                row_with_head(ui, 5, None, false, true, |ui| {
+                    let behind = head_begin(ui);
+                    let r = ui.label("Jane");
+                    head_end(ui, behind, r.rect);
+                    heads.push(r.rect);
+                    label(ui, egui::RichText::new("first line").size(13.0));
+                });
+                // a compact row: its name before its text
+                row_with_head(ui, 6, None, false, true, |ui| {
+                    ui.horizontal(|ui| {
+                        let behind = head_begin(ui);
+                        let r = ui.label("Bob");
+                        head_end(ui, behind, r.rect);
+                        heads.push(r.rect);
+                        label(ui, egui::RichText::new("second line").size(13.0));
+                    });
+                });
+                drawn = take_drawn();
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(drawn.len(), 2);
+        let (a, b) = (&drawn[0], &drawn[1]);
+        assert_eq!((a.text.as_str(), b.text.as_str()), ("first line", "second line"));
+        // on a head, above the text, left of it on the head's band
+        assert_eq!(hit(&drawn, heads[0].center()).map(|(p, _)| p), Some(Point::start(5)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(300.0, heads[0].center().y)).map(|(p, _)| p),
+            Some(Point::start(5))
+        );
+        assert_eq!(hit(&drawn, heads[1].center()).map(|(p, _)| p), Some(Point::start(6)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(heads[1].left() - 3.0, heads[1].center().y)).map(|(p, _)| p),
+            Some(Point::start(6))
+        );
+        // on the texts' first letters
+        let text_of = |r: &Row| r.pieces.first().map(Piece::rect).expect("a text piece");
+        let first = text_of(a);
+        assert_eq!(
+            hit(&drawn, Pos2::new(first.left() + 1.0, first.center().y)).map(|(p, _)| p),
+            Some(Point::text(5, 0))
+        );
+        let second = text_of(b);
+        assert_eq!(
+            hit(&drawn, Pos2::new(second.left() + 1.0, second.center().y)).map(|(p, _)| p),
+            Some(Point::text(6, 0))
+        );
+        // the heads stand before the text in the selection's order
+        assert!(Point::start(6) < Point::text(6, 0) && Point::end(5) < Point::start(6));
     }
 }

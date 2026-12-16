@@ -303,20 +303,20 @@ pub struct Params {
 }
 
 impl Params {
-    /// From an avatar's effective parameter weights. None when no motion
-    /// moves anything for its sex: no physics layer worn, or every Max
-    /// Effect at 0 (the avatar stays exactly as without physics).
     pub fn from_weights(rig: &PhysicsRig, weights: &HashMap<i32, f32>, male: bool) -> Option<Params> {
+        Self::from_lookup(rig, |id| weights.get(&id).copied(), male)
+    }
+
+    /// From an avatar's effective parameter weights. None when no motion
+    /// moves anything for its sex (no physics layer worn or every Max
+    /// Effect at 0). The avatar stays exactly as without physics.
+    pub(super) fn from_lookup(rig: &PhysicsRig, weight: impl Fn(i32) -> Option<f32>, male: bool) -> Option<Params> {
         let mut motions = [None; 6];
         let mut any = false;
         for ((def, motion), out) in MOTIONS.iter().zip(&rig.motions).zip(&mut motions) {
             let v: [f32; 7] = std::array::from_fn(|k| {
                 let id = def.behavior[k];
-                let w = weights
-                    .get(&id)
-                    .or_else(|| rig.defaults.get(&id))
-                    .copied()
-                    .unwrap_or(DEFAULT_BEHAVIOR[k]);
+                let w = weight(id).or_else(|| rig.defaults.get(&id).copied()).unwrap_or(DEFAULT_BEHAVIOR[k]);
                 if w.is_finite() { w } else { DEFAULT_BEHAVIOR[k] }
             });
             let b = Behavior {
@@ -338,7 +338,7 @@ impl Params {
                 any = true;
             }
         }
-        let soft_val = |id: i32| -> f32 { weights.get(&id).copied().filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0) };
+        let soft_val = |id: i32| -> f32 { weight(id).filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0) };
         let soft_deform = SoftDeform {
             breasts: soft_val(30001),
             belly: soft_val(30002),
@@ -349,7 +349,7 @@ impl Params {
         // can drive the surface even with every spring Max Effect turned off.
         let contact_only = [(!male, 30001), (true, 30002), (true, 30003)]
             .into_iter()
-            .any(|(enabled, id)| enabled && weights.get(&id).is_some_and(|v| v.is_finite() && *v > 0.0));
+            .any(|(enabled, id)| enabled && weight(id).is_some_and(|v| v.is_finite() && v > 0.0));
         (any || contact_only).then_some(Params {
             motions,
             male,
@@ -364,8 +364,8 @@ impl Params {
     /// Compensates for `LLPhysicsMotion`'s missing rotational kinematics (which
     /// led Legacy creators to crank `Gain` to `60–100` and lower `Damping` to
     /// `0.02–0.08`) and its `[-1, 1]` `1205`/`1206` ceiling on Butt `Max Effect`.
-    pub fn from_legacy_appearance(rig: &PhysicsRig, weights: &HashMap<i32, f32>, male: bool) -> Option<Params> {
-        let mut params = Self::from_weights(rig, weights, male)?;
+    pub fn from_legacy_appearance(rig: &PhysicsRig, weight: impl Fn(i32) -> Option<f32>, male: bool) -> Option<Params> {
+        let mut params = Self::from_lookup(rig, weight, male)?;
         for (idx, slot) in params.motions.iter_mut().enumerate() {
             let Some(b) = slot else {
                 continue;
@@ -817,20 +817,21 @@ impl BodyPhysics {
         while self.sim_t + h <= t {
             self.sim_t += h;
             let f = ((self.sim_t - last.t) / (t - last.t)) as f32;
-            for (j, def_joint) in [RefJoint::Chest, RefJoint::Pelvis].into_iter().enumerate() {
+            // Sample both joints once per step, then advance the springs
+            // in their original order (chest first, then pelvis).
+            let frames: [(Vec3, Quat); 2] = std::array::from_fn(|j| {
                 let (p0, r0) = last.joints[j];
                 let (p1, r1) = joints[j];
                 let pos = p0.lerp(p1, f);
                 let rot = r0.slerp(r1, f);
                 let disp = pos - self.step_pos[j];
                 self.step_pos[j] = pos;
-                for (((def, m), b), r) in MOTIONS.iter().zip(&mut self.motions).zip(&params.motions).zip(&rig.motions) {
-                    if def.joint != def_joint {
-                        continue;
-                    }
-                    if let Some(b) = b {
-                        step(m, b, r.user, (rot * def.dir).normalize_or_zero(), disp, STEP);
-                    }
+                (disp, rot)
+            });
+            for (((def, m), b), r) in MOTIONS.iter().zip(&mut self.motions).zip(&params.motions).zip(&rig.motions) {
+                if let Some(b) = b {
+                    let (disp, rot) = frames[def.joint as usize];
+                    step(m, b, r.user, (rot * def.dir).normalize_or_zero(), disp, STEP);
                 }
             }
         }
@@ -858,13 +859,11 @@ impl BodyPhysics {
         self.enhanced.hold();
     }
 
-    /// Normalised position of each motion at the frame time.
-    fn positions(&self) -> [f32; 6] {
-        std::array::from_fn(|k| {
-            let m = &self.motions[k];
-            let cur = m.position.clamp(0.0, 1.0);
-            m.previous + (cur - m.previous) * self.alpha
-        })
+    /// Normalised position of an enabled motion at the frame time.
+    fn position(&self, k: usize) -> f32 {
+        let m = &self.motions[k];
+        let cur = m.position.clamp(0.0, 1.0);
+        m.previous + (cur - m.previous) * self.alpha
     }
 
     /// Collision volume offsets (joint, local offset before the parent's
@@ -877,11 +876,11 @@ impl BodyPhysics {
             return;
         }
         out.clear();
-        for (idx, ((pos, b), r)) in self.positions().into_iter().zip(&params.motions).zip(&rig.motions).enumerate() {
+        for ((k, b), r) in params.motions.iter().enumerate().zip(&rig.motions) {
             let Some(b) = b else {
                 continue;
             };
-            let pos = scaled_legacy_pos(pos, r.user, self.tissue_strength().motion(idx));
+            let pos = scaled_legacy_pos(self.position(k), r.user, self.tissue_strength().motion(k));
             for d in &r.driven {
                 if !(if params.male { d.male } else { d.female }) {
                     continue;
@@ -907,11 +906,11 @@ impl BodyPhysics {
             return;
         }
         out.clear();
-        for (idx, ((pos, b), r)) in self.positions().into_iter().zip(&params.motions).zip(&rig.motions).enumerate() {
+        for ((k, b), r) in params.motions.iter().enumerate().zip(&rig.motions) {
             let Some(b) = b else {
                 continue;
             };
-            let pos = scaled_legacy_pos(pos, r.user, self.tissue_strength().motion(idx));
+            let pos = scaled_legacy_pos(self.position(k), r.user, self.tissue_strength().motion(k));
             for &(id, min, max, female, male) in &r.weights {
                 if if params.male { male } else { female } {
                     out.push((id, rescale(pos, b.max_effect, min, max)));
@@ -1164,7 +1163,7 @@ mod tests {
             .map(|k| {
                 let t = k as f32 / fps;
                 physics.update(rig, params, start + Duration::from_secs_f32(t), standing(1.5 + z(t)));
-                (t, physics.positions()[1])
+                (t, physics.position(1))
             })
             .collect()
     }
@@ -1351,7 +1350,7 @@ mod tests {
         for k in 1..60 {
             physics.update(&rig, &params, start + Duration::from_millis(5100 + k * 16), standing(31.0));
         }
-        assert!((physics.positions()[1] - 0.5).abs() < 1e-6);
+        assert!((physics.position(1) - 0.5).abs() < 1e-6);
     }
 
     #[test]
