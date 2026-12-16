@@ -143,6 +143,15 @@ pub const CHANGED_STILL: Duration = Duration::from_secs(60);
 /// (a texture or a colour changed, the land terraformed).
 pub const MAPS_AGAIN: Duration = Duration::from_secs(7 * 24 * 3600);
 
+/// Whether an object with these update flags moves or goes by itself
+/// (physical, temporary): left out of a square's print and of its picture
+/// alike, so that a picture never shows what its print does not count (a
+/// temporary object pictured would stay on the map once gone).
+pub fn left_out(update_flags: u32) -> bool {
+    use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
+    update_flags & (FLAGS_USE_PHYSICS | FLAGS_TEMPORARY_ON_REZ) != 0
+}
+
 /// The print to keep with a square's picture: that of its objects as they
 /// are (`print`), unless one was left out or drawn with the shape it had
 /// before (`old_shape`: its sync or its shape still to come, not waited
@@ -762,12 +771,12 @@ impl Rounds {
         }
     }
 
-    /// Whether `next` may ask for a square now: none asked and waited for,
-    /// and the time between two rounds passed (what it needs is made only
-    /// then, not at every frame).
+    /// Whether `next` is to be called now: the time between two rounds
+    /// passed (what it needs is made only then, not at every frame). While
+    /// a square is asked and waited for too: it asks for none then, but
+    /// still follows what leaves the range.
     pub fn due(&self, now: Instant) -> bool {
-        let waiting = self.asked.is_some_and(|(_, _, _, t)| now.duration_since(t) <= LOST);
-        !waiting && self.last.is_none_or(|t| now.duration_since(t) >= BETWEEN)
+        self.last.is_none_or(|t| now.duration_since(t) >= BETWEEN)
     }
 
     /// The next square to survey: its number, its place and its parts.
@@ -775,10 +784,13 @@ impl Rounds {
         if self.asked.is_some_and(|(_, _, _, t)| a.now.duration_since(t) > LOST) {
             self.asked = None;
         }
-        if self.asked.is_some() || self.last.is_some_and(|t| a.now.duration_since(t) < BETWEEN) {
+        if self.last.is_some_and(|t| a.now.duration_since(t) < BETWEEN) {
             return None;
         }
         self.last = Some(a.now);
+        // (followed while a square is waited for too: a part that leaves
+        // the range then and comes back settles anew, not from its first
+        // coming)
         let near = self.near(a);
         self.in_range.retain(|place, _| near.iter().any(|(_, p, _)| p == place));
         for (_, place, parts) in &near {
@@ -791,7 +803,7 @@ impl Rounds {
                 }
             }
         }
-        if !a.quiet && a.kept.is_none() {
+        if self.asked.is_some() || (!a.quiet && a.kept.is_none()) {
             return None;
         }
         let (_, place, parts) = near
@@ -1357,6 +1369,23 @@ mod tests {
         assert_eq!(rounds.back(tag, start + Duration::from_secs(34)), Some((place, ALL, false)));
         let (_, second, _) = rounds.next(&around(36, true)).expect("another");
         assert_ne!(second, place);
+        // a square that leaves the range while another is waited for settles
+        // anew once back, not from its first coming
+        {
+            let mut rounds = Rounds::default();
+            let mut step = |secs: u64, eye: f64| {
+                let mut a = around(secs, true);
+                a.eye = (256_000.0 + eye, 256_000.0 + eye);
+                rounds.next(&a).map(|n| n.1)
+            };
+            assert_eq!(step(0, 96.0), None);
+            assert_eq!(step(14, 96.0), Some(((1000, 1000), (1, 1))));
+            assert_eq!(step(16, 4000.0), None, "away, the first one still waited for");
+            assert_eq!(step(18, 96.0), None, "back");
+            // (the first one given up, 10 s after it was asked)
+            assert_eq!(step(26, 96.0), None, "in range since 18 s only, not since 0");
+            assert!(step(31, 96.0).is_some(), "settled once more");
+        }
         // the answer never comes: given up, and asked again
         let (third, place, _) = rounds.next(&around(50, true)).expect("again");
         // it was still loading: not before it has settled once more
@@ -1513,6 +1542,11 @@ mod tests {
 
     #[test]
     fn a_picture_with_a_shape_being_replaced_is_not_kept_under_the_new_print() {
+        {
+            use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
+            assert!(left_out(FLAGS_TEMPORARY_ON_REZ) && left_out(FLAGS_USE_PHYSICS | 4));
+            assert!(!left_out(0) && !left_out(!(FLAGS_TEMPORARY_ON_REZ | FLAGS_USE_PHYSICS)));
+        }
         assert_eq!(print_taken(77, false), 77);
         for print in [0, 1, 77, u64::MAX] {
             let kept = print_taken(print, true);

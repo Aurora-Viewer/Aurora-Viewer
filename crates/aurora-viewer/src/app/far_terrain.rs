@@ -132,6 +132,7 @@ impl App {
             self.far_terrain = None;
         }
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
+        let photo_job = self.photo_job_open();
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
                 Some(distance) => log::info!("far terrain on: {distance:.0} m"),
@@ -190,7 +191,10 @@ impl App {
                 radius: self.settings.planet_radius(),
                 grid: grid.as_deref(),
                 keep,
-                survey: whole && keep && (self.demo || grid.is_some()),
+                // (not during a photo job: the renderer draws no survey
+                // then, and a square asked for would be waited for until it
+                // is given up, holding the others back)
+                survey: whole && keep && !photo_job && (self.demo || grid.is_some()),
                 quiet,
                 limits,
                 dt: self.prev_dt,
@@ -327,14 +331,14 @@ fn squares_in_reach(world: &World, eye: Vec3, reach: f32) -> Option<HashSet<far_
 /// what is removed counts. Never 0: 0 is a square kept with no print
 /// (`FarTerrain::square_prints`), which an empty one is not.
 fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
-    use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
-    use far_terrain::survey::{SQUARE, object_print, shape_print};
+    use crate::build::edits::FLAGS_USE_PHYSICS;
+    use far_terrain::survey::{SQUARE, left_out, object_print, shape_print};
     let mut prints: HashMap<_, u64> = places.iter().map(|p| (*p, 0)).collect();
     let Some((ox, oy)) = world.main_origin() else {
         return prints;
     };
     for (_, o) in world.objects.iter() {
-        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || o.update_flags & (FLAGS_USE_PHYSICS | FLAGS_TEMPORARY_ON_REZ) != 0 {
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || left_out(o.update_flags) {
             continue;
         }
         let (mut local, mut z, mut turn) = (o.position, o.position.z, o.rotation);

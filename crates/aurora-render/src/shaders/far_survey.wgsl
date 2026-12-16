@@ -81,7 +81,10 @@ const SURVEY_SKY: vec3<f32> = vec3<f32>(0.42, 0.72, 1.2);
 // blended metal however opaque (`survey_sheen`, tinted by the sky it
 // reflects), over what stands in the cut. Alpha its opacity, never a whole 1
 // (254 at most once stored): 1 is a texture still loading. Under 5 % opaque
-// (an invisible prim) stays out.
+// (an invisible prim) stays out. Back faces too, as `fs_survey_object`: a
+// cut opens what it goes through (a glass dome cut under its top shows its
+// lower half from inside), where the world's blend pass, which only ever
+// sees a whole object, leaves a single-sided face's back out.
 @fragment
 fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
     let rec = records[in.record];

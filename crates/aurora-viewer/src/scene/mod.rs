@@ -6170,10 +6170,20 @@ impl Scene {
             // the objects' print tells, and is taken again)
             old_shape = true;
         }
-        for g in &self.gpu {
+        for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
             let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
             if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+                continue;
+            }
+            // (a temporary object, which the squares' print leaves out,
+            // `App::square_prints`: pictured, it would stay on the map after
+            // it is gone, its square's print unchanged)
+            if world
+                .objects
+                .get(idx)
+                .is_some_and(|o| crate::far_terrain::survey::left_out(o.update_flags))
+            {
                 continue;
             }
             // an object of the square whose shape is not made yet: the
@@ -6225,14 +6235,14 @@ impl Scene {
     /// off to a frame with time left (the shape it is drawn with may be the
     /// one it had before: `wanted_geom` is not the new one yet), stands
     /// `over` a place (its centre and radius in the scene); not those
-    /// `survey` leaves out (worn, physical).
+    /// `survey` leaves out (worn, physical, temporary).
     fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
         use crate::build::edits::FLAGS_USE_PHYSICS;
         self.sets.arrivals.iter().chain(self.sets.backlog.iter()).any(|idx| {
             let Some(o) = world.objects.get(idx) else {
                 return false;
             };
-            if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || o.update_flags & FLAGS_USE_PHYSICS != 0 {
+            if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
                 return false;
             }
             let mut at = o.position;

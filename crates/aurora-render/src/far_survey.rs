@@ -102,6 +102,26 @@ pub struct Layer {
     pub veil: Vec<u8>,
 }
 
+/// How long after a pipeline thread that failed the next one is started.
+const PIPELINES_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Where a thread making something stands, read from its channel.
+enum Built<T> {
+    Made(T),
+    Building,
+    /// It ended without sending anything.
+    Lost,
+}
+
+fn built<T>(rx: &std::sync::mpsc::Receiver<T>) -> Built<T> {
+    use std::sync::mpsc::TryRecvError;
+    match rx.try_recv() {
+        Ok(made) => Built::Made(made),
+        Err(TryRecvError::Empty) => Built::Building,
+        Err(TryRecvError::Disconnected) => Built::Lost,
+    }
+}
+
 const ENCODED: u8 = 0;
 const WAITING: u8 = 1;
 const MAPPED: u8 = 2;
@@ -141,6 +161,9 @@ pub(crate) struct Surveyor {
     targets: Option<Targets>,
     pipelines: Option<Pipelines>,
     building: Option<std::sync::mpsc::Receiver<Pipelines>>,
+    /// When the pipelines' thread last failed (not started, or ended without
+    /// them): the next one waits `PIPELINES_AGAIN`.
+    failed: Option<std::time::Instant>,
     /// The last survey drawn: a frame drawn twice (a photo's tiles) surveys once.
     last: u64,
     flights: Vec<Flight>,
@@ -253,6 +276,7 @@ impl Surveyor {
             targets: None,
             pipelines: None,
             building: None,
+            failed: None,
             last: 0,
             flights: Vec::new(),
         }
@@ -320,26 +344,44 @@ impl Surveyor {
         if self.pipelines.is_some() {
             return true;
         }
-        let Some(rx) = &self.building else {
-            let (tx, rx) = std::sync::mpsc::sync_channel(1);
-            let (device, cut, veil) = (device.clone(), self.cut_layout.clone(), self.veil_layout.clone());
-            let [frame, records, textures] = layouts.map(Clone::clone);
-            let cache = crate::pipeline_cache::capture(&device);
-            let spawned = std::thread::Builder::new().name("aurora-far-survey".into()).spawn(move || {
-                let _cache = crate::pipeline_cache::enter(&cache);
-                let _ = tx.send(make_pipelines(&device, [&frame, &records, &textures, &cut, &veil]));
-            });
-            if let Err(e) = spawned {
-                log::error!("far survey: cannot start its pipeline thread: {e}");
+        match self.building.as_ref().map(built) {
+            Some(Built::Made(made)) => {
+                self.pipelines = Some(made);
+                self.building = None;
+                return true;
             }
-            self.building = Some(rx);
-            return false;
-        };
-        if let Ok(made) = rx.try_recv() {
-            self.pipelines = Some(made);
-            self.building = None;
+            // (one thread at a time: none started while one compiles)
+            Some(Built::Building) => return false,
+            // a thread that ended without its pipelines (it panicked): another
+            // is started, later, or no survey would ever be drawn again
+            Some(Built::Lost) => {
+                log::error!("far survey: its pipeline thread ended without its pipelines");
+                self.building = None;
+                self.failed = Some(std::time::Instant::now());
+                return false;
+            }
+            None => {}
         }
-        self.pipelines.is_some()
+        if self.failed.is_some_and(|t| t.elapsed() < PIPELINES_AGAIN) {
+            return false;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (device, cut, veil) = (device.clone(), self.cut_layout.clone(), self.veil_layout.clone());
+        let [frame, records, textures] = layouts.map(Clone::clone);
+        let cache = crate::pipeline_cache::capture(&device);
+        let spawned = std::thread::Builder::new().name("aurora-far-survey".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            let _ = tx.send(make_pipelines(&device, [&frame, &records, &textures, &cut, &veil]));
+        });
+        match spawned {
+            Ok(_) => self.building = Some(rx),
+            // (its receiver not kept: it would read as a thread still at work)
+            Err(e) => {
+                log::error!("far survey: cannot start its pipeline thread: {e}");
+                self.failed = Some(std::time::Instant::now());
+            }
+        }
+        false
     }
 
     /// Whether `survey` can be drawn this frame (the caller then writes its
@@ -675,6 +717,19 @@ fn make_pipelines(device: &wgpu::Device, layouts: [&wgpu::BindGroupLayout; 5]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pipeline_thread_gone_without_its_pipelines_is_told_from_one_at_work() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
+        assert!(matches!(built(&rx), Built::Building), "nothing sent yet");
+        tx.send(7).expect("room for one");
+        drop(tx);
+        assert!(matches!(built(&rx), Built::Made(7)), "sent, then ended: still taken");
+        assert!(matches!(built(&rx), Built::Lost));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
+        drop(tx);
+        assert!(matches!(built(&rx), Built::Lost), "ended, or never started, with nothing sent");
+    }
 
     #[test]
     fn the_shader_validates() {
