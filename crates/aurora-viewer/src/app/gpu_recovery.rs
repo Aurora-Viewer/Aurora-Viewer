@@ -352,6 +352,13 @@ impl App {
             self.scene_capture_pending = false;
             self.want_scene_capture = true;
         }
+        // the same for an AURORA_CAPTURE frame (its files are still listed,
+        // so the next frame asks again) and the abuse report's screenshot
+        self.inventory_images.auto_capture_pending = false;
+        if self.report_abuse.capture_pending {
+            self.report_abuse.capture_pending = false;
+            self.report_abuse.capture_at = Some(std::time::Instant::now());
+        }
     }
 
     /// On the new renderer: the textures get its slots, and what `clear`
