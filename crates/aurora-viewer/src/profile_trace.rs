@@ -1,9 +1,15 @@
 //! Profile timeline (AURORA_PROFILE_TRACE, Dev Toolbox P7): the per-frame
-//! records `FrameProfile` measures — main-thread laps and sub-parts,
-//! render-thread phases, GPU element spans — kept in a bounded ring and
-//! written as Chrome trace JSON, which Perfetto opens with one lane per
-//! thread. The summary lines stay the log's; this is the same data at
-//! frame grain, for hitches and thread interaction the averages hide.
+//! records `FrameProfile` measures — main-thread laps and sub-parts under
+//! a frame strip carrying the scene counts, render-thread phases, GPU
+//! element spans — kept in a bounded ring and written as Chrome trace
+//! JSON, which Perfetto opens with one lane per thread. Worker threads
+//! the frame never measures (the jobs pool, the network runtime, the
+//! media threads…) appear as counter tracks: a probe thread samples
+//! their groups' CPU time (`sys_probe::sample_group_times`) four times a
+//! second while recording. The summary lines stay the log's; this is the
+//! same data at frame grain, for hitches and thread interaction the
+//! averages hide. The JSON is always built and written on the dump
+//! worker, never on the measured thread.
 //!
 //! Alignment: main frames carry their start instant; render samples carry
 //! the renderer's own start instant and their packet index, GPU samples
@@ -16,13 +22,28 @@
 //! new one came back attaches once.
 
 use crate::frame_profile::{Lap, Part, Parts};
+use crate::sys_probe::{GroupTime, ProcessMemory};
 use aurora_render::{GpuElement, RENDER_PHASES, RenderStats, thread_cpu};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// How much timeline the ring keeps (seconds of frames).
 const WINDOW_US: u64 = 20_000_000;
+
+/// Scene counts of one main-thread frame, for its frame strip event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameCounts {
+    pub objects: usize,
+    pub visible: usize,
+    pub synced: usize,
+    /// Background jobs in flight at the frame.
+    pub jobs: usize,
+    pub geom_pending: usize,
+    pub sync_backlog: usize,
+}
 
 struct MainFrame {
     seq: u64,
@@ -31,6 +52,9 @@ struct MainFrame {
     laps: Vec<(Lap, f32, f32)>,
     /// (part, ms); parts of zero are left out when recorded.
     parts: Vec<(Part, f32)>,
+    counts: FrameCounts,
+    /// Named steps over the shown threshold, costliest first.
+    steps: Vec<(&'static str, f32)>,
 }
 
 struct RenderSample {
@@ -41,6 +65,26 @@ struct RenderSample {
     /// Offset of the end of the submit step from `start_us` (µs): the GPU
     /// work of this packet starts there.
     submit_us: u64,
+    /// Draws, shadow draws, triangles and particles of this packet, for
+    /// its last phase's arguments.
+    draws: u32,
+    shadow_draws: u32,
+    triangles: u64,
+    particles: u32,
+    /// Thread scalars of the packet (ms): main-side handoff, the render
+    /// thread's frame and its idle, pacing, and input delay.
+    packet_ms: f32,
+    wait_render_ms: f32,
+    thread_ms: f32,
+    thread_idle_ms: f32,
+    pace_ms: f32,
+    input_ms: f32,
+    /// Video-memory work of the packet (bytes): staged, moved between
+    /// pages, in new pages, freed back.
+    staged_bytes: u64,
+    moved_bytes: u64,
+    pages_new_bytes: u64,
+    pages_freed_bytes: u64,
 }
 
 struct GpuSample {
@@ -52,6 +96,19 @@ struct GpuSample {
     spans: Vec<(u16, f32, f32)>,
 }
 
+/// One worker sample: the end of its interval and, per thread group
+/// (the main thread left out), its CPU time as a share of one core (%).
+struct WorkerSample {
+    at_us: u64,
+    groups: Vec<(String, f64, usize)>,
+    /// (working set, private bytes) in MB, when known.
+    memory_mb: Option<(f64, f64)>,
+}
+
+/// What the probe thread sends: when the interval ended, how long it
+/// was, each group's CPU time in it (ms), and the process's memory.
+type WorkerReading = (Instant, Duration, Vec<GroupTime>, Option<ProcessMemory>);
+
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
 #[derive(Default)]
 pub struct Recorder {
@@ -60,16 +117,49 @@ pub struct Recorder {
     frames: VecDeque<MainFrame>,
     renders: VecDeque<RenderSample>,
     gpus: VecDeque<GpuSample>,
+    workers: VecDeque<WorkerSample>,
     last_render: Option<u64>,
     last_gpu: Option<u64>,
+    worker_rx: Option<std::sync::mpsc::Receiver<WorkerReading>>,
+    worker_stop: Option<Arc<AtomicBool>>,
+    worker_handle: Option<std::thread::JoinHandle<()>>,
+    /// Ring length (µs) when set; WINDOW_US otherwise.
+    window_us: Option<u64>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop_workers();
+    }
 }
 
 fn us(ms: f32) -> u64 {
     if ms.is_finite() && ms > 0.0 {
-        (ms * 1000.0).round() as u64
+        // clamp to an hour: a huge finite value would saturate the
+        // cast and overflow the exporter's additions
+        (ms * 1000.0).min(3_600_000_000.0).round() as u64
     } else {
         0
     }
+}
+
+/// A dynamic name (a worker group) as JSON string content.
+fn json_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl Recorder {
@@ -79,12 +169,101 @@ impl Recorder {
             .map_or(0, |d| d.as_micros() as u64)
     }
 
-    /// One main-thread frame: its laps (with the off-CPU share of each)
-    /// and its sub-parts, as `FrameProfile::end_frame_at` collected them.
-    pub fn record_main(&mut self, began: Instant, frame_ms: &[f32], frame_cycles: &[u64], parts: &Parts) {
+    /// Start the probe thread that samples the worker groups four times
+    /// a second (`main_id` is the main thread's system id, left out of
+    /// the lanes). A failed start leaves the other lanes working.
+    pub fn start_workers(&mut self, main_id: u32) {
+        if self.worker_handle.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel::<WorkerReading>(128);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let spawned = std::thread::Builder::new().name("aurora-trace-probe".to_string()).spawn(move || {
+            let mut before: HashMap<u32, u64> = HashMap::new();
+            let _ = crate::sys_probe::sample_group_times(main_id, &mut before);
+            let mut at = Instant::now();
+            while !stopping.load(Ordering::Relaxed) {
+                // in short slices, so stopping joins promptly
+                for _ in 0..25 {
+                    if stopping.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                let groups = crate::sys_probe::sample_group_times(main_id, &mut before);
+                let memory = crate::sys_probe::process_memory();
+                let now = Instant::now();
+                let elapsed = now.duration_since(at);
+                at = now;
+                // full (nobody drains) or gone (recorder dropped):
+                // the sample is dropped, never waited on
+                let _ = tx.try_send((now, elapsed, groups, memory));
+            }
+        });
+        match spawned {
+            Ok(handle) => {
+                self.worker_rx = Some(rx);
+                self.worker_stop = Some(stop);
+                self.worker_handle = Some(handle);
+            }
+            Err(e) => log::warn!("profile trace probe: {e}"),
+        }
+    }
+
+    /// Stop the probe thread and take the samples it already sent.
+    pub fn stop_workers(&mut self) {
+        if let Some(stop) = &self.worker_stop {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.worker_stop = None;
+        if let Some(handle) = self.worker_handle.take() {
+            let _ = handle.join();
+        }
+        self.drain_workers();
+    }
+
+    /// Take every worker sample the probe has sent so far.
+    fn drain_workers(&mut self) {
+        let Some(rx) = &self.worker_rx else {
+            return;
+        };
+        while let Ok((at, interval, groups, memory)) = rx.try_recv() {
+            let interval_ms = interval.as_secs_f64() * 1000.0;
+            // zero groups stay: a Perfetto counter holds its last
+            // value, so an idle group must be emitted as 0.0 to fall
+            let groups: Vec<(String, f64, usize)> = groups
+                .into_iter()
+                .filter(|g| g.group != "main")
+                .map(|g| (g.group.clone(), g.ms / interval_ms.max(1.0) * 100.0, g.threads))
+                .collect();
+            let memory_mb = memory.map(|m| (m.working_set as f64 / 1_048_576.0, m.private as f64 / 1_048_576.0));
+            if !groups.is_empty() || memory_mb.is_some() {
+                let at_us = self.at(at);
+                self.workers.push_back(WorkerSample { at_us, groups, memory_mb });
+            }
+        }
+    }
+
+    /// One main-thread frame: its laps (with the off-CPU share of each),
+    /// its sub-parts and its scene counts, as `FrameProfile::end_frame_at`
+    /// collected them.
+    pub fn record_main(
+        &mut self,
+        began: Instant,
+        frame_ms: &[f32],
+        frame_cycles: &[u64],
+        parts: &Parts,
+        counts: FrameCounts,
+        steps: Vec<(&'static str, f32)>,
+    ) {
         if self.epoch.is_none() {
             self.epoch = Some(began);
         }
+        self.drain_workers();
         let start_us = self.at(began);
         self.seq += 1;
         let laps = Lap::ALL
@@ -108,6 +287,8 @@ impl Recorder {
             start_us,
             laps,
             parts,
+            counts,
+            steps,
         });
         self.prune(start_us);
     }
@@ -142,6 +323,20 @@ impl Recorder {
             start_us: self.at(started),
             phases,
             submit_us: submit_us.unwrap_or(u64::MAX),
+            draws: stats.draws,
+            shadow_draws: stats.shadow_draws,
+            triangles: stats.triangles,
+            particles: stats.particles,
+            packet_ms: stats.packet_ms,
+            wait_render_ms: stats.wait_render_ms,
+            thread_ms: stats.thread_ms,
+            thread_idle_ms: stats.thread_idle_ms,
+            pace_ms: stats.pace_ms,
+            input_ms: stats.input_ms.unwrap_or(0.0),
+            staged_bytes: stats.memory_work.staged_bytes,
+            moved_bytes: stats.memory_work.moved_bytes,
+            pages_new_bytes: stats.memory_work.pages_new_bytes,
+            pages_freed_bytes: stats.memory_work.pages_freed_bytes,
         });
     }
 
@@ -154,11 +349,15 @@ impl Recorder {
             return;
         }
         self.last_gpu = Some(index);
-        let spans = spans.spans[..spans.len as usize]
+        // the producer emits spans grouped by element, not in time
+        // order; the exporter queues the GPU lane in list order, so
+        // lay them chronologically first
+        let mut spans: Vec<(u16, f32, f32)> = spans.spans[..(spans.len as usize).min(spans.spans.len())]
             .iter()
             .filter(|s| s.dur_ms > 0.0 && (s.element as usize) < GpuElement::ALL.len())
             .map(|s| (s.element, s.start_ms, s.dur_ms))
             .collect();
+        spans.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.gpus.push_back(GpuSample {
             index,
             at_us: self.at(at),
@@ -166,8 +365,13 @@ impl Recorder {
         });
     }
 
+    /// Set the ring length in seconds (clamped to 1..=3600).
+    pub fn set_window(&mut self, seconds: u64) {
+        self.window_us = Some(seconds.clamp(1, 3600) * 1_000_000);
+    }
+
     fn prune(&mut self, latest_start_us: u64) {
-        let cutoff = latest_start_us.saturating_sub(WINDOW_US);
+        let cutoff = latest_start_us.saturating_sub(self.window_us.unwrap_or(WINDOW_US));
         while self.frames.front().is_some_and(|f| f.start_us < cutoff) {
             self.frames.pop_front();
         }
@@ -177,6 +381,9 @@ impl Recorder {
         while self.gpus.front().is_some_and(|g| g.at_us < cutoff) {
             self.gpus.pop_front();
         }
+        while self.workers.front().is_some_and(|w| w.at_us < cutoff) {
+            self.workers.pop_front();
+        }
     }
 
     pub fn frame_count(&self) -> usize {
@@ -185,9 +392,20 @@ impl Recorder {
 
     /// Chrome trace JSON: complete (`X`) events in microseconds, one
     /// thread per lane (main, aurora-render, GPU), thread names as
-    /// metadata events. Sub-parts nest inside their lap, laid in order
-    /// from the lap's start: their durations are exact, their start
-    /// inside the lap is the order the code runs them in.
+    /// metadata events, plus counter tracks (worker groups and process
+    /// memory from the probe samples; scene and packet counts every
+    /// fourth frame). Each main frame also carries a `frame` strip
+    /// event over its laps with the frame's scene counts, and a slow
+    /// frame (over twice the window's median, and over 16 ms) gets an
+    /// instant marker naming its slowest lap; a render packet's draws,
+    /// triangles and thread scalars ride on its last phase, its
+    /// video-memory work on counters every fourth packet. Each frame
+    /// also carries frame_ms and work_ms counters. Named steps ride
+    /// their own lane. Sub-parts nest
+    /// inside their
+    /// lap, laid in order from the lap's start: their durations are
+    /// exact, their start inside the lap is the order the code runs
+    /// them in.
     pub fn to_json(&self) -> String {
         let mut out = String::with_capacity((self.frames.len() + 1) * 4096);
         out.push_str("{\"traceEvents\":[");
@@ -216,8 +434,122 @@ impl Recorder {
         meta(&mut out, &mut first, "main", 1);
         meta(&mut out, &mut first, "aurora-render", 2);
         meta(&mut out, &mut first, "GPU", 3);
+        meta(&mut out, &mut first, "main steps", 4);
+        // one counter sample: `name` is the counter (already escaped
+        // when dynamic), `value` its JSON number
+        let counter = |out: &mut String, first: &mut bool, name: &str, ts: u64, value: &str| {
+            if !*first {
+                out.push(',');
+            }
+            *first = false;
+            let _ = write!(
+                out,
+                "{{\"name\":\"{name}\",\"ph\":\"C\",\"ts\":{ts},\"pid\":1,\"args\":{{\"{name}\":{value}}}}}"
+            );
+        };
+        // one instant marker on the main lane
+        let instant = |out: &mut String, first: &mut bool, name: &str, ts: u64, args: &str| {
+            if !*first {
+                out.push(',');
+            }
+            *first = false;
+            let _ = write!(
+                out,
+                "{{\"name\":\"{name}\",\"cat\":\"main\",\"ph\":\"i\",\"s\":\"t\",\"ts\":{ts},\"pid\":1,\"tid\":1,\"args\":{args}}}"
+            );
+        };
+        // slow frames: over twice the window's median frame, and over
+        // 16 ms however fast the window runs (no marker spam at a cap)
+        let slow_over_us = {
+            let mut totals: Vec<u64> = self
+                .frames
+                .iter()
+                .map(|f| f.laps.iter().map(|&(_, ms, _)| us(ms)).sum::<u64>())
+                .filter(|&t| t > 0)
+                .collect();
+            totals.sort_unstable();
+            let median = totals.get(totals.len() / 2).copied().unwrap_or(0);
+            (2 * median).max(16_000)
+        };
+        // Each track is laid with a cursor that never goes backwards:
+        // a frame (or packet) whose measured work overruns the next
+        // frame's start is laid queued behind it, and parts are
+        // clamped to their lap. Perfetto otherwise spills partially
+        // overlapping complete events onto an overflow track
+        // (slice_spill_overlapping_complete_event).
+        let mut main_end = 0u64;
+        let mut steps_end = 0u64;
         for frame in &self.frames {
-            let mut cursor = frame.start_us;
+            let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
+            let frame_start = frame.start_us.max(main_end);
+            if total_us > 0 {
+                let c = &frame.counts;
+                let args = format!(
+                    "{{\"frame\":{},\"frame_ms\":{:.3},\"objects\":{},\"visible\":{},\"synced\":{},\"jobs\":{},\"geom_pending\":{},\"sync_backlog\":{}}}",
+                    frame.seq,
+                    total_us as f64 / 1000.0,
+                    c.objects,
+                    c.visible,
+                    c.synced,
+                    c.jobs,
+                    c.geom_pending,
+                    c.sync_backlog
+                );
+                event(&mut out, &mut first, "frame", "main", 1, frame_start, total_us, &args);
+            }
+            if total_us > slow_over_us {
+                let (slow_lap, slow_ms) = frame
+                    .laps
+                    .iter()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map_or(("", 0.0), |(lap, ms, _)| (lap.key(), *ms));
+                let name = format!("slow frame {:.1}ms {}", total_us as f64 / 1000.0, slow_lap);
+                let args = format!(
+                    "{{\"frame\":{},\"frame_ms\":{:.3},\"slowest_lap\":\"{}\",\"slowest_ms\":{:.3}}}",
+                    frame.seq,
+                    total_us as f64 / 1000.0,
+                    slow_lap,
+                    slow_ms.max(0.0)
+                );
+                instant(&mut out, &mut first, &name, frame.start_us, &args);
+            }
+            if total_us > 0 {
+                let pacing_us: u64 = frame
+                    .laps
+                    .iter()
+                    .filter(|&&(lap, _, _)| lap == Lap::Limiter || lap == Lap::Between)
+                    .map(|&(_, ms, _)| us(ms))
+                    .sum();
+                let work_us = total_us.saturating_sub(pacing_us);
+                counter(
+                    &mut out,
+                    &mut first,
+                    "frame_ms",
+                    frame.start_us,
+                    &format!("{:.3}", total_us as f64 / 1000.0),
+                );
+                counter(
+                    &mut out,
+                    &mut first,
+                    "work_ms",
+                    frame.start_us,
+                    &format!("{:.3}", work_us as f64 / 1000.0),
+                );
+            }
+            if frame.seq % 4 == 0 {
+                let c = &frame.counts;
+                for (name, value) in [
+                    ("objects", c.objects),
+                    ("visible", c.visible),
+                    ("synced", c.synced),
+                    ("jobs", c.jobs),
+                    ("geom_pending", c.geom_pending),
+                    ("sync_backlog", c.sync_backlog),
+                ] {
+                    counter(&mut out, &mut first, name, frame.start_us, &value.to_string());
+                }
+            }
+            let mut cursor = frame_start;
             for &(lap, ms, off) in &frame.laps {
                 let dur = us(ms);
                 let lap_start = cursor;
@@ -225,12 +557,15 @@ impl Recorder {
                     let args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", frame.seq, off.max(0.0));
                     event(&mut out, &mut first, lap.key(), "main", 1, lap_start, dur, &args);
                 }
+                // parts sum past their lap sometimes (measured apart,
+                // and rounded apart): clamp to the lap so they nest
+                let lap_end = lap_start + dur;
                 let mut part_cursor = lap_start;
                 for &(part, pms) in &frame.parts {
                     if part.parent_lap() != lap {
                         continue;
                     }
-                    let pdur = us(pms);
+                    let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
                     if pdur > 0 {
                         let args = format!("{{\"frame\":{}}}", frame.seq);
                         event(&mut out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
@@ -239,16 +574,79 @@ impl Recorder {
                 }
                 cursor += dur;
             }
+            main_end = cursor;
+            // named steps on their own lane, laid in order from the
+            // frame's start (their lap is not recorded; durations exact)
+            let mut step_cursor = frame.start_us.max(steps_end);
+            for &(name, ms) in &frame.steps {
+                let dur = us(ms);
+                if dur > 0 {
+                    let args = format!("{{\"frame\":{}}}", frame.seq);
+                    event(&mut out, &mut first, name, "step", 4, step_cursor, dur, &args);
+                }
+                step_cursor += dur;
+            }
+            steps_end = step_cursor;
         }
+        let mut render_end = 0u64;
         for sample in &self.renders {
-            let mut cursor = sample.start_us;
+            // the packet's counts ride on its last phase (poll, when it
+            // was measured this packet)
+            let counts_on = if sample.phases.iter().any(|&(n, _, _)| n == "poll") {
+                "poll"
+            } else {
+                sample.phases.last().map_or("", |&(n, _, _)| n)
+            };
+            let mut cursor = sample.start_us.max(render_end);
             for &(name, ms, waited) in &sample.phases {
                 let dur = us(ms);
                 if dur > 0 {
-                    let args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", sample.index, waited.max(0.0));
+                    let mut args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", sample.index, waited.max(0.0));
+                    if name == counts_on {
+                        args.pop();
+                        let _ = write!(
+                            args,
+                            ",\"draws\":{},\"shadow_draws\":{},\"triangles\":{},\"particles\":{},\"packet_ms\":{:.3},\"wait_render_ms\":{:.3},\"thread_ms\":{:.3},\"thread_idle_ms\":{:.3},\"pace_ms\":{:.3},\"input_ms\":{:.3}}}",
+                            sample.draws,
+                            sample.shadow_draws,
+                            sample.triangles,
+                            sample.particles,
+                            sample.packet_ms.max(0.0),
+                            sample.wait_render_ms.max(0.0),
+                            sample.thread_ms.max(0.0),
+                            sample.thread_idle_ms.max(0.0),
+                            sample.pace_ms.max(0.0),
+                            sample.input_ms.max(0.0)
+                        );
+                    }
                     event(&mut out, &mut first, name, "render", 2, cursor, dur, &args);
                 }
                 cursor += dur;
+            }
+            render_end = cursor;
+            if sample.index % 4 == 0 {
+                for (name, value) in [
+                    ("draws", u64::from(sample.draws)),
+                    ("shadow_draws", u64::from(sample.shadow_draws)),
+                    ("triangles", sample.triangles),
+                    ("particles", u64::from(sample.particles)),
+                ] {
+                    counter(&mut out, &mut first, name, sample.start_us, &value.to_string());
+                }
+                for (name, bytes) in [
+                    ("vram staged", sample.staged_bytes),
+                    ("vram moved", sample.moved_bytes),
+                    ("vram new", sample.pages_new_bytes),
+                    ("vram freed", sample.pages_freed_bytes),
+                ] {
+                    counter(
+                        &mut out,
+                        &mut first,
+                        name,
+                        sample.start_us,
+                        &format!("{:.3}", bytes as f64 / 1_048_576.0),
+                    );
+                }
             }
         }
         let submit_at: HashMap<u64, u64> = self
@@ -257,6 +655,7 @@ impl Recorder {
             .filter(|r| r.submit_us != u64::MAX)
             .map(|r| (r.index, r.start_us + r.submit_us))
             .collect();
+        let mut gpu_end = 0u64;
         for sample in &self.gpus {
             let Some(&base) = submit_at.get(&sample.index) else {
                 continue;
@@ -264,7 +663,22 @@ impl Recorder {
             for &(el, start_ms, dur_ms) in &sample.spans {
                 let name = GpuElement::ALL[el as usize].key();
                 let args = format!("{{\"frame\":{}}}", sample.index);
-                event(&mut out, &mut first, name, "gpu", 3, base + us(start_ms), us(dur_ms), &args);
+                // the queue runs one packet after another: a span of a
+                // backlogged packet starts when the previous span ends
+                let ts = (base + us(start_ms)).max(gpu_end);
+                let dur = us(dur_ms);
+                event(&mut out, &mut first, name, "gpu", 3, ts, dur, &args);
+                gpu_end = ts + dur;
+            }
+        }
+        for sample in &self.workers {
+            for (group, pct, _threads) in &sample.groups {
+                let esc = json_escape(group);
+                counter(&mut out, &mut first, &esc, sample.at_us, &format!("{pct:.1}"));
+            }
+            if let Some((working, private)) = sample.memory_mb {
+                counter(&mut out, &mut first, "memory working set", sample.at_us, &format!("{working:.1}"));
+                counter(&mut out, &mut first, "memory private", sample.at_us, &format!("{private:.1}"));
             }
         }
         out.push_str("]}");
@@ -293,9 +707,22 @@ mod tests {
         let mut parts = Parts::default();
         parts.add(Part::UiInventory, 3.0);
         parts.add(Part::UiBars, 1.0);
-        rec.record_main(t0, &laps, &cycles, &parts);
+        let counts = FrameCounts {
+            objects: 58,
+            visible: 25,
+            jobs: 2,
+            ..Default::default()
+        };
+        rec.record_main(t0, &laps, &cycles, &parts, counts, vec![("inventory::show", 0.5)]);
         let (laps2, _) = frame(1.0, 0.0);
-        rec.record_main(t0 + Duration::from_millis(10), &laps2, &cycles, &Parts::default());
+        rec.record_main(
+            t0 + Duration::from_millis(10),
+            &laps2,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
         let json = rec.to_json();
         assert!(json.starts_with("{\"traceEvents\":["));
         assert!(json.contains("\"name\":\"thread_name\""));
@@ -303,8 +730,16 @@ mod tests {
         assert!(json.contains("\"name\":\"u_inventory\""));
         assert!(json.contains("\"frame\":1"));
         assert!(json.contains("\"frame\":2"));
-        // frame 1: events + ui + its two parts; frame 2: events
-        assert_eq!(json.matches("\"ph\":\"X\"").count(), 5, "{json}");
+        // frame 1: strip + events + ui + its two parts + its step;
+        // frame 2: strip + events
+        assert_eq!(json.matches("\"ph\":\"X\"").count(), 8, "{json}");
+        assert!(json.contains("\"name\":\"inventory::show\""), "{json}");
+        assert!(
+            json.contains("\"name\":\"frame\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":0,\"dur\":7000"),
+            "{json}"
+        );
+        assert!(json.contains("\"objects\":58"), "{json}");
+        assert!(json.contains("\"frame_ms\":7.000}"), "{json}");
         // the bars part starts where the ui lap starts (after events)
         assert!(
             json.contains("\"name\":\"u_bars\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":2000,\"dur\":1000"),
@@ -317,7 +752,7 @@ mod tests {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
         let (laps, cycles) = frame(1.0, 0.0);
-        rec.record_main(t0, &laps, &cycles, &Parts::default());
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
         let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
         let mut phases = [0.0; RENDER_PHASES.len()];
         phases[phase("acquire")] = 1.0;
@@ -334,6 +769,10 @@ mod tests {
             frame_index: 7,
             render_started: Some(t0 + Duration::from_millis(1)),
             cpu_phases: phases,
+            draws: 701,
+            shadow_draws: 86,
+            triangles: 380_000,
+            particles: 30,
             gpu_frame_index: Some(7),
             gpu_spans: Some(spans),
             ..Default::default()
@@ -357,9 +796,104 @@ mod tests {
         // GPU span: render start (1 ms) + to the end of submit (1 + 2 ms)
         // + the span's start (0.5 ms), duration 1.5 ms
         assert!(json.contains("\"ts\":4500,\"dur\":1500"), "{json}");
+        assert!(json.contains("\"draws\":701"), "{json}");
         // acquire, submit, present and the GPU span carry frame 7
         assert_eq!(json.matches("\"frame\":7").count(), 4, "{json}");
         assert!(json.contains("\"frame\":0"), "{json}");
+    }
+
+    #[test]
+    fn no_track_partially_overlaps() {
+        // measured work overruns the next frame or packet everywhere:
+        // frame 1 runs 7 ms but frame 2 starts 5 ms in, its part sums
+        // past the ui lap, and the GPU packet is still running when
+        // the next submits. Perfetto spills partial overlaps (its
+        // slice_spill_overlapping_complete_event import error), so
+        // the exporter must queue each track instead.
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(2.0, 5.0);
+        let mut parts = Parts::default();
+        parts.add(Part::UiInventory, 8.0);
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), vec![("step_a", 6.0)]);
+        let (laps2, _) = frame(1.0, 1.0);
+        rec.record_main(
+            t0 + Duration::from_millis(5),
+            &laps2,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            vec![("step_b", 6.0)],
+        );
+        let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
+        let packet = |index: u64, at_ms: u64, span_dur: f32| {
+            let mut phases = [0.0; RENDER_PHASES.len()];
+            phases[phase("acquire")] = 1.0;
+            phases[phase("submit")] = 2.0;
+            phases[phase("present")] = 1.0;
+            let mut spans = GpuSpans::default();
+            spans.spans[0] = GpuSpan {
+                element: 3,
+                start_ms: 0.0,
+                dur_ms: span_dur,
+            };
+            spans.len = 1;
+            RenderStats {
+                frame_index: index,
+                render_started: Some(t0 + Duration::from_millis(at_ms)),
+                cpu_phases: phases,
+                gpu_frame_index: Some(index),
+                gpu_spans: Some(spans),
+                ..Default::default()
+            }
+        };
+        let p1 = packet(1, 1, 5.0);
+        rec.record_render(&p1);
+        rec.record_gpu(&p1, t0 + Duration::from_millis(9));
+        let p2 = packet(2, 3, 1.0);
+        rec.record_render(&p2);
+        rec.record_gpu(&p2, t0 + Duration::from_millis(10));
+        let json = rec.to_json();
+        // the part is clamped to its lap; frame 2 queues behind frame 1
+        assert!(
+            json.contains("\"name\":\"u_inventory\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":2000,\"dur\":5000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"frame\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":7000,\"dur\":2000"),
+            "{json}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).expect("the trace parses");
+        let mut by_tid: std::collections::HashMap<u64, Vec<(u64, u64, String)>> = Default::default();
+        for event in value["traceEvents"].as_array().expect("the events") {
+            if event["ph"] != "X" {
+                continue;
+            }
+            let ts = event["ts"].as_u64().expect("ts");
+            let end = ts + event["dur"].as_u64().expect("dur");
+            by_tid.entry(event["tid"].as_u64().expect("tid")).or_default().push((
+                ts,
+                end,
+                event["name"].as_str().expect("name").to_string(),
+            ));
+        }
+        let mut partial = Vec::new();
+        for (tid, mut slices) in by_tid {
+            slices.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+            let mut open: Vec<(u64, &str)> = Vec::new();
+            for (ts, end, name) in &slices {
+                while open.last().is_some_and(|&(open_end, _)| open_end <= *ts) {
+                    open.pop();
+                }
+                if let Some(&(open_end, open_name)) = open.last()
+                    && *end > open_end
+                {
+                    partial.push(format!("tid {tid}: {name} overruns {open_name}"));
+                }
+                open.push((*end, name));
+            }
+        }
+        assert!(partial.is_empty(), "{partial:?}\n{json}");
     }
 
     #[test]
@@ -367,8 +901,15 @@ mod tests {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
         let (laps, cycles) = frame(1.0, 0.0);
-        rec.record_main(t0, &laps, &cycles, &Parts::default());
-        rec.record_main(t0 + Duration::from_secs(21), &laps, &cycles, &Parts::default());
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_main(
+            t0 + Duration::from_secs(21),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
         let json = rec.to_json();
         assert_eq!(rec.frame_count(), 1);
         assert!(!json.contains("\"frame\":1,"), "{json}");
@@ -381,5 +922,179 @@ mod tests {
         assert!(json.contains("thread_name"));
         assert!(!json.contains("\"ph\":\"X\""), "{json}");
         assert!(json.ends_with("]}"));
+    }
+
+    #[test]
+    fn gpu_spans_are_laid_chronologically() {
+        // the producer emits spans grouped by element; a later-listed
+        // earlier span must still come first on the GPU lane, or the
+        // queue cursor pushes it (and everything after) late
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[phase("acquire")] = 1.0;
+        phases[phase("submit")] = 1.0;
+        let mut spans = GpuSpans::default();
+        spans.spans[0] = GpuSpan {
+            element: 0,
+            start_ms: 2.0,
+            dur_ms: 1.0,
+        };
+        spans.spans[1] = GpuSpan {
+            element: 1,
+            start_ms: 0.5,
+            dur_ms: 1.0,
+        };
+        spans.len = 2;
+        let stats = RenderStats {
+            frame_index: 3,
+            render_started: Some(t0 + Duration::from_millis(1)),
+            cpu_phases: phases,
+            gpu_frame_index: Some(3),
+            gpu_spans: Some(spans),
+            ..Default::default()
+        };
+        rec.record_render(&stats);
+        rec.record_gpu(&stats, t0 + Duration::from_millis(5));
+        let json = rec.to_json();
+        let later = format!("\"name\":\"{}\",\"cat\":\"gpu\"", GpuElement::ALL[0].key());
+        let earlier = format!("\"name\":\"{}\",\"cat\":\"gpu\"", GpuElement::ALL[1].key());
+        let at = |needle: &str| json.find(needle).unwrap_or_else(|| panic!("{needle} in {json}"));
+        assert!(at(&earlier) < at(&later), "{json}");
+    }
+
+    #[test]
+    fn an_idle_worker_group_emits_zero() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        rec.worker_rx = Some(rx);
+        let group = |ms: f64| GroupTime {
+            group: "aurora-jobs".to_string(),
+            ms,
+            threads: 2,
+            busiest_ms: ms.min(100.0),
+        };
+        tx.send((t0 + Duration::from_millis(5), Duration::from_millis(250), vec![group(125.0)], None))
+            .expect("send busy");
+        tx.send((t0 + Duration::from_millis(10), Duration::from_millis(250), vec![group(0.0)], None))
+            .expect("send idle");
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(json.contains("\"aurora-jobs\":50.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs\":0.0"), "idle group falls to zero: {json}");
+    }
+
+    #[test]
+    fn worker_samples_become_counter_tracks() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.workers.push_back(WorkerSample {
+            at_us: 500,
+            groups: vec![("aurora-jobs".to_string(), 42.5, 3)],
+            memory_mb: Some((123.4, 56.7)),
+        });
+        let json = rec.to_json();
+        assert!(json.contains("\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"aurora-jobs\":42.5"), "{json}");
+        assert!(json.contains("\"memory working set\":123.4"), "{json}");
+        assert!(json.contains("\"memory private\":56.7"), "{json}");
+    }
+
+    #[test]
+    fn worker_samples_drain_from_the_probe_channel_on_record() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        rec.worker_rx = Some(rx);
+        let group = |name: &str, ms: f64| GroupTime {
+            group: name.to_string(),
+            ms,
+            threads: 2,
+            busiest_ms: ms.min(100.0),
+        };
+        tx.send((
+            t0 + Duration::from_millis(5),
+            Duration::from_millis(250),
+            vec![group("aurora-jobs", 125.0), group("main", 250.0)],
+            None,
+        ))
+        .expect("send");
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        // 125 ms of a 250 ms interval is 50% of one core; main is left out
+        assert!(json.contains("\"aurora-jobs\":50.0"), "{json}");
+        assert!(!json.contains("\"main\":100"), "{json}");
+    }
+
+    #[test]
+    fn counts_become_counter_tracks_and_slow_frames_get_markers() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        for i in 0..4u64 {
+            let (laps, cycles) = frame(if i == 3 { 40.0 } else { 8.0 }, 0.0);
+            let counts = FrameCounts {
+                objects: 10 + i as usize,
+                ..Default::default()
+            };
+            rec.record_main(
+                t0 + Duration::from_millis(i * 10),
+                &laps,
+                &cycles,
+                &Parts::default(),
+                counts,
+                Vec::new(),
+            );
+        }
+        // render packet 8 (a multiple of 4) counters too
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        let stats = RenderStats {
+            frame_index: 8,
+            render_started: Some(t0 + Duration::from_millis(1)),
+            cpu_phases: phases,
+            draws: 702,
+            triangles: 380_000,
+            packet_ms: 1.25,
+            memory_work: aurora_render::MemoryWork {
+                staged_bytes: 2_000_000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        rec.record_render(&stats);
+        let json = rec.to_json();
+        // frame 4's objects as a counter (its strip form has a comma after)
+        assert!(json.contains("\"objects\":13}"), "{json}");
+        assert!(json.contains("\"draws\":702}"), "{json}");
+        assert_eq!(json.matches("\"ph\":\"i\"").count(), 1, "{json}");
+        assert!(json.contains("slow frame 40.0ms"), "{json}");
+        assert!(json.contains("\"slowest_lap\":\"events\""), "{json}");
+        assert!(json.contains("\"packet_ms\":1.250"), "{json}");
+        assert!(json.contains("\"vram staged\":1.907"), "{json}");
+    }
+
+    #[test]
+    fn the_window_length_is_a_setting() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.set_window(5);
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_main(
+            t0 + Duration::from_secs(6),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        assert_eq!(rec.frame_count(), 1);
     }
 }

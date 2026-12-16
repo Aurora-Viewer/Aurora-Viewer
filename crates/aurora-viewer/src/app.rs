@@ -8540,7 +8540,7 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
-        // the profile timeline's file, if the env var asked for one
+        // the profile timeline's file, if recording is on
         self.frame_profile.dump_trace_on_exit();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
@@ -18614,6 +18614,17 @@ impl App {
         let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
         if self.quit_at.is_some() {
             self.frame_profile.dump_trace_on_exit();
+        } else if let Some(result) = self.frame_profile.take_finished_trace() {
+            // The manual P7 dump finished off the main thread: show
+            // where the trace went, or that writing it failed.
+            match result {
+                Ok((frames, path)) => {
+                    let path = path.display().to_string();
+                    self.world
+                        .system_message(aurora_i18n::tr!("dev-toolbox-p7-done", frames = frames, path = path))
+                }
+                Err(e) => self.world.system_message(aurora_i18n::tr!("dev-toolbox-p7-failed", error = e)),
+            }
         }
         self.net_profile.end_frame(&self.net.stats);
         // AURORA_SYNC_SLICE=alt: the sync of each second by one way or the

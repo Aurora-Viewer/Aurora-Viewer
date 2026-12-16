@@ -2485,7 +2485,14 @@ impl GpuTimer {
 
     /// Collect finished readbacks.
     fn harvest(&mut self) {
-        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
+        // oldest packet first: the slots are a ring, not frame order,
+        // and each ready slot overwrites last_* — when two land
+        // together the newer frame's times must be the ones left
+        let mut order = [0usize, 1, 2];
+        let slots = order.len().min(self.readback.len());
+        order[..slots].sort_by_key(|&slot| self.slot_frame[slot].get());
+        for &slot in &order[..slots] {
+            let (buf, ready, pending) = &mut self.readback[slot];
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);

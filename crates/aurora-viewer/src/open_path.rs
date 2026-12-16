@@ -26,6 +26,43 @@ fn spawn_waited(command: &mut Command) -> std::io::Result<u32> {
     Ok(id)
 }
 
+/// Shows a file in the system file manager, selected, where the
+/// platform supports it (Explorer's `/select`, `open -R`); elsewhere
+/// the folder itself opens.
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    spawn(&mut reveal_command(path))
+}
+
+fn reveal_command(path: &Path) -> Command {
+    if cfg!(windows) {
+        let mut c = Command::new("explorer");
+        c.arg(format!("/select,{}", path.display()));
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(path.parent().unwrap_or(path));
+        c
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod reveal_tests {
+    /// Windows reveals with Explorer's /select and the whole path in
+    /// one argument (spaces included).
+    #[test]
+    fn reveal_selects_the_file() {
+        let path = std::path::Path::new(r"C:\Users\me\logs\aurora-trace x.json");
+        let command = super::reveal_command(path);
+        assert_eq!(command.get_program(), "explorer");
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, [r"/select,C:\Users\me\logs\aurora-trace x.json"]);
+    }
+}
+
 /// Opens a file or a folder with the system's program for it.
 pub fn open(path: &Path) -> std::io::Result<()> {
     let program = if cfg!(windows) {
