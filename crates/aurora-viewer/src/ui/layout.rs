@@ -57,8 +57,12 @@ fn path() -> PathBuf {
 /// for the next pass in the memory this replaces, so fonts installed before
 /// it are dropped and the interface starts with egui's own.
 pub fn load(ctx: &egui::Context) {
-    let Ok(bytes) = std::fs::read(path()) else {
-        return;
+    let bytes = match std::fs::read(path()) {
+        Ok(bytes) => bytes,
+        // the demo's stale layers (AURORA_DEMO_UI_LAYERS) go into the
+        // default layout when the demo has none saved
+        Err(_) if layers::saves_off() => ron::to_string(&ctx.memory(|m| m.clone())).unwrap_or_default().into_bytes(),
+        Err(_) => return,
     };
     if let Err(e) = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|s| restore(ctx, s)) {
         log::warn!("ui layout ignored: {e}");
@@ -175,10 +179,14 @@ pub struct Autosave {
 }
 
 impl Autosave {
+    /// Call it after each egui pass, captures included: it saves nothing,
+    /// and before `after_pass`, whose layout then leaves them out.
+    pub fn prune_layers(&mut self, ctx: &egui::Context) {
+        self.layers.after_pass(ctx);
+    }
+
     /// Call it after each egui pass.
     pub fn after_pass(&mut self, ctx: &egui::Context, now: Instant) {
-        // first: the layout saved below leaves the tooltips and popups out
-        self.layers.after_pass(ctx);
         let room = move_area(ctx);
         let released = ctx.input(|i| i.pointer.any_released()) && (ctx.is_pointer_over_egui() || ctx.egui_is_using_pointer());
         let resized = self.room.is_some_and(|r| r != room);

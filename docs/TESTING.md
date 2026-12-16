@@ -16280,7 +16280,9 @@ What the inventory must show with these scenarios:
   pruning forgot (`ui layout: … layers forgotten`, `ui layers: …`). To
   compare, give the demo's layout a long-used one's stale layers,
   `AURORA_DEMO_UI_LAYERS=40000` (the demo only; that launch never saves
-  the layout, which every demo of the PC shares), with `AURORA_PROFILE=1`,
+  the layout, which every demo of the PC shares; with `AURORA_CAPTURE`,
+  add `AURORA_CAPTURE_LAYOUT=1`, or no layout is restored), with
+  `AURORA_PROFILE=1`,
   once with `AURORA_UI_LAYERS=all` and once without: read `ui` and
   `u_bars`. With the bars at another scale than the windows
   (`AURORA_UI_SCALE=0.79`, `AURORA_BAR_SCALE=1`), each of the bars' scopes
