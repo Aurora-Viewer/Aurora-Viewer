@@ -14515,6 +14515,7 @@ impl App {
                 frozen,
                 scene_paused,
                 self.camera.position,
+                self.second_camera_job.map(|job| job.eye),
                 pixel_meter_ratio,
                 max_particles,
                 self.settings.draw_distance,

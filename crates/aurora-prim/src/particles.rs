@@ -464,6 +464,11 @@ pub struct Throttle {
     /// per metre at 1 m, at the default field of view). `None`: no throttle
     /// by distance.
     pub camera: Option<(Vec3, f32)>,
+    /// Aurora's second camera, while its window shows our avatar: it draws
+    /// the same particles, so a source is as far as the nearer of the two
+    /// cameras (the Second Life viewer has only one). Its smaller picture
+    /// would allow fewer; the main camera's ratio keeps every one it shows.
+    pub second_eye: Option<Vec3>,
 }
 
 impl Default for Throttle {
@@ -472,6 +477,7 @@ impl Default for Throttle {
             burst_rate: 1.0,
             ref_rate: ParticleSim::START_ADAPTIVE_RATE,
             camera: None,
+            second_eye: None,
         }
     }
 }
@@ -524,11 +530,12 @@ impl ParticleSim {
     }
 
     /// What the sources read this frame.
-    pub fn throttle(&self, camera: Option<(Vec3, f32)>) -> Throttle {
+    pub fn throttle(&self, camera: Option<(Vec3, f32)>, second_eye: Option<Vec3>) -> Throttle {
         Throttle {
             burst_rate: self.burst_rate,
             ref_rate: self.adaptive_rate,
             camera,
+            second_eye,
         }
     }
 
@@ -1036,7 +1043,9 @@ impl ParticleSource {
         if max_dist.is_nan() || max_dist < 0.25 {
             return None;
         }
-        let beyond = self.pos.distance(eye) - max_dist;
+        let dist = self.pos.distance(eye);
+        let dist = throttle.second_eye.map_or(dist, |second| dist.min(self.pos.distance(second)));
+        let beyond = dist - max_dist;
         if beyond > 0.0 {
             let travel = throttle.ref_rate.min(1.0);
             if beyond * travel > pd.max_age - 0.2 {
@@ -2089,7 +2098,7 @@ mod tests {
             let live: usize = sources.iter().map(|s| s.particles().len()).sum();
             let mut budget = max.saturating_sub(live);
             let (order, throttle): (Vec<usize>, Throttle) = match &mut sim {
-                Some(sim) => (sim.walk(sources.len()).collect(), sim.throttle(None)),
+                Some(sim) => (sim.walk(sources.len()).collect(), sim.throttle(None, None)),
                 None => ((0..sources.len()).collect(), Throttle::default()),
             };
             let ctx = SourceContext {
@@ -2181,7 +2190,7 @@ mod tests {
         }
         assert!(sim.burst_rate() > 0.999 && sim.burst_rate() <= 1.0, "{}", sim.burst_rate());
         assert_eq!(sim.adaptive_rate(), 0.031_25);
-        assert_eq!(sim.throttle(None).burst_rate, sim.burst_rate());
+        assert_eq!(sim.throttle(None, None).burst_rate, sim.burst_rate());
     }
 
     #[test]
@@ -2206,8 +2215,9 @@ mod tests {
             burst_rate: 1.0,
             ref_rate: 1.0,
             camera: Some((Vec3::ZERO, 100.0)),
+            second_eye: None,
         };
-        let made = |pos: Vec3, scale: f32| {
+        let made_with = |throttle: Throttle, pos: Vec3, scale: f32| {
             let mut src = steady(0.05, 4, scale, 11);
             let ctx = SourceContext {
                 pos,
@@ -2220,6 +2230,7 @@ mod tests {
             }
             usize::MAX - budget
         };
+        let made = |pos: Vec3, scale: f32| made_with(throttle, pos, scale);
         // within 10 m, every particle is made
         let near = made(Vec3::X * 5.0, 0.1);
         assert!(near >= 600, "{near}");
@@ -2228,6 +2239,12 @@ mod tests {
         assert!((0.45..0.68).contains(&kept), "{kept}");
         // 2 m beyond, more than the 1.4 m its particles live for
         assert_eq!(made(Vec3::X * 12.0, 0.1), 0);
+        // the second camera 2 m from it: as near as the first source
+        let second = Throttle {
+            second_eye: Some(Vec3::X * 14.0),
+            ..throttle
+        };
+        assert_eq!(made_with(second, Vec3::X * 12.0, 0.1), near);
         // a tenth of a pixel at 1 m: under one even at 25 cm
         assert_eq!(made(Vec3::X, 0.001), 0);
         // without a camera, nothing is thinned
