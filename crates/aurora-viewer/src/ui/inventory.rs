@@ -905,6 +905,13 @@ pub struct InventoryUi {
     pub(super) column_fit: aurora::ColumnFit,
     fetch_poll: Option<std::time::Instant>,
     fetch_generation: Option<(Uuid, u64, bool, bool, bool)>,
+    /// The search walk's inventory generation and request queue length
+    /// (`request_search`): while a load runs, the walk is redone only when
+    /// one of them moved, or once a second.
+    fetch_walked: Option<(u64, usize)>,
+    /// The last `load_tree` walk: its root, inventory generation, request
+    /// queue length and time.
+    tree_walked: Option<(Uuid, u64, usize, std::time::Instant)>,
     /// The clipboard's folders were all loaded at this inventory generation.
     clipboard_loaded: Option<(u64, Vec<Uuid>)>,
     pub ui_id: Uuid,
@@ -993,6 +1000,11 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
+    /// copied or linked by a drop is not selected once it exists, where a
+    /// paste's is (`expect_created`). Selecting it took the explorer into
+    /// the drop's folder (#6208). Taken like `new_folders`.
+    dropped_folders: HashSet<Uuid>,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1374,6 +1386,15 @@ impl InventoryUi {
         self.reveal_path.clear();
     }
 
+    /// AURORA_DEMO_INVENTORY's `menu`: the item menu of `first`, open on a
+    /// selection of `ids`, as a right click on a selected row leaves it.
+    pub fn demo_menu_on(&mut self, first: Uuid, ids: Vec<Uuid>) {
+        self.selection = ids.into_iter().collect();
+        self.selected = Some(first);
+        self.row_menu = Some((first, egui::pos2(300.0, 300.0)));
+        self.background_menu = false;
+    }
+
     /// Demo: `id` selected and scrolled to in the folder that holds it.
     pub fn demo_reveal(&mut self, id: Uuid) {
         self.selection.clear();
@@ -1459,12 +1480,15 @@ impl InventoryUi {
     }
 
     /// A change about to be sent from this pane: its first new folder is
-    /// selected once the server answers (`finish_created`), shown on the
+    /// selected once the server answers (`finish_created`), unless a drop
+    /// made it (`dropped_folders`), shown on the
     /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
     /// the change is sent or not), renamed when it is a New Folder's
     /// (`rename`, from `take_new_folder`).
     pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
-        self.created_selection = created_folder(change);
+        // a drop's folder is left alone: Firestorm's folder drops select
+        // nothing (LLFolderBridge::dragCategoryIntoFolder)
+        self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
     }
@@ -1792,6 +1816,8 @@ impl InventoryUi {
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
+        self.fetch_walked = None;
+        self.tree_walked = None;
     }
     /// The list is the flattened result tree, drawn row by row in sight only
     /// (`search_scroll`): a search or a filter, and every tab but the plain
@@ -2183,13 +2209,24 @@ fn item_row(
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
         let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
-        if worn.is_some()
-            && let Some(section) = label.sections.first_mut()
-        {
-            super::widgets::embolden(ui, &mut section.format);
+        // A link's target type: a link to a gesture is never italic.
+        let target_type = rules::original(inv, *id)
+            .and_then(|target| inv.items.get(&target))
+            .map(|target| target.asset_type);
+        let style = rows::label_style(worn.is_some(), it.asset_type, target_type);
+        if let Some(section) = label.sections.first_mut() {
+            if style.bold {
+                super::widgets::embolden(ui, &mut section.format);
+            }
+            section.format.italics = style.italics;
         }
-        // The same worn tag as Aurora's rows and Appearance, before the rights.
-        let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        // Firestorm's " (link)" and " (worn)" suffixes, in its order, as the
+        // tags of Aurora's rows, before the rights.
+        let link = style.link.then(|| rows::link_tag(inv, *id));
+        let tags: Vec<_> = rows::row_tags(worn, link)
+            .into_iter()
+            .map(|(text, active)| (p, text, super::widgets::reserve_row_tag(ui, &mut label, text, p), active))
+            .collect();
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2203,8 +2240,8 @@ fn item_row(
                     label,
                     st.selection.contains(id),
                     egui::Sense::click_and_drag(),
-                    worn.is_some(),
-                    tag,
+                    style.bold,
+                    &tags,
                 )
             })
             .inner;
@@ -2324,7 +2361,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag.as_slice());
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2433,7 +2470,7 @@ fn folder_window_contents(
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     }
     if filtered {
         st.view.search(
@@ -2664,6 +2701,18 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     {
         return;
     }
+    // A load still running: walk again only when a reply moved the tree or
+    // emptied a request slot. The walk visits every folder of the scope
+    // (17,000 on a large account), and a folder that never loads (too big,
+    // the Marketplace's) kept it going four times a second. Once a second
+    // whatever happens, for a read that failed and is asked again.
+    if st.fetch_all
+        && st.fetch_generation == Some(key)
+        && st.fetch_walked == Some((inv.generation, inv.queue.len()))
+        && st.fetch_poll.is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
+    {
+        return;
+    }
     // Same bounded FetchInventoryDescendents2 batches as request_tree, with
     // explicit search scopes. Hidden trash/outfit subtrees aren't fetched.
     let mut todo = if received {
@@ -2702,6 +2751,7 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     }
     st.fetch_all = !complete;
     st.fetch_generation = Some(key);
+    st.fetch_walked = Some((inv.generation, inv.queue.len()));
     st.fetch_poll = Some(std::time::Instant::now());
 }
 
@@ -2842,8 +2892,15 @@ fn row_width(
         }
     }
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
-    if !folder && let Some(worn) = facts.worn_label(inv, id) {
-        super::widgets::reserve_row_tag(ui, &mut label, worn, p);
+    if !folder {
+        let link = inv
+            .items
+            .get(&id)
+            .is_some_and(|it| matches!(it.asset_type, 24 | 25))
+            .then(|| rows::link_tag(inv, id));
+        for (text, _) in rows::row_tags(facts.worn_label(inv, id), link) {
+            super::widgets::reserve_row_tag(ui, &mut label, text, p);
+        }
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);
@@ -3086,7 +3143,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
     } else if !filtered && st.fetch_all && !st.scope.is_nil() {
         // a folder window loads its whole tree when an operation asks (the
         // main window does it for the root in `show`)
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     } else if filtered {
         request_search(inv, root, st, prefs);
         st.view.search(
@@ -3359,8 +3416,24 @@ fn inventory_contents(
 /// search scopes.
 fn fetch_whole_inventory(inv: &mut Inventory, st: &mut InventoryUi) {
     if st.fetch_all && st.search.trim().is_empty() && !st.filters.active() && st.links_filter.is_none() && st.tab == 0 {
-        st.fetch_all = !rules::request_tree(inv, inv.root);
+        let root = inv.root;
+        load_tree(inv, root, st);
     }
+}
+
+/// `rules::request_tree` while a window loads its whole tree, walked again
+/// only when it can find something new: a reply that changed the inventory,
+/// a request slot freed, another root, or a second gone by (a failed read
+/// asked again). It walked every folder each frame before, 17,000 on a large
+/// account, for as long as one folder stayed unloaded.
+fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
+    if st.tree_walked.is_some_and(|(at, generation, queued, when)| {
+        at == root && generation == inv.generation && queued == inv.queue.len() && when.elapsed() < std::time::Duration::from_secs(1)
+    }) {
+        return;
+    }
+    st.fetch_all = !rules::request_tree(inv, root);
+    st.tree_walked = Some((root, inv.generation, inv.queue.len(), std::time::Instant::now()));
 }
 
 /// The additional window first opens on the left of the main one, so that
@@ -5101,6 +5174,49 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_copied_by_a_drop_leaves_the_folder_shown() {
+        // #6208: a Ctrl-drop on another tab or on the folder column selected
+        // the copy, which took the tab in use into the drop's folder
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let look = Uuid::from_u128(41);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.generation += 1;
+
+        let mut st = InventoryUi {
+            browse: root,
+            selected: Some(look),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        drag::drop_cargo(
+            &inv,
+            &[look],
+            ids.objects,
+            drag::DropMode::Copy,
+            &mut st,
+            &InventoryPreferences::default(),
+            &Facts::default(),
+            &mut actions,
+        );
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+
+        let copy = created_by(&mut inv, &mut st, change);
+        assert_ne!(copy, look, "a copy");
+        assert_eq!(st.selected, Some(look), "the selection stays");
+        assert_eq!(st.reveal, None, "nothing takes the explorer elsewhere");
+
+        // a paste still selects its copy
+        let none = HashSet::new();
+        let change = rules::paste(&inv, &[look], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, change);
+        assert_eq!(st.selected, Some(pasted));
+    }
+
+    #[test]
     fn a_new_folder_opens_its_name_for_editing() {
         use crate::world::inventory::undo::tests_support::fixture;
         let (mut inv, ids) = fixture();
@@ -5110,7 +5226,7 @@ mod tests {
             let mut actions = Vec::new();
             if group {
                 // Create folder from selection, named in place
-                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none, &none));
+                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none));
             } else {
                 context::new_folder(&mut st, &mut actions, ids.objects, false);
             }

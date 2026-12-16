@@ -11,6 +11,7 @@ pub(super) struct WindowPlan {
     pub position: Option<winit::dpi::PhysicalPosition<i32>>,
     /// Automated captures must not steal the user's keyboard focus.
     pub active: bool,
+    pub maximized: bool,
     pub fullscreen: Option<winit::window::Fullscreen>,
 }
 
@@ -18,9 +19,10 @@ impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
-            // Metal needs a visible layer to present its first drawable.
-            // Other platforms keep the unpainted client area hidden.
-            .with_visible(cfg!(target_vendor = "apple"))
+            // unpainted yet: not to be seen before its first frame
+            // (window_show.rs). iPadOS's window is the system's, on the
+            // screen from the start: Metal draws into a visible layer only
+            .with_visible(cfg!(target_os = "ios"))
             .with_active(plan.active)
             // (a test's phone, `AURORA_DEVICE=phone`, takes a phone's size)
             .with_min_inner_size(if super::touch::device() == crate::touch::Device::Phone {
@@ -34,7 +36,9 @@ impl App {
         // a size or a place asked for there is taken as the window's frame,
         // and a computer's would put the bars off the screen
         if cfg!(not(target_os = "ios")) {
-            attrs = attrs.with_inner_size(plan.size).with_fullscreen(plan.fullscreen.clone());
+            attrs = attrs
+                .with_inner_size(plan.size)
+                .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW));
             if let Some(position) = plan.position {
                 attrs = attrs.with_position(position);
             }
@@ -59,6 +63,11 @@ impl App {
         crate::slurl_handoff::window_ready(&window);
         #[cfg(target_os = "ios")]
         crate::ios::attach(&window);
+        #[cfg(target_os = "macos")]
+        {
+            crate::window_show::open_unseen(&window, plan.active, plan.maximized);
+            crate::splash::mac::over(&window);
+        }
         Ok(window)
     }
 
@@ -369,7 +378,7 @@ impl App {
     /// its own: the failed start may have left its configured surface to the
     /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
     /// window keeps one swapchain (the reason the recovery opens a new
-    /// window at all). The failed window was never shown, except on macOS.
+    /// window at all). The failed window was never seen.
     /// None when no renderer could be made: the caller closes as before, and
     /// reports the loss (`crash::gpu_lost`; for the VR reopen, when the new
     /// device was lost).
@@ -410,6 +419,9 @@ impl App {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
                 }
             }
+            // a start that panicked may have no loss on record, and a reopen
+            // without the VR runtime that then succeeds records no recovery
+            crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
             }
@@ -428,6 +440,7 @@ impl App {
             size: old.window.view_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
+            maximized: old.window.is_maximized(),
             // (borderless again only on a screen the system still
             // describes, screen_info.rs: winit would panic sizing it; a
             // kept screen it no longer describes gives way to the one the
@@ -448,8 +461,14 @@ impl App {
         if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let maximized = old.window.is_maximized();
-        let Gfx { mut renderer, window, .. } = old;
+        // the layout watch is the connection's keyboard, not the window's:
+        // it carries over
+        let Gfx {
+            mut renderer,
+            window,
+            layout_watch,
+            ..
+        } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
         // (#2997: a scene paged out to the disk once took over 10 s here)
@@ -480,7 +499,10 @@ impl App {
             egui_state,
             window,
             shown: false,
-            maximize_on_show: maximized,
+            maximize_on_show: plan.maximized,
+            fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
+            unpresented: None,
+            layout_watch,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session

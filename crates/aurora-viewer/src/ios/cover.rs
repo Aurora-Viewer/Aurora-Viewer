@@ -169,7 +169,7 @@ fn make(window: &UIWindow) -> Layers {
     // SAFETY: the constant is Core Animation's.
     logo.setContentsGravity(unsafe { kCAGravityResizeAspect });
     logo.setContentsScale(scale);
-    let data = NSData::with_bytes(crate::app::LOGO_PNG);
+    let data = NSData::with_bytes(crate::app::logo_png());
     // SAFETY: the image's CGImage lives as long as the image, which the
     // layer's contents retain on their own.
     match UIImage::imageWithData(&data).and_then(|image| unsafe { image.CGImage() }) {

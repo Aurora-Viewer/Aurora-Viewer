@@ -666,6 +666,9 @@ struct Live {
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
+    /// The web page plugins running, at the loss itself: one that started
+    /// between the last note and the loss is the one that matters.
+    web_pages: aurora_media::WebPages,
 }
 
 impl Live {
@@ -682,6 +685,7 @@ impl Live {
             stall_ms,
         } = self.sample;
         state.loss = self.loss;
+        state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
         if self.headroom_min_mb.is_some() {
@@ -753,6 +757,7 @@ impl App {
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
+            web_pages: aurora_media::WebPages::now(now),
         };
         let mut kept = std::mem::take(&mut self.crash_kept);
         let next = kept.next(lost, live, || self.crash_state_now(renderer, window, now, live));

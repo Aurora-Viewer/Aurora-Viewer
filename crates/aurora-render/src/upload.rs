@@ -676,6 +676,9 @@ fn mesh_ranges(vertex_count: u32, index_count: u32, skinned: bool) -> [(u64, u64
 pub struct UploadQueue {
     pool: Arc<StagingPool>,
     encoder: Option<wgpu::CommandEncoder>,
+    /// Bytes of the copies recorded since [`Self::take_copied`]
+    /// (AURORA_PROFILE).
+    copied: u64,
 }
 
 impl UploadQueue {
@@ -687,6 +690,7 @@ impl UploadQueue {
         UploadQueue {
             pool: StagingPool::sized(device, size),
             encoder: None,
+            copied: 0,
         }
     }
 
@@ -717,6 +721,7 @@ impl UploadQueue {
         let src = staged.buffer().clone();
         let offset = staged.offset + at;
         self.encoder(device).copy_buffer_to_buffer(&src, offset, dst, dst_offset, size);
+        self.copied += size;
     }
 
     /// Copy staged levels into `layer` of a texture array, level `i` of the
@@ -724,6 +729,12 @@ impl UploadQueue {
     pub fn copy_to_layer(&mut self, device: &wgpu::Device, staged: &StagedTexture, texture: &wgpu::Texture, layer: u32, count: u32) {
         let src = staged.data.buffer().clone();
         let base = staged.data.offset;
+        self.copied += staged
+            .levels
+            .iter()
+            .take(count as usize)
+            .map(|l| l.bytes_per_row as u64 * staged.format.rows(l.height) as u64)
+            .sum::<u64>();
         let enc = self.encoder(device);
         for (i, l) in staged.levels.iter().take(count as usize).enumerate() {
             let (width, height) = staged.format.copy_extent(l.width, l.height);
@@ -756,6 +767,12 @@ impl UploadQueue {
     /// in the frame's journal, after the writes made so far.
     pub fn flush(&mut self, writes: &mut GpuWrites, then: Option<wgpu::CommandEncoder>) {
         writes.submit(self.encoder.take().into_iter().chain(then).collect());
+    }
+
+    /// Bytes of the staged copies recorded since the last call: the
+    /// frame's streamed uploads (AURORA_PROFILE).
+    pub fn take_copied(&mut self) -> u64 {
+        std::mem::take(&mut self.copied)
     }
 
     /// End of the frame on the main thread: the copies recorded since the
