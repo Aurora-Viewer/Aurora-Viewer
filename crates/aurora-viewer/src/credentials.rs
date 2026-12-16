@@ -1634,11 +1634,12 @@ mod tests {
             assert!(journal.newer_than(service, &written, 4).is_some_and(|last| last.removed));
             assert!(journal.newer_than(service, &written, 5).is_none(), "a tie goes to the save");
             assert!(journal.newer_than(other, &written, 4).is_none());
+            assert_eq!(journal.latest(), 5);
             // a save asked before another viewer's newer one is not written
             // over it either
             journal.kept(service, &written, 8);
             assert!(journal.newer_than(service, &written, 6).is_some_and(|last| !last.removed));
-            assert_eq!(journal.latest(), 5);
+            assert_eq!(journal.latest(), 8);
         }
     }
 
