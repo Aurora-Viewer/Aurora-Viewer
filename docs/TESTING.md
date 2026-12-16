@@ -5961,7 +5961,8 @@ both open states and the selection count. Capture at frame 620.
   over the lagoon at that height above the water. Options, in any order:
   `flat` (no curvature) or `<km>r` (the planet's radius; the Earth's
   otherwise), `<degrees>d` the heading (clockwise from north, 300), `<degrees>p`
-  how far down it looks (2), `<m>w` the draw distance, `<m/s>v` the camera
+  how far down it looks (2), `<m>w` the draw distance, `<km>o` the camera
+  starts that far out that way (up to 40), `<m/s>v` the camera
   flies that way, `slow` the pictures come a few a second, `towns` what was
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
@@ -5975,7 +5976,11 @@ both open states and the selection count. Capture at frame 620.
   under the horizon (`100:1000r`); `60:flat:90d:14p:64w`, the real land
   giving way to the far one in a dither, with no gap, about 96 m away;
   `5:flat:290d:0p`, the shore from sea level; `120:flat:6p:60v`, the land
-  refining as the camera comes. With `AURORA_PROFILE=1`, `perf summary`
+  refining as the camera comes; with `AURORA_SNOW=1`,
+  `1500:15p:300d:18o` and a capture (the camera is only placed for one:
+  `AURORA_CAPTURE=<file.png>`, `AURORA_CAPTURE_FRAMES=1500`), no snow
+  falling around the camera nor grey veil over the horizon so far from my
+  avatar (`g_drops=` near 0). With `AURORA_PROFILE=1`, `perf summary`
   prints `g_far=` (GPU time of its draws), `far_patches=`, `far_tris=` (in
   view) and `far_vram_mb=`, and the log a `far terrain:` line every 10 s.
   With `objects`: `40:flat:90d:6p:128w:4:objects`, no block under a house,

@@ -13141,6 +13141,8 @@ impl Backend {
         };
         let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
         u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
+        // how much of what falls the camera sees (env.wgsl `fall_seen`)
+        u.weather_tint[3][2] = f.rain_look.fall_seen.clamp(0.0, 1.0);
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -13194,7 +13196,7 @@ impl Backend {
         // w: the distant rain is drawn this frame (`fs_rain_far`, the same
         // test as its draw), so the blended faces take its veil
         // (env.wgsl `rain_far_drawn`)
-        let rain_far = !f.cutout && !f.scene_paused && rain_drops(f.rain, f.rain_look.quality) > 0;
+        let rain_far = !f.cutout && !f.scene_paused && f.rain_look.fall_seen > 0.0 && rain_drops(f.rain, f.rain_look.quality) > 0;
         u.cam_right = right.extend(f32::from(u8::from(rain_far))).to_array();
         u.cam_up = up.extend(f.water_height).to_array();
         // water
@@ -19175,7 +19177,11 @@ impl Backend {
         } else {
             self.water_effects.crest_mist
         };
-        let rain_drops = if f.cutout || f.scene_paused {
+        // (none once the camera is too far from my avatar to see them,
+        // `RainLook::fall_seen`: the drops' box goes with the camera, and
+        // kilometres up it drew a snowfall in the sky, its far layers and
+        // veil a grey band over the horizon, at a full downpour's cost)
+        let rain_drops = if f.cutout || f.scene_paused || f.rain_look.fall_seen <= 0.0 {
             0
         } else {
             rain_drops(f.rain, f.rain_look.quality)

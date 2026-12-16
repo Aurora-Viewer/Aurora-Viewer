@@ -32,6 +32,10 @@ pub struct SecondViewJob {
     pub eye: Vec3,
     pub fov_y: f32,
     pub size: [u32; 2],
+    /// How much of what falls this camera sees (`RainLook::fall_seen`,
+    /// from its own eye): the main camera's, flown far off, took the rain
+    /// and snow from a second camera still near my avatar.
+    pub fall_seen: f32,
 }
 
 /// Most pixels the picture is drawn with (2560 x 1440): up to that, the
@@ -247,6 +251,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.proj = job.proj;
     params.camera_pos = job.eye;
     params.fov_y = job.fov_y;
+    params.rain_look.fall_seen = job.fall_seen;
     params.photo_tile = Mat4::IDENTITY;
     params.photo_scale = 1.0;
     params.photo_context = crate::types::PhotoContext::None;
