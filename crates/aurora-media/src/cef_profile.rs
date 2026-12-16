@@ -95,7 +95,7 @@ pub(crate) struct Profile {
 /// Linux a program another thread is starting holds a copy of it until it
 /// runs, so a lock let go would stay held for that moment and a sweep would
 /// leave its folder.
-struct Locked(File);
+pub struct Locked(pub File);
 
 impl Drop for Locked {
     fn drop(&mut self) {
