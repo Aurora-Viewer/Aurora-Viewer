@@ -131,6 +131,12 @@ impl Input {
 /// from key events; Windows supplies their labels before the first key press.
 static LEARNED: std::sync::RwLock<Option<std::collections::HashMap<String, String>>> = std::sync::RwLock::new(None);
 
+/// The keyboard follows a Mac's conventions: Command is the command key
+/// (shortcuts, text editing), keys are labelled with ⌘, Backspace deletes
+/// in lists. An iPad's hardware keyboards are Mac keyboards, and iPadOS
+/// gives the viewer Command as the Mac does (ios/keyboard.rs).
+pub const MAC_KEYS: bool = cfg!(any(target_os = "macos", target_os = "ios"));
+
 /// Remember the character a physical key produces (unshifted).
 pub fn learn(code: KeyCode, text: &str) {
     let t = text.trim();
@@ -163,7 +169,7 @@ fn forget_learned() {
 }
 
 fn key_label(k: &str) -> String {
-    key_label_on(k, cfg!(target_os = "macos"))
+    key_label_on(k, MAC_KEYS)
 }
 
 fn key_label_on(k: &str, mac: bool) -> String {
@@ -304,7 +310,7 @@ impl Binding {
     }
 
     pub fn label(&self) -> String {
-        self.label_on(cfg!(target_os = "macos"))
+        self.label_on(MAC_KEYS)
     }
 
     /// Shortcut text for one platform. `mac` follows
@@ -347,7 +353,7 @@ impl Binding {
     /// The keys to hold, modifiers first, for the keycaps of the shortcuts
     /// list.
     pub fn caps(&self) -> Vec<KeyCap> {
-        self.caps_on(cfg!(target_os = "macos"))
+        self.caps_on(MAC_KEYS)
     }
 
     pub fn caps_on(&self, mac: bool) -> Vec<KeyCap> {
@@ -719,7 +725,7 @@ pub fn is_inventory(a: Action) -> bool {
 ///   (Shift+Delete, Shift+Insert, Ctrl+Insert), but Shift+Delete for Purge,
 ///   which the list reads back from it (`clipboard::shortcuts`).
 pub fn inventory_accepts(action: Action, b: &Binding) -> bool {
-    inventory_accepts_on(action, b, cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+    inventory_accepts_on(action, b, MAC_KEYS, cfg!(target_os = "windows"))
 }
 
 fn inventory_accepts_on(action: Action, b: &Binding, mac: bool, windows: bool) -> bool {
@@ -1623,7 +1629,7 @@ impl KeyBindings {
             ),
         ];
         let mut map = defaults;
-        map.extend(inventory_defaults(cfg!(target_os = "macos")));
+        map.extend(inventory_defaults(MAC_KEYS));
         KeyBindings { map }
     }
 }
@@ -1817,6 +1823,32 @@ pub fn keypad_navigation(code: KeyCode) -> Option<KeyCode> {
         K::NumpadDecimal => K::Delete,
         _ => return None,
     })
+}
+
+/// The key a press gives with its modifiers left out (Shift+1 gives "1").
+/// winit has no such reading on iPadOS: the key as typed stands in.
+pub fn key_without_modifiers(key: &winit::event::KeyEvent) -> winit::keyboard::Key {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+        key.key_without_modifiers()
+    }
+    #[cfg(target_os = "ios")]
+    key.logical_key.clone()
+}
+
+/// The system's scan code of a key, 0 when it has none (iPadOS gives none).
+pub fn scancode(key: winit::keyboard::PhysicalKey) -> u32 {
+    #[cfg(not(target_os = "ios"))]
+    {
+        use winit::platform::scancode::PhysicalKeyExtScancode;
+        key.to_scancode().unwrap_or(0)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = key;
+        0
+    }
 }
 
 /// The key a press counts as for the shortcuts. With NumLock off the

@@ -67,6 +67,9 @@
 //! every setting), but a new Mac profile's default where other systems start
 //! on Medium, and the one-time move of a Mac profile still exactly on that
 //! former default.
+//!
+//! An iPad has its own (`ipad`): Medium drawn by Apple MetalFX at FSR's
+//! quality mode, a new iPad profile's default where its GPU has MetalFX.
 
 use crate::settings::{MAX_TEXTURE_RESOLUTION, Settings};
 
@@ -318,6 +321,81 @@ impl Preset {
     pub fn matching(s: &Settings) -> Option<Preset> {
         let current = Values::read(s).as_shown();
         Preset::ALL.into_iter().find(|p| p.values().as_shown() == current)
+    }
+}
+
+/// The iPad's default: Medium, drawn by Apple MetalFX at FSR's quality mode
+/// (the world at two thirds of the screen's size). Aurora's own: neither
+/// Firestorm nor Alchemy runs on an iPad. Measured on an iPad Pro 13-inch
+/// (M5) in the demo, 2026-12-07: 52 to 59 fps, against 46 with Medium's FXAA
+/// at full size and 34 to 38 with FSR, for the same picture. Applied on
+/// iPadOS only, where MetalFX can draw, but built and tested on every system.
+pub(crate) mod ipad {
+    use super::{Preset, Settings, Values};
+
+    /// FSR 3.1 in the anti-aliasing choices: MetalFX draws in its place.
+    const FSR: u8 = 7;
+    /// FSR's quality mode.
+    const QUALITY: u8 = 1;
+
+    pub(crate) fn values() -> Values {
+        Values {
+            antialiasing: FSR,
+            ..Preset::Medium.values()
+        }
+    }
+
+    /// Writes the iPad default: the level's values and MetalFX, which is the
+    /// device's choice rather than a level's.
+    pub(crate) fn apply(s: &mut Settings) {
+        values().write(s);
+        s.fsr_quality = QUALITY;
+        s.metalfx = true;
+        s.graphics_saved_active = None;
+    }
+
+    /// Whether the profile is exactly the iPad default.
+    pub(crate) fn matches(s: &Settings) -> bool {
+        s.metalfx && s.fsr_quality == QUALITY && Values::read(s).as_shown() == values().as_shown()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_ipad_default_is_medium_drawn_by_metalfx() {
+            let mut s = Settings::default();
+            apply(&mut s);
+            assert!(s.metalfx);
+            assert_eq!((s.antialiasing, s.fsr_quality), (FSR, QUALITY));
+            assert_eq!(
+                Values {
+                    antialiasing: Preset::Medium.values().antialiasing,
+                    ..Values::read(&s)
+                }
+                .as_shown(),
+                Preset::Medium.values().as_shown(),
+                "every other value is Medium's"
+            );
+        }
+
+        #[test]
+        fn the_ipad_default_is_recognized_and_is_not_a_level() {
+            let mut s = Settings::default();
+            apply(&mut s);
+            assert!(matches(&s));
+            assert_eq!(Preset::matching(&s), None, "it is the iPad default, not a row level");
+            // MetalFX turned off in Preferences: FSR draws, not the default
+            s.metalfx = false;
+            assert!(!matches(&s));
+            apply(&mut s);
+            s.fsr_quality = 3;
+            assert!(!matches(&s));
+            apply(&mut s);
+            Preset::Medium.apply(&mut s);
+            assert!(!matches(&s));
+        }
     }
 }
 

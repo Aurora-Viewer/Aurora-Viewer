@@ -195,6 +195,14 @@ pub(crate) struct TextMenu {
 }
 
 impl TextMenu {
+    /// Paste was chosen in the menu: the next `prepare_clipboard` reads the
+    /// clipboard to paste it, where its other reads only ask whether there
+    /// is text.
+    #[cfg(target_os = "ios")]
+    pub fn paste_pending(&self) -> bool {
+        matches!(self.pending, Some((_, Pending::Entry(Entry::Paste))))
+    }
+
     /// All windows read the same clipboard that receives their Copy and Cut commands.
     pub fn prepare_clipboard(&mut self, mut read: impl FnMut() -> Option<String>) {
         if let Some(open) = &mut self.open {

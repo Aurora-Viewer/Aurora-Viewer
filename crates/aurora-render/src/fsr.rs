@@ -212,6 +212,8 @@ pub(crate) struct Fsr {
     /// render size.
     display_depth: Option<wgpu::TextureView>,
     reactive: wgpu::TextureView,
+    /// Made for another upscaler's frames only (`new`).
+    lean: bool,
     dilated_motion: wgpu::TextureView,
     dilated_depth: wgpu::TextureView,
     farthest: wgpu::TextureView,
@@ -392,17 +394,26 @@ fn entry_buf(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 impl Fsr {
     /// FSR's resources from the render `size` to the `display` size,
     /// reading `inputs`; `depth_format` is the scene depth's, which
-    /// `display_depth` takes.
+    /// `display_depth` takes. `lean`: only what a frame MetalFX draws reads
+    /// of FSR, the depth at the display size and the reactive mask
+    /// ([`Self::encode_depth`], [`Self::encode_reactive`]); FSR's own
+    /// history and images are a pixel each, about 260 MB less on an iPad
+    /// Pro (1834 x 1376 to 2752 x 2064), where they were made for the day
+    /// MetalFX could not draw. A lean FSR never draws ([`Self::lean`]): the
+    /// renderer makes a whole one first.
     pub(crate) fn new(
         device: &wgpu::Device,
         size: (u32, u32),
         display: (u32, u32),
         depth_format: wgpu::TextureFormat,
         inputs: &Inputs,
+        lean: bool,
     ) -> Fsr {
         let size = (size.0.max(1), size.1.max(1));
         let display = (display.0.max(size.0), display.1.max(size.1));
-        let half = ((size.0 / 2).max(1), (size.1 / 2).max(1));
+        // (the sizes of what FSR's own passes alone read and write)
+        let own = |s: (u32, u32)| if lean { (1, 1) } else { s };
+        let half = own(((size.0 / 2).max(1), (size.1 / 2).max(1)));
         let l_prepare = layout(
             device,
             "fsr prepare",
@@ -561,12 +572,12 @@ impl Fsr {
             ..Default::default()
         });
         let reactive = view(device, "fsr reactive mask", size, ACCUMULATION_FORMAT);
-        let dilated_motion = view(device, "fsr dilated motion", size, MOTION_FORMAT);
-        let dilated_depth = view(device, "fsr dilated depth", size, DEPTH_FORMAT);
-        let farthest = view(device, "fsr farthest depth", size, LUMA_FORMAT);
+        let dilated_motion = view(device, "fsr dilated motion", own(size), MOTION_FORMAT);
+        let dilated_depth = view(device, "fsr dilated depth", own(size), DEPTH_FORMAT);
+        let farthest = view(device, "fsr farthest depth", own(size), LUMA_FORMAT);
         let luma = [
-            view(device, "fsr luma", size, LUMA_FORMAT),
-            view(device, "fsr luma", size, LUMA_FORMAT),
+            view(device, "fsr luma", own(size), LUMA_FORMAT),
+            view(device, "fsr luma", own(size), LUMA_FORMAT),
         ];
         let farthest_mip1 = view(device, "fsr farthest depth mip 1", half, LUMA_FORMAT);
         let levels = SHADING_CHANGE_LEVELS.min(32 - half.0.max(half.1).leading_zeros());
@@ -595,21 +606,21 @@ impl Fsr {
             })
             .collect();
         let shading_change = view(device, "fsr shading change", half, ACCUMULATION_FORMAT);
-        let masks = view(device, "fsr dilated reactive masks", size, MASKS_FORMAT);
+        let masks = view(device, "fsr dilated reactive masks", own(size), MASKS_FORMAT);
         let accumulation = [
-            view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
-            view(device, "fsr accumulation", size, ACCUMULATION_FORMAT),
+            view(device, "fsr accumulation", own(size), ACCUMULATION_FORMAT),
+            view(device, "fsr accumulation", own(size), ACCUMULATION_FORMAT),
         ];
         let luma_history = [
-            view(device, "fsr luma history", size, COLOR_FORMAT),
-            view(device, "fsr luma history", size, COLOR_FORMAT),
+            view(device, "fsr luma history", own(size), COLOR_FORMAT),
+            view(device, "fsr luma history", own(size), COLOR_FORMAT),
         ];
-        let instability = view(device, "fsr luma instability", size, LUMA_FORMAT);
+        let instability = view(device, "fsr luma instability", own(size), LUMA_FORMAT);
         let internal = [
-            view(device, "fsr internal colour", display, COLOR_FORMAT),
-            view(device, "fsr internal colour", display, COLOR_FORMAT),
+            view(device, "fsr internal colour", own(display), COLOR_FORMAT),
+            view(device, "fsr internal colour", own(display), COLOR_FORMAT),
         ];
-        let output = view(device, "fsr output", display, COLOR_FORMAT);
+        let output = view(device, "fsr output", own(display), COLOR_FORMAT);
         let display_depth = (display != size).then(|| view(device, "fsr display depth", display, depth_format));
         let common = |l: &wgpu::BindGroupLayout, label: &str, extra: &[wgpu::BindGroupEntry]| {
             let mut entries = vec![
@@ -737,6 +748,7 @@ impl Fsr {
             luma,
             farthest_mip1,
             spd_levels,
+            lean,
             shading_change,
             masks,
             accumulation,
@@ -759,6 +771,11 @@ impl Fsr {
     /// The scene's depth at the display size, for the passes after FSR
     /// (the render pixel under each display pixel); none at native size,
     /// where the scene's own depth is that.
+    /// Made for another upscaler's frames only: it cannot draw (`new`).
+    pub(crate) fn lean(&self) -> bool {
+        self.lean
+    }
+
     pub(crate) fn display_depth(&self) -> Option<&wgpu::TextureView> {
         self.display_depth.as_ref()
     }
@@ -841,6 +858,7 @@ impl Fsr {
 
     /// Records FSR's passes for this frame.
     pub(crate) fn encode(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, f: &FrameInputs) {
+        debug_assert!(!self.lean, "a lean FSR has no history to draw from (Fsr::new)");
         let w = self.parity;
         if f.reset {
             self.frame_index = 0.0;
@@ -1081,6 +1099,62 @@ mod tests {
         assert!((y / (depth - x) - 25.0).abs() < 1e-3);
         // the sky (depth 0) stays finite
         assert!((y / (0.0 - x)).is_finite());
+    }
+
+    /// A lean FSR beside MetalFX keeps the display-size depth and the
+    /// reactive mask, and none of FSR's own history: at an iPad Pro's sizes
+    /// over 200 MB less than a whole one.
+    #[test]
+    fn a_lean_fsr_keeps_only_what_another_upscaler_reads() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("FSR test device");
+        let (size, display) = ((1834, 1376), (2752, 2064));
+        let input = |label: &str, format| {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            crate::renderer::make_view(&device, label, size.0, size.1, format, 1, usage).1
+        };
+        let color = input("color", wgpu::TextureFormat::Rgba16Float);
+        let depth = input("depth", crate::renderer::DEPTH_FORMAT);
+        let motion = input("motion", crate::gtao::NORMAL_FORMAT);
+        let opaque = input("opaque", wgpu::TextureFormat::Rgba16Float);
+        let inputs = Inputs {
+            color: &color,
+            depth: &depth,
+            motion: &motion,
+            opaque: &opaque,
+        };
+        let make = |lean| {
+            let before = crate::vram::live_bytes(&device);
+            let fsr = Fsr::new(&device, size, display, crate::renderer::DEPTH_FORMAT, &inputs, lean);
+            (crate::vram::live_bytes(&device).saturating_sub(before), fsr)
+        };
+        let (whole_bytes, whole) = make(false);
+        let (lean_bytes, lean) = make(true);
+        assert!(!whole.lean() && lean.lean());
+        for fsr in [&whole, &lean] {
+            let depth = fsr.display_depth().expect("a display depth when upscaling").texture();
+            assert_eq!((depth.width(), depth.height()), display);
+            assert_eq!((fsr.reactive().width(), fsr.reactive().height()), size);
+        }
+        assert_eq!((whole.output().texture().width(), whole.output().texture().height()), display);
+        assert_eq!((lean.output().texture().width(), lean.output().texture().height()), (1, 1));
+        // (a backend that counts no bytes reads 0 for both)
+        if whole_bytes > 0 {
+            assert!(
+                whole_bytes - lean_bytes > 200 << 20,
+                "whole {} MB, lean {} MB",
+                whole_bytes >> 20,
+                lean_bytes >> 20
+            );
+        }
     }
 
     #[test]

@@ -195,7 +195,7 @@ pub enum LoginAction {
 /// "Second Life client · Rust · <graphics API>" under the name (login
 /// screen, its carousel, About), with the API this build draws with.
 pub(crate) fn client_tagline() -> &'static str {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_vendor = "apple") {
         aurora_i18n::tr!("ui-login-second-life-client-rust-metal")
     } else {
         aurora_i18n::tr!("ui-login-second-life-client-rust-vulkan")
@@ -288,11 +288,12 @@ pub fn fill_from_signup(settings: &mut Settings, form: &mut LoginForm, username:
 }
 
 /// Animated aurora background (also behind the loading screens without a
-/// last view).
+/// last view), over the whole viewport: a tablet's home bar and notch keep
+/// the content clear of them (`content_rect`), not the sky.
 pub fn draw_background(ui: &egui::Ui, p: &Palette) {
     let ctx = ui.ctx();
-    let rect = ctx.content_rect();
-    let painter = ctx.layer_painter(egui::LayerId::background());
+    let rect = ctx.viewport_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(rect);
     let t = ctx.input(|i| i.time) as f32;
     super::aurora_bg::paint(&painter, p, rect, t, 1.0, super::aurora_bg::snow::amount(ctx));
     // slow animation: ~30 images/s are plenty

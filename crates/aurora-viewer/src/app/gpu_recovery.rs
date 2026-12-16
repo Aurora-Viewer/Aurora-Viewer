@@ -20,21 +20,49 @@ impl App {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
             // unpainted yet: not to be seen before its first frame
-            // (window_show.rs)
-            .with_visible(false)
+            // (window_show.rs). iPadOS's window is the system's, on the
+            // screen from the start: Metal draws into a visible layer only
+            .with_visible(cfg!(target_os = "ios"))
             .with_active(plan.active)
-            .with_inner_size(plan.size)
-            .with_min_inner_size(winit::dpi::LogicalSize::new(800, 560))
-            .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW))
+            // (a test's phone, `AURORA_DEVICE=phone`, takes a phone's size)
+            .with_min_inner_size(if super::touch::device() == crate::touch::Device::Phone {
+                winit::dpi::LogicalSize::new(320, 320)
+            } else {
+                winit::dpi::LogicalSize::new(800, 560)
+            })
             // none yet at start (it is decoded in the background)
             .with_window_icon(self.window_icon.clone());
-        if let Some(position) = plan.position {
-            attrs = attrs.with_position(position);
+        // iPadOS gives the app its window, the screen or its share of it:
+        // a size or a place asked for there is taken as the window's frame,
+        // and a computer's would put the bars off the screen
+        if cfg!(not(target_os = "ios")) {
+            attrs = attrs
+                .with_inner_size(plan.size)
+                .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW));
+            if let Some(position) = plan.position {
+                attrs = attrs.with_position(position);
+            }
         }
+        // a phone is held sideways: its interface is laid out for a wide
+        // screen (Info.plist says the same to the system). The system's
+        // status bar would lie over the top bar: the view controller decides
+        // it (UIViewControllerBasedStatusBarAppearance), so it is told here
+        #[cfg(target_os = "ios")]
+        let attrs = {
+            use winit::platform::ios::{ValidOrientations, WindowAttributesExtIOS};
+            let attrs = attrs.with_prefers_status_bar_hidden(true);
+            if super::touch::device() == crate::touch::Device::Phone {
+                attrs.with_valid_orientations(ValidOrientations::Landscape)
+            } else {
+                attrs
+            }
+        };
         let window = Arc::new(event_loop.create_window(attrs)?);
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        #[cfg(target_os = "ios")]
+        crate::ios::attach(&window);
         #[cfg(target_os = "macos")]
         {
             crate::window_show::open_unseen(&window, plan.active, plan.maximized);
@@ -46,7 +74,7 @@ impl App {
     /// The renderer for `window`, the user's settings applied once the
     /// caller has settled them.
     pub(super) fn open_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
-        let size = window.inner_size();
+        let size = window.view_size();
         if std::env::var_os("AURORA_NOVSYNC").is_some() {
             self.settings.vsync = false;
         }
@@ -113,6 +141,15 @@ impl App {
             // Apple GPUs (GPU class 3, MidHigh)
             crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
             log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
+        }
+        if cfg!(target_os = "ios")
+            && level == crate::graphics_presets::Preset::Medium
+            && aurora_render::metalfx_support() == aurora_render::MetalFxSupport::Ready
+        {
+            // an iPad draws Medium through MetalFX: faster than its FXAA
+            // at full size, for the same picture (graphics_presets.rs)
+            crate::graphics_presets::ipad::apply(&mut self.settings);
+            log::info!("new profile: the iPad default, Medium drawn by MetalFX");
         }
         super::apply_test_overrides(&mut self.settings);
         self.settings.save();
@@ -400,7 +437,7 @@ impl App {
         let old = self.gfx.take()?;
         let started = Instant::now();
         let plan = WindowPlan {
-            size: old.window.inner_size().into(),
+            size: old.window.view_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
             maximized: old.window.is_maximized(),

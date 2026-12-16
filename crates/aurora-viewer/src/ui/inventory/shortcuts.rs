@@ -408,7 +408,7 @@ mod tests {
     fn each_default_key_gives_its_command() {
         let keys = defaults();
         let hit = |key: Key, m: Modifiers| keys.command(key, Some(physical(key)), m);
-        if !cfg!(target_os = "macos") {
+        if !crate::keybinds::MAC_KEYS {
             assert_eq!(hit(Key::ArrowLeft, Modifiers::ALT), Some(Command::Back));
             assert_eq!(hit(Key::ArrowUp, Modifiers::ALT), Some(Command::Up));
             // Dolphin's Backspace (a Mac's deletes)
@@ -422,14 +422,14 @@ mod tests {
         assert_eq!(hit(Key::F10, Modifiers::SHIFT), Some(Command::ContextMenu));
         assert_eq!(hit(Key::Z, CTRL), Some(Command::Undo));
         assert_eq!(hit(Key::Z, CTRL.plus(Modifiers::SHIFT)), Some(Command::Redo));
-        if !cfg!(target_os = "macos") {
+        if !crate::keybinds::MAC_KEYS {
             assert_eq!(hit(Key::Y, CTRL), Some(Command::Redo));
         }
         // Alt+Enter everywhere (Option+Enter on a Mac): Cmd+I stays the
         // viewer's Inventory toggle there, not Finder's Get Info
         assert_eq!(hit(Key::Enter, Modifiers::ALT), Some(Command::Properties));
         assert_eq!(hit(Key::I, CTRL), None);
-        if cfg!(target_os = "macos") {
+        if crate::keybinds::MAC_KEYS {
             assert_eq!(hit(Key::Space, CTRL), None, "Spotlight's");
         } else {
             assert_eq!(hit(Key::Space, CTRL), Some(Command::ToggleSelection));
@@ -462,7 +462,7 @@ mod tests {
         // People, the sunset, the Texture Library, OOC chat elsewhere
         assert!(keys.keeps(&key(KeyCode::KeyA), true, true, false, true));
         assert!(keys.keeps(&key(KeyCode::KeyN), true, true, false, true));
-        if !cfg!(target_os = "macos") {
+        if !crate::keybinds::MAC_KEYS {
             assert!(keys.keeps(&key(KeyCode::Space), true, false, false, true));
             assert!(keys.keeps(&key(KeyCode::Enter), false, false, true, true));
         }
@@ -471,7 +471,7 @@ mod tests {
         assert!(keys.keeps(&key(KeyCode::KeyT), true, false, false, true));
         // outside the explorer they stay Conversations' and the chat's
         assert!(!keys.keeps(&key(KeyCode::KeyT), true, false, false, false));
-        if !cfg!(target_os = "macos") {
+        if !crate::keybinds::MAC_KEYS {
             assert!(keys.keeps(&key(KeyCode::Tab), true, false, false, true));
             assert!(!keys.keeps(&key(KeyCode::Tab), true, false, false, false));
         }
@@ -481,7 +481,7 @@ mod tests {
         assert!(!keys.keeps(&key(KeyCode::KeyI), true, false, false, true));
         // outside the explorer the explorer's chords stay the viewer's
         // (Ctrl+Shift+1 is Performance), its other keys the list's
-        assert!(keys.keeps(&key(KeyCode::Digit1), true, true, false, true) != cfg!(target_os = "macos"));
+        assert!(keys.keeps(&key(KeyCode::Digit1), true, true, false, true) != crate::keybinds::MAC_KEYS);
         assert!(!keys.keeps(&key(KeyCode::Digit1), true, true, false, false));
         assert!(!keys.keeps(&key(KeyCode::KeyF), true, false, true, false));
         assert!(keys.keeps(&key(KeyCode::KeyN), true, true, false, false));
@@ -497,7 +497,7 @@ mod tests {
         let keys = defaults();
         // a Mac leaves Toggle selection (Spotlight's Cmd+Space) and Search
         // (Mission Control's F3) unbound
-        let mac_free = |c: Command| cfg!(target_os = "macos") && matches!(c, Command::ToggleSelection | Command::Search);
+        let mac_free = |c: Command| crate::keybinds::MAC_KEYS && matches!(c, Command::ToggleSelection | Command::Search);
         for command in REBINDABLE.into_iter().filter(|c| !mac_free(*c)) {
             assert!(keys.label(command).is_some(), "{command:?}");
         }

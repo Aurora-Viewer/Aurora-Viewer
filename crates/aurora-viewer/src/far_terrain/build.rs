@@ -190,7 +190,7 @@ impl Job {
         self.paste(&mut rgba);
         let blocks = self.blocks();
         let mips = aurora_render::build_mips(PICTURE, PICTURE, rgba, u32::MAX);
-        FarPatch::new(self.id, heights, aurora_render::bc7::encode_opaque(&mips), blocks)
+        FarPatch::new(self.id, heights, aurora_render::bc7::encode_opaque(&mips)?, blocks)
     }
 
     /// What was seen of the regions, over the map server's picture.

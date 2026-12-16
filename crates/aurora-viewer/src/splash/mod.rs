@@ -35,7 +35,8 @@
 //!
 //! On macOS, where a second process would add a second icon to the Dock,
 //! the viewer shows the same card in a window of its own (`mac.rs`), and an
-//! update shows none.
+//! update shows none. Not on iPadOS, where an app is one process: its start
+//! cover (`ios/cover.rs`) shows the same steps.
 //!
 //! `AURORA_SPLASH=0` turns it off; automated captures (`AURORA_CAPTURE`)
 //! have none unless `AURORA_SPLASH=1` or `AURORA_SPLASH_CAPTURE` asks for
@@ -78,6 +79,11 @@ pub fn helper() -> anyhow::Result<bool> {
 
 /// Whether this launch shows a splash, from its environment.
 fn wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
+    // (iPadOS: an app is one process; its own cover, ios/cover.rs, shows
+    // the same steps)
+    if cfg!(target_os = "ios") {
+        return false;
+    }
     match splash.map(str::trim) {
         Some("0") => false,
         Some("1") => true,
@@ -280,6 +286,8 @@ pub fn settings() {
 /// The viewer's window showed its first frame: the splash closes.
 pub fn shown() {
     VIEWER.store(ViewerPhase::Shown as u8, Ordering::Relaxed);
+    #[cfg(target_os = "ios")]
+    crate::ios::cover::hide();
     #[cfg(target_os = "macos")]
     mac::hide(true);
     let started = STARTED.get().copied();
@@ -300,6 +308,8 @@ pub fn shown() {
 /// message that says so.
 pub fn close() {
     CLOSE.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "ios")]
+    crate::ios::cover::hide();
     #[cfg(target_os = "macos")]
     mac::hide(false);
 }

@@ -235,7 +235,7 @@ pub(crate) fn keeps_chord(ctx: &egui::Context, code: winit::keyboard::KeyCode, c
     use winit::keyboard::KeyCode;
     focused(ctx)
         && (code == KeyCode::Delete
-            || cfg!(target_os = "macos") && code == KeyCode::Backspace
+            || crate::keybinds::MAC_KEYS && code == KeyCode::Backspace
             || !shift
                 && !alt
                 && if ctrl {
@@ -266,7 +266,7 @@ pub(super) fn shortcut(ui: &mut egui::Ui) -> Option<Shortcut> {
                     repeat,
                     modifiers,
                     ..
-                } if *key == egui::Key::F2 || *key == egui::Key::Delete || cfg!(target_os = "macos") && *key == egui::Key::Backspace => {
+                } if *key == egui::Key::F2 || *key == egui::Key::Delete || crate::keybinds::MAC_KEYS && *key == egui::Key::Backspace => {
                     if *repeat || !modifiers.is_none() {
                         return false;
                     }
