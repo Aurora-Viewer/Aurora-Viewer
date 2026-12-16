@@ -1338,8 +1338,9 @@ exe before publishing; the local build also writes it to `version.txt`.
 - `--safe`: for graphics that leave the window black or close the viewer at
   every start, which reinstalling does not reset (the settings stay in the
   profile folder). On Windows, open the Start menu's Run (Win+R) and type the
-  path of `aurora-viewer.exe` followed by ` --safe`. The Second Life viewer
-  has a `--safe` argument too, which no longer does anything.
+  path of `aurora-viewer.exe` followed by ` --safe`. The Second Life viewer,
+  Firestorm and Alchemy list a `--safe` argument too, which no longer does
+  anything there.
 - `--vr`: what the VR button's "Restart in VR" passes when the headset was
   connected after the viewer started (VR is set up at startup).
 - `--language`: also accepts `--language=fr`. An unavailable language falls

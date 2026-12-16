@@ -1394,7 +1394,8 @@ fn preset_choice(
     }
     let warning = egui::Id::unique("options_deluxe_rt_warning");
     let resets = egui::Id::unique("options_gpu_resets_warning");
-    let at_risk = close_risk.is_some_and(|until| std::time::Instant::now() < until);
+    // (`loss_step` still counts a loss exactly five minutes old)
+    let at_risk = close_risk.is_some_and(|until| std::time::Instant::now() <= until);
     match Preset::ALL.get(selected) {
         // after two GPU losses within minutes, a level above the safe one
         // asks first: a third loss closes the viewer (#6169)
@@ -1411,7 +1412,7 @@ fn preset_choice(
             level.apply(s);
             true
         }
-        _ => gpu_resets_warning(ui, p, s, resets, warning) | deluxe_rt_warning(ui, p, s, warning),
+        _ => gpu_resets_warning(ui, p, s, resets, warning) | deluxe_rt_warning(ui, p, s, warning, resets, at_risk),
     }
 }
 
@@ -1419,9 +1420,9 @@ fn preset_choice(
 /// would close the viewer (`OptionsUi::gpu_close_risk_until`): the second
 /// loss within minutes put the safe graphics on, and the third closes
 /// (app/gpu_recovery.rs `loss_step`). "Raise anyway" applies the level
-/// chosen (Deluxe (RT)'s own warning still comes first the first time);
-/// "Keep the safe graphics" leaves it as it was. Aurora's own: the
-/// reference viewers do not recover from a lost device.
+/// chosen (Deluxe (RT)'s own warning follows the first time, without this
+/// one again); "Keep the safe graphics" leaves it as it was. Aurora's own:
+/// the reference viewers do not recover from a lost device.
 fn gpu_resets_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id, deluxe: egui::Id) -> bool {
     use super::widgets::{ActionKind, action_button};
     use crate::graphics_presets::Preset;
@@ -1480,11 +1481,20 @@ fn gpu_resets_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui
         return false;
     }
     if level == Preset::Deluxe && !s.deluxe_rt_warned {
-        ui.data_mut(|d| d.insert_temp(deluxe, true));
+        // answered: Deluxe (RT)'s warning does not ask this one again
+        ui.data_mut(|d| {
+            d.insert_temp(deluxe, true);
+            d.insert_temp(resets_answered(id), true);
+        });
         return false;
     }
     level.apply(s);
     true
+}
+
+/// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`.
+fn resets_answered(resets: egui::Id) -> egui::Id {
+    resets.with("answered")
 }
 
 /// Why Deluxe (RT) cannot be chosen, if it cannot: the reasons of the Ray
@@ -1503,7 +1513,7 @@ fn deluxe_rt_blocked(rt: aurora_render::RayTracingSupport) -> Option<&'static st
 /// and the warning is not shown again (`Settings::deluxe_rt_warned`);
 /// "Cancel" leaves the level as it was. Aurora's own: the Legacy Viewer has
 /// no traced level.
-fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id) -> bool {
+fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id, resets: egui::Id, at_risk: bool) -> bool {
     use super::widgets::{ActionKind, action_button, primary_button_sized};
     use aurora_i18n::tr;
     if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
@@ -1535,14 +1545,25 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
             }
         });
     });
-    if chosen {
-        s.deluxe_rt_warned = true;
-        crate::graphics_presets::Preset::Deluxe.apply(s);
-    }
+    let answered = ui.data(|d| d.get_temp::<bool>(resets_answered(resets)).unwrap_or(false));
     if chosen || closed || modal.should_close() {
-        ui.data_mut(|d| d.remove::<bool>(id));
+        ui.data_mut(|d| {
+            d.remove::<bool>(id);
+            d.remove::<bool>(resets_answered(resets));
+        });
     }
-    chosen
+    if !chosen {
+        return false;
+    }
+    s.deluxe_rt_warned = true;
+    // the second GPU loss came while this warning was open: the resets'
+    // warning asks before the level goes up (#6169)
+    if at_risk && !answered {
+        ui.data_mut(|d| d.insert_temp(resets, crate::graphics_presets::Preset::Deluxe));
+        return false;
+    }
+    crate::graphics_presets::Preset::Deluxe.apply(s);
+    true
 }
 
 /// The line under the level row when no level matches: the Mac's own

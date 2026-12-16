@@ -55,9 +55,10 @@ pub struct Cli {
     /// `--safe`: start with the safe graphics (the Potato level), the
     /// settings before kept aside for the login screen to offer back
     /// (`app/safe_graphics.rs`): a way out of graphics that leave the window
-    /// black, which reinstalling does not reset. The Second Life viewer's
-    /// `--safe` (SafeMode, app_settings/cmd_line.xml) asked for its "safe"
-    /// feature mask (`LLFeatureManager::setSafe`), which nothing calls today.
+    /// black, which reinstalling does not reset. The Second Life viewer,
+    /// Firestorm and Alchemy list `--safe` (SafeMode, app_settings/
+    /// cmd_line.xml) for their "safe" feature mask (`LLFeatureManager::
+    /// setSafe`), which none of them calls today.
     pub safe: bool,
     help: bool,
     version: bool,
