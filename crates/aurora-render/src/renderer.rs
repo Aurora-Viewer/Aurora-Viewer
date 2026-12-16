@@ -2736,10 +2736,22 @@ struct FrameGroups {
 const SURFACE_SHARED: &str = "the second camera holds the window";
 
 /// How long a frame handed to sl-ngx's presenter waits for the frame
-/// before it to be taken up: past it, the frame is not shown. Under Fifo
-/// the presenter takes one every two refreshes (33 ms at 60 Hz).
+/// before it to be taken up, at most (less where one waited in vain just
+/// before, `dlss_fg::Backlog::patience`): past it, the frame is not shown.
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+const FG_HAND_OVER_WAIT: Duration = crate::dlss_fg::KEEPS_UP;
+
+/// What a frame draws into with sl-ngx's presenter (`Backend::fg_slot`).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FgSlot {
+    /// no presenter: the window's image
+    None,
+    /// its slot of the ring
+    Draw,
+    /// nothing: the presenter has no room for it, and holds the window
+    Skip,
+}
 
 /// How long after sl-ngx's presenter first stalled (a frame's images not
 /// released in time) it is tried once more: a stall from a moment's
@@ -12745,11 +12757,12 @@ impl Backend {
 
     /// Linux: with sl-ngx's presenter, this frame's slot of the ring (made
     /// or made again at the window's size), once the presenter has read
-    /// what it held. False without the presenter, or when it stopped.
+    /// what it held. [`FgSlot::None`] without the presenter, or when it
+    /// stopped; [`FgSlot::Skip`] while it has no room for a frame.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fn fg_slot(&mut self) -> bool {
+    fn fg_slot(&mut self) -> FgSlot {
         let Some(presenter) = &self.fg_presenter else {
-            return false;
+            return FgSlot::None;
         };
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, true)) {
@@ -12772,18 +12785,23 @@ impl Backend {
                     FgRefusal::Stalled
                 };
                 self.stop_fg_presenter(Some(why));
-                return false;
+                return FgSlot::None;
             }
         }
-        let (Some(presenter), Some(fg)) = (&self.fg_presenter, &mut self.fg) else {
-            return false;
+        let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
+            return FgSlot::None;
         };
-        let wait = fg.advance();
-        if wait != 0 && !presenter.wait_released(wait) {
-            self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
-            return false;
+        match presenter.turn(fg.waits_for()) {
+            crate::dlss_fg::Turn::Draw => {
+                fg.advance();
+                FgSlot::Draw
+            }
+            crate::dlss_fg::Turn::Skip => FgSlot::Skip,
+            crate::dlss_fg::Turn::Stalled => {
+                self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
+                FgSlot::None
+            }
         }
-        true
     }
 
     /// Linux: this frame handed to sl-ngx's presenter, once submitted:
@@ -14482,13 +14500,20 @@ impl Backend {
         // and handed over at its end, no window image acquired (never on a
         // lost device: the ring is not made or waited on; nor while
         // minimised, where the window has no image to give: the frame is
-        // skipped, as the desktop's)
+        // skipped, as the desktop's, and as one the presenter has no room
+        // for)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() {
+            self.fg_slot()
+        } else {
+            FgSlot::None
+        };
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_presented = fg_slot == FgSlot::Draw;
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_window_held = self.fg_presenter_left.is_some();
+        let fg_window_held = fg_slot == FgSlot::Skip || self.fg_presenter_left.is_some();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_window_held = false;
         let surface_tex = if self.lost.get() {
@@ -14541,8 +14566,9 @@ impl Backend {
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
-            // (sl-ngx's presenter could not be stopped: its swapchain may
-            // still hold the window, which is not the viewer's to draw to)
+            // (sl-ngx's presenter has no room for a frame, or could not be
+            // stopped: its swapchain holds the window, which is not the
+            // viewer's to draw to)
             None
         } else if !self.external && !self.first_configuration.configured() {
             // (its surface made again, and refused by wgpu: an image asked

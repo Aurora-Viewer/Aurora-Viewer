@@ -1229,7 +1229,7 @@ mod sl {
         // sl-ngx's presenter (include/sl_ngx/present.h), Linux only
         #[cfg(target_os = "linux")]
         {
-            use present::{Desc, Frame, Image, Stats};
+            use present::{Desc, Frame, Image, Stats, Window};
             assert!(size_of::<Desc>() == 48 && align_of::<Desc>() == 8);
             assert!(offset_of!(Desc, surface) == 8 && offset_of!(Desc, queue_family) == 16);
             assert!(offset_of!(Desc, device_bits) == 24 && offset_of!(Desc, width) == 28);
@@ -1244,6 +1244,8 @@ mod sl {
             assert!(offset_of!(Stats, present_timing) == 56 && offset_of!(Stats, swapchains_made) == 68);
             assert!(offset_of!(Stats, copy_gpu_ms) == 80 && offset_of!(Stats, last_error) == 92);
             assert!(offset_of!(Stats, device_lost) == 96);
+            assert!(size_of::<Window>() == 48 && offset_of!(Window, blocked) == 4 && offset_of!(Window, wait_ms) == 12);
+            assert!(offset_of!(Window, blocks) == 16 && offset_of!(Window, presented_timeouts) == 40);
         }
         assert!(size_of::<ReflexOptions>() == 48 && offset_of!(ReflexOptions, mode) == 32);
         assert!(offset_of!(ReflexOptions, frame_limit_us) == 36 && offset_of!(ReflexOptions, use_markers_to_optimize) == 40);
@@ -1425,6 +1427,9 @@ mod sl {
             /// numbers; None from an sl-ngx built before them.
             pub pace: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> vk::Result>,
             pub get_pace: Option<unsafe extern "C" fn(*mut c_void, *mut PaceStats) -> vk::Result>,
+            /// Whether the window takes frames; None from an sl-ngx built
+            /// before it.
+            pub get_window: Option<unsafe extern "C" fn(*mut c_void, *mut Window) -> vk::Result>,
         }
 
         /// `SLNGX_PACE_VERSION`
@@ -1441,6 +1446,23 @@ mod sl {
             pub ready_wait_ms: f32,
             pub paced_frames: u64,
             pub pace_timeouts: u64,
+        }
+
+        /// `SLNGX_WINDOW_VERSION`
+        pub const WINDOW_VERSION: u32 = 1;
+
+        /// `SlngxPresenterWindow`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct Window {
+            pub version: u32,
+            pub blocked: u32,
+            pub waiting_for: u32,
+            pub wait_ms: f32,
+            pub blocks: u64,
+            pub frames_dropped: u64,
+            pub image_timeouts: u64,
+            pub presented_timeouts: u64,
         }
     }
 
@@ -1604,6 +1626,7 @@ mod sl {
                         get_stats: as_fn(symbol(handle, c"slngxPresenterGetStats"))?,
                         pace: as_fn(symbol(handle, c"slngxPresenterPace")),
                         get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
+                        get_window: as_fn(symbol(handle, c"slngxPresenterGetWindow")),
                     };
                     if fns.pace.is_none() {
                         log::info!(
@@ -4342,6 +4365,9 @@ mod imp {
     /// the sleep.
     #[cfg(target_os = "linux")]
     pub(crate) fn reflex_sleep() -> bool {
+        if SLEEP_HELD.load(Ordering::Relaxed) {
+            return true;
+        }
         let Some((sleep, token)) = *lock(&SLEEP) else {
             return false;
         };
@@ -4520,6 +4546,17 @@ mod imp {
     #[cfg(target_os = "linux")]
     static PACE: Mutex<Option<(unsafe extern "C" fn(*mut std::ffi::c_void, u32, u64) -> vk::Result, usize)>> = Mutex::new(None);
 
+    /// No pace for now ([`crate::dlss_fg::Backlog::holds_pace`]).
+    #[cfg(target_os = "linux")]
+    static PACE_HELD: AtomicBool = AtomicBool::new(false);
+
+    /// No Reflex sleep for now: the presenter is behind, its window takes no
+    /// frames. Reflex then has no frame to time, and on a card clocked down
+    /// for want of work the driver's sleep grows to 32 ms: the loop, and the
+    /// windows outside the viewer's, ran at 30 a second instead of 60.
+    #[cfg(target_os = "linux")]
+    static SLEEP_HELD: AtomicBool = AtomicBool::new(false);
+
     /// The longest the main thread waits on the presenter's pace; sl-ngx
     /// holds it to 2.5 of its frame intervals.
     #[cfg(target_os = "linux")]
@@ -4554,6 +4591,9 @@ mod imp {
     /// no pace to call.
     #[cfg(target_os = "linux")]
     pub(crate) fn present_pace(frame: u32) -> bool {
+        if PACE_HELD.load(Ordering::Relaxed) {
+            return false;
+        }
         let Some((pace, raw)) = *lock(&PACE) else {
             return false;
         };
@@ -4595,6 +4635,10 @@ mod imp {
         /// the value of the last frame the presenter took: `released`
         /// reaches it once it has read every frame handed over
         taken: u64,
+        /// the one it took before `taken`
+        taken_before: u64,
+        /// whether it takes the frames as they come
+        backlog: crate::dlss_fg::Backlog,
         /// Reflex in low-latency mode on the presenter's swapchain
         reflex: bool,
         /// Reflex was wanted (the device has `VK_NV_low_latency2`): off
@@ -4759,6 +4803,8 @@ mod imp {
                 released,
                 value: 0,
                 taken: 0,
+                taken_before: 0,
+                backlog: crate::dlss_fg::Backlog::default(),
                 reflex,
                 reflex_wanted,
                 ended: false,
@@ -4910,14 +4956,73 @@ mod imp {
         }
 
         /// Waits until the presenter has read the frame handed over with
-        /// `value` (its images may be written again), at most 1 s. False
+        /// `value` (its images may be written again), at most `wait`. False
         /// past that, or on a lost device.
-        pub(crate) fn wait_released(&self, value: u64) -> bool {
+        fn wait_released(&self, value: u64, wait: std::time::Duration) -> bool {
             let semaphores = [self.released];
             let values = [value];
             let info = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
+            let ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
             // SAFETY: the timeline lives as long as `self`
-            unsafe { self.vk.wait_semaphores(&info, 1_000_000_000) }.is_ok()
+            unsafe { self.vk.wait_semaphores(&info, ns) }.is_ok()
+        }
+
+        /// The value `released` has reached, 0 on a lost device.
+        fn released_now(&self) -> u64 {
+            // SAFETY: the timeline lives as long as `self`
+            unsafe { self.vk.get_semaphore_counter_value(self.released) }.unwrap_or(0)
+        }
+
+        /// Whether the window takes no frames, as the presenter says it;
+        /// None from an sl-ngx that does not, or once it is gone.
+        fn window_blocked(&self) -> Option<bool> {
+            let mut window = sl::present::Window {
+                version: sl::present::WINDOW_VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `window` lives through the call
+            let r = self.call(|fns, raw| fns.get_window.map(|f| unsafe { f(raw, &mut window) }))??;
+            (r == vk::Result::SUCCESS).then_some(window.blocked != 0)
+        }
+
+        /// What the frame that starts does, its images free once `released`
+        /// reaches `slot` (0: free). While the window takes no frames, it
+        /// is drawn only once every frame before it was released: the
+        /// hand-over then never waits, and no frame is drawn for the next
+        /// one to replace. An older sl-ngx does not say so: the viewer
+        /// goes by the time ([`crate::dlss_fg::Backlog`]), and asks for the
+        /// frame before the last one released, so that the last is
+        /// presented and none waits.
+        pub(crate) fn turn(&mut self, slot: u64) -> crate::dlss_fg::Turn {
+            use crate::dlss_fg::{BEHIND_WAIT, KEEPS_UP, WINDOW_ASKED_EVERY};
+            let from = std::time::Instant::now();
+            let patience = self.backlog.patience(from);
+            let mut blocked = self.window_blocked();
+            let (value, wait) = match blocked {
+                Some(true) => (slot.max(self.taken), BEHIND_WAIT),
+                Some(false) => (slot, WINDOW_ASKED_EVERY),
+                None if self.backlog.is_behind() => (slot.max(self.taken_before), BEHIND_WAIT),
+                None => (slot, KEEPS_UP),
+            };
+            let mut room = value == 0 || self.wait_released(value, wait);
+            // (the window may stop taking frames during this wait)
+            while !room && blocked == Some(false) && from.elapsed() < patience {
+                blocked = self.window_blocked();
+                if blocked == Some(false) {
+                    room = self.wait_released(value, wait);
+                }
+            }
+            let now = std::time::Instant::now();
+            let turn = self.backlog.turn(room, blocked, self.released_now(), now);
+            self.hold_waits(now);
+            turn
+        }
+
+        /// The main thread's waits for this presenter, as it keeps up.
+        fn hold_waits(&self, now: std::time::Instant) {
+            PACE_HELD.store(self.backlog.holds_pace(now), Ordering::Relaxed);
+            SLEEP_HELD.store(self.backlog.is_behind(), Ordering::Relaxed);
         }
 
         /// Waits until the presenter has read every frame it took, at most
@@ -4927,7 +5032,7 @@ mod imp {
         /// was done; `released` is the presenter's own word that it was.
         /// False past that, or on a lost device.
         pub(crate) fn settle(&self) -> bool {
-            self.taken == 0 || self.wait_released(self.taken)
+            self.taken == 0 || self.wait_released(self.taken, std::time::Duration::from_secs(1))
         }
 
         /// Hands this frame over, once its commands are submitted:
@@ -4935,9 +5040,10 @@ mod imp {
         /// left by the frame in the transfer source layout. `ready` is
         /// signalled after everything submitted so far. Ok(Some(value)):
         /// taken, the images are the presenter's until `released` reaches
-        /// `value` ([`Presenter::wait_released`]); Ok(None): not taken
+        /// `value` ([`Presenter::turn`]); Ok(None): not taken
         /// (the presenter was paused, or still had a frame waiting after
-        /// `wait`), the images stay the viewer's. Err: the presenter is
+        /// `wait`, less where one waited in vain just before), the images
+        /// stay the viewer's. Err: the presenter is
         /// gone or failed, frame generation stops presenting through it.
         pub(crate) fn hand_over(
             &mut self,
@@ -4991,6 +5097,7 @@ mod imp {
                 released_value: value,
             };
             self.mark(sl::pcl::PRESENT_START);
+            let wait = wait.min(self.backlog.patience(std::time::Instant::now()));
             let wait_ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
             // SAFETY: under the lock, the presenter live on its start;
             // `frame` lives through the call, its images and timelines as
@@ -5000,10 +5107,17 @@ mod imp {
             self.token = None;
             match r {
                 Some(vk::Result::SUCCESS) => {
+                    self.taken_before = self.taken;
                     self.taken = value;
+                    self.backlog.handed(std::time::Instant::now());
                     Ok(Some(value))
                 }
-                Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
+                Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
+                    let now = std::time::Instant::now();
+                    self.backlog.not_taken(self.released_now(), now);
+                    self.hold_waits(now);
+                    Ok(None)
+                }
                 Some(r) => Err(format!("slngxPresent: {r}")),
                 None => Err(String::from("the presenter was ended (Streamline shut down, or the device lost)")),
             }
@@ -5087,6 +5201,8 @@ mod imp {
             // under way is waited for by its destruction, sl-ngx's gSleepers)
             *lock(&SLEEP) = None;
             *lock(&PACE) = None;
+            PACE_HELD.store(false, Ordering::Relaxed);
+            SLEEP_HELD.store(false, Ordering::Relaxed);
             // (a sleep's failure is this presenter's: the next one's Reflex
             // starts afresh)
             *lock(&SLEEP_FAILED) = None;
