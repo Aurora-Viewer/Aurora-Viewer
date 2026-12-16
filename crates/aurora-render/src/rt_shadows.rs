@@ -8663,6 +8663,9 @@ impl RtShadows {
     ) {
         let scene_group = self.scene_group(device, scene);
         let lamps_shadowed = self.traces_lights();
+        // the hits light by the traced head of the list (`lamps_count`): a
+        // light that enters or leaves it changes the bounce, one past it not
+        let gi_lights = &point_lights[..point_lights.len().min(self.lamps_count as usize)];
         let receiver_depth = receivers.depth;
         let opaque_depth = receivers.opaque_depth;
         let motion = receivers.motion.unwrap_or(receivers.black);
@@ -8721,7 +8724,7 @@ impl RtShadows {
         };
         let history_frames = gi_history_frames(g.frame_seconds);
         let changed = g.changes.update(
-            point_lights,
+            gi_lights,
             light.sky(),
             light.clip_from_world,
             light.camera,

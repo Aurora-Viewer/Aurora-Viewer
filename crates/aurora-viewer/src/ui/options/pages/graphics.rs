@@ -1172,7 +1172,7 @@ fn light(cx: &mut Cx) {
         // up to the 256 the renderer holds (Settings::local_light_count)
         cx.slider(
             tr!("ui-options-max-nearby-lights"),
-            tr!("ui-options-max-nearby-lights-help"),
+            tr!("ui-options-max-nearby-lights-range-help"),
             &field!(local_light_count),
             0..=crate::scene::lights::MAX_LIGHTS as u32,
             "",

@@ -22,9 +22,10 @@
 //!
 //! The Legacy Viewer keeps the 256 nearest lights within the draw distance
 //! (RenderLocalLightCount) and draws those in the camera's frustum. Aurora
-//! drops the draw-distance limit for lighting: only the shadows of
-//! projectors stay within it. The shaders here hold 256, as many (one bit
-//! each in the light sets of `light_tiles`):
+//! drops the draw-distance limit for lighting: only the shadow maps of
+//! projectors stay within it (traced, the head of the list casts). The
+//! shaders here hold 256, as many (one bit each in the light sets of
+//! `light_tiles`):
 //! the lights whose sphere reaches the frustum come first, nearest first,
 //! then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
@@ -57,8 +58,10 @@ pub struct LightView {
     /// The main view's frustum: the lights that reach it come first.
     pub frustum: CullView,
     /// The draw distance (calcNearbyLights' max_dist, RenderFarClip): only
-    /// projectors whose sphere starts within it cast shadows; every light
-    /// enters the list, whatever its distance.
+    /// projectors whose sphere starts within it cast shadow maps; every light
+    /// enters the list, whatever its distance. Traced projector shadows
+    /// (rt_lights.wgsl) take every projector of the traced head of the list,
+    /// beyond it too.
     pub range: f32,
     /// Seconds since the previous frame.
     pub dt: f32,
@@ -360,7 +363,11 @@ impl Scene {
         let slots = &self.spot_shadows;
         let shadows = std::array::from_fn(|k| {
             let idx = slots.lights.get(k).copied().flatten()?;
-            let light = lights.iter().position(|c| c.idx == idx && c.light.projector.is_some())?;
+            // an owner the draw distance left behind (shortened since) loses
+            // its map at once, as it did when it left the list
+            let light = lights
+                .iter()
+                .position(|c| c.idx == idx && c.light.projector.is_some() && c.dist < view.range)?;
             Some(SpotShadow {
                 light: light as u32,
                 fade: slots.fade[k],
