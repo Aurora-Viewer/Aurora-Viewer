@@ -906,7 +906,7 @@ Labels (created by `scripts/setup-labels.ps1`):
   (above), never by hand. Do not review a PR that carries it: its author
   completes the description first. An outside contributor's PR that still
   carries it 3 days after the workflow's comment is closed by the
-  workflow's daily sweep; the team's PRs never are.
+  workflow's manual sweep; the team's PRs never are.
 - **`waiting-for-slot`**, set and removed by the Review slots workflow:
   an outside contributor has at most 10 PRs in review, the others carry
   this label and come back on their own, oldest first, when a slot frees

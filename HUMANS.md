@@ -102,7 +102,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the
   description. An **outside contributor's** PR still incomplete 3 days
-  later is closed by the workflow's daily sweep (the author can reopen it
+  later is closed by the workflow's manual sweep (the author can reopen it
   once it is complete); the team's PRs are never closed. So nobody reads a
   PR before its author has said what it does and how it was tested.
 - **Review slots**: an outside contributor has at most **10 PRs in review**

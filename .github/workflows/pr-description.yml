@@ -4,7 +4,7 @@ name: PR description
 # .github/pull_request_template.md (HUMANS.md "PR description check",
 # AGENTS.md section 9): an incomplete one gets a "## Changes requested"
 # comment and the needs-description label, which go away once it is
-# complete; the daily sweep closes an outside contributor's PR still
+# complete; a manual sweep closes an outside contributor's PR still
 # incomplete 3 days later, never the team's. Its freeze job puts a PR that is
 # not a bugfix on hold while the bugfix freeze is on (HUMANS.md "Bugfix
 # freeze").
@@ -19,13 +19,11 @@ name: PR description
 # From 2026-12-02 GitHub blocks pull_request_target by default on public
 # repositories. An Actions policy of the repository allows it for this
 # workflow (Settings > Actions > Policies; HUMANS.md "Actions policy"). The
-# policy is an allow-list: only the four events below start this workflow,
+# policy is an allow-list: only the three events below start this workflow,
 # and an event added here does not until an admin adds it to the policy.
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review]
-  schedule:
-    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       pr:

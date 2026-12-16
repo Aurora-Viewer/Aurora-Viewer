@@ -20023,7 +20023,7 @@ Fix the reader, add a unit test with the minimized input as bytes, and
 replay the file. `--timeout` and `--max-alloc-mb` change the limits.
 
 The Fuzz workflow (`.github/workflows/fuzz.yml`) runs the coverage-guided
-version every night on Linux: libFuzzer through `cargo fuzz` on nightly
+version on Linux when started manually: libFuzzer through `cargo fuzz` on nightly
 Rust, with AddressSanitizer, 10 minutes per target (`workflow_dispatch`
 takes another duration). `cargo fuzz` instruments the Rust only: the
 workflow builds the C of the crates (OpenJPEG) with clang and
