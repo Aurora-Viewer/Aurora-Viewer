@@ -25,10 +25,11 @@
 //!
 //! The directory goes only once the plugin's process has ended. As it exits,
 //! Chromium writes some files once more (preferences, network state, the
-//! index of its cache) and makes their folders again: on Linux and macOS a
-//! directory can be removed under a running plugin, and came back half a
-//! second later. `aurora_media::browser_profile_in_use` tells: the folder it
-//! gives the plugin inside this directory stays locked until then.
+//! index of its cache) and makes their folders again: where a directory can be
+//! removed under a running plugin (Linux, macOS), it would come back (seen on
+//! Linux, half a second later). `aurora_media::browser_profile_in_use` tells:
+//! the folder it gives the plugin inside this directory stays locked until
+//! then.
 //!
 //! A directory in use holds a lock file locked by its viewer: the sweep at
 //! start removes every directory whose lock it can take, and leaves those of
