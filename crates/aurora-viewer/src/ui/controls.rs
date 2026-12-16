@@ -251,10 +251,11 @@ pub enum ControlAction {
     /// "Back": the camera returns to the avatar.
     FreeExit,
     Preset(CameraPreset),
-    /// The orbit joystick's centre (LLJoystickCameraRotate::resetJoystickCamera).
+    /// The camera back on the avatar: the orbit joystick's centre
+    /// (LLJoystickCameraRotate::resetJoystickCamera), Escape, and the
+    /// Camera Controls reset buttons. Preferences › Camera › Reset all
+    /// is the one that puts every camera setting back (#5620).
     ResetOrbit,
-    /// Every camera setting back, like Preferences › Camera.
-    ResetCamera,
     Zoom(f32),
     RollBy(f32),
     LevelRoll,
@@ -626,8 +627,10 @@ impl ControlsUi {
             if mouselook.clicked() {
                 out.actions.push(ControlAction::Mouselook);
             }
-            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera")) {
-                out.actions.push(ControlAction::ResetCamera);
+            // The view only, like Escape and the small window. Resetting
+            // every camera preference is Preferences › Camera › Reset all (#5620).
+            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-view")) {
+                out.actions.push(ControlAction::ResetOrbit);
             }
         });
         // no list of the Alt-camera's keys below: they move the camera
@@ -1469,8 +1472,9 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         if widgets::icon_button(ui, p, "device-floppy-filled", aurora_i18n::tr!("controls-shot-save-tip"), true) {
             naming.start();
         }
-        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera"), true) {
-            out.actions.push(ControlAction::ResetCamera);
+        // Same view reset as the row above and the small window (#5620).
+        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-view"), true) {
+            out.actions.push(ControlAction::ResetOrbit);
         }
     });
 }
@@ -3283,6 +3287,141 @@ mod tests {
         assert_eq!(click(&mut time, at.tools[0]), vec![ControlAction::ObjectView]);
         assert_eq!(click(&mut time, at.tools[1]), vec![ControlAction::Mouselook]);
         assert_eq!(click(&mut time, at.tools[2]), vec![ControlAction::ResetOrbit]);
+    }
+
+    /// One frame of a camera body (`full`: the Aurora tab, otherwise the
+    /// classic window) with `events`, and the widgets it drew.
+    fn camera_body(
+        ctx: &egui::Context,
+        p: &Palette,
+        keys: &KeyBindings,
+        views: &SavedViews,
+        time: f64,
+        events: Vec<egui::Event>,
+        full: bool,
+    ) -> (Output, Vec<egui::WidgetRect>) {
+        let view = View {
+            zoom: 0.5,
+            roll: 0.0,
+            preset: CameraPreset::Rear,
+            shots: &[],
+            views,
+            flying: false,
+            always_run: false,
+            seated: false,
+            run_locked: false,
+            fly_locked: false,
+            stand_locked: false,
+            mouselook: false,
+            object_view: false,
+            keys,
+            free: None,
+        };
+        let mut controls = ControlsUi::default();
+        let mut out = Output::default();
+        let mut layer = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(420.0);
+                layer = Some(ui.layer_id());
+                if full {
+                    controls.camera_tab(ui, p, &view, &mut out);
+                } else {
+                    classic_camera(ui, p, &view, &mut controls.naming, &mut out);
+                }
+            },
+        );
+        output.textures_delta.clear();
+        let layer = layer.expect("drawn");
+        // `run_ui` ends the pass by swapping it into `prev_pass`.
+        let rects = ctx.viewport(|v| v.prev_pass.widgets.get_layer(layer).cloned().collect());
+        (out, rects)
+    }
+
+    /// The Aurora tab's restore button: the only square on the row that
+    /// also holds the two wide actions (object view and mouselook).
+    fn full_restore(rects: &[egui::WidgetRect]) -> Rect {
+        let mut rows: Vec<Vec<Rect>> = Vec::new();
+        for widget in rects.iter().filter(|w| w.enabled && w.sense.senses_click()) {
+            let rect = widget.rect;
+            if let Some(row) = rows.iter_mut().find(|row| (row[0].center().y - rect.center().y).abs() < 4.0) {
+                row.push(rect);
+            } else {
+                rows.push(vec![rect]);
+            }
+        }
+        let square = |r: &Rect| {
+            let side = r.width();
+            (side - r.height()).abs() < 3.0 && (20.0..40.0).contains(&side)
+        };
+        let wide = |r: &Rect| r.width() > r.height() + 20.0 && r.height() > 18.0;
+        rows.into_iter()
+            .find(|row| row.iter().filter(|r| square(r)).count() == 1 && row.iter().filter(|r| wide(r)).count() >= 2)
+            .and_then(|row| row.into_iter().find(|r| square(r)))
+            .expect("the full camera tab's restore button")
+    }
+
+    /// The classic window's restore button: the rightmost icon of its
+    /// lowest icon row (under the preset list, after Position and Save).
+    fn classic_restore(rects: &[egui::WidgetRect]) -> Rect {
+        let icons: Vec<Rect> = rects
+            .iter()
+            .filter(|w| {
+                w.enabled
+                    && w.sense.senses_click()
+                    && (w.rect.width() - ICON_BUTTON_W).abs() < 1.5
+                    && (w.rect.height() - ICON_BUTTON_W).abs() < 1.5
+            })
+            .map(|w| w.rect)
+            .collect();
+        let bottom = icons.iter().map(|r| r.center().y).fold(f32::MIN, f32::max);
+        icons
+            .into_iter()
+            .filter(|r| (r.center().y - bottom).abs() < 3.0)
+            .max_by(|a, b| a.center().x.total_cmp(&b.center().x))
+            .expect("the classic camera window's restore button")
+    }
+
+    /// #5620: Reset in the full Camera Controls window and in the classic
+    /// camera window puts the view back on the avatar. It does not reset
+    /// every camera preference (Preferences › Camera › Reset all does that).
+    #[test]
+    fn the_camera_controls_reset_returns_the_view() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let keys = KeyBindings::default();
+        let views = SavedViews::default();
+        let press = |pos: Pos2, pressed: bool| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let mut time = 0.0;
+        for full in [true, false] {
+            let locate = if full { full_restore } else { classic_restore };
+            time += 0.05;
+            let (_, rects) = camera_body(&ctx, &p, &keys, &views, time, vec![], full);
+            let at = locate(&rects).center();
+            time += 0.05;
+            camera_body(&ctx, &p, &keys, &views, time, press(at, true), full);
+            time += 0.05;
+            let (out, _) = camera_body(&ctx, &p, &keys, &views, time, press(at, false), full);
+            assert_eq!(out.actions, vec![ControlAction::ResetOrbit], "full={full}");
+        }
     }
 
     #[test]
