@@ -218,7 +218,8 @@ pub(super) fn restored(mut memory: egui::Memory, saved: &str) -> egui::Memory {
     }
 }
 
-/// The session's pruning, after each pass (`Autosave::after_pass`).
+/// The session's pruning, after each pass, captures included
+/// (`Autosave::prune_layers`).
 #[derive(Debug, Default)]
 pub(super) struct Pruner {
     /// The layers the last pruning kept.
