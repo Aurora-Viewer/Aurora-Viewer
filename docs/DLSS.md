@@ -331,6 +331,22 @@ second camera holds the window: the presenter starts once it closes. A
 presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
 
+**Turned off after failures in a row.** Ten frames in a row that frame
+generation fails on turn it off, as if its setting were: NGX's feature is
+let go, the presenter stops, its images are let go and the vsync setting's
+mode comes back. When Reflex is chosen, the presenter keeps running for
+Reflex alone, with its images and under Fifo. It is tried once more, at
+least 5 seconds later and with the window in front (a capture or
+`AURORA_PROFILE` lets it run behind, the try included). Another ten
+failures in a row turn it off again, and it then stays off until the window
+takes another size, or its setting is turned off and on. 600 generations in
+a row without a failure, while it runs, give it one more such try should it
+fail again later.
+Preferences says so under the switch, and whether the viewer will try again
+by itself; the log says why. Under `AURORA_DLSS_FG=1` the switch changes only
+the saved setting, so another window size or another launch starts it again.
+A frame held for want of video memory is not a failure.
+
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is
 not running. The top bar counts the frames shown, marked FG, with both
@@ -364,10 +380,11 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `15093db`, the presenter with its review fixes and its pace before
+builds `37f716e`, the presenter with its review fixes and its pace before
 the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
-NGX in pixels and frame generation made again after a GPU recovery, and the viewer builds
-it again at start after an update), the SDK's
+NGX in pixels, frame generation made again after a GPU recovery and kept
+through a frame NGX refuses, and the viewer builds it again at start after
+an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
@@ -651,10 +668,17 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows
   it also decides whether Streamline loads Reflex at its start.
+- `AURORA_DLSS_EXPOSURE=dlss` has DLSS super resolution guess the
+  exposure itself, as before. By default it is given the viewer's own,
+  Preferences' exposure times the automatic one, the exposure the tone
+  mapping applies, as NVIDIA's DLSS guide advises an engine that has one
+  (Ray Reconstruction takes none). The log's `DLSS: exposure …` line says
+  which.
 - The log's `DLSS:` lines say what was found and why DLSS did not start.
