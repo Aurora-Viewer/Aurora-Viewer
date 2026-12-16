@@ -2427,6 +2427,34 @@ fn folder_response(
     r
 }
 
+/// The Library and Marketplace inbox already had their own path labels.
+fn uses_existing_path_label(inv: &Inventory, id: Uuid) -> bool {
+    id == inv.lib_root
+        || inv
+            .folders
+            .get(&id)
+            .is_some_and(|folder| category::Category::of_folder(folder.info.type_default) == Some(category::Category::Received))
+}
+
+/// Move To and Replace Links keep the same identifying path as Copy Path,
+/// even when a translated label matches a resident-created folder.
+fn path_component(inv: &Inventory, id: Uuid) -> String {
+    if id == inv.root || uses_existing_path_label(inv, id) {
+        folder_name(inv, id)
+    } else {
+        rules::name(inv, id)
+    }
+}
+
+/// Show the path spelling next to a translated choice before selection.
+fn folder_choice(label: String, component: &str) -> String {
+    if label == component {
+        label
+    } else {
+        format!("{label} ({component})")
+    }
+}
+
 pub(crate) fn folder_name(inv: &Inventory, id: Uuid) -> String {
     folder_name_with(inv, id, aurora_i18n::language(), aurora_i18n::text)
 }
@@ -4354,6 +4382,7 @@ mod tests {
             (12, "Materials", 57, "Materials", "マテリアル"),
             (13, "Trash", 14, "Corbeille", "ごみ箱"),
             (14, "A listing's stock", 54, "A listing's stock", "A listing's stock"),
+            (15, "Habits", -1, "Habits", "Habits"),
         ];
         inv.created_folders(
             folders
@@ -4386,6 +4415,13 @@ mod tests {
                 );
             }
             assert_eq!(rules::name(&inv, id), stored);
+            assert_eq!(path_component(&inv, id), stored);
+            let choice = folder_choice(french.to_owned(), &path_component(&inv, id));
+            if stored == "Clothing" && french == "Habits" {
+                assert_eq!(choice, "Habits (Clothing)");
+            } else if stored == "Habits" {
+                assert_eq!(choice, "Habits");
+            }
         }
     }
 

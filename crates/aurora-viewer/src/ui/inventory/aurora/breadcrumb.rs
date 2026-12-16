@@ -92,23 +92,6 @@ pub(crate) fn chain(inv: &Inventory, base: Uuid, folder: Uuid) -> Vec<Uuid> {
     path
 }
 
-/// The Library and Marketplace inbox already had their own path labels.
-fn uses_existing_path_label(inv: &Inventory, id: Uuid) -> bool {
-    id == inv.lib_root
-        || inv
-            .folders
-            .get(&id)
-            .is_some_and(|folder| category::Category::of_folder(folder.info.type_default) == Some(category::Category::Received))
-}
-
-fn path_component(inv: &Inventory, id: Uuid) -> String {
-    if uses_existing_path_label(inv, id) {
-        folder_name(inv, id)
-    } else {
-        rules::name(inv, id)
-    }
-}
-
 /// Reusable path text uses stored names for newly localized folders.
 pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
     let names: Vec<String> = chain(inv, base, folder)
@@ -329,15 +312,7 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         })
         .filter(|(id, _)| seen.insert(*id))
         .take(COMPLETIONS)
-        .map(|(id, label)| {
-            let component = path_component(inv, id);
-            let name = if component == label {
-                label
-            } else {
-                format!("{label} ({component})")
-            };
-            (id, name)
-        })
+        .map(|(id, label)| (id, folder_choice(label, &path_component(inv, id))))
         .collect()
 }
 

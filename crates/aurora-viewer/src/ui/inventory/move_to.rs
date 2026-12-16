@@ -121,9 +121,9 @@ fn destinations(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Vec
                 if excluded.contains(&current) || folder.library {
                     return None;
                 }
-                parts.push(folder_name(inv, current));
+                parts.push(path_component(inv, current));
                 if current == inv.root {
-                    let name = parts.first()?.clone();
+                    let name = folder_choice(folder_name(inv, id), parts.first()?);
                     parts.reverse();
                     return Some(Destination {
                         id,
