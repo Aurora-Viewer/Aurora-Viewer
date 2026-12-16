@@ -283,6 +283,10 @@ pub enum Done {
         id: u64,
         removed: bool,
     },
+    /// A second-factor authorization written (`written`) or refused.
+    Written {
+        written: bool,
+    },
 }
 
 /// Reads the remembered hash (when `password`) and the second-factor
@@ -343,6 +347,16 @@ struct Removal {
 
 /// The removals queued and not done yet, by job id.
 static REMOVALS: std::sync::Mutex<Vec<(u64, Removal)>> = std::sync::Mutex::new(Vec::new());
+
+/// An entry written again since its removal was refused: the removal no
+/// longer applies (it would delete what the user chose to keep after).
+fn superseded(entry: Option<(&'static str, String)>) {
+    if let Some((service, written)) = entry
+        && let Ok(mut removals) = REMOVALS.lock()
+    {
+        removals.retain(|(_, removal)| removal.service != service || account(&removal.grid, &removal.username) != written);
+    }
+}
 
 fn pending_removals() -> Vec<Removal> {
     REMOVALS
@@ -463,6 +477,13 @@ fn queue(job: Job) {
                 batch.extend(job_rx.try_iter());
                 let total = batch.len();
                 for job in coalesce(batch) {
+                    let entry = match &job {
+                        Job::Store { grid, username, .. } => Some((SERVICE, account(grid, username))),
+                        Job::Write {
+                            service, grid, username, ..
+                        } => Some((*service, account(grid, username))),
+                        Job::Read { .. } | Job::Remove { .. } => None,
+                    };
                     match run(&KeyringBackend, job, now()) {
                         // a refused removal stays listed, for the next start
                         Some(Done::Removed { id, removed: true }) => {
@@ -470,8 +491,12 @@ fn queue(job: Job) {
                                 removals.retain(|(pending, _)| *pending != id);
                             }
                         }
-                        Some(Done::Removed { removed: false, .. }) | None => {}
+                        Some(Done::Removed { removed: false, .. } | Done::Written { written: false }) | None => {}
+                        Some(Done::Written { written: true }) => superseded(entry),
                         Some(done) => {
+                            if matches!(done, Done::Stored { kept: true, .. }) {
+                                superseded(entry);
+                            }
                             let _ = done_tx.send(done);
                         }
                     }
@@ -604,10 +629,9 @@ fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
             grid,
             username,
             value,
-        } => {
-            backend.set(service, &grid, &username, &value);
-            None
-        }
+        } => Some(Done::Written {
+            written: backend.set(service, &grid, &username, &value),
+        }),
         Job::Remove {
             id,
             service,
@@ -937,8 +961,8 @@ mod tests {
             grid: "test-grid".into(),
             username: "synthetic.resident".into(),
         };
-        std::fs::write(&path, serde_json::to_vec(&[removal.clone()]).expect("json")).expect("write");
-        assert_eq!(take_saved_removals(&path), [removal]);
+        std::fs::write(&path, serde_json::to_vec(std::slice::from_ref(&removal)).expect("json")).expect("write");
+        assert_eq!(take_saved_removals(&path), std::slice::from_ref(&removal));
         // taken once: the file is gone
         assert!(!path.exists());
         assert!(take_saved_removals(&path).is_empty());

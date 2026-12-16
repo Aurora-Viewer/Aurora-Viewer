@@ -20215,8 +20215,8 @@ impl App {
         for done in crate::credentials::poll() {
             match done {
                 crate::credentials::Done::Read(read) => self.apply_store_read(read),
-                // the worker keeps the removals for itself
-                crate::credentials::Done::Removed { .. } => {}
+                // the worker keeps the removals and writes for itself
+                crate::credentials::Done::Removed { .. } | crate::credentials::Done::Written { .. } => {}
                 crate::credentials::Done::Stored { id, kept } => {
                     let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
                         continue;
