@@ -143,6 +143,9 @@ pub struct LoginForm {
     pub store_dismissed: bool,
     /// "Try again" was pressed under that message.
     pub store_retry: bool,
+    /// The id of that button, as last drawn: while it has the keyboard
+    /// focus, Enter presses it and does not log in (`credentials_form`).
+    pub store_retry_button: Option<egui::Id>,
     /// The saves of the passwords typed for the logins, until the store
     /// answers (`credentials::store`): their ids and accounts.
     pub store_saves: Vec<(u64, (String, String))>,
@@ -444,6 +447,24 @@ impl LoginForm {
         }
     }
 
+    /// The account `key` is shown in place of another: the other's
+    /// authorization goes at once, before this one's is read, and so does
+    /// the mark that it was read (`mfa_for`), so that an account shown again
+    /// before the other's answer reads its own anew.
+    pub fn account_shown(&mut self, key: &(String, String)) {
+        if self.mfa_for.as_ref() != Some(key) {
+            self.mfa_authorization = None;
+            self.mfa_for = None;
+        }
+    }
+
+    /// A read of `key` asking for its authorization (`mfa`) where none
+    /// waiting asked for it already: the account's authorization is read
+    /// anew, and the code typed before goes (`App::request_store_read`).
+    pub fn fresh_mfa_read(&self, key: &(String, String), mfa: bool) -> bool {
+        mfa && !self.store_read.as_ref().is_some_and(|read| read.key == *key && read.mfa)
+    }
+
     /// The request a store answer `id` belongs to, when it is still the one
     /// waiting and for the account shown (`key`); an older or superseded
     /// answer is dropped.
@@ -481,7 +502,9 @@ fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm) {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-waiting")).size(12.0).color(p.muted));
     } else if form.store_refused {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-refused")).size(12.0).color(p.warn));
-        if widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry")).clicked() {
+        let retry = widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry"));
+        form.store_retry_button = Some(retry.id);
+        if retry.clicked() {
             form.store_retry = true;
         }
     }
@@ -2154,5 +2177,38 @@ mod tests {
         assert_eq!(requested(&mut form, &alpha, true, 2), Some((true, true)));
         assert_eq!(form.take_store_read(1, &alpha), None);
         assert!(form.take_store_read(2, &alpha).is_some_and(|read| read.password));
+    }
+
+    #[test]
+    fn an_account_shown_again_before_the_others_answer_reads_its_authorization_anew() {
+        let mut form = LoginForm::default();
+        let (alpha, beta) = (key("synthetic.alpha"), key("synthetic.beta"));
+        form.mfa_authorization = Some(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000));
+        form.mfa_for = Some(alpha.clone());
+        // the name edited to another account: its read waits
+        form.account_shown(&beta);
+        assert!(form.mfa_authorization.is_none() && form.mfa_for.is_none());
+        assert_eq!(requested(&mut form, &beta, false, 1), Some((false, true)));
+        // and back before the answer: the first account's authorization is
+        // read again, not taken as known and empty
+        form.account_shown(&alpha);
+        assert_eq!(form.store_read_needed(&alpha, false), Some((false, true)));
+        // the account still shown keeps what it knows
+        form.mfa_for = Some(alpha.clone());
+        form.mfa_authorization = Some(crate::credentials::MfaAuthorization::renewed("synthetic-mfa".into(), None, 1_000));
+        form.account_shown(&alpha);
+        assert!(form.mfa_authorization.is_some() && form.mfa_for.is_some());
+    }
+
+    #[test]
+    fn only_a_new_read_of_the_authorization_drops_the_typed_code() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        assert!(form.fresh_mfa_read(&alpha, true));
+        assert!(!form.fresh_mfa_read(&alpha, false));
+        requested(&mut form, &alpha, false, 1);
+        // a wider read replacing the waiting one keeps the code typed since
+        assert!(!form.fresh_mfa_read(&alpha, true));
+        assert!(form.fresh_mfa_read(&key("synthetic.beta"), true));
     }
 }

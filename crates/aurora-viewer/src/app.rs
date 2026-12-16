@@ -20143,11 +20143,7 @@ impl App {
                 self.settings.mfa_hash.clear();
             }
             self.login_form.stored = None;
-            // the other account's authorization goes at once, before its
-            // own is read
-            if self.login_form.mfa_for.as_ref() != Some(&key) {
-                self.login_form.mfa_authorization = None;
-            }
+            self.login_form.account_shown(&key);
             if !self.login_form.editing
                 && let Some(account) = self.login_form.accounts.iter().find(|a| a.key() == key)
             {
@@ -20169,7 +20165,11 @@ impl App {
             }
         }
         let password = self.settings.remember_password && (changed || !was_checked || retry);
-        self.request_store_read(&key, password);
+        // the code typed for the account read again goes with the request,
+        // not with its answer: a code typed while the store waits stays, and
+        // Try again keeps the one already typed
+        let keep_code = retry && !changed;
+        self.request_store_read(&key, password, keep_code);
         if self.login_form.store_read.is_some() {
             // the answer comes from another thread: look again soon
             self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -20181,8 +20181,11 @@ impl App {
     /// authorization (until `mfa_for` names it). A read already waiting for
     /// this account and covering both is left to finish; otherwise a new one
     /// takes its place, and the old answer is dropped (`apply_store_read`).
-    fn request_store_read(&mut self, key: &(String, String), password: bool) {
+    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool) {
         if let Some((password, mfa)) = self.login_form.store_read_needed(key, password) {
+            if self.login_form.fresh_mfa_read(key, mfa) && !keep_code {
+                self.login_form.mfa_token.clear();
+            }
             let id = crate::credentials::request_read(&key.0, &key.1, password, mfa);
             self.login_form.stored_for = Some(key.clone());
             self.login_form.store_read = Some(ui::login::StoreRead {
@@ -20296,7 +20299,6 @@ impl App {
             self.settings.mfa_hash.clear();
             self.settings.save();
         }
-        self.login_form.mfa_token.clear();
         self.login_form.remember_mfa = self.login_form.mfa_authorization.is_some()
             || self
                 .login_form

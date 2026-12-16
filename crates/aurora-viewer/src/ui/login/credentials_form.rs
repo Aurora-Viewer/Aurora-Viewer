@@ -41,8 +41,10 @@ pub fn content(
     progress: Option<(&str, f32)>,
 ) -> bool {
     let grids_open = crate::ui::grids::is_open(ui.ctx());
-    // the keys typed in the sign-up page reach egui too: its Enter is not ours
-    let enter = !grids_open && !form.signup_open && !egui::Popup::is_any_open(ui.ctx()) && widgets::enter_pressed(ui);
+    // the keys typed in the sign-up page reach egui too: its Enter is not
+    // ours; nor is the Enter of a focused Try again, which presses it
+    let retry_focused = form.store_retry_button.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+    let enter = !grids_open && !form.signup_open && !retry_focused && !egui::Popup::is_any_open(ui.ctx()) && widgets::enter_pressed(ui);
     let can = ui
         .add_enabled_ui(!form.busy && !grids_open, |ui| {
             ui.label(
@@ -379,6 +381,55 @@ mod tests {
         assert_eq!(settings.username, "synthetic-alpha");
         assert_eq!(form.password, "synthetic-input");
         assert!(output.shapes.iter().any(|source| matches!(&source.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("session-connecting-to-login-server"))));
+    }
+
+    #[test]
+    fn enter_on_a_focused_try_again_retries_without_logging_in() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        // a marker that would let Enter log in, were it the form's
+        let mut form = LoginForm {
+            stored: Some("synthetic-marker".into()),
+            store_refused: true,
+            focused: true,
+            ..Default::default()
+        };
+        let mut frame = |form: &mut LoginForm, events: Vec<egui::Event>| {
+            let mut submitted = false;
+            let _ = super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| submitted = content(ui, &theme.palette(), &Icons::default(), &mut settings, form, false, None),
+            ));
+            submitted
+        };
+        let enter = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        assert!(!frame(&mut form, Vec::new()));
+        let retry = form.store_retry_button.expect("Try again drawn");
+        ctx.memory_mut(|m| m.request_focus(retry));
+        assert!(!frame(&mut form, Vec::new()));
+        assert!(!frame(&mut form, enter()), "Enter on Try again does not log in");
+        assert!(form.store_retry, "Enter pressed Try again");
+        // with the focus elsewhere, Enter logs in as before
+        form.store_retry = false;
+        ctx.memory_mut(|m| m.surrender_focus(retry));
+        assert!(frame(&mut form, enter()));
+        assert!(!form.store_retry);
     }
 
     #[test]
