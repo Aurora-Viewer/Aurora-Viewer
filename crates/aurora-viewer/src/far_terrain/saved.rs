@@ -30,10 +30,10 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
     let key = heights::grid_key(grid);
     // (not a file forgotten whose deletion has not run yet: the window
     // opened again at once would list it, and keep the row)
-    let size = |file: PathBuf| crate::cache::size(&file).filter(|_| !heights::gone(&file));
+    let size = |file: PathBuf| crate::cache::size(&file).filter(|_| !heights::deleting(&file));
     let mut out: Vec<Saved> = crate::cache::files(dir, "terrain", EXTENSIONS[0])
         .into_iter()
-        .filter(|(file, _)| !heights::gone(file))
+        .filter(|(file, _)| !heights::deleting(file))
         .filter_map(|(file, len)| {
             let data = crate::cache::read(&file).ok()?;
             let (mark, cell, seen) = heights::heights_header(&data)?;
@@ -59,7 +59,7 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
     out.extend(
         crate::cache::files(dir, "terrain", EXTENSIONS[2])
             .into_iter()
-            .filter(|(file, _)| !listed.contains(file) && !heights::gone(file))
+            .filter(|(file, _)| !listed.contains(file) && !heights::deleting(file))
             .filter_map(|(file, len)| {
                 let data = crate::cache::read(&file).ok()?;
                 let (mark, cell, seen) = super::survey::survey_header(&data)?;
@@ -222,6 +222,16 @@ mod tests {
         let at = forgotten(&dir, "agni", (1008, 1001));
         assert!(!listed((1008, 1001)), "its files still there");
         assert!(delete(&dir, "agni", (1008, 1001), at));
+        // a deletion that fails (a folder in the file's place) leaves it
+        // listed, to be forgotten again; nothing is read of it meanwhile
+        let stuck = heights::path(&dir, "agni", (1010, 1001), "obj");
+        std::fs::create_dir_all(&stuck).expect("folder");
+        let at = heights::forget_file(&stuck);
+        assert!(heights::deleting(&stuck));
+        assert!(heights::remove_kept(&stuck, at).is_err());
+        assert!(heights::gone(&stuck) && !heights::deleting(&stuck));
+        heights::forget_file(&stuck);
+        assert!(heights::deleting(&stuck), "forgotten again: its deletion to run again");
         // a picture queued before a Forget is not written after it, one
         // queued after it is
         let file = heights::path(&dir, "agni", (1006, 1001), "survey");

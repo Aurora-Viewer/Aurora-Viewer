@@ -229,6 +229,9 @@ fn hash(data: &[u8], seed: u64) -> u64 {
 /// not moved. With it, whether the file was written since its last Forget:
 /// that Forget's deletion, run late, leaves such a file (`remove_kept`).
 static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, bool)>>> = std::sync::LazyLock::new(Default::default);
+/// The forgotten files whose deletion failed: still there, and listed again
+/// (`deleting`) so that they can be forgotten once more.
+static UNDELETED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
 /// Held while a kept file is written or deleted, so that the two never
 /// cross (background threads only: the frame never waits for it).
 static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -276,6 +279,7 @@ pub(super) fn gone(file: &Path) -> bool {
 /// not written. Its deletion follows, in the background (`remove_kept`,
 /// with the count returned here).
 pub(super) fn forget_file(file: &Path) -> u64 {
+    UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).remove(file);
     let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
     let count = counts.entry(file.to_owned()).or_default();
     *count = (count.0 + 1, false);
@@ -316,7 +320,19 @@ pub(super) fn remove_kept(file: &Path, at: u64) -> std::io::Result<()> {
     if now != Some((at, false)) {
         return Ok(());
     }
-    crate::cache::remove(file)
+    let removed = crate::cache::remove(file);
+    if removed.is_err() {
+        UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_owned());
+    }
+    removed
+}
+
+/// Whether a kept file is forgotten and its deletion still to run: the
+/// Saved regions window does not list it. Not once the deletion failed:
+/// nothing is read of the file (`gone`), but it is there, and listed, to be
+/// forgotten again.
+pub(super) fn deleting(file: &Path) -> bool {
+    gone(file) && !UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).contains(file)
 }
 
 /// The cache file of a region: the store's names come from ids, so grid and
