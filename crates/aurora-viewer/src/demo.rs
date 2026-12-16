@@ -11501,6 +11501,7 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     }
     list.extend(neon_room::materials());
     list.extend(deck::materials());
+    list.extend(dome::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

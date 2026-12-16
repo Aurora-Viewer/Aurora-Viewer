@@ -7779,6 +7779,21 @@ impl App {
         rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
     }
 
+    /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
+    /// its height is taken over my avatar or the ground under it, the
+    /// terrain or the water there (that region's water, as the water is
+    /// drawn; past every loaded region the void water's, the far terrain's
+    /// sea level or the main region's), the higher.
+    fn fall_seen_at(&self, eye: Vec3) -> f32 {
+        let water = self
+            .world
+            .water_height_at(eye)
+            .or_else(|| self.scene.void_water_height())
+            .unwrap_or_else(|| self.world.main_water_height());
+        let ground = self.world.ground_height(eye).map_or(water, |g| g.max(water));
+        crate::weather::fall_seen(eye, self.trail_centre(), ground)
+    }
+
     /// Where the footprints' map is centred: my avatar (zooming the camera
     /// out keeps them), the camera when I have none.
     fn trail_centre(&self) -> Vec3 {
@@ -12550,7 +12565,7 @@ impl App {
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::deck::tick(&mut self.world, self.frame_count);
-            if let Some((eye, at)) = crate::demo::deck::view(self.frame_count) {
+            if let Some((eye, at)) = crate::demo::deck::view(self.frame_count).or_else(|| crate::demo::dome::view(self.frame_count)) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
             crate::demo::snow_roof::tick(&mut self.world, self.frame_count);
@@ -14801,6 +14816,7 @@ impl App {
             photo_scale,
             photo_context,
             photo_job,
+            film_job: self.director_film_job(),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -14940,6 +14956,9 @@ impl App {
                     if self.lying_sand {
                         look.tint.snow = crate::weather::tint::SAND_LINEAR;
                     }
+                    // what falls fades as the camera leaves my avatar's
+                    // weather
+                    look.fall_seen = self.fall_seen_at(render_eye);
                     look
                 }
             },

@@ -2372,6 +2372,12 @@ pub struct RainLook {
     /// Sand blowing (the debris' sand, 0..1): it gathers in drifts as snow
     /// does (sand-coloured, the snow's tint), and snakes along the ground.
     pub sand: f32,
+    /// How much of what falls the camera sees (0..1): 1 near my avatar,
+    /// fading to 0 as the camera goes far above it or far away (the
+    /// viewer's `weather::fall_seen`). The drops, the flakes and the
+    /// distant rain fade with it and are not drawn at 0; what lies on the
+    /// ground and the wetness memory go on as they were.
+    pub fall_seen: f32,
 }
 
 /// The colour and opacity of the rain and the snow (Aurora Weather's tint),
@@ -2507,6 +2513,7 @@ impl Default for RainLook {
             flutter: 1.0,
             fall_melts: true,
             sand: 0.0,
+            fall_seen: 1.0,
         }
     }
 }
@@ -2648,6 +2655,17 @@ pub enum PhotoContext {
     Use,
 }
 
+/// A photo drawn in parts (`FrameParams::photo_job`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhotoJob {
+    /// Another for each photo: two of one size may follow each other with
+    /// no frame between them.
+    pub id: u64,
+    /// The pixels of its largest part, its tiles' context included until
+    /// it is drawn: what the video memory has to hold.
+    pub pixels: u64,
+}
+
 /// Camera and environment for one frame.
 #[derive(Debug, Clone)]
 pub struct FrameParams {
@@ -2709,7 +2727,12 @@ pub struct FrameParams {
     /// first part asked to its last taken), the frames between its parts
     /// included: the renderer keeps the pipelines and the captures'
     /// Ray Reconstruction state it began with until it is over.
-    pub photo_job: bool,
+    pub photo_job: Option<PhotoJob>,
+    /// The Director renders a film offline, the window's frames between
+    /// the film's included: one capture from its first frame to its last
+    /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
+    /// number, another for each film.
+    pub film_job: Option<u64>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
