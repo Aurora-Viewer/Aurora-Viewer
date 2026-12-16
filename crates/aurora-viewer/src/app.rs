@@ -115,6 +115,9 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -883,6 +886,9 @@ pub struct App {
     /// Its free camera joysticks this frame: move, look.
     controls_free: (egui::Vec2, egui::Vec2),
     object_view: bool,
+    /// The build tools' state the object view last saw (`app/controls.rs`,
+    /// `object_view_ends`).
+    object_view_build: controls::BuildState,
     /// Double click on the ground (src/autopilot.rs): the presses of the
     /// left button on the world, whether the one being handled is the
     /// second of a double click, and the walk it may have started.
@@ -2190,6 +2196,44 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
+/// Restore sounds suppressed for a block that no longer applies.
+/// An ancestry unresolved while a sound was suppressed (a parent or
+/// wearer not in the store yet at a crossing) can since have
+/// resolved, leaving the object rezzed while its sound stays
+/// stopped: nothing re-queues it (the parent's arrival does not
+/// touch the child's sound), so the version-change recheck in
+/// `flush_object_sounds` would be the only restore. Objects with a
+/// full update pending are left to that flush's own pass.
+fn restore_suppressed_sounds(
+    world: &World,
+    suppressed: &mut std::collections::HashSet<uuid::Uuid>,
+    sounds: &mut crate::scene::sounds::SoundManager,
+    engine: Option<&aurora_audio::AudioEngine>,
+) {
+    if suppressed.is_empty() {
+        return;
+    }
+    let ids: Vec<uuid::Uuid> = suppressed.iter().copied().collect();
+    for id in ids {
+        let Some(idx) = world.objects.index_of_uuid(&id) else {
+            suppressed.remove(&id);
+            continue;
+        };
+        let Some(o) = world.objects.get(idx) else {
+            suppressed.remove(&id);
+            continue;
+        };
+        if o.sound_update {
+            continue;
+        }
+        if world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id) {
+            continue;
+        }
+        suppressed.remove(&id);
+        sounds.apply_object_sound(engine, id, o.sound);
+    }
+}
+
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
@@ -2515,6 +2559,7 @@ impl App {
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
+            object_view_build: (false, crate::build::Tool::Edit, crate::build::EditMode::Move),
             double_click: Default::default(),
             double_press: false,
             autopilot: None,
@@ -5551,9 +5596,32 @@ impl App {
                 flags,
             } => {
                 self.flush_object_sounds();
+                // the packet is the object's latest sound intent: keep
+                // the stored snapshot in step, so a deferred restore of
+                // a suppressed sound replays this, not the last full
+                // update's -- a stop packet cancels that restore, and a
+                // replacement while blocked is what later restores
+                let mut retained = false;
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.id = sound;
+                    o.sound.gain = gain;
+                    o.sound.flags = flags;
+                    retained = true;
+                }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
+                    // record the suppression: the restore pass keys on
+                    // this set, and an ancestor update that left this
+                    // child unresolved gave it no entry (no full update
+                    // of its own, no block-list version change), so
+                    // without it the stored loop would never restore
+                    if retained {
+                        self.sound_blocks.1.insert(object);
+                    }
                     return;
                 }
+                self.sound_blocks.1.remove(&object);
                 self.scene
                     .sounds
                     .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
@@ -5561,6 +5629,11 @@ impl App {
             }
             NetEvent::AttachedSoundGain { object, gain } => {
                 self.flush_object_sounds();
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.gain = gain;
+                }
                 self.scene.sounds.set_gain(object, gain);
             }
             NetEvent::PreloadSounds(sounds) => {
@@ -7238,6 +7311,7 @@ impl App {
                 }
             }
         }
+        restore_suppressed_sounds(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine);
         // the objects that got a full update, listed by the store (no walk
         // over every object each frame and before each sound message), in
         // slot order as a walk would take them
@@ -9546,6 +9620,8 @@ impl App {
                 if mode == "ignore-object-view" {
                     self.panels.camera_controls = true;
                     self.object_view = true;
+                    // set with Build already open: not a change of tool
+                    self.object_view_build = controls::build_state(&self.build);
                 }
                 self.on_left_press();
                 self.alt = false;
@@ -10374,13 +10450,65 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, the view behind the avatar.
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+    }
+
+    /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", indra/newview/llfloatercamera.cpp; #4725, #5221):
+    /// Firestorm calls changeCameraToDefault, then switchToPreset("rear_view").
+    /// That name never matches its preset, "Rear View" (PRESETS_REAR_VIEW,
+    /// indra/newview/llpresetsmanager.h): switchToPreset takes
+    /// CAMERA_PRESET_CUSTOM and loadPreset(PRESETS_CAMERA, "rear_view") finds
+    /// no such file, so Rear.xml is never applied and a Firestorm user only
+    /// gets the camera back on the avatar, its zoom reset, in whatever view
+    /// CAMERA_PRESET_CUSTOM holds. Deliberate difference: the camera goes
+    /// back behind the avatar in the Rear view, which is what that code
+    /// plainly means, the way the Rear button gives it (`switch_camera_view`,
+    /// `CameraSettings::reset_view`), plus the view reset (orbit, pitch, zoom,
+    /// the photo free camera; `Camera::reset_controls_view`). No Preferences
+    /// value changes: the Viewing angle and "camera
+    /// tracks the object it is focused on" stay the user's (a loaded "Rear
+    /// View" preset would carry the user's own CameraAngle and
+    /// TrackFocusObject anyway), and so do the limits and the follows.
+    /// Preferences › Camera keeps the full reset (`reset_camera_all`).
+    ///
+    /// Under RLVa's preset lock the view stays (switchToPreset returns), but
+    /// unlike Firestorm the orbit and the zoom still reset: the lock holds
+    /// the view's offsets, which `reset_to_defaults` leaves as they are.
+    fn reset_camera_to_rear_view(&mut self) {
+        if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            // a view forced by RLVa goes even when the Rear view is already
+            // the one in use (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            self.world.rlva.user_chose_camera_view();
+            let before = self.settings.camera.clone();
+            self.settings.camera.reset_view(&self.settings.camera_views);
+            if self.settings.camera != before {
+                self.settings.save();
+            }
+        }
+        // in the headset, exactly what the reset view button did before
+        // (ResetOrbit → reset_gamepad_view): each view's own reset, the
+        // avatar view's pan cleared, a flycam levelled and kept flying
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
+        // first what the old reset view button cleared (ResetOrbit,
+        // reset_camera_view): the autopilot and the joystick's flycam stop
+        self.stop_autopilot(true);
+        self.joystick.active = false;
+        self.camera.clear_flycam();
+        let was = self.camera.mouselook();
+        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
+        if was && !self.camera.mouselook() {
+            self.set_mouselook_grab(false);
+        }
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only
@@ -15884,6 +16012,15 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // the window's surface refused again and again (its reason is in the
+        // log): nothing more can be shown either
+        if stats.window_refused && !gfx.renderer.device_lost() {
+            log::error!("the window can no longer be drawn: ending the session");
+            crate::crash::window_refused();
+            self.gfx = Some(gfx);
+            self.shutdown(event_loop);
+            return;
+        }
         // a background thread the session cannot go on without panicked
         // (crash/threads.rs): leave cleanly, the crash window says which
         if let Some(thread) = crate::crash::thread_died() {
@@ -16608,7 +16745,7 @@ impl App {
             let wait = self.quit_at.is_some() || self.exit_prompt.open;
             let pixels = std::sync::Arc::new(px);
             if let Some((account, region)) = self.scene_capture_place.take() {
-                self.login_form.places.capture(account, region, w, h, pixels.clone(), wait);
+                self.login_form.places.capture(account, region, w, h, pixels.clone());
             }
             if self.settings.loading_backdrop {
                 self.backdrop.set_capture(w, h, pixels, wait);
@@ -25955,6 +26092,11 @@ impl ApplicationHandler for App {
                     for event in crate::demo::map_meshes::events(&mut self.scene, start) {
                         self.world.apply(event);
                     }
+                    // mini,prims,surround: and a region surround of old,
+                    // which the maps leave out
+                    if scenario.split(',').any(|word| word.trim() == "surround") {
+                        self.world.apply(crate::demo::minimap_surround_event(start));
+                    }
                 }
                 // mini,zoom:<px>: both mini-maps at that many pixels per
                 // region for this launch, the saved zoom left alone
@@ -29489,11 +29631,111 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn, shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn, shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    /// A sound suppressed while its object's ancestry was unresolved
+    /// (a parent not arrived yet, matching worn-only and rezzed-only
+    /// blocks alike) is restored when the ancestry resolves, without
+    /// waiting for a block-list version change or a new full update.
+    #[test]
+    fn a_suppressed_sound_restores_when_its_ancestry_resolves() {
+        use crate::scene::sounds::{Listener, SoundManager};
+        use crate::world::World;
+        use crate::world::derender::{Entry, Kind};
+        use aurora_net::objects::AttachedSound;
+        use glam::Vec3;
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use uuid::Uuid;
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
+            world.apply(event);
+        }
+        let child = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::hud::CHILD)
+            .unwrap()
+            .1
+            .full_id;
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let owner = world.objects.get(idx).unwrap().owner_id;
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        let asset = Uuid::from_u128(80);
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.sound = AttachedSound {
+            id: asset,
+            gain: 0.6,
+            flags: 1,
+            radius: 0.0,
+        };
+        o.sound_update = false;
+        // a rezzed linkset: its root hangs from no wearer, so once the
+        // ancestry resolves the child is rezzed and a worn-only block
+        // no longer matches it
+        let root_idx = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == parent_id)
+            .map(|(i, _)| i)
+            .unwrap();
+        world.objects.get_mut_untracked(root_idx).unwrap().parent_id = 0;
+        // the parent has not arrived: unresolved, matching a worn-only block
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.derender.add_sound(
+            owner,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(world.sound_blacklisted(asset, child, owner), "blocked while unresolved");
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-restore-tests"));
+        sounds.insert(asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let mut suppressed: HashSet<Uuid> = HashSet::from([child]);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        // the parent arrives: rezzed, the worn-only block no longer matches
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.is_empty(), "restored once the ancestry resolves");
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &listener, std::time::Instant::now());
+        assert_eq!(sounds.voices(), 1, "the restored loop plays");
+        // a stop packet while suppressed again (ancestry unresolved):
+        // the packet handler writes the nil intent into the snapshot,
+        // so when the parent arrives the deferred restore must not
+        // resurrect the loop
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.objects.get_mut_untracked(idx).unwrap().sound.id = Uuid::nil();
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.is_empty(), "the stop intent is consumed by the restore");
+        sounds.update(
+            None,
+            &world,
+            &listener,
+            std::time::Instant::now() + std::time::Duration::from_millis(10),
+        );
+        assert_eq!(sounds.voices(), 0, "the stopped loop is not resurrected");
+    }
 
     #[test]
     fn sl_ngx_update_opens_its_dialog_once_finished_and_with_dlss_chosen() {

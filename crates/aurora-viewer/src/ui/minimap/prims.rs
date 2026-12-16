@@ -1,10 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/):
 //   [Firestorm] newview/llnetmap.cpp
 //     Copyright (C) 2001-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llviewerobject.cpp, newview/llviewerobjectlist.cpp,
 //   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -29,6 +35,12 @@
 //! from a walk of its list. Differences, of our own:
 //! - the real outline at its real size, in softer shades of the same
 //!   colours; a large one is see-through instead of cut to 32 m;
+//! - what is larger on a side than a prim can be built with on our region
+//!   (`scenery`) is left out: a megaprim of old, almost always scenery (a
+//!   region surround, a sea, the shell of a skybox), whose see-through
+//!   layers stacked into a grey sheet over the whole map (#6337). The
+//!   reference viewers draw it as a square of MiniMapPrimMaxRadius at its
+//!   centre (32 m across in Firestorm), which says nothing of where it lies;
 //! - a prim that is ours or accented is at least five points wide at any
 //!   zoom, where Firestorm gives it four metres;
 //! - the ghosts above our head.
@@ -72,6 +84,9 @@ const FLAGS_TEMPORARY_ON_REZ: u32 = 1 << 29;
 
 /// MiniMapPrimMaxVertDistance: prims further above or below us are left out.
 const PRIM_MAX_VERT_DISTANCE: f32 = 256.0;
+/// What a prim's side may pass the largest a prim can be built with before
+/// it is scenery: the scale of an update is a float.
+const SCENERY_SLACK: f32 = 0.01;
 /// FSNetMapPhantomOpacity, as a share of the prim's own opacity.
 const PHANTOM_OPACITY: f32 = 90.0 / 255.0;
 /// A prim wholly above this height over our avatar is a ghost.
@@ -804,6 +819,9 @@ struct Key {
     /// The water heights of the regions.
     water: u64,
     feather: u32,
+    /// The largest side a prim can be built with on our region, past which
+    /// a prim is scenery (`scenery`).
+    largest: u32,
 }
 
 impl Key {
@@ -821,6 +839,7 @@ impl Key {
             cut: (world.agent.position.z / CUT_STEP).round() as i32,
             water,
             feather: feather.to_bits(),
+            largest: world.prim_limits().max.to_bits(),
         }
     }
 }
@@ -890,12 +909,22 @@ struct Sketch {
     ground: Option<(Arc<Footprint>, usize)>,
 }
 
+/// Whether a prim of `scale` is scenery the map leaves out: larger on a
+/// side than a prim can be built with on our region (`largest`: 64 m on
+/// Second Life, DEFAULT_MAX_PRIM_SCALE of indra/llmath/xform.h; an OpenSim
+/// region's own MaxPrimScale). Only a megaprim of old passes it.
+fn scenery(scale: Vec3, largest: f32) -> bool {
+    scale.max_element() > largest + SCENERY_SLACK
+}
+
 /// The prims a map draws within `reach` metres of `around` (metres east
 /// and north of the anchor) at `ppm` points per metre: those of
 /// renderObjectsForMap, and the parts of someone's large object
-/// (`ObjectStore::map_part`). One too small to show at this zoom is left
-/// out, unless it is ours or accented.
-fn sketches(world: &World, accents: Accents, around: Vec2, reach: f32, ppm: f32) -> Vec<Sketch> {
+/// (`ObjectStore::map_part`), but for scenery (`scenery`, under the
+/// key's `largest`). One too small to show at this zoom is left out,
+/// unless it is ours or accented.
+fn sketches(world: &World, key: Key, around: Vec2, reach: f32, ppm: f32) -> Vec<Sketch> {
+    let (accents, largest) = (key.accents, f32::from_bits(key.largest));
     let agent_z = world.agent.position.z;
     let water: Vec<_> = world
         .regions
@@ -904,6 +933,10 @@ fn sketches(world: &World, accents: Accents, around: Vec2, reach: f32, ppm: f32)
         .collect();
     let mut sketches = Vec::new();
     for (_, o) in world.objects.mapped() {
+        // ours too: a surround of our own covers our map as well
+        if scenery(o.scale, largest) {
+            continue;
+        }
         let flags = o.update_flags;
         let singled = flags & FLAGS_OBJECT_YOU_OWNER != 0 || accents.any(flags);
         // no further than this from its centre
@@ -974,7 +1007,7 @@ impl Outlines {
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn of(world: &World, key: Key, revision: Revision, around: Vec2, reach: f32, ppm: f32, feather: f32, now: Instant) -> Outlines {
-        let sketches = sketches(world, key.accents, around, reach, ppm);
+        let sketches = sketches(world, key, around, reach, ppm);
         Outlines::made(&sketches, key, revision, around, reach, ppm, feather, now)
     }
 
@@ -1195,7 +1228,7 @@ impl Prims {
         if stale {
             let (reach, ppm) = (seen * 2.0 + MARGIN, view.ppm);
             let started = Instant::now();
-            let sketches = sketches(world, key.accents, around, reach, ppm);
+            let sketches = sketches(world, key, around, reach, ppm);
             self.copied = self.copied.max(started.elapsed());
             let (done, next) = crossbeam_channel::bounded(1);
             away(move || {
@@ -1495,6 +1528,22 @@ mod tests {
     }
 
     #[test]
+    fn what_no_one_can_build_here_is_scenery() {
+        let second_life = crate::build::MAX_PRIM_SCALE;
+        // a platform as large as a prim can be built, and one a float's
+        // breadth past it
+        assert!(!scenery(Vec3::new(64.0, 64.0, 0.5), second_life));
+        assert!(!scenery(Vec3::new(64.004, 10.0, 0.5), second_life));
+        // a region surround, a sea and a pillar, megaprims of old
+        assert!(scenery(Vec3::new(640.0, 340.0, 10.0), second_life));
+        assert!(scenery(Vec3::new(256.0, 256.0, 0.5), second_life));
+        assert!(scenery(Vec3::new(2.0, 2.0, 100.0), second_life));
+        // an OpenSim region where prims of 256 m can be built keeps its sea
+        assert!(!scenery(Vec3::new(256.0, 256.0, 0.5), 256.0));
+        assert!(scenery(Vec3::new(640.0, 340.0, 10.0), 256.0));
+    }
+
+    #[test]
     fn the_triangles_of_a_prim_stay_inside_its_own_vertices() {
         let look = Look {
             fill: tint(OTHERS.high, 1.0),
@@ -1578,6 +1627,7 @@ mod tests {
                 cut: (world.agent.position.z / CUT_STEP).round() as i32,
                 water: 0,
                 feather: 1.0f32.to_bits(),
+                largest: world.prim_limits().max.to_bits(),
             };
             Outlines::of(world, key, Revision::of(world), around, reach, 2.0, 1.0, Instant::now())
         }
@@ -1679,6 +1729,7 @@ mod tests {
                 cut: 44,
                 water: 0,
                 feather: 1.0f32.to_bits(),
+                largest: crate::build::MAX_PRIM_SCALE.to_bits(),
             };
             let far_out = Outlines::of(&world, key, Revision::default(), around, 60.0, 0.125, 1.0, Instant::now());
             assert!(far_out.marks.is_empty());
@@ -1866,6 +1917,39 @@ mod tests {
             let ours = outlines(&world, Accents::default(), Vec2::new(130.0, 120.0), 2.0);
             assert_eq!(ours.marks.len(), 1);
             assert!(ours.marks[0].radius >= MIN_REACH);
+        }
+
+        #[test]
+        fn scenery_is_left_out_and_another_limit_redoes_the_outlines() {
+            let mut world = world();
+            let region = world.main_region.unwrap();
+            // a platform of 64 m under our feet; a region surround of old in
+            // three pieces overlapping over us (#6337); our own sea of old
+            let platform = prim(1, Vec3::new(128.0, 128.0, 21.0), Vec3::new(64.0, 64.0, 0.5), 0);
+            world.objects.upsert(region, platform);
+            let (wide, deep) = (Vec3::new(640.0, 340.0, 10.0), Vec3::new(340.0, 640.0, 10.0));
+            for (local_id, x, scale) in [(2, 20.0, wide), (3, 236.0, wide), (4, 128.0, deep)] {
+                world.objects.upsert(region, prim(local_id, Vec3::new(x, 128.0, 22.0), scale, 0));
+            }
+            let sea = prim(
+                5,
+                Vec3::new(128.0, 128.0, 20.0),
+                Vec3::new(256.0, 256.0, 0.5),
+                FLAGS_OBJECT_YOU_OWNER,
+            );
+            world.objects.upsert(region, sea);
+            world.objects.refresh_labelled();
+            let around = Vec2::new(128.0, 128.0);
+            let o = outlines(&world, Accents::default(), around, 400.0);
+            assert_eq!(o.marks.len(), 1);
+            assert!(near(o.marks[0].center, Vec2::new(256.0, -256.0)), "{:?}", o.marks[0].center);
+            // a region where larger prims can be built: outlined again
+            assert!(!o.stale(o.key, Revision::of(&world), 2.0, around, 30.0, o.at));
+            let larger = Key {
+                largest: 256.0f32.to_bits(),
+                ..o.key
+            };
+            assert!(o.stale(larger, Revision::of(&world), 2.0, around, 30.0, o.at));
         }
 
         #[test]
