@@ -70,9 +70,40 @@ pub fn scenario() -> Scenario {
 }
 
 /// `<scenario>:admin`: the window opens on the Administration tab
-/// (`:identity` on its Group identity section).
+/// (`:identity` on its Group identity section, `:bans` on its Banned
+/// residents).
 pub fn admin_tab() -> bool {
-    std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| matches!(v.split(':').nth(1), Some("admin" | "identity")))
+    std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| matches!(v.split(':').nth(1), Some("admin" | "identity" | "bans")))
+}
+
+/// `<scenario>:bans`: the Banned residents section, with a long list in
+/// the order the server sends it (neither by name nor by date).
+pub fn bans_section() -> bool {
+    std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| v.split(':').nth(1) == Some("bans"))
+}
+
+/// The ban list the demo group starts with: two residents, or with
+/// `:bans` twelve, out of order.
+fn first_bans() -> Vec<(Uuid, f64)> {
+    let n = if bans_section() { 12 } else { 2 };
+    [
+        (9000, 1_788_000_000.0),
+        (9001, 1_789_500_000.0),
+        (9017, 1_771_200_000.0),
+        (9007, 1_790_300_000.0),
+        (9012, 1_779_900_000.0),
+        (9002, 1_784_100_000.0),
+        (9022, 1_766_000_000.0),
+        (9009, 1_791_000_000.0),
+        (9004, 1_775_500_000.0),
+        (9019, 1_786_700_000.0),
+        (9014, 1_769_300_000.0),
+        (9005, 1_782_800_000.0),
+    ]
+    .into_iter()
+    .take(n)
+    .map(|(m, date)| (Uuid::from_u128(MEMBER | m), date))
+    .collect()
 }
 
 /// `<scenario>[:…]:classic`: the classic look of the group profile.
@@ -363,10 +394,17 @@ fn spec(group: &Uuid) -> Option<Spec> {
     let founder = super::search::founder(group)?;
     let mut members = Vec::new();
     let mut pairs = Vec::new();
+    // AURORA_DEMO_LAND: the parcel group's officers hold the demo
+    // officer's land powers, for About Land's officers' view
+    let officer = if *group == DEMO_GROUP1 && super::land::scenario().is_some() {
+        DEFAULT_OFFICER | super::land::OFFICER_POWERS
+    } else {
+        DEFAULT_OFFICER
+    };
     let mut roles = vec![
         role(Uuid::nil(), "Everyone", member_title, "", DEFAULT_MEMBER),
         role(OWNERS, "Owners", founder_title, "", u64::MAX),
-        role(OFFICERS, "Officers", officer_title, "", DEFAULT_OFFICER),
+        role(OFFICERS, "Officers", officer_title, "", officer),
     ];
     if *group == DEMO_GROUP1 {
         roles.push(role(BUILDERS, "Builders", builder_title, "", DEFAULT_MEMBER));
@@ -987,13 +1025,17 @@ pub fn reply(cmd: &NetCommand) -> Option<Vec<NetEvent>> {
             log::info!("demo group: ban action {action:?} for {} resident(s)", ids.len());
             let mut list = BANS.lock().map(|b| b.clone()).unwrap_or_default();
             if list.is_empty() {
-                list = vec![
-                    (Uuid::from_u128(MEMBER | 9000), 1_788_000_000.0),
-                    (Uuid::from_u128(MEMBER | 9001), 1_789_500_000.0),
-                ];
+                list = first_bans();
             }
             match action {
-                Some(a) if *a == aurora_net::groups::ban::CREATE => list.extend(ids.iter().map(|id| (*id, 1_790_000_000.0))),
+                // once per resident, as the server keeps its list
+                Some(a) if *a == aurora_net::groups::ban::CREATE => {
+                    for id in ids {
+                        if !list.iter().any(|(b, _)| b == id) {
+                            list.push((*id, 1_790_000_000.0));
+                        }
+                    }
+                }
                 Some(a) if *a == aurora_net::groups::ban::DELETE => list.retain(|(id, _)| !ids.contains(id)),
                 _ => {}
             }

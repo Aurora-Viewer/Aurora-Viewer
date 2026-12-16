@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
+pub mod cores;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

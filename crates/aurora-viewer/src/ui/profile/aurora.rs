@@ -296,7 +296,7 @@ fn badges(f: &Facts, compact: bool) -> Vec<Badge> {
 }
 
 fn facts(world: &World, id: &Uuid, own: bool, profile: Option<&AvatarProfile>) -> Facts {
-    let friend = world.social.friends.iter().any(|f| f.id == *id);
+    let friend = world.social.friends.has(id);
     let sets = world
         .contact_sets
         .friend_sets(id)
@@ -643,7 +643,7 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
     let id = w.id;
     let own = id == world.agent_id;
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|fr| fr.id == id);
+    let friend = world.social.friends.get(&id);
     let pic = env.pics.get(&id);
     let status = status_of(world, &id, own, profile, friend);
     paint_photo(ui, p, rect, ring, pic, &display_name(world, w.scope, &id), status, w.editing);
@@ -811,7 +811,7 @@ fn who_it_is(
     }
     let list = badges(f, compact);
     if !list.is_empty() {
-        let is_friend = world.social.friends.iter().any(|fr| fr.id == id);
+        let is_friend = world.social.friends.has(&id);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
             for b in &list {
@@ -1825,7 +1825,7 @@ fn info_card(ui: &mut egui::Ui, env: &mut Env, w: &Window, compact: bool) {
                 partner_chip(ui, env, pr.partner);
             }
         });
-        let friend = world.social.friends.iter().find(|fr| fr.id == id);
+        let friend = world.social.friends.get(&id);
         match friend {
             // can be hidden (Preferences › Aurora › Profiles): the rights
             // stay in Contacts

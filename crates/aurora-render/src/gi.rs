@@ -32,6 +32,7 @@
 //! shading's read come with the ray-tracing module (TASKS.md, "Real-time
 //! global illumination").
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Mat3, Quat, UVec2, UVec3, Vec2, Vec3};
@@ -863,7 +864,7 @@ impl GiVolume {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi update"),
             source: wgpu::ShaderSource::Wgsl(update_source().into()),
         });

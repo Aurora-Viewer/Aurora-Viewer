@@ -24,6 +24,10 @@ pub struct FaceTris<'a> {
     pub positions: &'a [[f32; 3]],
     pub uvs: &'a [[f32; 2]],
     pub indices: &'a [u16],
+    /// The face's triangle hierarchy, when the caller has one (the
+    /// support traces of scene/picking.rs): a search may test through
+    /// it instead of every triangle.
+    pub accel: Option<&'a crate::scene::pick_accel::PickAccel>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,12 +89,8 @@ pub fn ray_triangle(o: Vec3, d: Vec3, p0: Vec3, p1: Vec3, p2: Vec3, two_sided: b
     })
 }
 
-/// Nearest intersection of a world ray with the faces (two-sided).
-pub fn ray_faces<'a>(faces: impl Iterator<Item = FaceTris<'a>>, model: Mat4, origin: Vec3, dir: Vec3) -> Option<FaceHit> {
-    ray_faces_with_sidedness(faces, model, origin, dir, |_| true)
-}
-
-/// As `ray_faces`, with each face's back-face policy. HUDs use the same
+/// Nearest intersection of a world ray with the faces, with each
+/// face's back-face policy. HUDs use the same
 /// winding as the rasterizer; invisible backs must not intercept buttons.
 pub fn ray_faces_with_sidedness<'a>(
     faces: impl Iterator<Item = FaceTris<'a>>,
@@ -211,6 +211,7 @@ mod tests {
                 positions: &positions,
                 uvs: &[],
                 indices: &indices,
+                accel: None,
             })
         };
         for angle in [0.0, 0.7, std::f32::consts::PI] {
@@ -242,12 +243,14 @@ mod tests {
                 positions: &positions,
                 uvs: &[],
                 indices: &[0, 1, 2],
+                accel: None,
             },
             FaceTris {
                 face: 1,
                 positions: &further,
                 uvs: &[],
                 indices: &[0, 2, 1],
+                accel: None,
             },
         ];
         let hit = ray_faces_with_sidedness(faces.into_iter(), Mat4::IDENTITY, -Vec3::Z, Vec3::Z, |_| false).unwrap();
@@ -261,16 +264,18 @@ mod tests {
         let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let idx = [0u16, 1, 2, 0, 2, 3];
         let model = Mat4::from_scale(Vec3::new(2.0, 2.0, 1.0));
-        let hit = ray_faces(
+        let hit = ray_faces_with_sidedness(
             std::iter::once(FaceTris {
                 face: 3,
                 positions: &pos,
                 uvs: &uvs,
                 indices: &idx,
+                accel: None,
             }),
             model,
             Vec3::new(0.5, 0.5, 5.0),
             Vec3::new(0.0, 0.0, -1.0),
+            |_| true,
         )
         .unwrap();
         assert_eq!(hit.face, 3);
@@ -298,6 +303,7 @@ mod tests {
             positions: &positions,
             uvs: &[],
             indices: &[0, 1, 2, 3, 4, 5],
+            accel: None,
         });
         let hit = ray_faces_filtered(faces, Mat4::IDENTITY, Vec3::ZERO, Vec3::Z, |_| true, |hit| hit.t > 1.5).unwrap();
         assert_eq!((hit.face, hit.t), (3, 2.0));
