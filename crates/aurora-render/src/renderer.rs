@@ -19014,7 +19014,13 @@ impl Backend {
         .then_some(&self.water_gate)
         .zip(self.pipelines.water_seen.as_ref());
         if let Some((gate, seen)) = refl_gate {
-            gate.shut(&mut encoder, cull.counts(), GpuCull::count_offset(BIN_REFL_WATER));
+            gate.shut(
+                &self.queue,
+                &mut encoder,
+                [rg.refl_terrain_water.1, rg.refl_terrain_pbr_water.1, rg.refl_water.1],
+                cull.counts(),
+                GpuCull::count_offset(BIN_REFL_WATER),
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water reflection gate"),
                 color_attachments: &[],
@@ -19033,13 +19039,14 @@ impl Backend {
             draw(&mut pass, seen, rg.water);
         }
         let refl_gate = refl_gate.map(|(gate, _)| gate.buffer());
-        // a reflection's lists, counted by its gate where it has one
-        let draw_gated = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>| {
+        // a reflection's list, counted by its gate (the buffer, the list's
+        // count in it) where it has one
+        let draw_gated = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r: (u64, u32), gate: Option<&wgpu::Buffer>, at: u64| {
             match gate {
                 Some(gate) if r.1 > 0 => {
                     calls.set(calls.get() + 1);
                     pass.set_pipeline(pipe);
-                    pass.multi_draw_indexed_indirect_count(&self.indirect, r.0, gate, crate::water_gate::LISTS, r.1);
+                    pass.multi_draw_indexed_indirect_count(&self.indirect, r.0, gate, at, r.1);
                 }
                 Some(_) => {}
                 None => draw(pass, pipe, r),
@@ -19108,9 +19115,9 @@ impl Backend {
             bind_mesh(&mut pass, bg);
             pass.set_pipeline(&self.pipelines.refl_sky);
             pass.draw(0..3, 0..1);
-            draw_gated(&mut pass, &self.pipelines.refl_terrain, terrain.0, gate);
-            draw_gated(&mut pass, &self.pipelines.refl_terrain_pbr, terrain.1, gate);
-            draw_gated(&mut pass, &self.pipelines.refl_obj, objects, gate);
+            draw_gated(&mut pass, &self.pipelines.refl_terrain, terrain.0, gate, crate::water_gate::TERRAIN);
+            draw_gated(&mut pass, &self.pipelines.refl_terrain_pbr, terrain.1, gate, crate::water_gate::TERRAIN_PBR);
+            draw_gated(&mut pass, &self.pipelines.refl_obj, objects, gate, crate::water_gate::OBJECTS);
             match gate {
                 // (the bin's count, copied by the opening fragment)
                 Some(gate) => {

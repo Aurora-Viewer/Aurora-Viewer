@@ -12,6 +12,12 @@
 //! and in the same frame. Only the water's own shader reads the reflection
 //! (`water_pixel`, where water shows), so the image is the same.
 //!
+//! Each draw's count, once open, is its own: a list's length (written by
+//! the CPU) or the GPU bin's count (copied from the culling), never more
+//! than the draw's maximum, as with every other draw of the viewer. (Vulkan
+//! clamps a larger count to the maximum; the gate does not rely on the
+//! driver for it.)
+//!
 //! An Aurora addition: the Second Life viewer has no planar water reflection
 //! (its water reflects the probes and the screen).
 //!
@@ -27,15 +33,21 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Byte offset of the count the reflection's indirect lists read: 0 (shut)
-/// or `u32::MAX` (open: each list's own length caps it).
-pub(crate) const LISTS: u64 = 0;
-/// Byte offset of the count the reflection's GPU bin reads: 0 (shut) or the
-/// bin's count.
-pub(crate) const BIN: u64 = 4;
-/// Where the bin's count is kept for an opening fragment to copy.
-const KEPT: u64 = 8;
-const SIZE: u64 = 16;
+// Byte offsets of the counts the reflection's draws read: 0 while shut,
+// their own once open.
+/// The reflection's terrain list.
+pub(crate) const TERRAIN: u64 = 0;
+/// Its PBR terrain list.
+pub(crate) const TERRAIN_PBR: u64 = 4;
+/// Its objects list.
+pub(crate) const OBJECTS: u64 = 8;
+/// Its GPU bin.
+pub(crate) const BIN: u64 = 12;
+/// The same four counts, kept for the fragment that opens the gate.
+const KEPT: u64 = 16;
+/// Whether the gate is open (cleared with the counts).
+const OPEN: u64 = 32;
+const SIZE: u64 = 48;
 /// The binding of the gate in its group (group 3 of `fs_water_seen`).
 const BINDING: u32 = 40;
 
@@ -160,11 +172,23 @@ impl WaterGate {
         &self.group
     }
 
-    /// Shut, with the reflection bin's count (`counts` at `offset`) kept for
-    /// the fragment that opens it. Before the test's pass.
-    pub fn shut(&self, encoder: &mut wgpu::CommandEncoder, counts: &wgpu::Buffer, offset: u64) {
-        encoder.clear_buffer(&self.buffer, 0, None);
-        encoder.copy_buffer_to_buffer(counts, offset, &self.buffer, KEPT, 4);
+    /// Shut, with the counts the fragment that opens it hands on: the
+    /// lengths of the reflection's terrain, PBR terrain and objects lists,
+    /// and its bin's count (`counts` at `offset`). Before the test's pass.
+    pub fn shut(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        lists: [u32; 3],
+        counts: &wgpu::Buffer,
+        offset: u64,
+    ) {
+        // (the lists' lengths reach the buffer before this frame's commands;
+        // the clears leave them)
+        queue.write_buffer(&self.buffer, KEPT, bytemuck::cast_slice(&lists));
+        encoder.clear_buffer(&self.buffer, TERRAIN, Some(KEPT));
+        encoder.clear_buffer(&self.buffer, OPEN, Some(SIZE - OPEN));
+        encoder.copy_buffer_to_buffer(counts, offset, &self.buffer, KEPT + BIN, 4);
     }
 }
 
@@ -201,11 +225,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_buffer_holds_both_counts_and_the_kept_one() {
-        // the shader's array<atomic<u32>, 4>: [0] lists, [1] bin, [2] kept
-        assert_eq!((LISTS, BIN, KEPT), (0, 4, 8));
-        assert_eq!(SIZE, 16);
-        let shader = crate::env_wgsl();
-        assert!(shader.contains(&format!("@group(3) @binding({BINDING}) var<storage, read_write> water_gate: array<atomic<u32>, 4>;")));
+    fn the_gate_buffer_holds_the_counts_then_the_kept_ones_then_the_flag() {
+        // the shader's array<atomic<u32>, 12>: [0..4) the counts read,
+        // [4..8) the same kept, [8] open (fs_water_seen)
+        assert_eq!([TERRAIN, TERRAIN_PBR, OBJECTS, BIN], [0, 4, 8, 12]);
+        assert_eq!((KEPT, OPEN, SIZE), (16, 32, 48));
+        let shader = crate::env_wgsl().replace("\r\n", "\n");
+        assert!(shader.contains(&format!("@group(3) @binding({BINDING}) var<storage, read_write> water_gate: array<atomic<u32>, 12>;")));
+        assert!(shader.contains("if (atomicLoad(&water_gate[8]) == 0u) {"));
+        assert!(shader.contains("atomicStore(&water_gate[i], atomicLoad(&water_gate[4u + i]));"));
     }
 }
